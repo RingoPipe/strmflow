@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActiveJob,
   AppConfig,
+  CloudStatusRule,
   DriveRecord,
   DuplicateStrmPolicy,
   SyncExecutionStats,
@@ -39,24 +40,48 @@ export interface UseTaskEditorParams {
 }
 
 export type TaskFieldErrors = Partial<
-  Record<'name' | 'strm_output_dir' | 'folder_mappings' | 'strm_mode' | 'cloud_base_url', string>
+  Record<
+    | 'name'
+    | 'strm_output_dir'
+    | 'mount_check_group_id'
+    | 'folder_mappings'
+    | 'strm_mode'
+    | 'cloud_base_url',
+    string
+  >
 >;
 
 const TASK_FIELD_TAB_MAP: Record<keyof TaskFieldErrors, TaskEditTab> = {
   name: 'dirs',
   strm_output_dir: 'dirs',
+  mount_check_group_id: 'dirs',
   folder_mappings: 'dirs',
   strm_mode: 'strm',
   cloud_base_url: 'strm',
 };
 
-function validateTaskFields(task: SyncTask): TaskFieldErrors {
+export function getMissingMountCheckError(
+  mountCheckGroupId: string | undefined,
+  mountChecks: CloudStatusRule[]
+): string | undefined {
+  const groupId = (mountCheckGroupId || '').trim();
+  if (!groupId) return undefined;
+  const exists = mountChecks.some((rule) => rule.id.trim() === groupId);
+  if (exists) return undefined;
+  return `关联的掉盘检测规则（${groupId}）已不存在，请重新选择有效检测组或改为「不启用」`;
+}
+
+function validateTaskFields(task: SyncTask, mountChecks: CloudStatusRule[]): TaskFieldErrors {
   const errors: TaskFieldErrors = {};
   if (!task.name.trim()) {
     errors.name = '请填写任务名称';
   }
   if (!task.strm_output_dir.trim()) {
     errors.strm_output_dir = '请填写 STRM 输出根目录';
+  }
+  const missingMountErr = getMissingMountCheckError(task.mount_check_group_id, mountChecks);
+  if (missingMountErr) {
+    errors.mount_check_group_id = missingMountErr;
   }
   const mappings = getEffectiveMappings(task);
   if (!mappings.some((m) => m.cloud_path.trim())) {
@@ -205,13 +230,19 @@ export function useTaskEditor({
 
   const editingRef = useRef<SyncTask | null>(editing);
   editingRef.current = editing;
+  const mountChecksRef = useRef<CloudStatusRule[]>(config.mount_checks);
+  mountChecksRef.current = config.mount_checks;
   const savingRef = useRef(false);
 
   const openDraft = useCallback((draft: SyncTask) => {
     editingRef.current = draft;
     setEditingState(draft);
     setBaselineKey(serializeNormalized(draft));
-    setFieldErrors({});
+    const missingMountErr = getMissingMountCheckError(
+      draft.mount_check_group_id,
+      mountChecksRef.current
+    );
+    setFieldErrors(missingMountErr ? { mount_check_group_id: missingMountErr } : {});
     setEditTab('dirs');
   }, []);
 
@@ -228,7 +259,11 @@ export function useTaskEditor({
     editingRef.current = next;
     if (!prev) {
       setBaselineKey(serializeNormalized(next));
-      setFieldErrors({});
+      const missingMountErr = getMissingMountCheckError(
+        next.mount_check_group_id,
+        mountChecksRef.current
+      );
+      setFieldErrors(missingMountErr ? { mount_check_group_id: missingMountErr } : {});
     } else {
       setFieldErrors((curr) => {
         const nextErrors: TaskFieldErrors = { ...curr };
@@ -240,6 +275,20 @@ export function useTaskEditor({
         if (nextErrors.strm_output_dir && prev.strm_output_dir !== next.strm_output_dir) {
           delete nextErrors.strm_output_dir;
           changed = true;
+        }
+        if (prev.mount_check_group_id !== next.mount_check_group_id) {
+          const missingMountErr = getMissingMountCheckError(
+            next.mount_check_group_id,
+            mountChecksRef.current
+          );
+          if (missingMountErr !== nextErrors.mount_check_group_id) {
+            if (missingMountErr) {
+              nextErrors.mount_check_group_id = missingMountErr;
+            } else {
+              delete nextErrors.mount_check_group_id;
+            }
+            changed = true;
+          }
         }
         if (
           nextErrors.folder_mappings &&
@@ -340,7 +389,7 @@ export function useTaskEditor({
   const saveEditing = async () => {
     const current = editingRef.current;
     if (!current || savingRef.current) return;
-    const nextErrors = validateTaskFields(current);
+    const nextErrors = validateTaskFields(current, mountChecksRef.current);
     const errorKeys = Object.keys(nextErrors) as (keyof TaskFieldErrors)[];
     if (errorKeys.length > 0) {
       setFieldErrors(nextErrors);

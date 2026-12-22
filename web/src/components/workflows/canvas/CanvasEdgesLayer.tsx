@@ -177,6 +177,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
               fill="none"
               stroke={stroke}
               strokeWidth={highlighted ? 2.6 : 2}
+              strokeDasharray={e.source_port === 'false' ? '5 3' : undefined}
               markerEnd={marker}
               onClick={(ev) => {
                 ev.stopPropagation();

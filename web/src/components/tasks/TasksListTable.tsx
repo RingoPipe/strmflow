@@ -151,6 +151,7 @@ export function TasksListTable({
 
       <TasksListToolbar
         tasks={tasks}
+        filteredCount={filtered.length}
         drives={drives}
         kw={kw}
         statusFilter={statusFilter}

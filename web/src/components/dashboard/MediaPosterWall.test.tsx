@@ -93,16 +93,103 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
 
     const toolbar = screen.getByTestId('poster-wall-toolbar');
     expect(toolbar).toHaveClass('justify-between', 'min-h-[34px]');
-    expect(screen.getByRole('button', { name: '展开全部 (10)' })).toBeInTheDocument();
+
+    const allBtn = screen.getByRole('button', { name: '全部' });
+    const animeBtn = screen.getByRole('button', { name: 'Anime' });
+    const musicBtn = screen.getByRole('button', { name: 'Music' });
+    expect(allBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(animeBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(musicBtn).toHaveAttribute('aria-pressed', 'false');
+
+    const expandBtn = screen.getByRole('button', { name: '展开全部 (10)' });
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(expandBtn);
+    expect(screen.getByRole('button', { name: '收起为单行' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    await user.click(screen.getByRole('button', { name: '收起为单行' }));
+    expect(screen.getByRole('button', { name: '展开全部 (10)' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
 
     // Switching to an empty library hides the expand button without unmounting the toolbar or collapsing card height
-    await user.click(screen.getByRole('button', { name: 'Music' }));
+    await user.click(musicBtn);
+    expect(musicBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(allBtn).toHaveAttribute('aria-pressed', 'false');
     expect(screen.queryByRole('button', { name: /展开全部|收起为单行/ })).not.toBeInTheDocument();
     expect(screen.getByTestId('poster-wall-toolbar')).toBeInTheDocument();
     expect(screen.getByText('该媒体库暂无入库项目')).toHaveClass('min-h-[214px]');
 
     // Switching back restores the expand button on the right side
-    await user.click(screen.getByRole('button', { name: '全部' }));
+    await user.click(allBtn);
+    expect(allBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(musicBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: '展开全部 (10)' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+  });
+
+  it('falls back to ALL and resets horizontal scroll when allLibraries removes the active library', async () => {
+    const user = userEvent.setup();
+    const mediaData = makeMediaResp();
+    const { container, rerender } = render(
+      <MediaPosterWall
+        mediaData={mediaData}
+        loadingMedia={false}
+        allLibraries={['Anime', 'Music']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const strip = container.querySelector('.sf-no-scrollbar') as HTMLDivElement | null;
+    expect(strip).not.toBeNull();
+    if (strip) {
+      strip.scrollLeft = 240;
+    }
+
+    await user.click(screen.getByRole('button', { name: 'Anime' }));
+    expect(screen.getByRole('button', { name: 'Anime' })).toHaveAttribute('aria-pressed', 'true');
+    if (strip) {
+      strip.scrollLeft = 180;
+    }
+
+    // Removing the active library while keeping multiple libraries falls back to ALL and resets scrollLeft
+    rerender(
+      <MediaPosterWall
+        mediaData={mediaData}
+        loadingMedia={false}
+        allLibraries={['Movies', 'Music']}
+        onNavigate={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Movies' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByRole('button', { name: '展开全部 (10)' })).toBeInTheDocument();
+    const updatedStrip = container.querySelector('.sf-no-scrollbar') as HTMLDivElement | null;
+    expect(updatedStrip?.scrollLeft).toBe(0);
+
+    // Selecting an empty library and shrinking allLibraries to 1 hides the toolbar without trapping an empty wall
+    await user.click(screen.getByRole('button', { name: 'Music' }));
+    expect(screen.getByText('该媒体库暂无入库项目')).toBeInTheDocument();
+
+    rerender(
+      <MediaPosterWall
+        mediaData={mediaData}
+        loadingMedia={false}
+        allLibraries={['Anime']}
+        onNavigate={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId('poster-wall-toolbar')).not.toBeInTheDocument();
+    expect(screen.queryByText('该媒体库暂无入库项目')).not.toBeInTheDocument();
+    expect(screen.getByText('Show 1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '展开全部 (10)' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
   });
 });

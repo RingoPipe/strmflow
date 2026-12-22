@@ -48,6 +48,11 @@ describe('WorkflowListSidebar', () => {
     const wf2Btn = screen.getByRole('button', { name: /Manual Cleanup/ });
     expect(wf1Btn).toHaveAttribute('aria-current', 'true');
     expect(wf2Btn).not.toHaveAttribute('aria-current');
+    expect(wf1Btn).toHaveTextContent('已启用');
+    expect(wf2Btn).toHaveTextContent('已停用');
+    expect(wf1Btn.querySelector('.bg-indicator-good')).toBeInTheDocument();
+    expect(wf2Btn.querySelector('.bg-indicator-neutral')).toBeInTheDocument();
+    expect(container.querySelector('.bg-ink-faint')).not.toBeInTheDocument();
     expect(wf1Btn).toHaveTextContent('2 节点 · 1 连线');
     expect(wf1Btn).toHaveTextContent('success');
     expect(wf2Btn).toHaveTextContent('未运行');

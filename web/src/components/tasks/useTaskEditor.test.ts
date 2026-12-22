@@ -533,4 +533,57 @@ describe('useTaskEditor', () => {
     expect(result.current.editing).toBeNull();
     expect(result.current.isDirty).toBe(false);
   });
+
+  it('flags missing mount_check_group_id on open, blocks save, and saves cleanly once cleared to empty', async () => {
+    let savedPayload: SyncTask | null = null;
+    installFetchRouter({
+      'PUT /api/tasks/task-broken-mc': ({ body }) => {
+        savedPayload = body as SyncTask;
+        return savedPayload;
+      },
+    });
+
+    const params = makeParams({
+      config: makeConfig({ mount_checks: [] }),
+    });
+    const { result } = renderHook(() => useTaskEditor(params));
+
+    const legacyTask = makeTask({
+      id: 'task-broken-mc',
+      name: 'Legacy Broken Task',
+      mount_check_group_id: 'mc-deleted-1',
+    });
+
+    act(() => {
+      result.current.openEditTask(legacyTask);
+    });
+    expect(result.current.fieldErrors.mount_check_group_id).toContain('mc-deleted-1');
+
+    // Saving while referencing a deleted rule is blocked and focuses dirs tab.
+    act(() => {
+      result.current.setEditTab('strm');
+    });
+    await act(async () => {
+      await result.current.saveEditing();
+    });
+    expect(result.current.editTab).toBe('dirs');
+    expect(savedPayload).toBeNull();
+    expect(params.notify).toHaveBeenCalledWith('error', expect.stringContaining('mc-deleted-1'));
+
+    // Clearing mount_check_group_id clears the inline error and allows saving.
+    act(() => {
+      result.current.setEditing({
+        ...result.current.editing!,
+        mount_check_group_id: '',
+      });
+    });
+    expect(result.current.fieldErrors.mount_check_group_id).toBeUndefined();
+
+    await act(async () => {
+      await result.current.saveEditing();
+    });
+    expect(savedPayload).not.toBeNull();
+    expect((savedPayload as unknown as SyncTask).mount_check_group_id).toBe('');
+    expect(result.current.editing).toBeNull();
+  });
 });

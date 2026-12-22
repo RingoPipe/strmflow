@@ -820,17 +820,17 @@ async fn test_account_and_pool_cleanup_transactions_and_cascades() {
     //    - acc_bound is skipped because it is primary account_id on drv_cleanup
     //    - acc_free_2 is deleted, its role removed, watch_account_id cleared, removed from pool_2
     //    - acc_dangling_1 in pool_1 is pruned; acc_dangling_2 in pool_2 is untouched (scoped)
-    let (deleted, pruned_cnt, skipped) = db
+    let outcome = db
         .run_blocking_write(|wdb| {
             let targets = HashSet::from(["acc_bound".to_string(), "acc_free_2".to_string()]);
             wdb.cleanup_delete_accounts_tx(&targets, false, true, "pool_1")
         })
         .await
         .unwrap();
-    assert_eq!(deleted, vec!["acc_free_2".to_string()]);
-    assert_eq!(pruned_cnt, 1);
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0]["account_id"], "acc_bound");
+    assert_eq!(outcome.deleted_accounts, vec!["acc_free_2".to_string()]);
+    assert_eq!(outcome.dangling_pruned, 1);
+    assert_eq!(outcome.skipped_bound.len(), 1);
+    assert_eq!(outcome.skipped_bound[0]["account_id"], "acc_bound");
 
     assert!(db.get_account("acc_bound").await.unwrap().is_some());
     assert!(db.get_account("acc_free_2").await.unwrap().is_none());
@@ -857,16 +857,24 @@ async fn test_account_and_pool_cleanup_transactions_and_cascades() {
     );
 
     // 3. cleanup_delete_accounts_tx with allow_bound=true & empty target_pool_id prunes all pools.
-    let (deleted2, pruned2, skipped2) = db
+    let outcome2 = db
         .run_blocking_write(|wdb| {
             let targets = HashSet::from(["acc_bound".to_string()]);
             wdb.cleanup_delete_accounts_tx(&targets, true, true, "")
         })
         .await
         .unwrap();
-    assert_eq!(deleted2, vec!["acc_bound".to_string()]);
-    assert_eq!(pruned2, 1);
-    assert!(skipped2.is_empty());
+    assert_eq!(outcome2.deleted_accounts, vec!["acc_bound".to_string()]);
+    assert_eq!(outcome2.dangling_pruned, 1);
+    assert!(outcome2.skipped_bound.is_empty());
+    assert_eq!(
+        db.get_drive("drv_cleanup")
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id,
+        ""
+    );
     assert_eq!(
         db.get_pool("pool_1").await.unwrap().unwrap().account_ids,
         vec!["acc_keep"]

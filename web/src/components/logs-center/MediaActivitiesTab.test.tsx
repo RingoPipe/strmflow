@@ -156,4 +156,111 @@ describe('MediaActivitiesTab', () => {
     await user.click(pathBtn);
     expect(await screen.findByRole('tooltip')).toHaveTextContent(longRelPath);
   });
+
+  it('pre-mounts a polite live region that suppresses initial/loading chatter and announces filtered counts without moving focus', async () => {
+    vi.useFakeTimers();
+    try {
+      const rec1 = makeRecord({ id: 1, media_title: 'Andor' });
+      const rec2 = makeRecord({ id: 2, media_title: 'Dune' });
+      const onMediaKindFilterChange = vi.fn();
+      const onMediaSearchChange = vi.fn();
+
+      const { rerender } = render(
+        <div>
+          <button id="tab-media" type="button">
+            媒体增删明细
+          </button>
+          <MediaActivitiesTab
+            panelId="panel-media"
+            labelledBy="tab-media"
+            loading={true}
+            activities={[]}
+            mediaKindFilter="ALL"
+            mediaSearch=""
+            onMediaKindFilterChange={onMediaKindFilterChange}
+            onMediaSearchChange={onMediaSearchChange}
+          />
+        </div>
+      );
+
+      const liveRegion = screen
+        .getAllByRole('status')
+        .find((el) => el.getAttribute('aria-busy') !== 'true');
+      expect(liveRegion).toBeDefined();
+      expect(liveRegion).toHaveAttribute('aria-live', 'polite');
+      expect(liveRegion).toHaveAttribute('aria-atomic', 'true');
+      expect(liveRegion).toHaveTextContent('');
+
+      rerender(
+        <div>
+          <button id="tab-media" type="button">
+            媒体增删明细
+          </button>
+          <MediaActivitiesTab
+            panelId="panel-media"
+            labelledBy="tab-media"
+            loading={false}
+            activities={[rec1, rec2]}
+            mediaKindFilter="ALL"
+            mediaSearch=""
+            onMediaKindFilterChange={onMediaKindFilterChange}
+            onMediaSearchChange={onMediaSearchChange}
+          />
+        </div>
+      );
+
+      vi.advanceTimersByTime(300);
+      expect(liveRegion).toHaveTextContent('');
+
+      const searchInput = screen.getByLabelText('按剧名、文件名或任务搜索');
+      searchInput.focus();
+      expect(document.activeElement).toBe(searchInput);
+
+      rerender(
+        <div>
+          <button id="tab-media" type="button">
+            媒体增删明细
+          </button>
+          <MediaActivitiesTab
+            panelId="panel-media"
+            labelledBy="tab-media"
+            loading={false}
+            activities={[rec1]}
+            mediaKindFilter="ALL"
+            mediaSearch="Andor"
+            onMediaKindFilterChange={onMediaKindFilterChange}
+            onMediaSearchChange={onMediaSearchChange}
+          />
+        </div>
+      );
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(liveRegion).toHaveTextContent('当前显示 1 条媒体增删记录');
+      expect(document.activeElement).toBe(searchInput);
+
+      rerender(
+        <div>
+          <button id="tab-media" type="button">
+            媒体增删明细
+          </button>
+          <MediaActivitiesTab
+            panelId="panel-media"
+            labelledBy="tab-media"
+            loading={false}
+            activities={[]}
+            mediaKindFilter="ALL"
+            mediaSearch="NoMatch"
+            onMediaKindFilterChange={onMediaKindFilterChange}
+            onMediaSearchChange={onMediaSearchChange}
+          />
+        </div>
+      );
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(liveRegion).toHaveTextContent('暂无匹配的媒体增删记录');
+      expect(document.activeElement).toBe(searchInput);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

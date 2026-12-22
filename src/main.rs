@@ -1069,7 +1069,16 @@ fn spawn_background_schedulers(
                                 }
                             }
                             Err(err) => {
-                                tracing::debug!("Scheduled update check failed: {}", err);
+                                tracing::warn!(
+                                    component = "updater",
+                                    kind = "scheduled_check",
+                                    error = %err,
+                                    "Scheduled update check failed"
+                                );
+                                strmflow::metrics::record_background_error(
+                                    "updater",
+                                    "scheduled_check",
+                                );
                             }
                         }
                     }) {

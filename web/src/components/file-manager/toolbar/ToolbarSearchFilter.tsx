@@ -2,6 +2,7 @@ import React from 'react';
 import { Loader2 } from 'lucide-react';
 import {
   FilterSelect,
+  LiveStatus,
   SearchField,
   ToggleButton,
   ToggleButtonGroup,
@@ -15,6 +16,9 @@ interface ToolbarSearchFilterProps {
   searchInput: string;
   searchingGlobal: boolean;
   kindFilter: string;
+  filteredCount?: number;
+  loading?: boolean;
+  hasGlobalResults?: boolean;
   onSelectLocalMode: () => void;
   onSelectGlobalMode: () => void;
   onSearchInputChange: (next: string) => void;
@@ -29,6 +33,9 @@ export function ToolbarSearchFilter({
   searchInput,
   searchingGlobal,
   kindFilter,
+  filteredCount,
+  loading = false,
+  hasGlobalResults = false,
   onSelectLocalMode,
   onSelectGlobalMode,
   onSearchInputChange,
@@ -37,12 +44,26 @@ export function ToolbarSearchFilter({
   onKindFilterChange,
 }: ToolbarSearchFilterProps) {
   const { label, placeholder } = getSearchFieldConfig(searchMode, isGdrive);
+  const statusMessage =
+    loading || filteredCount === undefined
+      ? ''
+      : filteredCount === 0
+        ? '当前目录暂无匹配项'
+        : `当前筛选显示 ${filteredCount} 项`;
 
   return (
     <form
       onSubmit={onSubmitGlobalSearch}
-      className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0"
+      className="relative flex flex-wrap items-center gap-1.5 flex-1 min-w-0"
     >
+      {!hasGlobalResults && (
+        <LiveStatus
+          visuallyHidden
+          ready={!loading && filteredCount !== undefined}
+          debounceMs={250}
+          message={statusMessage}
+        />
+      )}
       <ToggleButtonGroup
         ariaLabel="搜索模式"
         className="inline-flex rounded-lg border border-border-default bg-surface-subtle p-0.5 shrink-0"

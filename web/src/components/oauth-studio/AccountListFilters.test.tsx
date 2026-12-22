@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makePool } from '../../test/fixtures';
 import { AccountListFilters } from './AccountListFilters';
@@ -117,5 +118,80 @@ describe('AccountListFilters', () => {
     const clearBtn = screen.getByRole('button', { name: '清空搜索' });
     await user.click(clearBtn);
     expect(onSearchChange).toHaveBeenLastCalledWith('');
+  });
+
+  it('announces debounced filtered account counts and empty state without moving focus', async () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = render(
+        <AccountListFilters
+          totalAccountsCount={5}
+          filteredCount={5}
+          oauthAccountsCount={2}
+          saAccountsCount={3}
+          pools={[]}
+          typeFilter="all"
+          poolFilter="all"
+          search=""
+          onTypeFilterChange={vi.fn()}
+          onPoolFilterChange={vi.fn()}
+          onSearchChange={vi.fn()}
+        />
+      );
+
+      const liveRegion = screen.getByRole('status');
+      expect(liveRegion).toHaveAttribute('aria-live', 'polite');
+      expect(liveRegion).toHaveAttribute('aria-atomic', 'true');
+      expect(liveRegion).toHaveTextContent('');
+
+      const input = screen.getByLabelText('搜索备注、邮箱或 GCP 项目');
+      input.focus();
+
+      rerender(
+        <AccountListFilters
+          totalAccountsCount={5}
+          filteredCount={2}
+          oauthAccountsCount={2}
+          saAccountsCount={3}
+          pools={[]}
+          typeFilter="oauth"
+          poolFilter="all"
+          search="owner"
+          onTypeFilterChange={vi.fn()}
+          onPoolFilterChange={vi.fn()}
+          onSearchChange={vi.fn()}
+        />
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      expect(liveRegion).toHaveTextContent('当前显示 2 个授权账号');
+      expect(document.activeElement).toBe(input);
+
+      rerender(
+        <AccountListFilters
+          totalAccountsCount={5}
+          filteredCount={0}
+          oauthAccountsCount={2}
+          saAccountsCount={3}
+          pools={[]}
+          typeFilter="oauth"
+          poolFilter="all"
+          search="none"
+          onTypeFilterChange={vi.fn()}
+          onPoolFilterChange={vi.fn()}
+          onSearchChange={vi.fn()}
+        />
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      expect(liveRegion).toHaveTextContent('没有符合当前筛选条件的账号');
+      expect(document.activeElement).toBe(input);
+
+      vi.useRealTimers();
+      const results = await axe.run(container, {
+        rules: { 'color-contrast': { enabled: false } },
+      });
+      expect(results.violations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

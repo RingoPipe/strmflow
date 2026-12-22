@@ -248,10 +248,26 @@ pub fn build_strm_content(
     full_cloud_or_source_path: &str,
     rel_path: &str,
 ) -> String {
+    build_strm_content_with_windows_local(task, full_cloud_or_source_path, rel_path, cfg!(windows))
+}
+
+pub(crate) fn build_strm_content_with_windows_local(
+    task: &SyncTask,
+    full_cloud_or_source_path: &str,
+    rel_path: &str,
+    sanitize_windows_local: bool,
+) -> String {
     match task.strm_mode {
         StrmMode::Local => {
             let root = task.local_mount_root.trim_end_matches(['/', '\\']);
-            let rel = rel_path.trim_start_matches(['/', '\\']);
+            let trimmed_rel = rel_path.trim_start_matches(['/', '\\']);
+            let rel: Cow<'_, str> = if sanitize_windows_local {
+                Cow::Owned(crate::path_utils::sanitize_windows_local_rel_path(
+                    trimmed_rel,
+                ))
+            } else {
+                Cow::Borrowed(trimmed_rel)
+            };
             if root.contains('\\') {
                 format!("{}\\{}", root, rel.replace('/', "\\"))
             } else {
@@ -336,6 +352,34 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
             _ => return Ok(abs),
         }
     }
+}
+
+fn sanitize_rel_for_windows(raw: &str) -> Result<String> {
+    if raw.contains('\0') {
+        bail!("relative path contains NUL byte");
+    }
+    if raw.starts_with('/') || raw.starts_with('\\') {
+        bail!("relative path must not be absolute: '{}'", raw);
+    }
+    let normalized: Cow<'_, str> = if raw.contains('\\') {
+        Cow::Owned(raw.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    let mut out = String::with_capacity(normalized.len());
+    for seg in normalized.split('/').filter(|s| !s.is_empty()) {
+        if seg == "." || seg == ".." {
+            bail!("relative path contains unsafe segment '{}': '{}'", seg, raw);
+        }
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(&crate::path_utils::sanitize_windows_local_segment(seg));
+    }
+    if out.is_empty() {
+        bail!("relative path is empty");
+    }
+    Ok(out)
 }
 
 fn validate_and_split_rel<'a>(raw: &'a str, normalized: &'a str) -> Result<Vec<&'a str>> {
@@ -711,12 +755,25 @@ impl ScopedRootValidator {
     /// Safely joins a relative path under `base`, rejecting traversal, root/prefix components,
     /// NUL bytes, symlink escapes, and any configured `allowed_roots`/`data_dir` violations.
     pub fn safe_join(&mut self, rel: &str) -> Result<PathBuf> {
-        let normalized: Cow<'_, str> = if rel.contains('\\') {
-            Cow::Owned(rel.replace('\\', "/"))
+        self.safe_join_with_mode(rel, cfg!(windows))
+    }
+
+    pub(crate) fn safe_join_with_mode(
+        &mut self,
+        rel: &str,
+        windows_local_sanitize: bool,
+    ) -> Result<PathBuf> {
+        let prepared: Cow<'_, str> = if windows_local_sanitize {
+            Cow::Owned(sanitize_rel_for_windows(rel)?)
         } else {
             Cow::Borrowed(rel)
         };
-        let segments = validate_and_split_rel(rel, &normalized)?;
+        let normalized: Cow<'_, str> = if prepared.contains('\\') {
+            Cow::Owned(prepared.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(prepared.as_ref())
+        };
+        let segments = validate_and_split_rel(prepared.as_ref(), &normalized)?;
         let (leaf, parent_segments) = segments
             .split_last()
             .ok_or_else(|| anyhow!("relative path is empty"))?;
@@ -726,12 +783,25 @@ impl ScopedRootValidator {
     /// Computes the target `.strm` filename lexically before touching the filesystem, then
     /// validates parent directories and the final `.strm` leaf in a single pass.
     pub fn target_strm_path(&mut self, rel_path: &str) -> Result<PathBuf> {
-        let normalized: Cow<'_, str> = if rel_path.contains('\\') {
-            Cow::Owned(rel_path.replace('\\', "/"))
+        self.target_strm_path_with_mode(rel_path, cfg!(windows))
+    }
+
+    pub(crate) fn target_strm_path_with_mode(
+        &mut self,
+        rel_path: &str,
+        windows_local_sanitize: bool,
+    ) -> Result<PathBuf> {
+        let prepared: Cow<'_, str> = if windows_local_sanitize {
+            Cow::Owned(sanitize_rel_for_windows(rel_path)?)
         } else {
             Cow::Borrowed(rel_path)
         };
-        let segments = validate_and_split_rel(rel_path, &normalized)?;
+        let normalized: Cow<'_, str> = if prepared.contains('\\') {
+            Cow::Owned(prepared.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(prepared.as_ref())
+        };
+        let segments = validate_and_split_rel(prepared.as_ref(), &normalized)?;
         let (last_seg, parent_segments) = segments
             .split_last()
             .ok_or_else(|| anyhow!("relative path is empty"))?;

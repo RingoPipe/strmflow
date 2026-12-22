@@ -1464,3 +1464,227 @@ fn test_v4_database_upgrades_to_v5_with_ignored_oversized_meta_table() {
     let ignored = upgraded.list_ignored_oversized_meta("task-v4").unwrap();
     assert_eq!(ignored.get("poster.jpg"), Some(&(256 * 1024 * 1024)));
 }
+
+#[test]
+fn test_fts5_fallback_recovery_rebuilds_index_and_clears_dirty_flag() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("fts5_fallback_recovery.db");
+
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        assert!(db.inner.fts5_trigram_enabled);
+
+        let drive = sample_drive("drv_rec", "RecoveryDrive");
+        db.upsert_drive(&drive).unwrap();
+        for node in [
+            sample_node("n_alpha", "drv_rec", "drv_rec", "AlphaMovie.mkv", false),
+            sample_node("n_beta", "drv_rec", "drv_rec", "BetaEpisode.mkv", false),
+            sample_node("n_gamma", "drv_rec", "drv_rec", "GammaDeleteMe.mkv", false),
+        ] {
+            db.upsert_node(&node).unwrap();
+        }
+        assert_eq!(
+            db.search_drive_nodes("drv_rec", "AlphaMovie", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Force init_gd_nodes_fts5 into its fallback failure branch by replacing gd_nodes_fts
+        // with a plain table so the FTS5 rebuild command errors out.
+        let mut conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DROP TABLE gd_nodes_fts;
+             CREATE TABLE gd_nodes_fts (name TEXT);
+             DROP TRIGGER IF EXISTS gd_nodes_fts_au;",
+        )
+        .unwrap();
+
+        let enabled = Database::init_gd_nodes_fts5(&mut conn);
+        assert!(
+            !enabled,
+            "corrupt/non-FTS5 gd_nodes_fts must trigger LIKE fallback"
+        );
+
+        let remaining_triggers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'trigger'
+                   AND name IN ('gd_nodes_fts_ai', 'gd_nodes_fts_ad', 'gd_nodes_fts_au')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            remaining_triggers, 0,
+            "fallback must drop all three FTS5 triggers"
+        );
+
+        let dirty_val: Option<String> = conn
+            .query_row(
+                "SELECT val FROM app_kv WHERE key = ?1",
+                rusqlite::params![GD_NODES_FTS5_DIRTY_KV_KEY],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(
+            dirty_val.as_deref(),
+            Some("1"),
+            "fallback must record dirty state in app_kv"
+        );
+
+        // Restore an existing, non-empty FTS5 table holding pre-fallback rows, then mutate
+        // gd_nodes while triggers are absent (simulating LIKE-fallback runtime mutations).
+        conn.execute_batch(
+            "DROP TABLE gd_nodes_fts;
+             CREATE VIRTUAL TABLE gd_nodes_fts USING fts5(
+                 name,
+                 content='gd_nodes',
+                 content_rowid='rowid',
+                 tokenize='trigram'
+             );
+             INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild');",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE gd_nodes SET name = 'AlphaRenamed.mkv' WHERE id = 'n_alpha'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM gd_nodes WHERE id = 'n_gamma'", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO gd_nodes (id, drive_id, parent_id, name, mime_type, is_dir, size, md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed)
+             VALUES ('n_delta', 'drv_rec', 'drv_rec', 'DeltaAdded.mkv', 'video/x-matroska', 0, 1024, '', 0, '', '', 0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Reopening runs init_gd_nodes_fts5 and must rebuild gd_nodes_fts despite fts_existed && fts_has_docs.
+    let recovered = Database::open(&db_path).unwrap().blocking();
+    assert!(recovered.inner.fts5_trigram_enabled);
+    assert_fts5_triggers_present(&recovered);
+    assert_fts5_integrity(&recovered);
+
+    {
+        let conn = recovered.inner.writer.lock();
+        let dirty_exists: i64 = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM app_kv WHERE key = ?1)",
+                rusqlite::params![GD_NODES_FTS5_DIRTY_KV_KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            dirty_exists, 0,
+            "dirty flag must be cleared inside recovery transaction"
+        );
+    }
+
+    assert!(recovered
+        .search_drive_nodes("drv_rec", "AlphaMovie", "all", 10)
+        .unwrap()
+        .is_empty());
+    assert!(recovered
+        .search_drive_nodes("drv_rec", "GammaDeleteMe", "all", 10)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        recovered
+            .search_drive_nodes("drv_rec", "AlphaRenamed", "all", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        recovered
+            .search_drive_nodes("drv_rec", "BetaEpisode", "all", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        recovered
+            .search_drive_nodes("drv_rec", "DeltaAdded", "all", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn test_fts5_recovery_rebuilds_when_trigger_missing_without_dirty_flag() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("fts5_missing_trigger.db");
+
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let drive = sample_drive("drv_mt", "MissingTriggerDrive");
+        db.upsert_drive(&drive).unwrap();
+        db.upsert_node(&sample_node(
+            "n_1",
+            "drv_mt",
+            "drv_mt",
+            "OriginalTitle.mkv",
+            false,
+        ))
+        .unwrap();
+
+        let conn = db.inner.writer.lock();
+        conn.execute_batch("DROP TRIGGER gd_nodes_fts_au;").unwrap();
+        conn.execute(
+            "UPDATE gd_nodes SET name = 'UpdatedTitle.mkv' WHERE id = 'n_1'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let recovered = Database::open(&db_path).unwrap().blocking();
+    assert!(recovered.inner.fts5_trigram_enabled);
+    assert_fts5_triggers_present(&recovered);
+    assert_fts5_integrity(&recovered);
+    assert!(recovered
+        .search_drive_nodes("drv_mt", "OriginalTitle", "all", 10)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        recovered
+            .search_drive_nodes("drv_mt", "UpdatedTitle", "all", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn test_run_migrations_rejects_newer_schema_version_without_mutation() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("future_schema.db");
+
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+        assert_eq!(read_user_version(&conn), 99);
+    }
+
+    let err = match Database::open(&db_path) {
+        Ok(_) => panic!("opening a database with user_version=99 must fail"),
+        Err(err) => err,
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains("99") && msg.contains(&SCHEMA_VERSION.to_string()),
+        "error message must include both database and supported schema versions: {}",
+        msg
+    );
+
+    let conn = Connection::open(&db_path).unwrap();
+    assert_eq!(
+        read_user_version(&conn),
+        99,
+        "rejected database user_version must remain untouched"
+    );
+}

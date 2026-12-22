@@ -2,6 +2,7 @@ import { ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { MediaActivityRecord } from '../../types';
 import { formatCompactTime } from '../../utils/format';
 import {
+  LiveStatus,
   MetaTag,
   PathDisplay,
   SearchField,
@@ -41,8 +42,14 @@ export function MediaActivitiesTab({
   onMediaKindFilterChange,
   onMediaSearchChange,
 }: MediaActivitiesTabProps) {
+  const statusMessage = loading
+    ? ''
+    : activities.length === 0
+      ? '暂无匹配的媒体增删记录'
+      : `当前显示 ${activities.length} 条媒体增删记录`;
+
   return (
-    <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
+    <TabPanel id={panelId} labelledBy={labelledBy} className="relative space-y-4">
       <Toolbar
         title="媒体增删动态"
         count={activities.length}
@@ -180,6 +187,7 @@ export function MediaActivitiesTab({
           )}
         </div>
       </div>
+      <LiveStatus visuallyHidden ready={!loading} debounceMs={250} message={statusMessage} />
     </TabPanel>
   );
 }

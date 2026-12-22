@@ -153,6 +153,29 @@ describe('WorkflowCanvas', () => {
     expect(screen.getByText('失败')).toBeInTheDocument();
     expect(screen.getByText('跳过')).toBeInTheDocument();
 
+    // Unselected node cards use calibrated workflow node border tokens
+    const triggerCard = triggerNode.closest('[role="group"]');
+    expect(triggerCard).toBeInTheDocument();
+    expect(triggerCard?.className).toContain('border-workflow-node-border');
+    expect(triggerCard?.className).toContain('hover:border-workflow-node-border-hover');
+
+    // Idle input ports render visibly with semantic indicator tokens instead of undefined bg-ink-faint
+    const syncInPort = screen.getByRole('button', { name: '连接到 同步电影 输入端口' });
+    const syncInPortDot = syncInPort.querySelector('span[aria-hidden="true"]');
+    expect(syncInPortDot).toBeInTheDocument();
+    expect(syncInPortDot?.className).toContain('bg-indicator-neutral');
+    expect(syncInPortDot?.className).toContain('group-hover:bg-indicator-good');
+    expect(syncInPortDot?.className).not.toContain('bg-ink-faint');
+
+    // Skipped node cards use dashed border and subtle surface without dimming text via opacity-65
+    const skippedCard = screen
+      .getByRole('button', { name: /节点：发送通知/ })
+      .closest('[role="group"]');
+    expect(skippedCard).toBeInTheDocument();
+    expect(skippedCard?.className).toContain('border-dashed');
+    expect(skippedCard?.className).toContain('bg-surface-subtle');
+    expect(skippedCard?.className).not.toContain('opacity-65');
+
     // Existing edges have accessible labels
     expect(
       screen.getByRole('button', { name: '连线：定时触发 到 变更判断，按 Delete 删除' })

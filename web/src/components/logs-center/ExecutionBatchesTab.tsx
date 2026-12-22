@@ -5,6 +5,7 @@ import { formatCompactTime, formatDuration } from '../../utils/format';
 import {
   Checkbox,
   FilterSelect,
+  LiveStatus,
   MetaTag,
   ScrollableTable,
   SkeletonListRows,
@@ -107,8 +108,18 @@ export function ExecutionBatchesTab({
   onSelectDetail,
 }: ExecutionBatchesTabProps) {
   const isMobile = useIsMobile();
+  const emptyMessage =
+    onlyEffective && historyCount > 0
+      ? '当前筛选条件下暂无有效变更（取消勾选“隐藏无变更空跑”可查看全部批次）'
+      : '暂无执行记录';
+  const statusMessage = loading
+    ? ''
+    : filteredHistory.length === 0
+      ? emptyMessage
+      : `当前显示 ${filteredHistory.length} 条执行批次记录`;
+
   return (
-    <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
+    <TabPanel id={panelId} labelledBy={labelledBy} className="relative space-y-4">
       <Toolbar
         title="执行批次记录"
         count={filteredHistory.length}
@@ -373,6 +384,7 @@ export function ExecutionBatchesTab({
           </ScrollableTable>
         )}
       </div>
+      <LiveStatus visuallyHidden ready={!loading} message={statusMessage} />
     </TabPanel>
   );
 }
