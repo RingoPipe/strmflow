@@ -18,6 +18,7 @@ export default defineConfig({
       exclude: [
         'src/**/*.test.{ts,tsx}',
         'src/test/**',
+        'src/types.ts',
         'src/types/**',
         'src/**/*.d.ts',
         'src/main.tsx',
