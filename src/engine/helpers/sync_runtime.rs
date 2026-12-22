@@ -1,0 +1,191 @@
+use super::super::SyncCoordinator;
+use crate::gdrive::DriveChangeEntry;
+use crate::models::{
+    parse_media_title_and_episode, AppConfig, CloudNode, DownstreamChangeEvent,
+    MediaActivityRecord, MetaDownloadSource, StrmMode, SyncTask,
+};
+use anyhow::{bail, Result};
+use chrono::Utc;
+use std::collections::HashMap;
+
+pub(crate) fn is_pure_attribute_touch(
+    is_dir: bool,
+    old_path: Option<&str>,
+    new_path: Option<&str>,
+    old_md5: &str,
+    old_size: i64,
+    new_node: Option<&CloudNode>,
+) -> bool {
+    let (Some(op), Some(np)) = (old_path, new_path) else {
+        return false;
+    };
+    if op != np {
+        return false;
+    }
+    if is_dir {
+        return true;
+    }
+    if let Some(node) = new_node {
+        node.size == old_size
+            && (node.md5_checksum == old_md5
+                || (node.md5_checksum.is_empty() && old_md5.is_empty()))
+    } else {
+        false
+    }
+}
+
+pub(crate) fn should_use_sync_rclone_barrier(tasks: &[SyncTask], cfg: &AppConfig) -> bool {
+    let has_local_consumer = tasks.iter().any(|t| {
+        t.strm_mode == StrmMode::Local || t.meta_download_source == MetaDownloadSource::LocalMount
+    });
+    if has_local_consumer {
+        return true;
+    }
+    let has_rclone = cfg
+        .rclone_targets
+        .iter()
+        .any(|t| t.enabled && !t.host.trim().is_empty());
+    if !has_rclone {
+        return false;
+    }
+    let has_downstream_consumer = cfg
+        .outbound_webhooks
+        .iter()
+        .any(|w| w.enabled && !w.url.trim().is_empty())
+        || cfg
+            .emby_servers
+            .iter()
+            .any(|e| e.enabled && !e.host.trim().is_empty());
+    has_downstream_consumer
+}
+
+impl SyncCoordinator {
+    pub(in crate::engine) async fn ensure_task_mount_healthy(
+        &self,
+        task: &SyncTask,
+        cfg: &AppConfig,
+    ) -> Result<()> {
+        let group_id = task.mount_check_group_id.trim();
+        if group_id.is_empty() {
+            return Ok(());
+        }
+        let failure_alert = match cfg.mount_checks.iter().find(|r| r.id == group_id) {
+            None => Some(format!(
+                "任务 '{}' 关联的掉盘检测规则 '{}' 不存在，已中止执行",
+                task.name, group_id
+            )),
+            Some(rule) if !rule.enabled => Some(format!(
+                "任务 '{}' 关联的掉盘检测 '{}' ({}) 已禁用，已中止执行",
+                task.name, rule.name, group_id
+            )),
+            Some(rule) => {
+                let policy = crate::path_confinement::MountSignFilePolicy::from_coordinator(self);
+                self.dispatcher
+                    .check_mount_rule_with_policy(rule, policy)
+                    .await
+                    .err()
+                    .map(|e| {
+                        format!(
+                            "任务 '{}' 关联的掉盘检测 '{}' 未通过，已中止执行：{}",
+                            task.name, rule.name, e
+                        )
+                    })
+            }
+        };
+        if let Some(alert) = failure_alert {
+            self.emit_log("ERROR", "MountGuard", &alert);
+            let _ = self
+                .dispatcher
+                .broadcast_notification(
+                    cfg,
+                    &self.gdrive.get_client(),
+                    "circuit_breaker",
+                    "StrmFlow 掉盘拦截告警",
+                    &alert,
+                )
+                .await;
+            bail!(alert);
+        }
+        Ok(())
+    }
+
+    pub(in crate::engine) async fn record_downstream_media_activities(
+        &self,
+        task: &SyncTask,
+        events: &[DownstreamChangeEvent],
+        total_meta_gc: usize,
+    ) {
+        let now_str = Utc::now().to_rfc3339();
+        let mut records = Vec::new();
+        let mut gc_assigned = false;
+        for ev in events {
+            if ev.media_kind != "strm" && !(ev.media_kind == "folder" && ev.action == "delete") {
+                continue;
+            }
+            let action = if ev.media_kind == "folder" && ev.action == "delete" {
+                "folder_deleted"
+            } else if ev.action == "delete" {
+                "deleted"
+            } else if ev.action == "wash_upgrade" {
+                "updated"
+            } else {
+                "added"
+            };
+            let rel_source = if !ev.cloud_rel_path.is_empty() {
+                ev.cloud_rel_path.as_str()
+            } else {
+                ev.local_path.as_str()
+            };
+            let (title, ep, fname) = parse_media_title_and_episode(rel_source);
+            let gc_for_row = if (action == "deleted" || action == "folder_deleted") && !gc_assigned
+            {
+                gc_assigned = true;
+                total_meta_gc
+            } else {
+                0
+            };
+            records.push(MediaActivityRecord {
+                id: 0,
+                created_at: now_str.clone(),
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                action: action.to_string(),
+                media_title: if title.is_empty() {
+                    fname.clone()
+                } else {
+                    title
+                },
+                episode_label: ep,
+                file_name: fname,
+                rel_path: rel_source.to_string(),
+                file_size: ev.file_size,
+                meta_gc_count: gc_for_row,
+                poster_url: None,
+                emby_web_url: None,
+                release_summary: None,
+            });
+            if records.len() >= 60 {
+                break;
+            }
+        }
+        let _ = self.db.append_media_activities(&records).await;
+    }
+
+    pub fn coalesce_raw_changes(raw_changes: Vec<DriveChangeEntry>) -> Vec<DriveChangeEntry> {
+        let mut last_idx_by_id: HashMap<String, usize> = HashMap::with_capacity(raw_changes.len());
+        for (idx, ch) in raw_changes.iter().enumerate() {
+            last_idx_by_id.insert(ch.file_id.clone(), idx);
+        }
+        raw_changes
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, ch)| {
+                if last_idx_by_id.get(&ch.file_id).copied() == Some(idx) {
+                    Some(ch)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+}
