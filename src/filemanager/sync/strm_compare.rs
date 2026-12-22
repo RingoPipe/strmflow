@@ -1,3 +1,6 @@
+use super::super::blocking::{
+    check_blocking_fs_cancelled, run_blocking_fs_cancellable, BlockingFsTier,
+};
 use super::super::security::{
     check_symlink_confined_for_data_dir, collect_allowed_local_roots, path_to_display_slash,
     resolve_allowed_target_path_with_roots_for_data_dir,
@@ -11,6 +14,7 @@ use crate::strm::{file_ext_lower, parse_ext_set, ScopedRootValidator};
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use walkdir::WalkDir;
 
 async fn load_compare_context(
@@ -101,6 +105,7 @@ fn scan_expected_cloud_strms(
     sub: Vec<(CloudNode, String)>,
     strm_exts: &HashSet<String>,
     min_bytes: i64,
+    cancel: &AtomicBool,
 ) -> Result<(HashSet<String>, Vec<FmCompareMissingItem>, usize)> {
     let mut validator = ScopedRootValidator::with_guards(
         local_strm_dir,
@@ -112,6 +117,7 @@ fn scan_expected_cloud_strms(
     let mut matched_count = 0usize;
 
     for (node, rel_path) in sub {
+        check_blocking_fs_cancelled(cancel, "STRM 差异对比")?;
         if node.is_dir {
             continue;
         }
@@ -155,16 +161,18 @@ fn scan_orphan_local_strms(
     data_dir: Option<&Path>,
     allowed_roots: &[PathBuf],
     expected_rel_strms: &HashSet<String>,
-) -> Vec<FmCompareOrphanItem> {
+    cancel: &AtomicBool,
+) -> Result<Vec<FmCompareOrphanItem>> {
     let mut orphan_local = Vec::new();
     if !local_strm_dir.exists() {
-        return orphan_local;
+        return Ok(orphan_local);
     }
     for entry in WalkDir::new(local_strm_dir)
         .follow_links(false)
         .into_iter()
         .flatten()
     {
+        check_blocking_fs_cancelled(cancel, "STRM 差异对比")?;
         let p = entry.path();
         if check_symlink_confined_for_data_dir(data_dir, p, allowed_roots).is_err()
             || !entry.file_type().is_file()
@@ -182,7 +190,7 @@ fn scan_orphan_local_strms(
             }
         }
     }
-    orphan_local
+    Ok(orphan_local)
 }
 
 pub async fn compare_cloud_vs_local_strm(
@@ -195,34 +203,41 @@ pub async fn compare_cloud_vs_local_strm(
 
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let data_dir = coord.db.data_dir().map(Path::to_path_buf);
-    tokio::task::spawn_blocking(move || {
-        let local_strm_dir = resolve_allowed_target_path_with_roots_for_data_dir(
-            data_dir.as_deref(),
-            &local_strm_dir.to_string_lossy(),
-            &allowed_roots,
-        )?;
-        let (expected_rel_strms, missing_local, matched_count) = scan_expected_cloud_strms(
-            &local_strm_dir,
-            data_dir.as_deref(),
-            &allowed_roots,
-            sub,
-            &strm_exts,
-            min_bytes,
-        )?;
-        let orphan_local = scan_orphan_local_strms(
-            &local_strm_dir,
-            data_dir.as_deref(),
-            &allowed_roots,
-            &expected_rel_strms,
-        );
-        Ok(FmCompareStrmResp {
-            cloud_path,
-            local_strm_dir: path_to_display_slash(&local_strm_dir),
-            matched_count,
-            missing_local,
-            orphan_local,
-        })
-    })
+    run_blocking_fs_cancellable(
+        coord,
+        BlockingFsTier::Bulk,
+        "STRM 差异对比",
+        move |cancel| {
+            check_blocking_fs_cancelled(&cancel, "STRM 差异对比")?;
+            let local_strm_dir = resolve_allowed_target_path_with_roots_for_data_dir(
+                data_dir.as_deref(),
+                &local_strm_dir.to_string_lossy(),
+                &allowed_roots,
+            )?;
+            let (expected_rel_strms, missing_local, matched_count) = scan_expected_cloud_strms(
+                &local_strm_dir,
+                data_dir.as_deref(),
+                &allowed_roots,
+                sub,
+                &strm_exts,
+                min_bytes,
+                &cancel,
+            )?;
+            let orphan_local = scan_orphan_local_strms(
+                &local_strm_dir,
+                data_dir.as_deref(),
+                &allowed_roots,
+                &expected_rel_strms,
+                &cancel,
+            )?;
+            Ok(FmCompareStrmResp {
+                cloud_path,
+                local_strm_dir: path_to_display_slash(&local_strm_dir),
+                matched_count,
+                missing_local,
+                orphan_local,
+            })
+        },
+    )
     .await
-    .map_err(|e| anyhow!("compare strm task failed: {}", e))?
 }

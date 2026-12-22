@@ -225,7 +225,29 @@ async fn test_mid_sync_cancellation_skips_orphan_cleanup_and_preserves_existing_
 async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row() {
     let h = TestHarness::new().await;
     h.seed_account("acc1").await;
-    h.seed_drive("drv_app", "acc1", "tok_1").await;
+    let drv_app = h.seed_drive("drv_app", "acc1", "tok_1").await;
+    h.db.replace_drive_tree(
+        &drv_app,
+        &[CloudNode {
+            id: "fld_movies_app".to_string(),
+            drive_id: "drv_app".to_string(),
+            parent_id: "drv_app".to_string(),
+            name: "Movies".to_string(),
+            mime_type: "application/vnd.google-apps.folder".to_string(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 1_700_000_000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }],
+    )
+    .await
+    .unwrap();
+    h.db.refresh_drive_stats_and_token("drv_app", "tok_1")
+        .await
+        .unwrap();
     h.seed_task("task_app", "drv_app", "/MediaDrive/Movies")
         .await;
 
@@ -244,6 +266,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
         task_name: "Task-task_app".to_string(),
         created_at: Utc::now(),
         reason: "circuit breaker test".to_string(),
+        breaker_meta: None,
         delete_strm_paths: vec![movie_strm.to_string_lossy().to_string()],
         delete_folder_paths: vec![show_dir.to_string_lossy().to_string()],
         delete_meta_paths: Vec::new(),
@@ -285,6 +308,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
         task_name: "Task-task_app".to_string(),
         created_at: Utc::now(),
         reason: "partial failure test".to_string(),
+        breaker_meta: None,
         delete_strm_paths: vec![
             removable_strm.to_string_lossy().to_string(),
             locked_strm.to_string_lossy().to_string(),

@@ -733,12 +733,11 @@ async fn test_cloud_write_paths_enforce_read_only_lock_and_writable_pool() {
     .unwrap();
     let mut pooled_drive = ro_drive.clone();
     pooled_drive.pool_id = "pool-rw".into();
-    let (accts, _, _, _) =
-        resolve_drive_writable_pool_or_err(&coord, &pooled_drive, &ro_acc, true, "test")
-            .await
-            .unwrap();
-    assert_eq!(accts.len(), 1);
-    assert_eq!(accts[0].id, "acc-rw");
+    let pool = resolve_drive_writable_pool_or_err(&coord, &pooled_drive, &ro_acc, true, "test")
+        .await
+        .unwrap();
+    assert_eq!(pool.accts.len(), 1);
+    assert_eq!(pool.accts[0].id, "acc-rw");
 }
 
 #[tokio::test]
@@ -4262,5 +4261,700 @@ async fn test_source_trash_failure_records_failure_without_incrementing_succeede
     assert_eq!(
         dst_rec.total_nodes, 3,
         "copied destination folder, inner file, and top file must be preserved"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum WriteFaultKind {
+    Forbidden403,
+    RateLimit429,
+    AuthDead401,
+}
+
+fn fault_http_response(
+    kind: WriteFaultKind,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    match kind {
+        WriteFaultKind::Forbidden403 => (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "error": { "code": 403, "message": "insufficientFilePermissions" }
+            })),
+        ),
+        WriteFaultKind::RateLimit429 => (
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({
+                "error": { "code": 429, "message": "rateLimitExceeded" }
+            })),
+        ),
+        WriteFaultKind::AuthDead401 => (
+            axum::http::StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({
+                "error": { "code": 401, "message": "Invalid Credentials" }
+            })),
+        ),
+    }
+}
+
+fn make_fault_test_account(id: &str, read_only: bool) -> GoogleAccount {
+    GoogleAccount {
+        id: id.into(),
+        name: id.into(),
+        email: format!("{}@example.com", id),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: Some(500.0),
+        enabled: true,
+        read_only_lock: read_only,
+        created_at: chrono::Utc::now(),
+    }
+}
+
+async fn setup_failover_pool_coord(
+    db: &Database,
+    drive_id: &str,
+    base_url: &str,
+) -> (SyncCoordinator, GoogleAccount, GoogleAccount) {
+    let acc_primary = make_fault_test_account("acc_primary", true);
+    let acc_w1 = make_fault_test_account("acc_w1", false);
+    let acc_w2 = make_fault_test_account("acc_w2", false);
+    db.upsert_account(&acc_primary).await.unwrap();
+    db.upsert_account(&acc_w1).await.unwrap();
+    db.upsert_account(&acc_w2).await.unwrap();
+
+    let pool = AccountPool {
+        id: format!("pool_{}", drive_id),
+        name: "FailoverPool".into(),
+        description: String::new(),
+        account_ids: vec![acc_w1.id.clone(), acc_w2.id.clone()],
+        strategy: PoolScheduleStrategy::Failover,
+        max_concurrency: 4,
+        cooldown_base_secs: 5,
+        created_at: chrono::Utc::now(),
+    };
+    db.upsert_pool(&pool).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: drive_id.into(),
+        drive_name: "FaultDrive".into(),
+        account_id: acc_primary.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: pool.id.clone(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 0,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let gdrive =
+        crate::gdrive::GoogleDriveHub::new_with_base_urls("", 500.0, base_url, base_url).unwrap();
+    gdrive.set_retry_backoff_ms(0);
+    gdrive.seed_test_access_token(&acc_w1.id, "tok_w1");
+    gdrive.seed_test_access_token(&acc_w2.id, "tok_w2");
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    (
+        SyncCoordinator::new(db.clone(), gdrive, dispatcher),
+        acc_w1,
+        acc_w2,
+    )
+}
+
+fn assert_fault_health(
+    coord: &SyncCoordinator,
+    acc_w1: &GoogleAccount,
+    acc_w2: &GoogleAccount,
+    fault: WriteFaultKind,
+) {
+    let snaps = coord
+        .gdrive
+        .get_account_health_snapshots(&[acc_w1.clone(), acc_w2.clone()]);
+    let s1 = snaps.iter().find(|s| s.account_id == acc_w1.id).unwrap();
+    let s2 = snaps.iter().find(|s| s.account_id == acc_w2.id).unwrap();
+    assert!(s1.total_errors >= 1, "expected error recorded on acc_w1");
+    assert!(
+        s2.total_requests >= 1,
+        "expected failover success on acc_w2"
+    );
+    assert_eq!(s2.total_errors, 0, "expected acc_w2 to stay error-free");
+    match fault {
+        WriteFaultKind::Forbidden403 => {
+            assert!(s1.consecutive_failures >= 1);
+        }
+        WriteFaultKind::RateLimit429 => {
+            assert_eq!(s1.status, "cooling");
+            assert!(s1.cooldown_remaining_secs > 0);
+        }
+        WriteFaultKind::AuthDead401 => {
+            assert_eq!(s1.status, "dead");
+            assert!(s1.dead_reason.is_some());
+        }
+    }
+}
+
+async fn run_mkdir_cloud_fault_case(fault: WriteFaultKind) {
+    use axum::{http::HeaderMap, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("mkdir_fault.db")).unwrap();
+    let w1_hits = Arc::new(AtomicUsize::new(0));
+    let w2_hits = Arc::new(AtomicUsize::new(0));
+    let seq = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "invalid_grant" })),
+                )
+            }),
+        )
+        .route(
+            "/drive/v3/files",
+            post({
+                let w1_hits = w1_hits.clone();
+                let w2_hits = w2_hits.clone();
+                let seq = seq.clone();
+                move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                    let w1_hits = w1_hits.clone();
+                    let w2_hits = w2_hits.clone();
+                    let seq = seq.clone();
+                    async move {
+                        let auth = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth == "Bearer tok_w1" {
+                            w1_hits.fetch_add(1, Ordering::SeqCst);
+                            return fault_http_response(fault);
+                        }
+                        w2_hits.fetch_add(1, Ordering::SeqCst);
+                        let n = seq.fetch_add(1, Ordering::SeqCst) + 1;
+                        let name = body
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("folder");
+                        (
+                            axum::http::StatusCode::OK,
+                            Json(serde_json::json!({
+                                "id": format!("mk_dir_{}", n),
+                                "name": name,
+                                "parents": ["drv_mk"],
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "modifiedTime": "2026-01-01T00:00:00Z"
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base_url = format!("http://{}", addr);
+    let (coord, acc_w1, acc_w2) = setup_failover_pool_coord(&db, "drv_mk", &base_url).await;
+
+    let entry = mkdir(
+        &coord,
+        &FmMkdirReq {
+            medium: "gdrive".into(),
+            drive_id: "drv_mk".into(),
+            parent_id: "drv_mk".into(),
+            parent_path: String::new(),
+            name: "Season 1".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(entry.id, "mk_dir_1");
+    assert!(db.get_node("mk_dir_1").await.unwrap().is_some());
+    let w1_after_first = w1_hits.load(Ordering::SeqCst);
+    assert!(w1_after_first >= 1);
+    assert_eq!(w2_hits.load(Ordering::SeqCst), 1);
+    assert_fault_health(&coord, &acc_w1, &acc_w2, fault);
+
+    // Follow-up write confirms acc_w1 stays skipped after WriteDenied, RateLimited, or AuthDead.
+    let entry2 = mkdir(
+        &coord,
+        &FmMkdirReq {
+            medium: "gdrive".into(),
+            drive_id: "drv_mk".into(),
+            parent_id: "drv_mk".into(),
+            parent_path: String::new(),
+            name: "Season 2".into(),
+        },
+    )
+    .await
+    .unwrap();
+    srv.abort();
+
+    assert_eq!(entry2.id, "mk_dir_2");
+    assert_eq!(w1_hits.load(Ordering::SeqCst), w1_after_first);
+    assert_eq!(w2_hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn test_mkdir_cloud_pooled_failover_on_403_429_401() {
+    run_mkdir_cloud_fault_case(WriteFaultKind::Forbidden403).await;
+    run_mkdir_cloud_fault_case(WriteFaultKind::RateLimit429).await;
+    run_mkdir_cloud_fault_case(WriteFaultKind::AuthDead401).await;
+}
+
+async fn run_delete_cloud_fault_case(fault: WriteFaultKind) {
+    use axum::{
+        extract::Path as AxumPath,
+        http::HeaderMap,
+        routing::{patch, post},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("del_fault.db")).unwrap();
+    let w1_hits = Arc::new(AtomicUsize::new(0));
+    let w2_hits = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "invalid_grant" })),
+                )
+            }),
+        )
+        .route(
+            "/drive/v3/files/:id",
+            patch({
+                let w1_hits = w1_hits.clone();
+                let w2_hits = w2_hits.clone();
+                move |AxumPath(id): AxumPath<String>, headers: HeaderMap| {
+                    let w1_hits = w1_hits.clone();
+                    let w2_hits = w2_hits.clone();
+                    async move {
+                        let auth = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth == "Bearer tok_w1" {
+                            w1_hits.fetch_add(1, Ordering::SeqCst);
+                            return fault_http_response(fault);
+                        }
+                        w2_hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::OK,
+                            Json(serde_json::json!({ "id": id, "trashed": true })),
+                        )
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base_url = format!("http://{}", addr);
+    let (coord, acc_w1, acc_w2) = setup_failover_pool_coord(&db, "drv_del", &base_url).await;
+    let drive = db.get_drive("drv_del").await.unwrap().unwrap();
+    let make_file = |id: &str, name: &str| CloudNode {
+        id: id.into(),
+        drive_id: "drv_del".into(),
+        parent_id: "drv_del".into(),
+        name: name.into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 100,
+        md5_checksum: String::new(),
+        modified_time: 1,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    db.replace_drive_tree(
+        &drive,
+        &[make_file("del_1", "a.mkv"), make_file("del_2", "b.mkv")],
+    )
+    .await
+    .unwrap();
+
+    let res = delete_items(
+        &coord,
+        &FmDeleteReq {
+            medium: "gdrive".into(),
+            drive_id: "drv_del".into(),
+            item_ids: vec!["del_1".into(), "del_2".into()],
+        },
+    )
+    .await
+    .unwrap();
+    srv.abort();
+
+    assert_eq!(res.succeeded, 2);
+    assert_eq!(res.failed, 0);
+    assert!(res.errors.is_empty());
+    assert!(db.get_node("del_1").await.unwrap().is_none());
+    assert!(db.get_node("del_2").await.unwrap().is_none());
+    assert!(w1_hits.load(Ordering::SeqCst) >= 1);
+    assert_eq!(w2_hits.load(Ordering::SeqCst), 2);
+    assert_fault_health(&coord, &acc_w1, &acc_w2, fault);
+}
+
+#[tokio::test]
+async fn test_delete_cloud_items_pooled_failover_on_403_429_401() {
+    run_delete_cloud_fault_case(WriteFaultKind::Forbidden403).await;
+    run_delete_cloud_fault_case(WriteFaultKind::RateLimit429).await;
+    run_delete_cloud_fault_case(WriteFaultKind::AuthDead401).await;
+}
+
+#[tokio::test]
+async fn test_local_to_cloud_move_reports_unlink_failure_and_preserves_uploaded_node() {
+    use axum::{
+        http::{header, StatusCode},
+        routing::{post, put},
+        Json, Router,
+    };
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let local_root = tmp.path().join("media");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&local_root).unwrap();
+
+    let local_file = local_root.join("locked.mkv");
+    std::fs::write(&local_file, b"sample-data").unwrap();
+
+    #[cfg(windows)]
+    {
+        let mut perms = std::fs::metadata(&local_file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&local_file, perms).unwrap();
+    }
+
+    let db = Database::open(&data_dir.join("local_move_unlink_err.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r-media".into(),
+        name: "Media".into(),
+        path: local_root.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{}", addr);
+    let session_url = format!("{}/upload/session/1", base_url);
+    let local_file_for_srv = Arc::new(local_file.clone());
+
+    let app = Router::new()
+        .route(
+            "/upload/drive/v3/files",
+            post({
+                let session_url = session_url.clone();
+                move || {
+                    let session_url = session_url.clone();
+                    async move {
+                        (
+                            StatusCode::OK,
+                            [(header::LOCATION, session_url)],
+                            String::new(),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/upload/session/1",
+            put({
+                let local_file_for_srv = local_file_for_srv.clone();
+                move || {
+                    let local_file_for_srv = local_file_for_srv.clone();
+                    async move {
+                        // Remove the source file on Unix after bytes are uploaded so
+                        // tokio::fs::remove_file fails deterministically even as root.
+                        #[cfg(not(windows))]
+                        {
+                            let _ = std::fs::remove_file(&*local_file_for_srv);
+                        }
+                        let _ = &local_file_for_srv;
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "id": "uploaded_node_1",
+                                "name": "locked.mkv",
+                                "parents": ["drv_up"],
+                                "mimeType": "video/x-matroska",
+                                "size": "11",
+                                "modifiedTime": "2026-01-01T00:00:00Z"
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (coord, _, _) = setup_failover_pool_coord(&db, "drv_up", &base_url).await;
+    let res = transfer_items(
+        &coord,
+        &FmTransferReq {
+            src_medium: "local".into(),
+            src_drive_id: String::new(),
+            item_ids: vec![local_file.to_string_lossy().to_string()],
+            dst_medium: "gdrive".into(),
+            dst_drive_id: "drv_up".into(),
+            dst_folder_id: "drv_up".into(),
+            dst_path: String::new(),
+            delete_source: false,
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    srv.abort();
+
+    #[cfg(windows)]
+    {
+        if local_file.exists() {
+            let mut perms = std::fs::metadata(&local_file).unwrap().permissions();
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(&local_file, perms);
+        }
+    }
+
+    assert_eq!(res.succeeded, 0);
+    assert_eq!(res.failed, 1);
+    assert_eq!(res.errors.len(), 1);
+    assert!(
+        res.errors[0].contains("已上传")
+            && res.errors[0].contains("删除本地源文件")
+            && res.errors[0].contains("失败"),
+        "expected explicit local unlink failure message, got: {:?}",
+        res.errors
+    );
+    let saved = db.get_node("uploaded_node_1").await.unwrap();
+    assert!(
+        saved.is_some(),
+        "uploaded cloud node must still be persisted in SQLite"
+    );
+}
+
+#[test]
+fn test_atomic_copy_file_no_clobber_preserves_existing_and_cleans_tmp_on_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("src");
+    let dst_dir = tmp.path().join("dst");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+
+    let src_file = src_dir.join("movie.mkv");
+    let dst_file = dst_dir.join("movie.mkv");
+    std::fs::write(&src_file, b"SOURCE_PAYLOAD").unwrap();
+
+    crate::path_utils::atomic_copy_file_no_clobber(&src_file, &dst_file).unwrap();
+    assert_eq!(std::fs::read(&dst_file).unwrap(), b"SOURCE_PAYLOAD");
+
+    std::fs::write(&src_file, b"NEW_PAYLOAD").unwrap();
+    let collision_err = crate::path_utils::atomic_copy_file_no_clobber(&src_file, &dst_file)
+        .expect_err("existing destination must not be overwritten");
+    assert_eq!(collision_err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst_file).unwrap(), b"SOURCE_PAYLOAD");
+
+    let missing_src = src_dir.join("missing.mkv");
+    let failed_dst = dst_dir.join("failed.mkv");
+    let missing_err = crate::path_utils::atomic_copy_file_no_clobber(&missing_src, &failed_dst)
+        .expect_err("missing source must fail");
+    assert_eq!(missing_err.kind(), std::io::ErrorKind::NotFound);
+    assert!(!failed_dst.exists());
+
+    let leftover_tmps: Vec<_> = std::fs::read_dir(&dst_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
+                && n.ends_with(crate::path_utils::ATOMIC_TMP_FILE_SUFFIX)
+        })
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "no-clobber atomic copy must clean up sibling temp files on collision or error: {:?}",
+        leftover_tmps
+    );
+}
+
+#[test]
+fn test_atomic_copy_file_no_clobber_cancellable_aborts_mid_copy_and_cleans_tmp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("src");
+    let dst_dir = tmp.path().join("dst");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+
+    let src_file = src_dir.join("large.mkv");
+    let dst_file = dst_dir.join("large.mkv");
+    let payload = vec![0xABu8; crate::path_utils::ATOMIC_COPY_CHUNK_BYTES * 2 + 123];
+    std::fs::write(&src_file, &payload).unwrap();
+
+    // Check 1 is upfront before open; check 2 is before chunk 1; check 3 cancels before chunk 2.
+    let mut checks = 0usize;
+    let err =
+        crate::path_utils::atomic_copy_file_no_clobber_cancellable(&src_file, &dst_file, || {
+            checks += 1;
+            checks >= 3
+        })
+        .expect_err("mid-copy cancellation must abort copy");
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(checks, 3);
+    assert!(
+        !dst_file.exists(),
+        "cancelled copy must not leave partial destination file"
+    );
+
+    let leftover_tmps: Vec<_> = std::fs::read_dir(&dst_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
+                && n.ends_with(crate::path_utils::ATOMIC_TMP_FILE_SUFFIX)
+        })
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "cancelled copy must clean up sibling temp file: {:?}",
+        leftover_tmps
+    );
+}
+
+#[tokio::test]
+async fn test_cross_fs_move_cancellation_preserves_source() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let root = tmp.path().join("media");
+    let src_dir = root.join("src");
+    let dst_dir = root.join("dst");
+    let nested_dir = src_dir.join("folder");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&nested_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+
+    let src_file = src_dir.join("ep01.mkv");
+    std::fs::write(&src_file, b"KEEP_ME").unwrap();
+    let nested_file = nested_dir.join("ep02.mkv");
+    std::fs::write(&nested_file, b"KEEP_DIR").unwrap();
+
+    // Post-copy source removal must abort when cancelled, preserving both files and directories.
+    let cancelled = AtomicBool::new(true);
+    let file_err = local::remove_moved_local_source_cancellable(&src_file, false, &cancelled)
+        .expect_err("cancelled move must not delete source file");
+    assert!(
+        is_blocking_fs_timeout_error(&file_err.to_string()),
+        "expected timeout error, got: {}",
+        file_err
+    );
+    assert!(src_file.exists(), "source file must remain intact");
+
+    let dir_err = local::remove_moved_local_source_cancellable(&nested_dir, true, &cancelled)
+        .expect_err("cancelled move must not delete source directory");
+    assert!(
+        is_blocking_fs_timeout_error(&dir_err.to_string()),
+        "expected timeout error, got: {}",
+        dir_err
+    );
+    assert!(
+        nested_file.exists(),
+        "source directory contents must remain intact"
+    );
+
+    // Cross-FS fallback triggered when rename fails while cancel flips true must preserve source.
+    let db = Database::open(&data_dir.join("move_cancel.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r-media".into(),
+        name: "Media".into(),
+        path: root.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+    let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+    let allowed_roots = vec![crate::path_utils::canonicalize_clean(&root).unwrap()];
+
+    let dst_file = dst_dir.join("ep01.mkv");
+    let item = local::LocalTransferItem {
+        raw: src_file.to_string_lossy().to_string(),
+        src: src_file.clone(),
+        dst: dst_file.clone(),
+        fname: std::ffi::OsString::from("ep01.mkv"),
+    };
+    let cancel_flag = AtomicBool::new(false);
+    let mut out = FmOpResult {
+        succeeded: 0,
+        failed: 0,
+        messages: Vec::new(),
+        errors: Vec::new(),
+    };
+    local::execute_local_move_item_with_rename_cancellable(
+        &coord,
+        &item,
+        false,
+        &allowed_roots,
+        &mut out,
+        &cancel_flag,
+        |_src, _dst| {
+            cancel_flag.store(true, Ordering::Release);
+            Err(std::io::Error::other("simulated EXDEV"))
+        },
+    );
+    assert_eq!(out.succeeded, 0);
+    assert_eq!(out.failed, 1);
+    assert!(
+        out.errors
+            .iter()
+            .any(|e| e.contains(BLOCKING_FS_TIMEOUT_PREFIX)),
+        "expected timeout cancellation error in out.errors, got: {:?}",
+        out.errors
+    );
+    assert!(
+        src_file.exists(),
+        "source file must remain after cancelled fallback"
+    );
+    assert!(
+        !dst_file.exists(),
+        "destination file must not exist after cancelled fallback"
     );
 }

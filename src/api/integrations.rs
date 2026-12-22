@@ -858,8 +858,12 @@ async fn handle_emby_inbound_webhook(
 
     if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
         let public_link = crate::integrations::select_emby_public_link(&cfg.emby_servers);
-        let (base_card, _, _) =
-            crate::integrations::parse_emby_media_card_from_payload(&payload, public_link, None);
+        let (base_card, _, _) = crate::integrations::parse_emby_media_card_from_payload_with_mp(
+            &payload,
+            public_link,
+            None,
+            Some(&cfg.moviepilot),
+        );
         let should_debounce = cfg.telegram.enabled
             && cfg.telegram.notify_emby_event
             && cfg.telegram.emby_aggregate_window_secs > 0

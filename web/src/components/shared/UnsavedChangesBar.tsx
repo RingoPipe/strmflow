@@ -1,4 +1,5 @@
 import { AlertTriangle, Save } from 'lucide-react';
+import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import { btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 
 interface UnsavedChangesBarProps {
@@ -20,15 +21,26 @@ export function UnsavedChangesBar({
   discardLabel = '放弃修改',
   saveLabel = '保存当前设置',
 }: UnsavedChangesBarProps) {
-  if (!dirty) return null;
+  const { mounted, state, onAnimationEnd } = useAnimatedPresence(dirty);
+
+  if (!mounted) return null;
+
+  const isClosing = state === 'closed';
 
   return (
     <div
       role="region"
       aria-label="未保存修改操作栏"
-      className="sticky bottom-0 pb-[env(safe-area-inset-bottom,0px)] z-20 mt-6 pointer-events-none"
+      aria-hidden={isClosing || undefined}
+      data-state={state}
+      onAnimationEnd={onAnimationEnd}
+      className="sticky bottom-0 pb-[env(safe-area-inset-bottom,0px)] z-20 mt-6 pointer-events-none data-[state=open]:animate-bar-in data-[state=closed]:animate-bar-out"
     >
-      <div className="pointer-events-auto w-full rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-surface-elevated/95 backdrop-blur-sm shadow-[0_8px_24px_-4px_rgba(15,23,42,0.10)] dark:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.45)] px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div
+        className={`${
+          isClosing ? 'pointer-events-none' : 'pointer-events-auto'
+        } w-full rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-surface-elevated/95 backdrop-blur-sm shadow-[0_8px_24px_-4px_rgba(15,23,42,0.10)] dark:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.45)] px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3`}
+      >
         <div
           role="status"
           aria-live="polite"
@@ -45,10 +57,20 @@ export function UnsavedChangesBar({
           {saving && <span className="sr-only">，正在保存中</span>}
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
-          <button type="button" disabled={saving} onClick={onDiscard} className={btnSecondaryCls}>
+          <button
+            type="button"
+            disabled={saving || isClosing}
+            onClick={onDiscard}
+            className={btnSecondaryCls}
+          >
             {discardLabel}
           </button>
-          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+          <button
+            type="button"
+            disabled={saving || isClosing}
+            onClick={onSave}
+            className={btnPrimaryCls}
+          >
             <Save className="h-3.5 w-3.5" aria-hidden="true" />
             {saving ? '保存中...' : saveLabel}
           </button>

@@ -374,6 +374,15 @@ impl SyncCoordinator {
         self.strm_dir_locks.lock_dirs_cancellable(dirs, ctrl).await
     }
 
+    /// Non-cancellable acquisition of `strm_dir_locks` for already-committed post-commit work
+    /// so local deletes, STRM creates, and delete-ledger updates are never dropped mid-apply.
+    pub(super) async fn lock_for_strm_dirs(&self, dirs: &[PathBuf]) -> StrmDirLockGuard {
+        self.strm_dir_locks
+            .lock_dirs_cancellable(dirs, None)
+            .await
+            .expect("uncancellable strm_dir_locks acquisition cannot fail")
+    }
+
     /// Per-drive maintenance lock serializing heavy full-tree pulls and cloud dedupe runs
     /// without blocking `drive_locks` for real-time webhooks or incremental syncs.
     /// Lock ordering invariant: ALWAYS acquire `drive_maintenance_locks` BEFORE `drive_locks`,

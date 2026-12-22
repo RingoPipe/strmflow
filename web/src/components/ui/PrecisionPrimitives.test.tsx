@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
 import {
   ActivityPulseStrip,
   CapsuleBar,
@@ -19,6 +20,10 @@ import {
 } from './PrecisionPrimitives';
 
 describe('PrecisionPrimitives', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('renders MetaTag, StatusDotLabel, MetricStrip, CapsuleBar, RingGauge, MicroSparkline, DeliveryDotMatrix, ActivityPulseStrip, and FormattedPath with zero axe violations', async () => {
     const user = userEvent.setup();
     const onCellClick = vi.fn();
@@ -83,6 +88,14 @@ describe('PrecisionPrimitives', () => {
     expect(screen.getByTestId('delivery-dot-matrix')).toBeInTheDocument();
     expect(screen.getByTestId('activity-pulse-strip')).toBeInTheDocument();
 
+    const capsule = screen.getByRole('img', { name: '健康分布' });
+    const segmentClasses = Array.from(capsule.children).map((el) => el.className);
+    expect(segmentClasses).toEqual([
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+      expect.stringContaining('bg-indicator-bad'),
+    ]);
+
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
@@ -139,7 +152,22 @@ describe('PrecisionPrimitives', () => {
     expect(onSegmentChange).toHaveBeenCalledWith('active');
 
     await user.click(screen.getByRole('button', { name: '行操作' }));
-    await user.click(await screen.findByRole('menuitem', { name: '立即执行' }));
+    const runItem = await screen.findByRole('menuitem', { name: '立即执行' });
+    const deleteItem = screen.getByRole('menuitem', { name: '删除' });
+
+    expect(runItem).toHaveClass('focus-visible:outline-offset-[-2px]');
+    expect(runItem).not.toHaveClass('outline-none');
+    expect(runItem).not.toHaveClass('focus:outline-none');
+    expect(runItem).not.toHaveClass('focus-visible:outline-focus-ring-danger');
+
+    expect(deleteItem).toHaveClass(
+      'focus-visible:outline-offset-[-2px]',
+      'focus-visible:outline-focus-ring-danger'
+    );
+    expect(deleteItem).not.toHaveClass('outline-none');
+    expect(deleteItem).not.toHaveClass('focus:outline-none');
+
+    await user.click(runItem);
     expect(onRun).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole('button', { name: '行操作' }));
@@ -153,7 +181,9 @@ describe('PrecisionPrimitives', () => {
     );
     const dock = screen.getByRole('region', { name: '批量操作' });
     expect(dock).toHaveTextContent('已选 2 项');
-    expect(dock.className).toContain('animate-tab-enter');
+    expect(dock).toHaveAttribute('data-state', 'open');
+    expect(dock.className).toContain('data-[state=open]:animate-bar-in');
+    expect(dock.className).toContain('data-[state=closed]:animate-bar-out');
     expect(dock.className).toContain('pointer-events-auto');
     expect(dock.className).not.toContain('-translate-x-1/2');
     expect(dock.className).not.toContain('left-1/2');
@@ -161,5 +191,142 @@ describe('PrecisionPrimitives', () => {
     expect(dock.parentElement?.className).toContain('flex');
     expect(dock.parentElement?.className).toContain('justify-center');
     expect(dock.parentElement?.className).toContain('pointer-events-none');
+    expect(dock.parentElement?.parentElement).toBe(document.body);
+  });
+
+  it('animates FloatingActionDock exit with cached content, blocks clicks while closing, and unmounts on animationEnd or fallback timer', () => {
+    vi.useFakeTimers();
+    const onAction = vi.fn();
+
+    const { rerender } = render(
+      <FloatingActionDock visible label="批量操作">
+        <span>已选 3 项</span>
+        <button type="button" onClick={onAction}>
+          删除所选
+        </button>
+      </FloatingActionDock>
+    );
+
+    const openDock = screen.getByRole('region', { name: '批量操作' });
+    expect(openDock).toHaveAttribute('data-state', 'open');
+
+    rerender(
+      <FloatingActionDock visible={false} label="批量操作">
+        <span>已选 0 项</span>
+        <button type="button" onClick={onAction}>
+          删除所选
+        </button>
+      </FloatingActionDock>
+    );
+
+    const closingDock = document.body.querySelector('[data-state="closed"]') as HTMLElement | null;
+    expect(closingDock).not.toBeNull();
+    expect(closingDock).toHaveTextContent('已选 3 项');
+    expect(closingDock?.className).toContain('pointer-events-none');
+    expect(closingDock?.parentElement).toHaveAttribute('aria-hidden', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: '删除所选', hidden: true }));
+    expect(onAction).not.toHaveBeenCalled();
+
+    fireEvent.animationEnd(closingDock!);
+    expect(document.body.querySelector('[role="region"][aria-label="批量操作"]')).toBeNull();
+
+    rerender(
+      <FloatingActionDock visible label="批量操作">
+        <span>已选 1 项</span>
+      </FloatingActionDock>
+    );
+    rerender(
+      <FloatingActionDock visible={false} label="批量操作">
+        <span>已选 0 项</span>
+      </FloatingActionDock>
+    );
+    expect(document.body.querySelector('[data-state="closed"]')).toHaveTextContent('已选 1 项');
+
+    act(() => {
+      vi.advanceTimersByTime(MODAL_EXIT_DURATION_MS);
+    });
+    expect(document.body.querySelector('[role="region"][aria-label="批量操作"]')).toBeNull();
+  });
+
+  it('sets inert, blurs focused descendants, and has zero axe violations while FloatingActionDock is closing', async () => {
+    const { rerender } = render(
+      <FloatingActionDock visible label="批量操作">
+        <span>已选 2 项</span>
+        <button type="button">清空选择</button>
+      </FloatingActionDock>
+    );
+
+    const clearButton = screen.getByRole('button', { name: '清空选择' });
+    clearButton.focus();
+    expect(document.activeElement).toBe(clearButton);
+
+    const openWrapper = screen.getByRole('region', { name: '批量操作' })
+      .parentElement as HTMLElement;
+    expect(openWrapper.inert).toBe(false);
+    expect(openWrapper).not.toHaveAttribute('inert');
+
+    rerender(
+      <FloatingActionDock visible={false} label="批量操作">
+        <span>已选 0 项</span>
+        <button type="button">清空选择</button>
+      </FloatingActionDock>
+    );
+
+    const closingDock = document.body.querySelector('[data-state="closed"]') as HTMLElement | null;
+    expect(closingDock).not.toBeNull();
+    const closingWrapper = closingDock!.parentElement as HTMLElement;
+    expect(closingWrapper).toHaveAttribute('aria-hidden', 'true');
+    expect(closingWrapper.inert).toBe(true);
+    expect(closingWrapper).toHaveAttribute('inert');
+    expect(closingWrapper.contains(document.activeElement)).toBe(false);
+
+    const results = await axe.run(closingWrapper, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    rerender(
+      <FloatingActionDock visible label="批量操作">
+        <span>已选 1 项</span>
+        <button type="button">清空选择</button>
+      </FloatingActionDock>
+    );
+    const reopenedWrapper = screen.getByRole('region', { name: '批量操作' })
+      .parentElement as HTMLElement;
+    expect(reopenedWrapper.inert).toBe(false);
+    expect(reopenedWrapper).not.toHaveAttribute('inert');
+  });
+
+  it('unmounts FloatingActionDock immediately when prefers-reduced-motion: reduce matches', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    });
+
+    try {
+      const { rerender } = render(
+        <FloatingActionDock visible label="批量操作">
+          <span>已选 2 项</span>
+        </FloatingActionDock>
+      );
+      expect(screen.getByRole('region', { name: '批量操作' })).toBeInTheDocument();
+
+      rerender(
+        <FloatingActionDock visible={false} label="批量操作">
+          <span>已选 0 项</span>
+        </FloatingActionDock>
+      );
+      expect(document.body.querySelector('[role="region"][aria-label="批量操作"]')).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

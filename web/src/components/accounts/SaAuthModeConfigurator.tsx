@@ -27,6 +27,7 @@ export function SaAuthModeConfigurator(props: SaAuthModeConfiguratorProps) {
     driveRole,
     onDriveRoleChange,
     selectedDriveIds,
+    fieldErrors = {},
   } = props;
 
   const state = useSaAuthModeState(props);
@@ -53,6 +54,7 @@ export function SaAuthModeConfigurator(props: SaAuthModeConfiguratorProps) {
           loadingOrgGroups={state.loadingOrgGroups}
           onClearOrgGroups={state.clearOrgGroups}
           onLoadOrgGroups={state.handleLoadOrgGroups}
+          fieldErrors={fieldErrors}
         />
       )}
 
@@ -85,6 +87,7 @@ export function SaAuthModeConfigurator(props: SaAuthModeConfiguratorProps) {
           checkingDrives={state.checkingDrives}
           onCheckDrives={state.handleCheckDrives}
           onClearDriveChecks={state.clearDriveChecks}
+          fieldErrors={fieldErrors}
         />
       )}
     </>

@@ -1,10 +1,11 @@
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useRef } from 'react';
 import { Loader2, Pause, Play, Square } from 'lucide-react';
 import type { ActiveJob } from '../../types';
 import { authApi } from '../../api/auth';
 import { getErrorMessage } from '../../utils/error';
 import { useActiveJobsState, useJobAnnouncement } from '../../stores/activeJobsStore';
 import { notify } from '../../stores/toastStore';
+import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import { useJobElapsed } from '../../hooks/useJobElapsed';
 import { useConfirm } from '../UiPrimitives';
 
@@ -70,17 +71,36 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner({
     [confirmDialog, onTriggerJobPoll]
   );
 
-  if (activeJobs.length === 0) {
+  const hasActiveJobs = activeJobs.length > 0;
+  const { mounted, state, onAnimationEnd } = useAnimatedPresence(hasActiveJobs);
+  const lastSnapshotRef = useRef<{ activeJobs: ActiveJob[]; jobsFetchedAt: number }>({
+    activeJobs,
+    jobsFetchedAt,
+  });
+  if (hasActiveJobs) {
+    lastSnapshotRef.current = { activeJobs, jobsFetchedAt };
+  }
+
+  if (!mounted) {
     return null;
   }
+
+  const isClosing = state === 'closed';
+  const renderedJobs = hasActiveJobs ? activeJobs : lastSnapshotRef.current.activeJobs;
+  const renderedFetchedAt = hasActiveJobs ? jobsFetchedAt : lastSnapshotRef.current.jobsFetchedAt;
 
   return (
     <section
       aria-label="后台运行任务"
-      className="shrink-0 border-b border-border-default bg-surface-subtle/90 px-4 sm:px-6 py-2 animate-tab-enter"
+      aria-hidden={isClosing || undefined}
+      data-state={state}
+      onAnimationEnd={onAnimationEnd}
+      className={`shrink-0 border-b border-border-default bg-surface-subtle/90 px-4 sm:px-6 py-2 data-[state=open]:animate-banner-in data-[state=closed]:animate-banner-out ${
+        isClosing ? 'pointer-events-none' : ''
+      }`.trim()}
     >
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-ink-secondary">
-        {activeJobs.map((job) => {
+        {renderedJobs.map((job) => {
           const isPaused = job.state === 'paused';
           const isCancelling = job.state === 'cancelling';
           return (
@@ -104,10 +124,11 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner({
                 {isPaused ? '已暂停' : isCancelling ? '停止中' : job.action_label}
               </span>
               <span className="text-ink-muted">{job.phase}</span>
-              <JobElapsedSec job={job} fetchedAt={jobsFetchedAt} />
+              <JobElapsedSec job={job} fetchedAt={renderedFetchedAt} />
               {!isCancelling && job.can_pause && (
                 <button
                   type="button"
+                  disabled={isClosing}
                   onClick={() => void handleJobControl(job, isPaused ? 'resume' : 'pause')}
                   className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-default bg-surface-card px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle hover:border-border-strong hover:text-ink-primary active:scale-[0.97] transition-all duration-150"
                 >
@@ -125,6 +146,7 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner({
               {!isCancelling && job.can_cancel && (
                 <button
                   type="button"
+                  disabled={isClosing}
                   onClick={() => void handleJobControl(job, 'cancel')}
                   className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-danger bg-surface-danger px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-danger hover:bg-surface-danger-hover active:scale-[0.97] transition-all duration-150"
                 >

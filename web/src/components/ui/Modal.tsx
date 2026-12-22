@@ -2,13 +2,14 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { AlertBanner } from './AlertBanner';
 import { type ConfirmOptions, useOptionalConfirm } from './ConfirmDialog';
 
 export interface ModalFooterActions {
   requestClose: () => void;
 }
 
-const DEFAULT_DIRTY_CONFIRM: Required<ConfirmOptions> = {
+const DEFAULT_DIRTY_CONFIRM: Required<Omit<ConfirmOptions, 'headingLevel'>> = {
   title: '放弃未保存的修改？',
   message: '当前表单有未保存的修改，关闭后这些修改将会丢失。',
   confirmLabel: '放弃修改',
@@ -19,6 +20,7 @@ const DEFAULT_DIRTY_CONFIRM: Required<ConfirmOptions> = {
 export function Modal({
   open,
   title,
+  headingLevel = 'h2',
   subtitle,
   headerIcon,
   widthCls = 'max-w-3xl',
@@ -28,6 +30,7 @@ export function Modal({
   bodyClassName = 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] overscroll-contain p-4 sm:p-5',
   footerClassName = 'shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75',
   subheader,
+  error,
   onClose,
   onEscapeKeyDown,
   closeLabel = '关闭弹窗',
@@ -39,6 +42,7 @@ export function Modal({
 }: {
   open: boolean;
   title: string;
+  headingLevel?: 'h2' | 'h3' | 'h4';
   subtitle?: React.ReactNode;
   headerIcon?: React.ReactNode;
   widthCls?: string;
@@ -48,6 +52,7 @@ export function Modal({
   bodyClassName?: string;
   footerClassName?: string;
   subheader?: React.ReactNode;
+  error?: React.ReactNode;
   onClose: () => void;
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
   closeLabel?: string;
@@ -124,6 +129,7 @@ export function Modal({
   }, [busy, confirmDialog, dirty, dirtyConfirm, onClose]);
 
   const resolvedFooter = typeof footer === 'function' ? footer({ requestClose }) : footer;
+  const HeadingTag = headingLevel;
 
   return (
     <Dialog.Root
@@ -183,9 +189,9 @@ export function Modal({
                   {headerIcon}
                   <div className="min-w-0">
                     <Dialog.Title asChild>
-                      <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
+                      <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
                         {title}
-                      </h3>
+                      </HeadingTag>
                     </Dialog.Title>
                     {subtitle && (
                       <div className="text-[11px] text-ink-muted truncate">{subtitle}</div>
@@ -194,9 +200,9 @@ export function Modal({
                 </div>
               ) : (
                 <Dialog.Title asChild>
-                  <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
+                  <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
                     {title}
-                  </h3>
+                  </HeadingTag>
                 </Dialog.Title>
               )}
               <button
@@ -212,7 +218,14 @@ export function Modal({
             {subheader && (
               <div className="shrink-0 px-4 sm:px-5 pt-2.5 bg-surface-elevated">{subheader}</div>
             )}
-            <div className={bodyClassName}>{children}</div>
+            <div className={bodyClassName}>
+              {error && (
+                <AlertBanner variant="danger" className="mb-3">
+                  {error}
+                </AlertBanner>
+              )}
+              {children}
+            </div>
             {resolvedFooter && <div className={footerClassName}>{resolvedFooter}</div>}
           </Dialog.Content>
         </Dialog.Overlay>

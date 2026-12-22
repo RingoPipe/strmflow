@@ -21,10 +21,14 @@ pub use crate::job_control::JobControl;
 #[cfg(test)]
 pub(crate) use crate::metadata_transfer::AdaptiveSlotLimiter;
 pub use emby_delete::EmbyDeleteOutcome;
+pub use full_sync::{
+    cleanup_orphaned_strm_artifacts, collect_task_strm_roots, StrmArtifactCleanupReport,
+};
 pub use helpers::CircuitBreakerScanRequirement;
 #[allow(unused_imports)]
 pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
 pub use helpers::{CircuitBreakerReason, CircuitBreakerTrigger};
+pub use incremental::ReconcileOutcome;
 pub use lifecycle::{ActiveJobGuard, ShutdownControlGuard};
 #[allow(unused_imports)]
 pub(crate) use locks::StrmDirLockGuard;
@@ -52,7 +56,13 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Semaphore};
 
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
+pub const DEFAULT_BLOCKING_FS_CONCURRENCY: usize = 8;
+pub const DEFAULT_BLOCKING_FS_INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(12);
+pub const DEFAULT_BLOCKING_FS_BULK_TIMEOUT: Duration = Duration::from_secs(60);
+const MIN_BLOCKING_FS_TIMEOUT: Duration = Duration::from_millis(10);
 pub(super) const INCREMENTAL_DELETE_WINDOW: Duration = Duration::from_secs(15 * 60);
+pub(super) const INCREMENTAL_DELETE_WINDOW_MINS: u16 = 15;
+pub(super) const MAX_SAMPLE_ACTIONS: usize = 100;
 pub(super) const MAX_CONSECUTIVE_TOKEN_DEFERRALS: usize = 3;
 type RecentTaskDeletesMap = HashMap<String, VecDeque<(Instant, usize)>>;
 
@@ -64,6 +74,12 @@ pub type InternalEventSink = Arc<
         + Send
         + Sync,
 >;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownReason {
+    Terminate,
+    UpdateRestart,
+}
 
 #[derive(Clone)]
 pub struct SyncCoordinator {
@@ -84,7 +100,6 @@ pub struct SyncCoordinator {
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    recent_task_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
     recent_emby_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
     consecutive_token_deferrals: Arc<Mutex<HashMap<String, (String, usize)>>>,
     strm_dir_locks: StrmDirLockManager,
@@ -92,9 +107,13 @@ pub struct SyncCoordinator {
     in_flight_approvals: Arc<Mutex<HashSet<String>>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
     workflow_semaphore: Arc<Semaphore>,
+    blocking_fs_semaphore: Arc<Semaphore>,
+    blocking_fs_interactive_timeout: Duration,
+    blocking_fs_bulk_timeout: Duration,
     drain_notify: Arc<tokio::sync::Notify>,
     _default_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
     restart_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
+    shutdown_reason: Arc<Mutex<ShutdownReason>>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
     background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     internal_event_sink: Option<InternalEventSink>,
@@ -147,7 +166,6 @@ impl SyncCoordinator {
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
-            recent_task_deletes: Arc::new(Mutex::new(HashMap::new())),
             recent_emby_deletes: Arc::new(Mutex::new(HashMap::new())),
             consecutive_token_deferrals: Arc::new(Mutex::new(HashMap::new())),
             strm_dir_locks: StrmDirLockManager::new(),
@@ -155,9 +173,13 @@ impl SyncCoordinator {
             in_flight_approvals: Arc::new(Mutex::new(HashSet::new())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
+            blocking_fs_semaphore: Arc::new(Semaphore::new(DEFAULT_BLOCKING_FS_CONCURRENCY)),
+            blocking_fs_interactive_timeout: DEFAULT_BLOCKING_FS_INTERACTIVE_TIMEOUT,
+            blocking_fs_bulk_timeout: DEFAULT_BLOCKING_FS_BULK_TIMEOUT,
             drain_notify: Arc::new(tokio::sync::Notify::new()),
             _default_shutdown_tx: Some(Arc::new(default_shutdown_tx)),
             restart_shutdown_tx: None,
+            shutdown_reason: Arc::new(Mutex::new(ShutdownReason::Terminate)),
             shutdown_rx,
             background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             internal_event_sink: None,
@@ -183,6 +205,15 @@ impl SyncCoordinator {
         if let Some(tx) = &self.restart_shutdown_tx {
             let _ = tx.send(true);
         }
+    }
+
+    pub fn request_update_restart(&self) {
+        *self.shutdown_reason.lock() = ShutdownReason::UpdateRestart;
+        self.request_graceful_shutdown();
+    }
+
+    pub fn shutdown_reason(&self) -> ShutdownReason {
+        *self.shutdown_reason.lock()
     }
 
     pub fn shutdown_rx(&self) -> tokio::sync::watch::Receiver<bool> {
@@ -245,6 +276,30 @@ impl SyncCoordinator {
         Arc::clone(&self.workflow_semaphore)
     }
 
+    pub fn with_blocking_fs_semaphore(mut self, semaphore: Arc<Semaphore>) -> Self {
+        self.blocking_fs_semaphore = semaphore;
+        self
+    }
+
+    pub fn blocking_fs_semaphore(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.blocking_fs_semaphore)
+    }
+
+    pub fn blocking_fs_interactive_timeout(&self) -> Duration {
+        self.blocking_fs_interactive_timeout
+    }
+
+    pub fn blocking_fs_bulk_timeout(&self) -> Duration {
+        self.blocking_fs_bulk_timeout
+    }
+
+    #[doc(hidden)]
+    pub fn with_blocking_fs_timeouts(mut self, interactive: Duration, bulk: Duration) -> Self {
+        self.blocking_fs_interactive_timeout = interactive.max(MIN_BLOCKING_FS_TIMEOUT);
+        self.blocking_fs_bulk_timeout = bulk.max(MIN_BLOCKING_FS_TIMEOUT);
+        self
+    }
+
     pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {
         self.running_workflows.lock().insert(wf_id.to_string())
     }
@@ -252,6 +307,18 @@ impl SyncCoordinator {
     pub fn unmark_workflow_running(&self, wf_id: &str) {
         self.running_workflows.lock().remove(wf_id);
         self.drain_notify.notify_waiters();
+    }
+
+    pub fn try_reserve_workflow_run(&self, wf_id: &str) -> Option<WorkflowRunGuard> {
+        if self.running_workflows.lock().insert(wf_id.to_string()) {
+            Some(WorkflowRunGuard {
+                running_workflows: Arc::clone(&self.running_workflows),
+                drain_notify: Arc::clone(&self.drain_notify),
+                wf_id: wf_id.to_string(),
+            })
+        } else {
+            None
+        }
     }
 
     pub(crate) fn try_claim_pending_approval(
@@ -298,6 +365,53 @@ impl SyncCoordinator {
     pub(super) fn clear_token_deferral(&self, drive_id: &str) {
         self.consecutive_token_deferrals.lock().remove(drive_id);
     }
+
+    pub(super) async fn recent_task_delete_count(&self, task_id: &str) -> anyhow::Result<usize> {
+        self.recent_task_delete_count_at(task_id, chrono::Utc::now().timestamp())
+            .await
+    }
+
+    pub(super) async fn recent_task_delete_count_at(
+        &self,
+        task_id: &str,
+        now_epoch_secs: i64,
+    ) -> anyhow::Result<usize> {
+        self.db
+            .sum_recent_task_deletes_at(
+                task_id,
+                now_epoch_secs,
+                INCREMENTAL_DELETE_WINDOW.as_secs() as i64,
+            )
+            .await
+    }
+
+    pub(super) async fn record_task_deletes(
+        &self,
+        task_id: &str,
+        count: usize,
+    ) -> anyhow::Result<()> {
+        self.record_task_deletes_at(task_id, count, chrono::Utc::now().timestamp())
+            .await
+    }
+
+    pub(super) async fn record_task_deletes_at(
+        &self,
+        task_id: &str,
+        count: usize,
+        now_epoch_secs: i64,
+    ) -> anyhow::Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.db
+            .record_task_delete_event_at(
+                task_id,
+                count,
+                now_epoch_secs,
+                INCREMENTAL_DELETE_WINDOW.as_secs() as i64,
+            )
+            .await
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,6 +439,27 @@ impl std::fmt::Display for ApprovalBatchInFlightError {
 
 impl std::error::Error for ApprovalBatchInFlightError {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalBatchNotFoundError {
+    pub batch_id: String,
+}
+
+impl ApprovalBatchNotFoundError {
+    pub fn new(batch_id: impl Into<String>) -> Self {
+        Self {
+            batch_id: batch_id.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ApprovalBatchNotFoundError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Pending approval batch '{}' not found", self.batch_id)
+    }
+}
+
+impl std::error::Error for ApprovalBatchNotFoundError {}
+
 pub(crate) struct InFlightApprovalGuard {
     set: Arc<Mutex<HashSet<String>>>,
     batch_id: String,
@@ -333,5 +468,18 @@ pub(crate) struct InFlightApprovalGuard {
 impl Drop for InFlightApprovalGuard {
     fn drop(&mut self) {
         self.set.lock().remove(&self.batch_id);
+    }
+}
+
+pub struct WorkflowRunGuard {
+    running_workflows: Arc<Mutex<HashSet<String>>>,
+    drain_notify: Arc<tokio::sync::Notify>,
+    wf_id: String,
+}
+
+impl Drop for WorkflowRunGuard {
+    fn drop(&mut self) {
+        self.running_workflows.lock().remove(&self.wf_id);
+        self.drain_notify.notify_waiters();
     }
 }

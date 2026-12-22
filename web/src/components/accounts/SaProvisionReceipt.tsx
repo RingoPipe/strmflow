@@ -1,6 +1,6 @@
 import { CheckCircle2, XCircle } from 'lucide-react';
 import type { SaProvisionRunReport } from '../../types';
-import { Panel } from '../UiPrimitives';
+import { AlertBanner, Panel } from '../UiPrimitives';
 import { CopySaEmailsBox } from './CopySaEmailsBox';
 
 export function SaProvisionReceipt({
@@ -90,16 +90,7 @@ export function SaProvisionReceipt({
         )}
 
         {report.errors.length > 0 && (
-          <div className="rounded-lg border border-border-danger bg-surface-danger/70 p-3 space-y-1">
-            <div className="text-xs font-semibold text-red-700 dark:text-red-300">
-              错误与跳过的条目
-            </div>
-            <ul className="list-disc pl-4 space-y-0.5 text-xs text-red-700 dark:text-red-300">
-              {report.errors.map((err, i) => (
-                <li key={i}>{err}</li>
-              ))}
-            </ul>
-          </div>
+          <AlertBanner variant="danger" heading="错误与跳过的条目" items={report.errors} />
         )}
       </div>
     </Panel>

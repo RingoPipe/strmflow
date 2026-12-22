@@ -52,7 +52,7 @@ describe('TasksPanel interactive flows', () => {
     await user.click(screen.getByRole('button', { name: /新建任务/ }));
 
     // Defaults populated from config.strm_defaults
-    const nameInput = screen.getByDisplayValue('新建同步任务');
+    const nameInput = await screen.findByDisplayValue('新建同步任务');
     const outputInput = screen.getByDisplayValue('/media/strm-default');
     expect(nameInput).toBeInTheDocument();
     expect(outputInput).toBeInTheDocument();

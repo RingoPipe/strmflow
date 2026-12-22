@@ -1,8 +1,10 @@
+use super::blocking::{check_blocking_fs_cancelled, run_blocking_fs, BlockingFsTier};
 use crate::engine::SyncCoordinator;
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::OnceLock;
 use walkdir::WalkDir;
 
@@ -875,47 +877,51 @@ pub async fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<
     let tasks = coord.db.list_tasks().await?;
     let coord_c = coord.clone();
 
-    tokio::task::spawn_blocking(move || -> Result<Vec<PathBuf>> {
-        let mut candidates: Vec<String> = Vec::new();
-        for r in &cfg.file_manager_roots {
-            if !r.path.trim().is_empty() {
-                candidates.push(r.path.trim().to_string());
+    run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "收集允许本地根目录",
+        move || -> Result<Vec<PathBuf>> {
+            let mut candidates: Vec<String> = Vec::new();
+            for r in &cfg.file_manager_roots {
+                if !r.path.trim().is_empty() {
+                    candidates.push(r.path.trim().to_string());
+                }
             }
-        }
-        if Path::new("/Media").exists() {
-            candidates.push("/Media".to_string());
-        }
-        for t in &tasks {
-            if !t.strm_output_dir.trim().is_empty() {
-                candidates.push(t.strm_output_dir.trim().to_string());
+            if Path::new("/Media").exists() {
+                candidates.push("/Media".to_string());
             }
-            if !t.local_mount_root.trim().is_empty() {
-                candidates.push(t.local_mount_root.trim().to_string());
+            for t in &tasks {
+                if !t.strm_output_dir.trim().is_empty() {
+                    candidates.push(t.strm_output_dir.trim().to_string());
+                }
+                if !t.local_mount_root.trim().is_empty() {
+                    candidates.push(t.local_mount_root.trim().to_string());
+                }
             }
-        }
-        if !cfg.strm_defaults.default_strm_output_root.trim().is_empty() {
-            candidates.push(
-                cfg.strm_defaults
-                    .default_strm_output_root
-                    .trim()
-                    .to_string(),
-            );
-        }
+            if !cfg.strm_defaults.default_strm_output_root.trim().is_empty() {
+                candidates.push(
+                    cfg.strm_defaults
+                        .default_strm_output_root
+                        .trim()
+                        .to_string(),
+                );
+            }
 
-        let mut roots: Vec<PathBuf> = Vec::new();
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        for raw in candidates {
-            let Ok(resolved) = validate_configured_local_root(&coord_c, &raw, false) else {
-                continue;
-            };
-            if seen.insert(resolved.clone()) {
-                roots.push(resolved);
+            let mut roots: Vec<PathBuf> = Vec::new();
+            let mut seen: HashSet<PathBuf> = HashSet::new();
+            for raw in candidates {
+                let Ok(resolved) = validate_configured_local_root(&coord_c, &raw, false) else {
+                    continue;
+                };
+                if seen.insert(resolved.clone()) {
+                    roots.push(resolved);
+                }
             }
-        }
-        Ok(roots)
-    })
+            Ok(roots)
+        },
+    )
     .await
-    .map_err(|e| anyhow!("收集允许本地根目录任务异常: {}", e))?
 }
 
 pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<String> {
@@ -925,11 +931,13 @@ pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<
     }
     let coord_c = coord.clone();
     let trimmed_c = trimmed.clone();
-    let resolved = tokio::task::spawn_blocking(move || {
-        validate_configured_local_root(&coord_c, &trimmed_c, false)
-    })
-    .await
-    .map_err(|e| anyhow!("校验初始化根目录任务异常: {}", e))??;
+    let resolved = run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "校验初始化根目录",
+        move || validate_configured_local_root(&coord_c, &trimmed_c, false),
+    )
+    .await?;
     let allowed = collect_allowed_local_roots(coord).await?;
     if !allowed.iter().any(|root| path_eq(root, &resolved)) {
         bail!(
@@ -1210,7 +1218,15 @@ pub async fn resolve_allowed_existing_path(
     raw_path: &str,
 ) -> Result<PathBuf> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
-    resolve_allowed_existing_path_with_roots(coord, raw_path, &allowed_roots)
+    let coord_c = coord.clone();
+    let raw_owned = raw_path.to_string();
+    run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "校验本地路径",
+        move || resolve_allowed_existing_path_with_roots(&coord_c, &raw_owned, &allowed_roots),
+    )
+    .await
 }
 
 pub(super) fn resolve_allowed_target_path_with_roots_for_data_dir(
@@ -1278,7 +1294,15 @@ pub async fn resolve_allowed_target_path(
     raw_path: &str,
 ) -> Result<PathBuf> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
-    resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
+    let coord_c = coord.clone();
+    let raw_owned = raw_path.to_string();
+    run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "校验本地目标路径",
+        move || resolve_allowed_target_path_with_roots(&coord_c, &raw_owned, &allowed_roots),
+    )
+    .await
 }
 
 pub(super) fn check_symlink_confined_for_data_dir(
@@ -1315,12 +1339,14 @@ pub(super) fn check_symlink_confined(
     check_symlink_confined_for_data_dir(coord.db.data_dir(), p, allowed_roots)
 }
 
-pub(super) fn ensure_tree_has_no_escaping_symlinks(
+pub(super) fn ensure_tree_has_no_escaping_symlinks_cancellable(
     coord: &SyncCoordinator,
     root: &Path,
     allowed_roots: &[PathBuf],
+    cancel: &AtomicBool,
 ) -> Result<()> {
     for entry in WalkDir::new(root).follow_links(false) {
+        check_blocking_fs_cancelled(cancel, "目录符号链接安全扫描")?;
         let entry = entry?;
         let _ = check_symlink_confined(coord, entry.path(), allowed_roots)?;
     }

@@ -99,15 +99,15 @@ test.describe('Overlay centering and motion normalization', () => {
 
     const t0Box = await dock.boundingBox();
     expect(t0Box).not.toBeNull();
-    const expectedT0Left = (1280 - t0Box!.width) / 2;
-    expect(Math.abs(t0Box!.x - expectedT0Left)).toBeLessThanOrEqual(1);
+    const t0CenterX = t0Box!.x + t0Box!.width / 2;
+    expect(Math.abs(t0CenterX - 640)).toBeLessThanOrEqual(1);
 
     await page.waitForTimeout(250);
     const t250Box = await dock.boundingBox();
     expect(t250Box).not.toBeNull();
-    const expectedT250Left = (1280 - t250Box!.width) / 2;
-    expect(Math.abs(t250Box!.x - expectedT250Left)).toBeLessThanOrEqual(1);
-    expect(Math.abs(t250Box!.x - t0Box!.x)).toBeLessThanOrEqual(1);
+    const t250CenterX = t250Box!.x + t250Box!.width / 2;
+    expect(Math.abs(t250CenterX - 640)).toBeLessThanOrEqual(1);
+    expect(Math.abs(t250CenterX - t0CenterX)).toBeLessThanOrEqual(1);
   });
 
   test('supports roving arrow-key navigation in the AppHeader theme preset PopoverMenu', async ({
@@ -122,7 +122,7 @@ test.describe('Overlay centering and motion normalization', () => {
     await expect(menu).toBeVisible();
 
     const items = menu.getByRole('menuitemradio');
-    await expect(items).toHaveCount(4);
+    await expect(items).toHaveCount(5);
     await expect(items.first()).toBeFocused();
 
     await page.keyboard.press('ArrowDown');

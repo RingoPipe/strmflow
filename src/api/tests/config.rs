@@ -2690,3 +2690,45 @@ async fn test_put_config_preserves_file_manager_roots_from_fm_api_and_restore_up
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[test]
+fn test_validate_app_config_checks_moviepilot_host_and_timeout_bounds() {
+    let base = AppConfig::default();
+    assert!(validate_app_config(&base).is_ok());
+
+    let mut valid_cfg = base.clone();
+    valid_cfg.moviepilot.host = "HTTPS://mp.example.com:3000/sub".into();
+    valid_cfg.moviepilot.timeout_seconds = 1;
+    assert!(validate_app_config(&valid_cfg).is_ok());
+
+    valid_cfg.moviepilot.timeout_seconds = 15;
+    assert!(validate_app_config(&valid_cfg).is_ok());
+
+    let mut bad_scheme = base.clone();
+    bad_scheme.moviepilot.host = "ftp://mp.example.com:3000".into();
+    let err = validate_app_config(&bad_scheme).unwrap_err();
+    assert!(err.contains("moviepilot.host"), "unexpected err: {}", err);
+
+    let mut missing_host = base.clone();
+    missing_host.moviepilot.host = "http://".into();
+    let err = validate_app_config(&missing_host).unwrap_err();
+    assert!(err.contains("moviepilot.host"), "unexpected err: {}", err);
+
+    let mut zero_timeout = base.clone();
+    zero_timeout.moviepilot.timeout_seconds = 0;
+    let err = validate_app_config(&zero_timeout).unwrap_err();
+    assert!(
+        err.contains("moviepilot.timeout_seconds"),
+        "unexpected err: {}",
+        err
+    );
+
+    let mut high_timeout = base;
+    high_timeout.moviepilot.timeout_seconds = 16;
+    let err = validate_app_config(&high_timeout).unwrap_err();
+    assert!(
+        err.contains("moviepilot.timeout_seconds"),
+        "unexpected err: {}",
+        err
+    );
+}

@@ -145,4 +145,102 @@ describe('TaskDirsTab', () => {
       screen.queryByRole('button', { name: /从网盘目录树勾选文件夹/ })
     ).not.toBeInTheDocument();
   });
+
+  it('exposes optional per-mapping local_mount_path input with inline clear button', async () => {
+    const user = userEvent.setup();
+    const onSetMappingsSpy = vi.fn();
+
+    render(
+      <Harness
+        initialTask={makeTask({
+          local_mount_root: '/mnt/rclone/new-gd',
+          folder_mappings: [
+            {
+              cloud_path: '/动漫/2026新番',
+              cloud_folder_id: 'fld-1',
+              strm_sub_dir: '2026新番',
+              local_mount_path: '/mnt/legacy/old-path',
+            },
+            {
+              cloud_path: '/动漫/剧场版',
+              cloud_folder_id: 'fld-2',
+              strm_sub_dir: 'Movies',
+              local_mount_path: '',
+            },
+          ],
+        })}
+        onSetMappingsSpy={onSetMappingsSpy}
+      />
+    );
+
+    expect(screen.getByRole('columnheader', { name: '独立挂载路径 (可选)' })).toBeInTheDocument();
+
+    const firstMountInput = screen.getByLabelText('第 1 条独立挂载路径');
+    const secondMountInput = screen.getByLabelText('第 2 条独立挂载路径');
+    expect(firstMountInput).toHaveValue('/mnt/legacy/old-path');
+    expect(secondMountInput).toHaveValue('');
+    expect(secondMountInput).toHaveAttribute('placeholder', '留空继承根目录');
+
+    // Clear button appears only for non-empty override rows
+    const clearFirstBtn = screen.getByRole('button', { name: '清空第 1 条独立挂载路径' });
+    expect(
+      screen.queryByRole('button', { name: '清空第 2 条独立挂载路径' })
+    ).not.toBeInTheDocument();
+
+    await user.click(clearFirstBtn);
+    expect(firstMountInput).toHaveValue('');
+    expect(
+      screen.queryByRole('button', { name: '清空第 1 条独立挂载路径' })
+    ).not.toBeInTheDocument();
+
+    await user.type(secondMountInput, '/mnt/custom/movies');
+    expect(secondMountInput).toHaveValue('/mnt/custom/movies');
+    expect(screen.getByRole('button', { name: '清空第 2 条独立挂载路径' })).toBeInTheDocument();
+
+    const lastMappings = onSetMappingsSpy.mock.calls[
+      onSetMappingsSpy.mock.calls.length - 1
+    ]?.[0] as TaskFolderMapping[];
+    expect(lastMappings[0]?.local_mount_path).toBe('');
+    expect(lastMappings[1]?.local_mount_path).toBe('/mnt/custom/movies');
+  });
+
+  it('clears matching legacy mapping overrides when local_mount_root changes while preserving distinct overrides', async () => {
+    const user = userEvent.setup();
+    const onChangeSpy = vi.fn();
+
+    render(
+      <Harness
+        initialTask={makeTask({
+          local_mount_root: '/mnt/legacy',
+          folder_mappings: [
+            {
+              cloud_path: '/Anime',
+              cloud_folder_id: 'fld-1',
+              strm_sub_dir: 'Anime',
+              local_mount_path: '/mnt/legacy',
+            },
+            {
+              cloud_path: '/Movies',
+              cloud_folder_id: 'fld-2',
+              strm_sub_dir: 'Movies',
+              local_mount_path: '/mnt/dedicated/movies',
+            },
+          ],
+        })}
+        onChangeSpy={onChangeSpy}
+      />
+    );
+
+    const localMountInput = screen.getByLabelText(/本地挂载根目录/, { selector: 'input' });
+    await user.clear(localMountInput);
+    await user.type(localMountInput, '/mnt/rclone/new');
+
+    expect(screen.getByLabelText('第 1 条独立挂载路径')).toHaveValue('');
+    expect(screen.getByLabelText('第 2 条独立挂载路径')).toHaveValue('/mnt/dedicated/movies');
+
+    const lastTask = onChangeSpy.mock.calls[onChangeSpy.mock.calls.length - 1]?.[0] as SyncTask;
+    expect(lastTask.local_mount_root).toBe('/mnt/rclone/new');
+    expect(lastTask.folder_mappings?.[0]?.local_mount_path).toBe('');
+    expect(lastTask.folder_mappings?.[1]?.local_mount_path).toBe('/mnt/dedicated/movies');
+  });
 });

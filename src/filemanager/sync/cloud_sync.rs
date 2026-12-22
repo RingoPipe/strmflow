@@ -1,3 +1,4 @@
+use super::super::blocking::{run_blocking_fs, BlockingFsTier};
 use super::super::security::{
     collect_allowed_local_roots, path_to_display_slash, resolve_allowed_existing_path_with_roots,
     resolve_allowed_target_path_with_roots,
@@ -11,7 +12,7 @@ use super::cloud_transfer::{
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
-use crate::metadata_transfer::MetadataTransferPipeline;
+use crate::metadata_transfer::{MetaWritePool, MetadataTransferPipeline};
 use crate::models::*;
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
@@ -219,29 +220,33 @@ async fn validate_sync_local_dirs(
     let mount_root_raw = base_task.local_mount_root.clone();
     let need_local_mount = base_task.meta_download_source == MetaDownloadSource::LocalMount
         && !mount_root_raw.trim().is_empty();
-    let (out_root, validated_mount) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let out_root = resolve_allowed_target_path_with_roots(
-            &coord_init,
-            &out_root_raw.to_string_lossy(),
-            &allowed_roots,
-        )?;
-        let validated_mount = if need_local_mount {
-            let valid_mount = resolve_allowed_existing_path_with_roots(
+    let (out_root, validated_mount) = run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "同步输出目录校验",
+        move || -> Result<_> {
+            let out_root = resolve_allowed_target_path_with_roots(
                 &coord_init,
-                mount_root_raw.trim(),
+                &out_root_raw.to_string_lossy(),
                 &allowed_roots,
             )?;
-            Some(path_to_display_slash(&valid_mount))
-        } else {
-            None
-        };
-        if !dry_run {
-            std::fs::create_dir_all(&out_root)?;
-        }
-        Ok((out_root, validated_mount))
-    })
-    .await
-    .map_err(|e| anyhow!("同步输出目录校验任务异常: {}", e))??;
+            let validated_mount = if need_local_mount {
+                let valid_mount = resolve_allowed_existing_path_with_roots(
+                    &coord_init,
+                    mount_root_raw.trim(),
+                    &allowed_roots,
+                )?;
+                Some(path_to_display_slash(&valid_mount))
+            } else {
+                None
+            };
+            if !dry_run {
+                std::fs::create_dir_all(&out_root)?;
+            }
+            Ok((out_root, validated_mount))
+        },
+    )
+    .await?;
 
     if let Some(valid_mount) = validated_mount {
         base_task.local_mount_root = valid_mount;
@@ -347,6 +352,15 @@ pub async fn sync_selected_from_cloud(
     .await?;
 
     let (candidates, rclone_hints) = collect_sync_candidates(coord, &drive, req).await?;
+    let (w_accts, w_pkey, w_strat, w_cd) = coord
+        .resolve_drive_write_pool(&drive, &acc, None, false)
+        .await;
+    let write_pool = MetaWritePool {
+        accounts: Arc::new(w_accts),
+        pool_key: w_pkey,
+        strategy: w_strat,
+        cooldown_base_secs: w_cd,
+    };
     let mut plan = plan_strm_and_metadata_ops(SyncPlanInput {
         coord: coord.clone(),
         allowed_roots: Arc::clone(&allowed_roots),
@@ -354,7 +368,7 @@ pub async fn sync_selected_from_cloud(
         base_task: base_task.clone(),
         drive_name: drive.drive_name.clone(),
         monitor_prefix,
-        acc_read_only_lock: acc.read_only_lock,
+        has_writable_account: !write_pool.accounts.is_empty(),
         dry_run: req.dry_run,
         candidates,
     })
@@ -380,7 +394,7 @@ pub async fn sync_selected_from_cloud(
         .await;
     }
     if !req.dry_run && !plan.pending_ups.is_empty() {
-        run_pooled_meta_uploads(&transfer_ctx, plan.pending_ups, &mut plan.out).await;
+        run_pooled_meta_uploads(&transfer_ctx, &write_pool, plan.pending_ups, &mut plan.out).await;
     }
 
     emit_sync_notifications(coord, &cfg, req, &rclone_hints, &plan.events, &out_root).await;

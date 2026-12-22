@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { runSessionResetHandlers } from '../../stores/sessionResetRegistry';
 import { ConfirmModal, ConfirmProvider } from '../UiPrimitives';
@@ -44,8 +45,14 @@ describe('ConfirmModal and useConfirm', () => {
       />
     );
 
-    expect(screen.getByRole('heading', { name: '删除任务' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: '删除任务' })).toBeInTheDocument();
     expect(screen.getByText('确认删除该同步任务？')).toBeInTheDocument();
+
+    const dialog = screen.getByRole('dialog', { name: '删除任务' });
+    const axeResults = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
+    });
+    expect(axeResults.violations).toEqual([]);
 
     const confirmBtn = screen.getByRole('button', { name: '永久删除' });
     expect(confirmBtn).toHaveClass('bg-red-600');
@@ -141,5 +148,25 @@ describe('ConfirmModal and useConfirm', () => {
       expect(screen.queryByRole('heading', { name: '高危删除确认' })).not.toBeInTheDocument();
       expect(screen.getByTestId('confirm-result')).toHaveTextContent('cancelled');
     });
+  });
+
+  it('supports optional headingLevel override on ConfirmModal', async () => {
+    render(
+      <ConfirmModal
+        open
+        title="嵌套确认"
+        headingLevel="h3"
+        message="确认执行该嵌套操作？"
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('heading', { level: 3, name: '嵌套确认' })).toBeInTheDocument();
+    const dialog = screen.getByRole('dialog', { name: '嵌套确认' });
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

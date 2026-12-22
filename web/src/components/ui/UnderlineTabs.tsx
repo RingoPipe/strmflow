@@ -184,6 +184,7 @@ export function TabPanel({
   if (hidden) return null;
   return (
     <div
+      key={id}
       id={id}
       role="tabpanel"
       aria-labelledby={labelledBy}

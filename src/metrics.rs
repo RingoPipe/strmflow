@@ -88,6 +88,11 @@ fn register_metric_descriptions() {
         Unit::Count,
         "Total Google Drive account pool errors grouped by PoolErrorKind"
     );
+    describe_counter!(
+        "strmflow_gdrive_download_size_limit_rejections_total",
+        Unit::Count,
+        "Total in-memory Google Drive downloads rejected for exceeding the size ceiling grouped by stage"
+    );
 
     // Sync & workflow metrics
     describe_counter!(
@@ -144,6 +149,11 @@ fn register_metric_descriptions() {
         Unit::Count,
         "Number of pending deletion approval batches awaiting operator action"
     );
+    describe_gauge!(
+        "strmflow_pending_oversized_meta_batches",
+        Unit::Count,
+        "Number of pending oversized metadata approval batches awaiting operator action"
+    );
 
     // SQLite & process metrics
     describe_histogram!(
@@ -165,6 +175,11 @@ fn register_metric_descriptions() {
         "strmflow_sqlite_wal_size_bytes",
         Unit::Bytes,
         "Current size of the SQLite write-ahead log (WAL) file in bytes"
+    );
+    describe_counter!(
+        "strmflow_db_json_deserialize_errors_total",
+        Unit::Count,
+        "Total JSON deserialization errors encountered when reading JSON-backed SQLite tables grouped by table"
     );
     describe_gauge!(
         "strmflow_process_uptime_seconds",
@@ -202,6 +217,18 @@ fn register_metric_descriptions() {
         "strmflow_circuit_breaker_triggers_total",
         Unit::Count,
         "Total deletion circuit breaker trips grouped by sync mode and trigger reason"
+    );
+
+    // Oversized metadata guard metrics
+    describe_counter!(
+        "strmflow_oversized_meta_skipped_total",
+        Unit::Count,
+        "Total oversized metadata files skipped by the metadata size guard grouped by sync mode and source"
+    );
+    describe_counter!(
+        "strmflow_oversized_meta_actions_total",
+        Unit::Count,
+        "Total oversized metadata approval lifecycle actions grouped by action"
     );
 
     // SSE log stream metrics
@@ -364,6 +391,31 @@ pub fn set_pending_approval_batches(count: usize) {
     gauge!("strmflow_pending_approval_batches").set(count as f64);
 }
 
+pub fn set_pending_oversized_meta_batches(count: usize) {
+    gauge!("strmflow_pending_oversized_meta_batches").set(count as f64);
+}
+
+pub fn record_oversized_meta_skipped(mode: &'static str, source: &'static str) {
+    counter!(
+        "strmflow_oversized_meta_skipped_total",
+        "mode" => mode,
+        "source" => source
+    )
+    .increment(1);
+}
+
+pub fn record_oversized_meta_action(action: &'static str) {
+    counter!("strmflow_oversized_meta_actions_total", "action" => action).increment(1);
+}
+
+pub fn record_gdrive_download_size_limit_rejection(stage: &'static str) {
+    counter!(
+        "strmflow_gdrive_download_size_limit_rejections_total",
+        "stage" => stage
+    )
+    .increment(1);
+}
+
 pub fn record_sqlite_reader_wait(wait: Duration) {
     histogram!("strmflow_sqlite_reader_wait_seconds").record(wait.as_secs_f64());
 }
@@ -378,6 +430,25 @@ pub fn dec_sqlite_active_readers() {
 
 pub fn record_sqlite_writer_wait(wait: Duration) {
     histogram!("strmflow_sqlite_writer_wait_seconds").record(wait.as_secs_f64());
+}
+
+/// Increments the bounded counter for JSON deserialization failures on JSON-backed SQLite tables.
+pub fn record_db_json_deserialize_error(table: &str) {
+    let table_label: &'static str = match table {
+        "sync_tasks" => "sync_tasks",
+        "pending_approvals" => "pending_approvals",
+        "sync_history" => "sync_history",
+        "gd_accounts" => "gd_accounts",
+        "gd_account_pools" => "gd_account_pools",
+        "workflows" => "workflows",
+        "workflow_runs" => "workflow_runs",
+        _ => "other",
+    };
+    counter!(
+        "strmflow_db_json_deserialize_errors_total",
+        "table" => table_label
+    )
+    .increment(1);
 }
 
 /// Refreshes lightweight scrape-time gauges without acquiring any SQLite locks.

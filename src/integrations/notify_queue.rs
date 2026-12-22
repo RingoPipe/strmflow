@@ -1,3 +1,4 @@
+use super::emby::{apply_specs_to_card, specs_from_card, SpecsConsensus};
 use super::notifications::{
     broadcast_emby_media_notification, broadcast_notification, broadcast_sync_notification,
     EmbyMediaNotifyCard,
@@ -7,7 +8,7 @@ use crate::models::{AppConfig, DownstreamChangeEvent, SyncExecutionStats};
 use parking_lot::{Mutex, RwLock};
 use reqwest::Client;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -68,6 +69,7 @@ struct PendingEmbyBatch {
     cfg: AppConfig,
     proxy_client: Client,
     card: EmbyMediaNotifyCard,
+    specs_consensus: SpecsConsensus,
     episodes: BTreeSet<u32>,
     first_seen: Instant,
     deadline: Instant,
@@ -85,6 +87,7 @@ pub(crate) struct NotifyRuntime {
     worker: Mutex<NotifyWorkerState>,
     queue_depth: Arc<AtomicUsize>,
     queue_capacity: usize,
+    next_batch_seq: AtomicU64,
     emby_batches: Arc<Mutex<HashMap<EmbyAggregateKey, PendingEmbyBatch>>>,
     debounce_tasks: Mutex<tokio::task::JoinSet<()>>,
     enrichment_semaphore: Arc<tokio::sync::Semaphore>,
@@ -124,6 +127,7 @@ impl NotifyRuntime {
             }),
             queue_depth: Arc::new(AtomicUsize::new(0)),
             queue_capacity,
+            next_batch_seq: AtomicU64::new(1),
             emby_batches: Arc::new(Mutex::new(HashMap::new())),
             debounce_tasks: Mutex::new(tokio::task::JoinSet::new()),
             enrichment_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -170,6 +174,10 @@ impl NotifyRuntime {
                 batch.card.episode_label = format_episode_set(key.season_number, &batch.episodes);
                 batch.card.episode_numbers = batch.episodes.into_iter().collect();
             }
+            apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+            if batch.specs_consensus.has_any_conflict() {
+                batch.card.suppress_path_spec_fallback = true;
+            }
             enqueue_notify_job(
                 dispatcher,
                 QueuedNotifyJob::EmbyMedia {
@@ -189,7 +197,7 @@ impl NotifyRuntime {
         let deadline = tokio::time::Instant::now() + timeout;
 
         // Wake any sleeping debounce timers and flush buffered batches before closing queue_tx.
-        let _ = self.flush_tx.send(true);
+        self.flush_tx.send_replace(true);
         Self::flush_pending_emby_batches(dispatcher);
 
         let mut pending_timers = std::mem::take(&mut *self.debounce_tasks.lock());
@@ -501,6 +509,10 @@ async fn finalize_flushed_emby_batch(
                     }
                 }
             }
+            apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+            if batch.specs_consensus.has_any_conflict() {
+                batch.card.suppress_path_spec_fallback = true;
+            }
             batch.card
         } else {
             let _permit = disp
@@ -533,12 +545,21 @@ async fn finalize_flushed_emby_batch(
                 )
                 .await;
             merge_emby_cards(&mut enriched, &batch.card);
+            batch.specs_consensus.fold(&specs_from_card(&enriched));
+            apply_specs_to_card(&mut enriched, batch.specs_consensus.resolved_specs());
+            if batch.specs_consensus.has_any_conflict() {
+                enriched.suppress_path_spec_fallback = true;
+            }
             if enriched.year.is_none() && batch.card.year.is_some() {
                 enriched.year = batch.card.year;
             }
             enriched
         }
     } else {
+        apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+        if batch.specs_consensus.has_any_conflict() {
+            batch.card.suppress_path_spec_fallback = true;
+        }
         batch.card
     };
 
@@ -624,6 +645,14 @@ fn enqueue_emby_batch_inner(
         };
         let card_to_send = if let Some(ref mut existing) = batch {
             merge_emby_cards(&mut existing.card, &card);
+            existing.specs_consensus.fold(&specs_from_card(&card));
+            apply_specs_to_card(
+                &mut existing.card,
+                existing.specs_consensus.resolved_specs(),
+            );
+            if existing.specs_consensus.has_any_conflict() {
+                existing.card.suppress_path_spec_fallback = true;
+            }
             if existing.card.poster_bytes.is_none() {
                 if let Some((bytes, ctype)) = enrichment
                     .and_then(|e| e.uploaded_image)
@@ -674,6 +703,7 @@ fn enqueue_emby_batch_inner(
             cfg: cfg.clone(),
             proxy_client: proxy_client.clone(),
             card: card.clone(),
+            specs_consensus: SpecsConsensus::default(),
             episodes: BTreeSet::new(),
             first_seen: now,
             deadline: now + window,
@@ -683,6 +713,11 @@ fn enqueue_emby_batch_inner(
         entry.cfg = cfg;
         entry.proxy_client = proxy_client;
         merge_emby_cards(&mut entry.card, &card);
+        entry.specs_consensus.fold(&specs_from_card(&card));
+        apply_specs_to_card(&mut entry.card, entry.specs_consensus.resolved_specs());
+        if entry.specs_consensus.has_any_conflict() {
+            entry.card.suppress_path_spec_fallback = true;
+        }
         if let Some(incoming_enrichment) = enrichment {
             match entry.enrichment.as_mut() {
                 None => entry.enrichment = Some(incoming_enrichment),
@@ -707,7 +742,10 @@ fn enqueue_emby_batch_inner(
         for &ep in &card.episode_numbers {
             entry.episodes.insert(ep);
         }
-        entry.generation = entry.generation.wrapping_add(1);
+        entry.generation = dispatcher
+            .notify_runtime
+            .next_batch_seq
+            .fetch_add(1, Ordering::Relaxed);
         let max_deadline = entry.first_seen + AGGREGATOR_MAX_WAIT;
         entry.deadline = (now + window).min(max_deadline);
         let wait = entry.deadline.saturating_duration_since(now);
@@ -850,7 +888,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_emby_debounce_batch_consensus_keeps_homogeneous_and_omits_conflicting_specs() {
+        let mut cfg = AppConfig::default();
+        cfg.telegram.enabled = true;
+        cfg.telegram.notify_emby_event = true;
+        cfg.telegram.emby_aggregate_window_secs = 2;
+
+        let mk_card = |ep: u32, res: &str, src: &str, codec: &str, grp: &str| EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "冰剑的魔术师".into(),
+            episode_label: format!("S02 E{:02}", ep),
+            series_id: "series-consensus-1".into(),
+            season_number: Some(2),
+            episode_numbers: vec![ep],
+            resolution: res.into(),
+            media_source: src.into(),
+            video_codec: codec.into(),
+            release_group: grp.into(),
+            ..Default::default()
+        };
+
+        let disp = IntegrationDispatcher::new().unwrap();
+        let key = EmbyAggregateKey {
+            series_key: "sid:series-consensus-1".into(),
+            season_number: 2,
+        };
+
+        // 1. Homogeneous batch: 1080p WEB-DL LoliHouse across E01 + E02 -> preserved
+        let mut c1 = SpecsConsensus::default();
+        let card_a = mk_card(1, "1080p", "WEB-DL", "HEVC", "LoliHouse");
+        let card_b = mk_card(2, "1080p", "WEB-DL", "HEVC", "LoliHouse");
+        c1.fold(&specs_from_card(&card_a));
+        c1.fold(&specs_from_card(&card_b));
+        let batch_same = PendingEmbyBatch {
+            cfg: cfg.clone(),
+            proxy_client: disp.lan_client.clone(),
+            card: card_a,
+            specs_consensus: c1,
+            episodes: BTreeSet::from([1, 2]),
+            first_seen: Instant::now(),
+            deadline: Instant::now(),
+            generation: 1,
+            enrichment: None,
+        };
+        let (_, _, out_same) = finalize_flushed_emby_batch(&disp, &key, batch_same, false).await;
+        assert_eq!(out_same.episode_label, "S02 E01-E02");
+        assert_eq!(out_same.resolution, "1080p");
+        assert_eq!(out_same.media_source, "WEB-DL");
+        assert_eq!(out_same.video_codec, "HEVC");
+        assert_eq!(out_same.release_group, "LoliHouse");
+        assert!(!out_same.suppress_path_spec_fallback);
+
+        // 2. Mixed release groups, same resolution -> keeps 1080p WEB-DL, omits release_group
+        let mut c2 = SpecsConsensus::default();
+        let card_c = mk_card(1, "1080p", "WEB-DL", "HEVC", "LoliHouse");
+        let card_d = mk_card(2, "1080p", "WEB-DL", "HEVC", "NC-Raws");
+        c2.fold(&specs_from_card(&card_c));
+        c2.fold(&specs_from_card(&card_d));
+        let batch_diff_grp = PendingEmbyBatch {
+            cfg: cfg.clone(),
+            proxy_client: disp.lan_client.clone(),
+            card: card_c,
+            specs_consensus: c2,
+            episodes: BTreeSet::from([1, 2]),
+            first_seen: Instant::now(),
+            deadline: Instant::now(),
+            generation: 1,
+            enrichment: None,
+        };
+        let (_, _, out_diff_grp) =
+            finalize_flushed_emby_batch(&disp, &key, batch_diff_grp, false).await;
+        assert_eq!(out_diff_grp.resolution, "1080p");
+        assert_eq!(out_diff_grp.media_source, "WEB-DL");
+        assert_eq!(out_diff_grp.release_group, "");
+        assert!(out_diff_grp.suppress_path_spec_fallback);
+
+        // 3. Mixed resolutions, same group -> clears all quality fields, preserves release_group
+        let mut c3 = SpecsConsensus::default();
+        let card_e = mk_card(1, "1080p", "WEB-DL", "HEVC", "LoliHouse");
+        let card_f = mk_card(2, "2160p", "WEB-DL", "HEVC", "LoliHouse");
+        c3.fold(&specs_from_card(&card_e));
+        c3.fold(&specs_from_card(&card_f));
+        let batch_diff_res = PendingEmbyBatch {
+            cfg,
+            proxy_client: disp.lan_client.clone(),
+            card: card_e,
+            specs_consensus: c3,
+            episodes: BTreeSet::from([1, 2]),
+            first_seen: Instant::now(),
+            deadline: Instant::now(),
+            generation: 1,
+            enrichment: None,
+        };
+        let (_, _, out_diff_res) =
+            finalize_flushed_emby_batch(&disp, &key, batch_diff_res, false).await;
+        assert_eq!(out_diff_res.resolution, "");
+        assert_eq!(out_diff_res.media_source, "");
+        assert_eq!(out_diff_res.video_codec, "");
+        assert_eq!(out_diff_res.release_group, "LoliHouse");
+        assert!(out_diff_res.suppress_path_spec_fallback);
+    }
+
+    static NOTIFY_QUEUE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
     async fn test_closing_notify_runtime_drops_last_sender_and_worker_exits_cleanly() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
         let handle =
             crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
         let (first_entered_tx, mut first_entered_rx) = watch::channel(false);
@@ -1046,6 +1189,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_notify_queue_overflow_records_metrics_and_accurate_warning() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
         let handle =
             crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
         let (first_entered_tx, mut first_entered_rx) = watch::channel(false);
@@ -1167,6 +1311,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn test_notify_queue_depth_never_underflows_under_concurrent_send_and_recv() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
         let dispatcher = IntegrationDispatcher::new()
             .unwrap()
             .with_notify_queue_capacity(64);
@@ -1208,5 +1353,60 @@ mod tests {
                 .load(Ordering::Acquire),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn test_emby_debounce_uses_monotonic_sequence_tokens_across_recreated_batches() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.telegram.emby_aggregate_window_secs = 30;
+
+        let card1 = EmbyMediaNotifyCard {
+            media_kind: "episode".to_string(),
+            title: "Seq Series".to_string(),
+            series_id: "seq-series-1".to_string(),
+            season_number: Some(1),
+            episode_numbers: vec![1],
+            ..Default::default()
+        };
+        let key = emby_aggregate_key(&card1).expect("aggregate key");
+
+        dispatcher.enqueue_emby_media_notification(
+            cfg.clone(),
+            dispatcher.lan_client.clone(),
+            card1.clone(),
+        );
+        let first_seq = dispatcher
+            .notify_runtime
+            .emby_batches
+            .lock()
+            .get(&key)
+            .expect("first batch")
+            .generation;
+
+        // Simulate the first batch being flushed before a new batch arrives for the same key.
+        dispatcher.notify_runtime.emby_batches.lock().remove(&key);
+
+        let card2 = EmbyMediaNotifyCard {
+            episode_numbers: vec![2],
+            ..card1
+        };
+        dispatcher.enqueue_emby_media_notification(cfg, dispatcher.lan_client.clone(), card2);
+        let second_seq = dispatcher
+            .notify_runtime
+            .emby_batches
+            .lock()
+            .get(&key)
+            .expect("second batch")
+            .generation;
+
+        assert!(
+            second_seq > first_seq,
+            "re-created batch sequence ({}) must be strictly greater than previous ({})",
+            second_seq,
+            first_seq
+        );
+        assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
     }
 }

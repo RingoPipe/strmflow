@@ -938,10 +938,10 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
     expect(h1).toBeInTheDocument();
     expect(document.title).toBe('仪表盘 · StrmFlow');
 
-    // Decorative breadcrumb divider is hidden from assistive technology
-    const header = h1.closest('header');
-    expect(header).not.toBeNull();
-    const divider = within(header!).getByText('/');
+    // Main content owns the sole h1 and banner holds the decorative breadcrumb divider
+    expect(h1.closest('main')).not.toBeNull();
+    const header = screen.getByRole('banner');
+    const divider = within(header).getByText('/');
     expect(divider).toHaveAttribute('aria-hidden', 'true');
 
     // Pre-mounted live regions exist even before any toast or job appears
@@ -1241,6 +1241,11 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
     await user.click(
       await screen.findByRole('button', { name: /添加 OAuth 账号/ }, { timeout: 10000 })
     );
+    await user.type(
+      await screen.findByPlaceholderText('xxx.apps.googleusercontent.com', {}, { timeout: 10000 }),
+      'client-id-cfg'
+    );
+    await user.type(screen.getByLabelText(/Client Secret/), 'client-secret-cfg');
     await user.click(
       await screen.findByRole('button', { name: /打开 Google 授权页/ }, { timeout: 10000 })
     );

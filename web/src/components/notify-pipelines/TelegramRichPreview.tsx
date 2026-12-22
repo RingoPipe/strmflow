@@ -12,11 +12,12 @@ import {
 } from 'lucide-react';
 import { ToggleButton, ToggleButtonGroup } from '../UiPrimitives';
 import type { PreviewInlineButton, TelegramRenderMode } from './telegramTemplateHelpers';
-
-const FRIEREN_BACKDROP_URL = 'https://image.tmdb.org/t/p/w1280/rBOnrVlck7BIlGeWVlzYiZeg4l2.jpg';
-const SUZUME_BACKDROP_URL = 'https://image.tmdb.org/t/p/w1280/4tdV5AeojEdbvn6VpeQrbuDlmzs.jpg';
-const FRIEREN_POSTER_URL = 'https://image.tmdb.org/t/p/w780/dqZENchTd7lp5zht7BdlqM7RBhD.jpg';
-const SUZUME_POSTER_URL = 'https://image.tmdb.org/t/p/w780/vIeu8WysZrTSFb2uhPViKjX9EcC.jpg';
+import {
+  FRIEREN_BACKDROP_DATA_URI,
+  FRIEREN_POSTER_DATA_URI,
+  SUZUME_BACKDROP_DATA_URI,
+  SUZUME_POSTER_DATA_URI,
+} from './telegramPreviewPlaceholders';
 
 export type TelegramPreviewDevice = 'desktop' | 'mobile';
 export type TelegramPreviewTheme = 'auto' | 'dark' | 'light';
@@ -180,7 +181,7 @@ function renderPreCode(lang: string, text: string, key: string, isDark: boolean)
       {lang && (
         <div
           className={`mb-1 text-[10px] font-semibold uppercase tracking-wider ${
-            isDark ? 'text-[#7a90a8]' : 'text-slate-400'
+            isDark ? 'text-[#7a90a8]' : 'text-slate-600'
           }`}
         >
           {lang}
@@ -370,7 +371,7 @@ function renderDomNode(
     return (
       <span
         key={key}
-        className={`line-through ${ctx.isDark ? 'text-slate-400' : 'text-slate-400'}`}
+        className={`line-through ${ctx.isDark ? 'text-slate-400' : 'text-slate-600'}`}
       >
         {renderChildren()}
       </span>
@@ -412,7 +413,7 @@ function renderDomNode(
         target="_blank"
         rel="noreferrer"
         onClick={(e) => e.preventDefault()}
-        className={`hover:underline ${ctx.isDark ? 'text-[#71bdf8]' : 'text-[#2481cc]'}`}
+        className={`hover:underline ${ctx.isDark ? 'text-emerald-300' : 'text-emerald-700'}`}
       >
         {renderChildren()}
       </a>
@@ -608,11 +609,11 @@ function renderDomNode(
             style === 'primary'
               ? ctx.isDark
                 ? 'bg-[#1b3a2e]/90 text-emerald-100 border border-[#34d399]/35'
-                : 'bg-[#2481cc] text-white border border-[#1d6fb3]'
+                : 'bg-surface-success-solid text-white border border-surface-success-solid'
               : style === 'success'
-                ? 'bg-emerald-600/90 text-white border border-emerald-500/50'
+                ? 'bg-surface-success-solid text-white border border-surface-success-solid'
                 : style === 'danger' || style === 'destructive'
-                  ? 'bg-rose-600/90 text-white border border-rose-500/50'
+                  ? 'bg-surface-danger-solid text-white border border-surface-danger-solid'
                   : ctx.isDark
                     ? 'bg-white/[0.08] text-slate-100 border border-white/[0.08]'
                     : 'bg-slate-900/[0.05] text-slate-700 border border-slate-900/[0.08]';
@@ -636,7 +637,7 @@ function renderDomNode(
     return (
       <div
         key={key}
-        className={`pt-0.5 text-[11px] ${ctx.isDark ? 'text-[#7b93ab]' : 'text-slate-400'}`}
+        className={`pt-0.5 text-[11px] ${ctx.isDark ? 'text-[#7b93ab]' : 'text-slate-600'}`}
       >
         {renderChildren(false)}
       </div>
@@ -724,11 +725,11 @@ export function TelegramRichPreview({
     const candidate =
       scenarioKey === 'movie'
         ? isBackdrop
-          ? SUZUME_BACKDROP_URL
-          : SUZUME_POSTER_URL
+          ? SUZUME_BACKDROP_DATA_URI
+          : SUZUME_POSTER_DATA_URI
         : isBackdrop
-          ? FRIEREN_BACKDROP_URL
-          : FRIEREN_POSTER_URL;
+          ? FRIEREN_BACKDROP_DATA_URI
+          : FRIEREN_POSTER_DATA_URI;
     return failedPosterUrl === candidate ? null : candidate;
   }, [isEmbyEvent, isBackdrop, failedPosterUrl, scenarioKey]);
 
@@ -932,11 +933,13 @@ export function TelegramRichPreview({
             {renderedNodes.length > 0 ? (
               renderedNodes
             ) : (
-              <div className="text-xs italic opacity-60">模板内容为空</div>
+              <div className={`text-xs italic ${isDark ? 'text-[#8ea5bc]' : 'text-slate-600'}`}>
+                模板内容为空
+              </div>
             )}
             <div
               className={`flex items-center justify-end gap-1.5 pt-0.5 text-[10.5px] tabular-nums ${
-                isDark ? 'text-[#6e869e]' : 'text-slate-400'
+                isDark ? 'text-[#8ea5bc]' : 'text-slate-600'
               }`}
             >
               <span>{parseMode === 'rich' ? 'Rich' : 'HTML'}</span>
@@ -959,16 +962,16 @@ export function TelegramRichPreview({
                   const colorCls =
                     styleKey === 'primary'
                       ? isDark
-                        ? 'border border-[#5aa2e0]/30 bg-[#254b70]/90 text-[#e8f4ff]'
-                        : 'border border-[#2481cc]/25 bg-[#2481cc]/90 text-white shadow-[0_2px_8px_rgba(36,129,204,0.22)]'
+                        ? 'border border-[#34d399]/35 bg-[#1b3a2e]/90 text-emerald-100'
+                        : 'border border-surface-success-solid bg-surface-success-solid text-white'
                       : styleKey === 'success'
                         ? isDark
                           ? 'border border-emerald-400/30 bg-emerald-700/85 text-emerald-50'
-                          : 'border border-emerald-600/25 bg-emerald-600/90 text-white shadow-[0_2px_8px_rgba(5,150,105,0.20)]'
+                          : 'border border-surface-success-solid bg-surface-success-solid text-white'
                         : styleKey === 'danger'
                           ? isDark
                             ? 'border border-rose-400/30 bg-rose-700/85 text-rose-50'
-                            : 'border border-rose-600/25 bg-rose-600/90 text-white shadow-[0_2px_8px_rgba(225,29,72,0.20)]'
+                            : 'border border-surface-danger-solid bg-surface-danger-solid text-white'
                           : isDark
                             ? 'border border-white/[0.08] bg-[#1d2c3d]/90 text-[#dbe8f5]'
                             : 'border border-slate-900/[0.08] bg-white/85 text-slate-700';

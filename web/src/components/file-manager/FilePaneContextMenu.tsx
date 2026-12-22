@@ -22,6 +22,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
+import { PopoverMenuItem } from '../UiPrimitives';
 import type { ContextMenuState } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
 
@@ -234,21 +235,21 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                           className="z-[95] w-64 rounded-xl border border-border-subtle surface-elevated shadow-popover py-1.5 text-xs text-ink-primary"
                         >
                           {FM_ARCHIVE_FORMATS.map((fmt) => (
-                            <DropdownMenu.Item
+                            <PopoverMenuItem
                               key={fmt.value}
                               disabled={busyAction}
                               onSelect={() => {
                                 onClose(false);
                                 void handleDownloadArchive(targets, fmt.value);
                               }}
-                              className="flex flex-col items-start gap-0.5 px-3 py-1.5 cursor-pointer hover:bg-surface-subtle hover:text-ink-primary focus:bg-surface-subtle data-[highlighted]:bg-surface-subtle data-[disabled]:opacity-45 outline-none"
+                              className="flex flex-col items-start gap-0.5 px-3 py-1.5 hover:bg-surface-subtle hover:text-ink-primary focus:bg-surface-subtle data-[highlighted]:bg-surface-subtle"
                             >
                               <div className="w-full flex items-center justify-between gap-2">
                                 <span className="font-medium">{fmt.label}</span>
                                 <code className="text-[10px] text-ink-muted">{fmt.ext}</code>
                               </div>
                               <span className="text-[10.5px] text-ink-muted">{fmt.hint}</span>
-                            </DropdownMenu.Item>
+                            </PopoverMenuItem>
                           ))}
                         </DropdownMenu.SubContent>
                       </DropdownMenu.Portal>

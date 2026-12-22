@@ -1,3 +1,6 @@
+use super::super::blocking::{
+    check_blocking_fs_cancelled, run_blocking_fs_cancellable, BlockingFsTier,
+};
 use super::super::rename::VIDEO_EXTS;
 use super::super::security::{
     check_symlink_confined_for_data_dir, collect_allowed_local_roots, is_protected_system_path,
@@ -7,9 +10,10 @@ use super::super::security::{
 use super::super::types::{FmLocalOrganizeItem, FmLocalOrganizeReq, FmLocalOrganizeResp};
 use crate::engine::SyncCoordinator;
 use crate::strm::file_ext_lower;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use walkdir::WalkDir;
 
 const META_ORGANIZE_EXTS: &[&str] = &[
@@ -56,7 +60,8 @@ fn index_local_media_tree(
     data_dir: Option<&Path>,
     allowed_roots: &[PathBuf],
     errors: &mut Vec<String>,
-) -> LocalMediaTreeIndex {
+    cancel: &AtomicBool,
+) -> Result<LocalMediaTreeIndex> {
     let mut index = LocalMediaTreeIndex {
         dirs_with_media: HashSet::new(),
         dirs_with_descendant_media: HashSet::new(),
@@ -65,6 +70,7 @@ fn index_local_media_tree(
     };
 
     for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
+        check_blocking_fs_cancelled(cancel, "本地目录整理")?;
         let p = entry.path().to_path_buf();
         if let Err(e) = check_symlink_confined_for_data_dir(data_dir, &p, allowed_roots) {
             errors.push(e.to_string());
@@ -94,7 +100,7 @@ fn index_local_media_tree(
         index.all_files.push(p);
     }
 
-    index
+    Ok(index)
 }
 
 fn delete_or_record_file(
@@ -121,8 +127,10 @@ fn clean_zero_byte_files(
     dry_run: bool,
     deleted_paths: &mut HashSet<PathBuf>,
     resp: &mut FmLocalOrganizeResp,
-) {
+    cancel: &AtomicBool,
+) -> Result<()> {
     for f in all_files {
+        check_blocking_fs_cancelled(cancel, "本地目录整理")?;
         let is_zero = std::fs::symlink_metadata(f)
             .map(|m| !m.file_type().is_symlink() && m.len() == 0)
             .unwrap_or(false);
@@ -139,6 +147,7 @@ fn clean_zero_byte_files(
             });
         }
     }
+    Ok(())
 }
 
 fn clean_orphan_meta_files(
@@ -146,8 +155,10 @@ fn clean_orphan_meta_files(
     dry_run: bool,
     deleted_paths: &mut HashSet<PathBuf>,
     resp: &mut FmLocalOrganizeResp,
-) {
+    cancel: &AtomicBool,
+) -> Result<()> {
     for f in &index.all_files {
+        check_blocking_fs_cancelled(cancel, "本地目录整理")?;
         if deleted_paths.contains(f) {
             continue;
         }
@@ -179,6 +190,7 @@ fn clean_orphan_meta_files(
             });
         }
     }
+    Ok(())
 }
 
 fn clean_empty_directories(
@@ -186,9 +198,11 @@ fn clean_empty_directories(
     dry_run: bool,
     deleted_paths: &mut HashSet<PathBuf>,
     resp: &mut FmLocalOrganizeResp,
-) {
+    cancel: &AtomicBool,
+) -> Result<()> {
     all_dirs.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
     for d in all_dirs {
+        check_blocking_fs_cancelled(cancel, "本地目录整理")?;
         let is_empty_after = if dry_run {
             std::fs::read_dir(&d)
                 .map(|rd| rd.flatten().all(|e| deleted_paths.contains(&e.path())))
@@ -221,6 +235,7 @@ fn clean_empty_directories(
             });
         }
     }
+    Ok(())
 }
 
 pub async fn organize_local_dir(
@@ -235,46 +250,68 @@ pub async fn organize_local_dir(
     let clean_orphan_metas = req.clean_orphan_metas;
     let clean_empty_dirs = req.clean_empty_dirs;
 
-    tokio::task::spawn_blocking(move || {
-        let root = resolve_allowed_existing_path_with_roots_for_data_dir(
-            data_dir.as_deref(),
-            root_path.trim(),
-            &allowed_roots,
-        )?;
-        if is_protected_system_path(&root) {
-            bail!("{}禁止对系统根目录执行整理", ACCESS_DENIED_PREFIX);
-        }
-        if !root.is_dir() {
-            bail!("本地目录 '{}' 不是目录", root_path);
-        }
+    run_blocking_fs_cancellable(
+        coord,
+        BlockingFsTier::Bulk,
+        "本地目录整理",
+        move |cancel| {
+            check_blocking_fs_cancelled(&cancel, "本地目录整理")?;
+            let root = resolve_allowed_existing_path_with_roots_for_data_dir(
+                data_dir.as_deref(),
+                root_path.trim(),
+                &allowed_roots,
+            )?;
+            if is_protected_system_path(&root) {
+                bail!("{}禁止对系统根目录执行整理", ACCESS_DENIED_PREFIX);
+            }
+            if !root.is_dir() {
+                bail!("本地目录 '{}' 不是目录", root_path);
+            }
 
-        let mut resp = FmLocalOrganizeResp {
-            root_path: path_to_display_slash(&root),
-            dry_run,
-            empty_dirs: 0,
-            orphan_metas: 0,
-            zero_files: 0,
-            deleted_total: 0,
-            items: Vec::new(),
-            errors: Vec::new(),
-        };
+            let mut resp = FmLocalOrganizeResp {
+                root_path: path_to_display_slash(&root),
+                dry_run,
+                empty_dirs: 0,
+                orphan_metas: 0,
+                zero_files: 0,
+                deleted_total: 0,
+                items: Vec::new(),
+                errors: Vec::new(),
+            };
 
-        let index =
-            index_local_media_tree(&root, data_dir.as_deref(), &allowed_roots, &mut resp.errors);
-        let mut deleted_paths: HashSet<PathBuf> = HashSet::new();
+            let index = index_local_media_tree(
+                &root,
+                data_dir.as_deref(),
+                &allowed_roots,
+                &mut resp.errors,
+                &cancel,
+            )?;
+            let mut deleted_paths: HashSet<PathBuf> = HashSet::new();
 
-        if clean_zero_files {
-            clean_zero_byte_files(&index.all_files, dry_run, &mut deleted_paths, &mut resp);
-        }
-        if clean_orphan_metas {
-            clean_orphan_meta_files(&index, dry_run, &mut deleted_paths, &mut resp);
-        }
-        if clean_empty_dirs {
-            clean_empty_directories(index.all_dirs, dry_run, &mut deleted_paths, &mut resp);
-        }
+            if clean_zero_files {
+                clean_zero_byte_files(
+                    &index.all_files,
+                    dry_run,
+                    &mut deleted_paths,
+                    &mut resp,
+                    &cancel,
+                )?;
+            }
+            if clean_orphan_metas {
+                clean_orphan_meta_files(&index, dry_run, &mut deleted_paths, &mut resp, &cancel)?;
+            }
+            if clean_empty_dirs {
+                clean_empty_directories(
+                    index.all_dirs,
+                    dry_run,
+                    &mut deleted_paths,
+                    &mut resp,
+                    &cancel,
+                )?;
+            }
 
-        Ok(resp)
-    })
+            Ok(resp)
+        },
+    )
     .await
-    .map_err(|e| anyhow!("organize local dir task failed: {}", e))?
 }

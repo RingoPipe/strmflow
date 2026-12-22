@@ -4,10 +4,12 @@ use strmflow::metrics::{
     dec_active_job, dec_sqlite_active_readers, http_status_class, inc_active_job,
     inc_sqlite_active_readers, install_prometheus_recorder, normalize_http_method,
     pool_error_kind_label, record_background_error, record_background_task_panic,
-    record_gdrive_api_call, record_gdrive_pool_error, record_gdrive_rate_slot_wait,
-    record_gdrive_retry, record_http_request, record_sqlite_reader_wait, record_sqlite_writer_wait,
-    record_sync_incremental_overflow, record_sync_run, record_watch_renewal, record_workflow_run,
-    refresh_scrape_gauges, set_pending_approval_batches,
+    record_gdrive_api_call, record_gdrive_download_size_limit_rejection, record_gdrive_pool_error,
+    record_gdrive_rate_slot_wait, record_gdrive_retry, record_http_request,
+    record_oversized_meta_action, record_oversized_meta_skipped, record_sqlite_reader_wait,
+    record_sqlite_writer_wait, record_sync_incremental_overflow, record_sync_run,
+    record_watch_renewal, record_workflow_run, refresh_scrape_gauges, set_pending_approval_batches,
+    set_pending_oversized_meta_batches,
 };
 
 #[test]
@@ -76,9 +78,19 @@ fn test_metrics_updates_and_prometheus_snapshot_serialization() {
     record_gdrive_rate_slot_wait(Duration::from_millis(3));
     record_gdrive_retry("GET", "rate_limited");
     record_gdrive_pool_error(PoolErrorKind::RateLimited);
+    record_gdrive_download_size_limit_rejection("content_length");
+    record_gdrive_download_size_limit_rejection("stream");
 
     record_sync_run("incremental", "success", 1.25);
     record_sync_incremental_overflow();
+    record_oversized_meta_skipped("full", "local_mount");
+    record_oversized_meta_skipped("full", "cloud");
+    record_oversized_meta_skipped("incremental", "cloud");
+    record_oversized_meta_action("enqueued");
+    record_oversized_meta_action("approved");
+    record_oversized_meta_action("rejected");
+    record_oversized_meta_action("muted");
+    record_oversized_meta_action("silent_ignored");
 
     record_workflow_run("success", 0.5);
     record_workflow_run("unexpected_state", -2.0);
@@ -92,6 +104,7 @@ fn test_metrics_updates_and_prometheus_snapshot_serialization() {
     inc_active_job("metrics_suite_job");
     dec_active_job("metrics_suite_job");
     set_pending_approval_batches(3);
+    set_pending_oversized_meta_batches(2);
 
     record_sqlite_reader_wait(Duration::from_millis(1));
     inc_sqlite_active_readers();
@@ -125,11 +138,35 @@ fn test_metrics_updates_and_prometheus_snapshot_serialization() {
         snapshot.contains(r#"strmflow_gdrive_retries_total{method="GET",reason="rate_limited"} 1"#)
     );
     assert!(snapshot.contains(r#"strmflow_gdrive_pool_errors_total{kind="rate_limited"} 1"#));
+    assert!(
+        snapshot.contains("# TYPE strmflow_gdrive_download_size_limit_rejections_total counter")
+    );
+    assert!(snapshot.contains(
+        r#"strmflow_gdrive_download_size_limit_rejections_total{stage="content_length"} 1"#
+    ));
+    assert!(snapshot
+        .contains(r#"strmflow_gdrive_download_size_limit_rejections_total{stage="stream"} 1"#));
 
     assert!(
         snapshot.contains(r#"strmflow_sync_runs_total{mode="incremental",outcome="success"} 1"#)
     );
     assert!(snapshot.contains("strmflow_sync_incremental_overflow_total 1"));
+    assert!(snapshot.contains("# TYPE strmflow_oversized_meta_skipped_total counter"));
+    assert!(snapshot
+        .contains(r#"strmflow_oversized_meta_skipped_total{mode="full",source="local_mount"} 1"#));
+    assert!(
+        snapshot.contains(r#"strmflow_oversized_meta_skipped_total{mode="full",source="cloud"} 1"#)
+    );
+    assert!(snapshot
+        .contains(r#"strmflow_oversized_meta_skipped_total{mode="incremental",source="cloud"} 1"#));
+    assert!(snapshot.contains("# TYPE strmflow_oversized_meta_actions_total counter"));
+    assert!(snapshot.contains(r#"strmflow_oversized_meta_actions_total{action="enqueued"} 1"#));
+    assert!(snapshot.contains(r#"strmflow_oversized_meta_actions_total{action="approved"} 1"#));
+    assert!(snapshot.contains(r#"strmflow_oversized_meta_actions_total{action="rejected"} 1"#));
+    assert!(snapshot.contains(r#"strmflow_oversized_meta_actions_total{action="muted"} 1"#));
+    assert!(
+        snapshot.contains(r#"strmflow_oversized_meta_actions_total{action="silent_ignored"} 1"#)
+    );
 
     assert!(snapshot.contains(r#"strmflow_workflow_runs_total{status="success"} 1"#));
     assert!(snapshot.contains(r#"strmflow_workflow_runs_total{status="other"} 1"#));
@@ -146,6 +183,8 @@ fn test_metrics_updates_and_prometheus_snapshot_serialization() {
 
     assert!(snapshot.contains(r#"strmflow_active_jobs{kind="metrics_suite_job"} 1"#));
     assert!(snapshot.contains("strmflow_pending_approval_batches 3"));
+    assert!(snapshot.contains("# TYPE strmflow_pending_oversized_meta_batches gauge"));
+    assert!(snapshot.contains("strmflow_pending_oversized_meta_batches 2"));
 
     assert!(snapshot.contains("strmflow_sqlite_reader_wait_seconds_count 1"));
     assert!(snapshot.contains("strmflow_sqlite_active_readers 1"));

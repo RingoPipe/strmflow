@@ -368,4 +368,28 @@ describe('SystemSettingsPanel', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('remounts an animate-tab-enter section wrapper on section switch while preserving unsaved draft state', async () => {
+    const user = userEvent.setup();
+    const { container } = renderSettings();
+
+    const adminInput = screen.getByLabelText('管理员账号');
+    await user.clear(adminInput);
+    await user.type(adminInput, 'draft_admin');
+
+    const initialWrapper = container.querySelector('.animate-tab-enter');
+    expect(initialWrapper).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /网络代理与限流/ }));
+    const networkWrapper = container.querySelector('.animate-tab-enter');
+    expect(networkWrapper).not.toBeNull();
+    expect(networkWrapper).not.toBe(initialWrapper);
+
+    await user.click(screen.getByRole('button', { name: /常规与访问鉴权/ }));
+    const returnedWrapper = container.querySelector('.animate-tab-enter');
+    expect(returnedWrapper).not.toBeNull();
+    expect(returnedWrapper).not.toBe(networkWrapper);
+    expect(screen.getByLabelText('管理员账号')).toHaveValue('draft_admin');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+  });
 });

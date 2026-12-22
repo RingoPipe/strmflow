@@ -30,10 +30,46 @@ describe('Modal', () => {
     expect(dialog).toBeInTheDocument();
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(dialog).toHaveClass('max-w-lg', 'rounded-xl');
-    expect(screen.getByRole('heading', { level: 3, name: '编辑同步配置' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: '编辑同步配置' })).toBeInTheDocument();
     expect(screen.getByText('弹窗正文内容')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '保存配置' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '关闭配置弹窗' })).toBeInTheDocument();
+
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('supports optional headingLevel override and passes heading-order checks with nested h3 content', async () => {
+    render(
+      <Modal open title="主配置弹窗" headingLevel="h3" onClose={vi.fn()}>
+        <h4>子分组</h4>
+        <p>表单内容</p>
+      </Modal>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '主配置弹窗' });
+    expect(screen.getByRole('heading', { level: 3, name: '主配置弹窗' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 4, name: '子分组' })).toBeInTheDocument();
+
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('renders an assertive AlertBanner at the top of dialog body when error prop is provided', async () => {
+    render(
+      <Modal open title="保存设置" error="服务器拒绝了该配置" onClose={vi.fn()}>
+        <p>表单内容</p>
+      </Modal>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '保存设置' });
+    const alert = screen.getByRole('alert');
+    expect(dialog).toContainElement(alert);
+    expect(alert).toHaveTextContent('服务器拒绝了该配置');
 
     const results = await axe.run(dialog, {
       rules: { 'color-contrast': { enabled: false } },

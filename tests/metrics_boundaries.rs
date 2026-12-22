@@ -3,7 +3,7 @@ mod common;
 use axum::{
     body::Body,
     http::{header, Request, StatusCode},
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
 use chrono::Utc;
@@ -28,7 +28,8 @@ use strmflow::metrics::{
     drain_join_set, install_prometheus_recorder, reap_join_set_finished, MetricsRuntimeOverrides,
 };
 use strmflow::models::{
-    CloudStatusRule, DuplicateStrmPolicy, RealtimeLogEvent, SyncTriggerMode, WeChatChannelConfig,
+    CloudStatusRule, DuplicateStrmPolicy, MoviePilotConfig, RealtimeLogEvent, SyncTriggerMode,
+    WeChatChannelConfig,
 };
 use tokio::sync::Notify;
 use tower::ServiceExt as _;
@@ -643,6 +644,229 @@ async fn verify_wechat_app_error_without_success_increment(handle: &PrometheusHa
     );
 }
 
+async fn verify_moviepilot_app_error_without_success_increment(handle: &PrometheusHandle) {
+    let app = Router::new()
+        .route(
+            "/false/api/v1/system/env",
+            get(|| async { Json(json!({ "success": false, "message": "denied" })) }),
+        )
+        .route(
+            "/invalid/api/v1/system/env",
+            get(|| async { (StatusCode::OK, "not-valid-json") }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let app_err_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_integration_requests_total",
+        &[("target", "moviepilot"), ("outcome", "app_error")],
+    );
+    let app_err_hist_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_integration_request_duration_seconds_count",
+        &[("target", "moviepilot"), ("outcome", "app_error")],
+    );
+    let ok_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_integration_requests_total",
+        &[("target", "moviepilot"), ("outcome", "success")],
+    );
+    let ok_hist_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_integration_request_duration_seconds_count",
+        &[("target", "moviepilot"), ("outcome", "success")],
+    );
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let cfg_false = MoviePilotConfig {
+        enabled: true,
+        host: format!("{}/false", base_url),
+        api_key: "secret-key".into(),
+        timeout_seconds: 5,
+        ..Default::default()
+    };
+    assert!(dispatcher
+        .test_moviepilot_connection(&cfg_false)
+        .await
+        .is_err());
+
+    let cfg_invalid = MoviePilotConfig {
+        enabled: true,
+        host: format!("{}/invalid", base_url),
+        api_key: "secret-key".into(),
+        timeout_seconds: 5,
+        ..Default::default()
+    };
+    assert!(dispatcher
+        .test_moviepilot_connection(&cfg_invalid)
+        .await
+        .is_err());
+
+    let snap_after = handle.render();
+    assert_eq!(
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", "moviepilot"), ("outcome", "app_error")],
+        ),
+        app_err_before + 2.0,
+        "MoviePilot HTTP 200 with success=false and invalid JSON must increment app_error once each"
+    );
+    assert_eq!(
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", "moviepilot"), ("outcome", "app_error")],
+        ),
+        app_err_hist_before + 2.0,
+        "MoviePilot app_error responses must record duration histogram once each"
+    );
+    assert_eq!(
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", "moviepilot"), ("outcome", "success")],
+        ),
+        ok_before,
+        "MoviePilot app_error responses must not increment success"
+    );
+    assert_eq!(
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", "moviepilot"), ("outcome", "success")],
+        ),
+        ok_hist_before,
+        "MoviePilot app_error responses must not record success duration"
+    );
+}
+
+async fn verify_mount_probe_redirect_and_workflow_http_metrics(handle: &PrometheusHandle) {
+    let app = Router::new()
+        .route("/probe-302", get(|| async { StatusCode::FOUND }))
+        .route("/wf-ok", post(|| async { StatusCode::OK }))
+        .route("/wf-404", get(|| async { StatusCode::NOT_FOUND }))
+        .route(
+            "/wf-500",
+            get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let req_before = |target: &str, outcome: &str| {
+        parse_metric_f64(
+            &snap_before,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_before = |target: &str, outcome: &str| {
+        parse_metric_f64(
+            &snap_before,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    let mount_ok_before = req_before("mount_probe", "success");
+    let mount_ok_hist_before = hist_before("mount_probe", "success");
+    let mount_app_err_before = req_before("mount_probe", "app_error");
+    let mount_blocked_before = req_before("mount_probe", "policy_blocked");
+    let wf_ok_before = req_before("workflow_http", "success");
+    let wf_4xx_before = req_before("workflow_http", "http_4xx");
+    let wf_5xx_before = req_before("workflow_http", "http_5xx");
+    let wf_blocked_before = req_before("workflow_http", "policy_blocked");
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let strict_dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
+
+    let probe_rule = CloudStatusRule {
+        id: "probe-302".into(),
+        name: "Probe302".into(),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: format!("{}/probe-302", base_url),
+    };
+    dispatcher.check_mount_rule(&probe_rule).await.unwrap();
+    assert!(strict_dispatcher
+        .check_mount_rule(&probe_rule)
+        .await
+        .is_err());
+
+    let (st_ok, _) = dispatcher
+        .send_workflow_http_request("POST", &format!("{}/wf-ok", base_url), &[], None)
+        .await
+        .unwrap();
+    assert_eq!(st_ok, StatusCode::OK);
+    let (st_404, _) = dispatcher
+        .send_workflow_http_request("GET", &format!("{}/wf-404", base_url), &[], None)
+        .await
+        .unwrap();
+    assert_eq!(st_404, StatusCode::NOT_FOUND);
+    let (st_500, _) = dispatcher
+        .send_workflow_http_request("GET", &format!("{}/wf-500", base_url), &[], None)
+        .await
+        .unwrap();
+    assert_eq!(st_500, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(strict_dispatcher
+        .send_workflow_http_request("GET", &format!("{}/wf-ok", base_url), &[], None)
+        .await
+        .is_err());
+
+    let snap_after = handle.render();
+    let req_after = |target: &str, outcome: &str| {
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_after = |target: &str, outcome: &str| {
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    assert_eq!(
+        req_after("mount_probe", "success"),
+        mount_ok_before + 1.0,
+        "mount probe HTTP 302 must record outcome=success"
+    );
+    assert_eq!(
+        hist_after("mount_probe", "success"),
+        mount_ok_hist_before + 1.0
+    );
+    assert_eq!(
+        req_after("mount_probe", "app_error"),
+        mount_app_err_before,
+        "mount probe HTTP 302 must not be misclassified as app_error"
+    );
+    assert_eq!(
+        req_after("mount_probe", "policy_blocked"),
+        mount_blocked_before + 1.0
+    );
+    assert_eq!(req_after("workflow_http", "success"), wf_ok_before + 1.0);
+    assert_eq!(req_after("workflow_http", "http_4xx"), wf_4xx_before + 1.0);
+    assert_eq!(req_after("workflow_http", "http_5xx"), wf_5xx_before + 1.0);
+    assert_eq!(
+        req_after("workflow_http", "policy_blocked"),
+        wf_blocked_before + 1.0
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_exact_prometheus_counters_across_background_and_sync_boundaries() {
     let handle = install_prometheus_recorder().expect("install prometheus recorder");
@@ -653,4 +877,6 @@ async fn test_exact_prometheus_counters_across_background_and_sync_boundaries() 
     verify_full_sync_outer_boundary_metrics(&handle).await;
     verify_sse_active_clients_and_lagged_dropped_events(&handle).await;
     verify_wechat_app_error_without_success_increment(&handle).await;
+    verify_moviepilot_app_error_without_success_increment(&handle).await;
+    verify_mount_probe_redirect_and_workflow_http_metrics(&handle).await;
 }

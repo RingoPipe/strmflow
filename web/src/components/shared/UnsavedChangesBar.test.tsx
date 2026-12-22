@@ -1,11 +1,15 @@
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
 import { stickyActionScrollCls, stickyHeaderScrollCls } from '../ui/styles';
 import { UnsavedChangesBar } from './UnsavedChangesBar';
 
 describe('UnsavedChangesBar', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it('renders nothing when dirty is false', () => {
     const { container } = render(
       <UnsavedChangesBar dirty={false} onDiscard={vi.fn()} onSave={vi.fn()} />
@@ -105,5 +109,74 @@ describe('UnsavedChangesBar', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('transitions through data-state open and closed, disables clicks while exiting, and unmounts on animationEnd or fallback timer', () => {
+    vi.useFakeTimers();
+    const onDiscard = vi.fn();
+    const onSave = vi.fn();
+
+    const { container, rerender } = render(
+      <UnsavedChangesBar dirty onDiscard={onDiscard} onSave={onSave} />
+    );
+
+    const openRegion = screen.getByRole('region', { name: '未保存修改操作栏' });
+    expect(openRegion).toHaveAttribute('data-state', 'open');
+    expect(openRegion.className).toContain('data-[state=open]:animate-bar-in');
+    expect(openRegion.className).toContain('data-[state=closed]:animate-bar-out');
+
+    rerender(<UnsavedChangesBar dirty={false} onDiscard={onDiscard} onSave={onSave} />);
+
+    const closingRegion = container.querySelector('[data-state="closed"]') as HTMLElement | null;
+    expect(closingRegion).not.toBeNull();
+    expect(closingRegion).toHaveAttribute('aria-hidden', 'true');
+    expect(closingRegion?.firstElementChild?.className).toContain('pointer-events-none');
+
+    const discardBtn = screen.getByRole('button', { name: '放弃修改', hidden: true });
+    const saveBtn = screen.getByRole('button', { name: '保存当前设置', hidden: true });
+    expect(discardBtn).toBeDisabled();
+    expect(saveBtn).toBeDisabled();
+    fireEvent.click(discardBtn);
+    fireEvent.click(saveBtn);
+    expect(onDiscard).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+
+    fireEvent.animationEnd(closingRegion!);
+    expect(container).toBeEmptyDOMElement();
+
+    rerender(<UnsavedChangesBar dirty onDiscard={onDiscard} onSave={onSave} />);
+    rerender(<UnsavedChangesBar dirty={false} onDiscard={onDiscard} onSave={onSave} />);
+    expect(container.querySelector('[data-state="closed"]')).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(MODAL_EXIT_DURATION_MS);
+    });
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('unmounts immediately when prefers-reduced-motion: reduce matches', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    });
+
+    try {
+      const { container, rerender } = render(
+        <UnsavedChangesBar dirty onDiscard={vi.fn()} onSave={vi.fn()} />
+      );
+      expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+
+      rerender(<UnsavedChangesBar dirty={false} onDiscard={vi.fn()} onSave={vi.fn()} />);
+      expect(container).toBeEmptyDOMElement();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

@@ -28,7 +28,7 @@ pub async fn list_storage_media(coord: &SyncCoordinator) -> Result<Vec<FmStorage
         })
         .await?;
 
-    let mut media = local::collect_local_storage_media(cfg, tasks).await?;
+    let mut media = local::collect_local_storage_media(coord, cfg, tasks).await?;
     cloud::append_cloud_storage_media(coord, drives, &accounts, &mut media).await;
     Ok(media)
 }
@@ -41,11 +41,11 @@ pub async fn list_directory(coord: &SyncCoordinator, q: &FmListQuery) -> Result<
 }
 
 pub async fn search_files(coord: &SyncCoordinator, q: &FmSearchQuery) -> Result<FmSearchResp> {
-    if q.medium == "local" && !q.root_path.trim().is_empty() {
-        let _ = resolve_allowed_existing_path(coord, q.root_path.trim()).await?;
-    }
     let kw = q.q.trim();
     if kw.is_empty() {
+        if q.medium == "local" && !q.root_path.trim().is_empty() {
+            let _ = resolve_allowed_existing_path(coord, q.root_path.trim()).await?;
+        }
         return Ok(FmSearchResp {
             medium: q.medium.clone(),
             query: String::new(),

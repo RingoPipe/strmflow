@@ -9,14 +9,18 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { authApi } from '../../api/auth';
+import { useAbortableRequest } from '../../hooks/useAbortableRequest';
 import type { AppConfig, UpdateCapability, UpdateConfig, UpdateStatusSnapshot } from '../../types';
+import { copyToClipboard } from '../../utils/clipboard';
 import { getErrorMessage } from '../../utils/error';
 import {
+  AlertBanner,
   DisclosureButton,
   FieldInput,
   FieldSelect,
   FormRow,
   MetaTag,
+  ScrollableRegion,
   Switch,
   btnSecondaryCls,
   btnPrimaryCls,
@@ -42,7 +46,7 @@ const CAPABILITY_LABEL: Record<UpdateCapability, string> = {
 export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSectionProps) {
   const updateCfg = draft.update || DEFAULT_UPDATE_CONFIG;
   const [status, setStatus] = useState<UpdateStatusSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { loading, run: runLoadStatus } = useAbortableRequest({ initialLoading: true });
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -52,6 +56,8 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
   );
   const watchtowerPanelId = useId();
   const pollTimerRef = useRef<number | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
   const patchUpdate = (patch: Partial<UpdateConfig>) => {
     onChange({
@@ -60,56 +66,122 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
     });
   };
 
+  const stopRestartPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (pollAbortRef.current) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+  }, []);
+
   const loadStatus = useCallback(
     async (channelOverride?: string) => {
-      setLoading(true);
-      try {
-        const snap = await authApi.getUpdateStatus({ channel: channelOverride });
-        setStatus(snap);
-      } catch (err: unknown) {
-        notify('error', getErrorMessage(err));
-      } finally {
-        setLoading(false);
-      }
+      await runLoadStatus(
+        (signal) => authApi.getUpdateStatus({ channel: channelOverride, signal }),
+        {
+          onSuccess: (snap) => setStatus(snap),
+          onError: (err) => notify('error', getErrorMessage(err)),
+        }
+      );
     },
-    [notify]
+    [notify, runLoadStatus]
   );
 
   useEffect(() => {
     void loadStatus(updateCfg.channel);
-    return () => {
-      if (pollTimerRef.current !== null) {
-        window.clearInterval(pollTimerRef.current);
-      }
-    };
   }, [loadStatus, updateCfg.channel]);
 
-  const startRestartPolling = useCallback(() => {
-    setRestarting(true);
-    let attempts = 0;
-    let sawOffline = false;
-    pollTimerRef.current = window.setInterval(async () => {
-      attempts += 1;
-      try {
-        const resp = await fetch('/healthz', { cache: 'no-store' });
-        if (resp.ok && (sawOffline || attempts >= 6)) {
-          if (pollTimerRef.current !== null) {
-            window.clearInterval(pollTimerRef.current);
-            pollTimerRef.current = null;
-          }
-          window.location.reload();
-        }
-      } catch {
-        sawOffline = true;
-      }
-      if (attempts >= 35 && pollTimerRef.current !== null) {
-        window.clearInterval(pollTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopRestartPolling();
+      setRestarting(false);
+    };
+  }, [stopRestartPolling]);
+
+  const startRestartPolling = useCallback(
+    (initialBootId: string | null) => {
+      stopRestartPolling();
+      setRestarting(true);
+      let attempts = 0;
+      let sawOffline = false;
+      let baselineBootId = initialBootId?.trim() || null;
+
+      const pollOnce = async () => {
         pollTimerRef.current = null;
-        setRestarting(false);
-        notify('info', '等待重启超时，请手动刷新页面确认新版本状态');
-      }
-    }, 2000);
-  }, [notify]);
+        if (!mountedRef.current) return;
+        attempts += 1;
+        const ctrl = new AbortController();
+        pollAbortRef.current = ctrl;
+        try {
+          const resp = await fetch('/healthz', { cache: 'no-store', signal: ctrl.signal });
+          if (!mountedRef.current || ctrl.signal.aborted) return;
+          if (!resp.ok) {
+            sawOffline = true;
+          } else {
+            let bootId: string | null = null;
+            try {
+              const data = (await resp.json()) as { boot_id?: unknown };
+              if (typeof data?.boot_id === 'string' && data.boot_id.trim()) {
+                bootId = data.boot_id.trim();
+              }
+            } catch {
+              // Fall back to /readyz check after an offline transition if /healthz is non-JSON.
+            }
+            if (!mountedRef.current || ctrl.signal.aborted) return;
+
+            if (baselineBootId && bootId) {
+              if (bootId !== baselineBootId) {
+                stopRestartPolling();
+                window.location.reload();
+                return;
+              }
+            } else if (!baselineBootId && !sawOffline && bootId) {
+              baselineBootId = bootId;
+            } else if (sawOffline) {
+              const readyResp = await fetch('/readyz', {
+                cache: 'no-store',
+                signal: ctrl.signal,
+              });
+              if (!mountedRef.current || ctrl.signal.aborted) return;
+              if (readyResp.ok) {
+                stopRestartPolling();
+                window.location.reload();
+                return;
+              }
+            }
+          }
+        } catch {
+          if (!mountedRef.current || ctrl.signal.aborted) return;
+          sawOffline = true;
+        } finally {
+          if (pollAbortRef.current === ctrl) {
+            pollAbortRef.current = null;
+          }
+        }
+
+        if (!mountedRef.current) return;
+        if (attempts >= 45) {
+          stopRestartPolling();
+          setRestarting(false);
+          notify('info', '等待重启超时，请手动刷新页面确认新版本状态');
+          return;
+        }
+        pollTimerRef.current = window.setTimeout(() => {
+          void pollOnce();
+        }, 2000);
+      };
+
+      pollTimerRef.current = window.setTimeout(() => {
+        void pollOnce();
+      }, 2000);
+    },
+    [notify, stopRestartPolling]
+  );
 
   const handleCheck = async () => {
     setChecking(true);
@@ -143,7 +215,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
       });
       notify(res.started ? 'success' : 'info', res.message);
       if (res.will_restart) {
-        startRestartPolling();
+        startRestartPolling(status?.boot_id ?? null);
       } else {
         await loadStatus(updateCfg.channel);
       }
@@ -156,10 +228,10 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
 
   const handleCopyCommand = async () => {
     if (!status?.manual_command) return;
-    try {
-      await navigator.clipboard.writeText(status.manual_command);
+    const copied = await copyToClipboard(status.manual_command);
+    if (copied) {
       notify('success', '更新命令已复制到剪贴板');
-    } catch {
+    } else {
       notify('error', '复制失败，请手动选中复制');
     }
   };
@@ -326,14 +398,20 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
                 <Copy className="h-3 w-3" /> 复制命令
               </button>
             </div>
-            <code className="block rounded-md border border-border-subtle bg-surface-card text-ink-primary px-3 py-2 text-[11px] font-mono overflow-x-auto">
+            <ScrollableRegion
+              as="code"
+              label="宿主机一键升级命令"
+              className="block rounded-md border border-border-subtle bg-surface-card text-ink-primary px-3 py-2 text-[11px] font-mono overflow-x-auto"
+            >
               {status.manual_command}
-            </code>
+            </ScrollableRegion>
           </div>
         )}
 
         {status?.last_error && (
-          <div className="text-xs text-ink-danger">最近一次检查/更新异常：{status.last_error}</div>
+          <AlertBanner variant="danger" compact>
+            最近一次检查/更新异常：{status.last_error}
+          </AlertBanner>
         )}
       </div>
 
@@ -344,6 +422,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         >
           <FieldSelect
             value={updateCfg.channel}
+            disabled={restarting}
             onChange={(e) => patchUpdate({ channel: e.target.value as UpdateConfig['channel'] })}
             className={selectCls}
           >
