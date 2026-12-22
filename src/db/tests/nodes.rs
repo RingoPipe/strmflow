@@ -951,6 +951,7 @@ fn test_recursive_subtree_ctes_terminate_on_cycles_and_self_parent() {
         &["dir_c".to_string(), "dir_self_inc".to_string()],
         &[],
         Some("tok_after_cycle"),
+        &crate::db::IncrementalCommitSideEffects::default(),
     )
     .unwrap();
 

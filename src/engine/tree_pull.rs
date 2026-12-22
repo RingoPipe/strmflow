@@ -1599,6 +1599,7 @@ impl SyncCoordinator {
             &overlay.deleted_dir_ids,
             &overlay.deleted_file_ids,
             token_to_commit,
+            &crate::db::IncrementalCommitSideEffects::default(),
         )?;
 
         Ok((rclone_hints, changed_paths, has_unresolved_delete))
