@@ -6,6 +6,7 @@ import { makeFmEntry } from '../../../test/fixtures';
 import type { FmPreviewResp } from '../../../types';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { PreviewEditModal } from './PreviewEditModal';
+import { getToasts } from '../../../stores/toastStore';
 
 function makePreviewResp(overrides: Partial<FmPreviewResp> = {}): FmPreviewResp {
   return {
@@ -29,7 +30,6 @@ describe('PreviewEditModal', () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     const onSaved = vi.fn();
-    const notify = vi.fn();
 
     let resolvePreview!: (res: FmPreviewResp) => void;
     vi.spyOn(fileManagerApi, 'fmPreview').mockImplementationOnce(
@@ -63,7 +63,6 @@ describe('PreviewEditModal', () => {
         readOnly={false}
         onClose={onClose}
         onSaved={onSaved}
-        notify={notify}
       />
     );
 
@@ -92,7 +91,9 @@ describe('PreviewEditModal', () => {
     // First save fails -> notifies error and stays open
     await user.click(saveBtn);
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '磁盘写入失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '磁盘写入失败' })
+      );
     });
     expect(onClose).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
@@ -113,7 +114,9 @@ describe('PreviewEditModal', () => {
         item_id: '/data/strm/movie.nfo',
         content: '<movie><title>Interstellar</title></movie>',
       });
-      expect(notify).toHaveBeenCalledWith('success', '已保存 movie.nfo');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已保存 movie.nfo' })
+      );
       expect(onSaved).toHaveBeenCalledTimes(1);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
@@ -130,7 +133,6 @@ describe('PreviewEditModal', () => {
         readOnly={false}
         onClose={vi.fn()}
         onSaved={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -160,7 +162,6 @@ describe('PreviewEditModal', () => {
         readOnly={true}
         onClose={vi.fn()}
         onSaved={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -194,7 +195,6 @@ describe('PreviewEditModal', () => {
         readOnly={false}
         onClose={vi.fn()}
         onSaved={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -224,7 +224,6 @@ describe('PreviewEditModal', () => {
         readOnly={false}
         onClose={vi.fn()}
         onSaved={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -254,7 +253,6 @@ describe('PreviewEditModal', () => {
         readOnly={false}
         onClose={vi.fn()}
         onSaved={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -277,7 +275,6 @@ describe('PreviewEditModal', () => {
           readOnly={false}
           onClose={onClose}
           onSaved={vi.fn()}
-          notify={vi.fn()}
         />
       </ConfirmProvider>
     );
@@ -326,7 +323,6 @@ describe('PreviewEditModal', () => {
         readOnly={false}
         onClose={vi.fn()}
         onSaved={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -340,7 +336,6 @@ describe('PreviewEditModal', () => {
         readOnly={false}
         onClose={vi.fn()}
         onSaved={vi.fn()}
-        notify={vi.fn()}
       />
     );
 

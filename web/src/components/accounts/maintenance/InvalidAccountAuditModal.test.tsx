@@ -15,6 +15,7 @@ import {
   pickAutoSelectableDeadAccountIds,
   type AccountAuditItem,
 } from './auditHelpers';
+import { getToasts } from '../../../stores/toastStore';
 
 function makeAuditItem(overrides: Partial<AccountAuditItem> = {}): AccountAuditItem {
   return {
@@ -165,7 +166,6 @@ describe('auditHelpers', () => {
 describe('InvalidAccountAuditModal', () => {
   it('auto-selects non-primary dead accounts, locks primary drive accounts, and filters rows', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     vi.spyOn(accountsApi, 'auditAccounts').mockResolvedValue(
       makeAuditResp({
         total: 3,
@@ -206,7 +206,6 @@ describe('InvalidAccountAuditModal', () => {
         <InvalidAccountAuditModal
           onClose={vi.fn()}
           onCleaned={vi.fn().mockResolvedValue(undefined)}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -232,7 +231,6 @@ describe('InvalidAccountAuditModal', () => {
 
   it('executes pool cleanup after confirmation, notifies, refreshes, and re-audits', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
     const auditSpy = vi
       .spyOn(accountsApi, 'auditAccounts')
@@ -276,7 +274,6 @@ describe('InvalidAccountAuditModal', () => {
           poolName="Main Pool"
           onClose={vi.fn()}
           onCleaned={onCleaned}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -297,14 +294,18 @@ describe('InvalidAccountAuditModal', () => {
       });
     });
 
-    expect(notify).toHaveBeenCalledWith('success', '已从号池移出 1 个无效账号，清理 1 条悬空引用');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '已从号池移出 1 个无效账号，清理 1 条悬空引用',
+      })
+    );
     expect(onCleaned).toHaveBeenCalledTimes(1);
     expect(auditSpy).toHaveBeenCalledTimes(2);
   });
 
   it('prunes dangling references without confirmation when no accounts are selected', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
     vi.spyOn(accountsApi, 'auditAccounts').mockResolvedValue(
       makeAuditResp({
@@ -322,7 +323,7 @@ describe('InvalidAccountAuditModal', () => {
 
     render(
       <ConfirmProvider>
-        <InvalidAccountAuditModal onClose={vi.fn()} onCleaned={onCleaned} notify={notify} />
+        <InvalidAccountAuditModal onClose={vi.fn()} onCleaned={onCleaned} />
       </ConfirmProvider>
     );
 
@@ -342,7 +343,6 @@ describe('InvalidAccountAuditModal', () => {
   });
 
   it('notifies errors when auditAccounts rejects', async () => {
-    const notify = vi.fn();
     vi.spyOn(accountsApi, 'auditAccounts').mockRejectedValueOnce(new Error('audit service down'));
 
     render(
@@ -350,13 +350,14 @@ describe('InvalidAccountAuditModal', () => {
         <InvalidAccountAuditModal
           onClose={vi.fn()}
           onCleaned={vi.fn().mockResolvedValue(undefined)}
-          notify={notify}
         />
       </ConfirmProvider>
     );
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'audit service down');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'audit service down' })
+      );
     });
   });
 
@@ -374,7 +375,6 @@ describe('InvalidAccountAuditModal', () => {
         <InvalidAccountAuditModal
           onClose={vi.fn()}
           onCleaned={vi.fn().mockResolvedValue(undefined)}
-          notify={vi.fn()}
         />
       </ConfirmProvider>
     );

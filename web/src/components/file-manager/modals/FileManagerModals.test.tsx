@@ -10,7 +10,6 @@ import { installFetchRouter, makeFmEntry, makeTask } from '../../../test/fixture
 describe('FileManagerModals destructive gates', () => {
   it('BatchRenameModal blocks execution on conflicts and executes when preview is clean', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onDone = vi.fn();
     const onClose = vi.fn();
     let returnConflict = true;
@@ -46,7 +45,6 @@ describe('FileManagerModals destructive gates', () => {
         items={[makeFmEntry({ id: 'f1', name: 'ep1.mkv' })]}
         onClose={onClose}
         onDone={onDone}
-        notify={notify}
       />
     );
 
@@ -88,7 +86,6 @@ describe('FileManagerModals destructive gates', () => {
 
   it('CompareStrmModal deletes orphan STRM files only after confirmation', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     const calls = installFetchRouter({
       'POST /api/fm/compare-strm': () => ({
@@ -110,7 +107,6 @@ describe('FileManagerModals destructive gates', () => {
             makeTask({ id: 'task-1', drive_id: 'drv-1', strm_output_dir: '/data/strm/Movies' }),
           ]}
           onClose={vi.fn()}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -139,7 +135,6 @@ describe('FileManagerModals destructive gates', () => {
 
   it('LocalOrganizeModal runs dry-run first and gates live cleanup on dry-run findings', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onDone = vi.fn();
 
     const calls = installFetchRouter({
@@ -153,9 +148,7 @@ describe('FileManagerModals destructive gates', () => {
       }),
     });
 
-    render(
-      <LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} notify={notify} />
-    );
+    render(<LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} />);
 
     // Initial dry-run scan runs automatically
     const cleanBtn = await screen.findByRole('button', { name: /确认清理 \(3\)/ });

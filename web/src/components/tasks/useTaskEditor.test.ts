@@ -8,6 +8,8 @@ import {
   makeDrive,
   makeTask,
 } from '../../test/fixtures';
+import { registerJobPollTrigger } from '../../stores/appDomainsStore';
+import { getToasts } from '../../stores/toastStore';
 import { type UseTaskEditorParams, useTaskEditor } from './useTaskEditor';
 
 function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {
@@ -59,9 +61,6 @@ function makeParams(overrides: Partial<UseTaskEditorParams> = {}): UseTaskEditor
     config: makeConfig(),
     presetDraft: null,
     onClearPresetDraft: vi.fn(),
-    onRefreshAll: vi.fn().mockResolvedValue(undefined),
-    onTriggerJobPoll: vi.fn(),
-    notify: vi.fn(),
     ...overrides,
   };
 }
@@ -212,6 +211,8 @@ describe('useTaskEditor', () => {
   it('validates required fields, creates and updates tasks, and handles API errors without losing draft', async () => {
     const params = makeParams();
     const calls = installFetchRouter({
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
       'POST /api/tasks': (req) => ({ ...req.body, id: 'task-created' }),
       'PUT /api/tasks/task-1': (req) => req.body,
     });
@@ -234,7 +235,9 @@ describe('useTaskEditor', () => {
     await act(async () => {
       await result.current.saveEditing();
     });
-    expect(params.notify).toHaveBeenCalledWith('error', '请填写任务名称与输出根目录');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请填写任务名称与输出根目录' })
+    );
     expect(calls).toHaveLength(0);
 
     // Create new task (POST)
@@ -248,12 +251,12 @@ describe('useTaskEditor', () => {
     await act(async () => {
       await result.current.saveEditing();
     });
-    expect(calls).toHaveLength(1);
-    expect(calls[0].method).toBe('POST');
-    expect(calls[0].url).toBe('/api/tasks');
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/api/tasks')).toBe(true);
     expect(result.current.editing).toBeNull();
-    expect(params.notify).toHaveBeenCalledWith('success', '同步任务已保存');
-    expect(params.onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '同步任务已保存' })
+    );
+    expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/tasks')).toHaveLength(1);
 
     // Update existing task (PUT)
     act(() => {
@@ -262,11 +265,9 @@ describe('useTaskEditor', () => {
     await act(async () => {
       await result.current.saveEditing();
     });
-    expect(calls).toHaveLength(2);
-    expect(calls[1].method).toBe('PUT');
-    expect(calls[1].url).toBe('/api/tasks/task-1');
+    expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/tasks/task-1')).toBe(true);
     expect(result.current.editing).toBeNull();
-    expect(params.onRefreshAll).toHaveBeenCalledTimes(2);
+    expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/tasks')).toHaveLength(2);
 
     // Error handling keeps editing draft open and notifies error
     installFetchRouter({
@@ -279,7 +280,9 @@ describe('useTaskEditor', () => {
       await result.current.saveEditing();
     });
     expect(result.current.editing).not.toBeNull();
-    expect(params.notify).toHaveBeenCalledWith('error', expect.stringContaining('output dir'));
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: expect.stringContaining('output dir') })
+    );
   });
 
   it('preserves empty folder_mappings when saving unrelated edits on a legacy task', async () => {
@@ -294,6 +297,8 @@ describe('useTaskEditor', () => {
     });
     const params = makeParams({ tasks: [legacyTask] });
     const calls = installFetchRouter({
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
       'PUT /api/tasks/task-legacy': (req) => req.body,
     });
 
@@ -317,10 +322,9 @@ describe('useTaskEditor', () => {
       await result.current.saveEditing();
     });
 
-    expect(calls).toHaveLength(1);
-    expect(calls[0].method).toBe('PUT');
-    expect(calls[0].url).toBe('/api/tasks/task-legacy');
-    expect(calls[0].body).toMatchObject({
+    const putCall = calls.find((c) => c.method === 'PUT' && c.url === '/api/tasks/task-legacy');
+    expect(putCall).toBeDefined();
+    expect(putCall?.body).toMatchObject({
       id: 'task-legacy',
       name: 'Anime Legacy Updated',
       poll_interval_seconds: 120,
@@ -332,11 +336,16 @@ describe('useTaskEditor', () => {
 
   it('runs tasks asynchronously across modes, reports duplicate skips, resolves pickerDrive, and cleans up on errors', async () => {
     const params = makeParams();
+    const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
     const task = params.tasks[0];
     let runSeq = 0;
     const outcomes = new Map<string, SyncExecutionStats>();
 
     const calls = installFetchRouter({
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
+      'GET /api/approvals': () => [],
       'POST /api/tasks/task-1/run/start': (req) => {
         runSeq += 1;
         const jobId = `job-${runSeq}`;
@@ -395,24 +404,35 @@ describe('useTaskEditor', () => {
       dry_run: true,
       duplicate_policy: 'skip',
     });
-    expect(params.notify).toHaveBeenCalledWith(
-      'info',
-      expect.stringContaining('演练 · 按目录树同步')
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: expect.stringContaining('演练 · 按目录树同步'),
+      })
     );
-    expect(params.notify).toHaveBeenCalledWith('info', expect.stringContaining('跳过重名冲突 2'));
-    expect(params.onTriggerJobPoll).toHaveBeenCalled();
-    expect(params.onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: expect.stringContaining('跳过重名冲突 2'),
+      })
+    );
+    expect(onTriggerJobPoll).toHaveBeenCalled();
+    expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/tasks')).toHaveLength(1);
 
     // Force generate triggers success toast when no skipped conflicts
     await act(async () => {
       await result.current.runTask(task, 'full_tree', false, 'force_generate');
     });
     await waitFor(() => {
-      expect(params.notify).toHaveBeenCalledWith('success', expect.stringContaining('+4 / -2'));
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: expect.stringContaining('+4 / -2') })
+      );
     });
-    expect(params.notify).toHaveBeenCalledWith(
-      'info',
-      expect.stringContaining('树同步（强制生成重名项）')
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: expect.stringContaining('树同步（强制生成重名项）'),
+      })
     );
 
     // Duplicate start returns started=false and notifies without polling
@@ -427,9 +447,11 @@ describe('useTaskEditor', () => {
       await result.current.runTask(task, 'full_tree', false, 'skip');
     });
     expect(result.current.runningTaskId).toBe('');
-    expect(params.notify).toHaveBeenCalledWith(
-      'info',
-      expect.stringContaining('已有正在运行的后台同步任务')
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: expect.stringContaining('已有正在运行的后台同步任务'),
+      })
     );
 
     // Error during startRunTask notifies error and resets runningTaskId
@@ -442,7 +464,9 @@ describe('useTaskEditor', () => {
     await waitFor(() => {
       expect(result.current.runningTaskId).toBe('');
     });
-    expect(params.notify).toHaveBeenCalledWith('error', expect.stringContaining('mount offline'));
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: expect.stringContaining('mount offline') })
+    );
   });
 
   it('tracks isDirty, switches to dirs tab on field validation errors, clears errors on edit, and locks duplicate saves', async () => {
@@ -450,6 +474,8 @@ describe('useTaskEditor', () => {
     let resolveCreate!: () => void;
     let postCount = 0;
     installFetchRouter({
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
       'POST /api/tasks': (req) => {
         postCount += 1;
         return new Promise((resolve) => {
@@ -537,6 +563,8 @@ describe('useTaskEditor', () => {
   it('flags missing mount_check_group_id on open, blocks save, and saves cleanly once cleared to empty', async () => {
     let savedPayload: SyncTask | null = null;
     installFetchRouter({
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
       'PUT /api/tasks/task-broken-mc': ({ body }) => {
         savedPayload = body as SyncTask;
         return savedPayload;
@@ -568,7 +596,9 @@ describe('useTaskEditor', () => {
     });
     expect(result.current.editTab).toBe('dirs');
     expect(savedPayload).toBeNull();
-    expect(params.notify).toHaveBeenCalledWith('error', expect.stringContaining('mc-deleted-1'));
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: expect.stringContaining('mc-deleted-1') })
+    );
 
     // Clearing mount_check_group_id clears the inline error and allows saving.
     act(() => {

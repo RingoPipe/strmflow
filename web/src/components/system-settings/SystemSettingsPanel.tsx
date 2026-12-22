@@ -3,8 +3,10 @@ import { Save } from 'lucide-react';
 import type { AppConfig, StrmDefaultsConfig } from '../../types';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { saveAppConfig, useAppConfig } from '../../stores/appDomainsStore';
 import { setBrandIcon } from '../../stores/brandIconStore';
 import { useSubPageTitle } from '../../stores/pageTitleStore';
+import { notify } from '../../stores/toastStore';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
 import { PageHeader } from '../ui/PageHeader';
 import { Panel } from '../ui/Layout';
@@ -23,14 +25,15 @@ import {
   normalizeSystemConfig,
   parseOutboundAllowlist,
 } from './systemSettingsHelpers';
-import {
-  DEFAULT_STRM_DEFS,
-  SETTINGS_SECTIONS,
-  type SettingsSection,
-  type SystemSettingsPanelProps,
-} from './systemSettingsTypes';
+import { DEFAULT_STRM_DEFS, SETTINGS_SECTIONS, type SettingsSection } from './systemSettingsTypes';
 
-export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSettingsPanelProps) {
+export function SystemSettingsPanel() {
+  const config = useAppConfig();
+  if (!config) return null;
+  return <SystemSettingsPanelContent config={config} />;
+}
+
+function SystemSettingsPanelContent({ config }: { config: AppConfig }) {
   const [sec, setSec] = useState<SettingsSection>('auth');
   const [allowlistText, setAllowlistText] = useState<string>(() =>
     formatOutboundAllowlist(config.server.outbound_allowlist)
@@ -89,7 +92,9 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
     }
     setSaving(true);
     try {
-      await runSave(() => onSaveConfig(draft));
+      await runSave(async () => {
+        await saveAppConfig(draft);
+      });
       setBrandIcon(draft.server.brand_icon);
       notify('success', '系统设置已保存');
     } catch (e: unknown) {
@@ -105,7 +110,9 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
   };
 
   const handleRestoreConfig = async (parsed: AppConfig) => {
-    await runSave(() => onSaveConfig(parsed, { restore: true }));
+    await runSave(async () => {
+      await saveAppConfig(parsed, { restore: true });
+    });
   };
 
   return (
@@ -180,20 +187,12 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
 
             {sec === 'defaults' && <SyncDefaultsSection defs={defs} onPatchDefs={setDefs} />}
 
-            {sec === 'logging' && (
-              <LoggingPolicySection draft={draft} onChange={setDraft} notify={notify} />
-            )}
+            {sec === 'logging' && <LoggingPolicySection draft={draft} onChange={setDraft} />}
 
-            {sec === 'update' && (
-              <SystemUpdateSection draft={draft} onChange={setDraft} notify={notify} />
-            )}
+            {sec === 'update' && <SystemUpdateSection draft={draft} onChange={setDraft} />}
 
             {sec === 'backup' && (
-              <BackupRestoreSection
-                draft={draft}
-                onRestoreConfig={handleRestoreConfig}
-                notify={notify}
-              />
+              <BackupRestoreSection draft={draft} onRestoreConfig={handleRestoreConfig} />
             )}
           </div>
         </Panel>

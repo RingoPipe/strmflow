@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import type { FmLocalOrganizeResp } from '../../../types';
 import { LocalOrganizeModal } from './LocalOrganizeModal';
+import { getToasts } from '../../../stores/toastStore';
 
 function makeOrganizeResp(overrides: Partial<FmLocalOrganizeResp> = {}): FmLocalOrganizeResp {
   return {
@@ -33,14 +34,7 @@ describe('LocalOrganizeModal', () => {
         })
     );
 
-    render(
-      <LocalOrganizeModal
-        rootPath="/data/strm"
-        onClose={vi.fn()}
-        onDone={vi.fn()}
-        notify={vi.fn()}
-      />
-    );
+    render(<LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={vi.fn()} />);
 
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveAttribute('aria-modal', 'true');
@@ -73,7 +67,6 @@ describe('LocalOrganizeModal', () => {
 
   it('invalidates stale preview on option change, aborts superseded dry-run, and executes live cleanup', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onDone = vi.fn();
 
     let resolveSecondDryRun!: (resp: FmLocalOrganizeResp) => void;
@@ -118,9 +111,7 @@ describe('LocalOrganizeModal', () => {
         });
       });
 
-    render(
-      <LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} notify={notify} />
-    );
+    render(<LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} />);
 
     expect(await screen.findByText('/data/strm/Empty')).toBeInTheDocument();
     expect(screen.getByText('/data/strm/Orphan.nfo')).toBeInTheDocument();
@@ -191,14 +182,15 @@ describe('LocalOrganizeModal', () => {
     );
 
     expect(await screen.findByText('已实际清理 1 个项目。')).toBeInTheDocument();
-    expect(notify).toHaveBeenCalledWith('success', '本地目录整理完成：已清理 1 项');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '本地目录整理完成：已清理 1 项' })
+    );
     expect(onDone).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: /确认清理 \(1\)/ })).toBeDisabled();
   });
 
   it('aborts dry-run on unmount but preserves background live cleanup when closing modal', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onDone = vi.fn();
 
     let dryRunSignal: AbortSignal | undefined;
@@ -210,12 +202,7 @@ describe('LocalOrganizeModal', () => {
       });
 
     const firstRender = render(
-      <LocalOrganizeModal
-        rootPath="/data/strm"
-        onClose={vi.fn()}
-        onDone={vi.fn()}
-        notify={vi.fn()}
-      />
+      <LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={vi.fn()} />
     );
     expect(dryRunSignal?.aborted).toBe(false);
     firstRender.unmount();
@@ -241,7 +228,7 @@ describe('LocalOrganizeModal', () => {
 
     const onClose = vi.fn();
     const { unmount } = render(
-      <LocalOrganizeModal rootPath="/data/strm" onClose={onClose} onDone={onDone} notify={notify} />
+      <LocalOrganizeModal rootPath="/data/strm" onClose={onClose} onDone={onDone} />
     );
 
     const cleanBtn = await screen.findByRole('button', { name: /确认清理 \(2\)/ });
@@ -260,14 +247,15 @@ describe('LocalOrganizeModal', () => {
     );
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '本地目录整理完成：已清理 2 项');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '本地目录整理完成：已清理 2 项' })
+      );
       expect(onDone).toHaveBeenCalledTimes(1);
     });
   });
 
   it('notifies errors when dry-run scan or live cleanup fails', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onDone = vi.fn();
 
     vi.spyOn(fileManagerApi, 'fmLocalOrganize')
@@ -281,12 +269,12 @@ describe('LocalOrganizeModal', () => {
       )
       .mockRejectedValueOnce(new Error('删除失败'));
 
-    render(
-      <LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} notify={notify} />
-    );
+    render(<LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} />);
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '目录无权限');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '目录无权限' })
+      );
     });
 
     await user.click(screen.getByRole('button', { name: /重新预演/ }));
@@ -294,7 +282,9 @@ describe('LocalOrganizeModal', () => {
     await user.click(cleanBtn);
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '删除失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '删除失败' })
+      );
     });
     expect(onDone).not.toHaveBeenCalled();
   });

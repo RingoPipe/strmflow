@@ -16,6 +16,7 @@ import type { ActiveJob } from '../types';
 import { ConfirmProvider } from './ui/ConfirmDialog';
 import { DrivesListTable } from './drives/list/DrivesListTable';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
+import { FilePaneProvider } from './file-manager/context/FilePaneProvider';
 import { FilePaneMobileRow } from './file-manager/FilePaneRow';
 import { FilePaneTable } from './file-manager/FilePaneTable';
 import type { FilePaneController } from './file-manager/hooks/useFilePaneState';
@@ -25,7 +26,10 @@ import { AccountMobileCard } from './oauth-studio/AccountTableRow';
 import { AlistTargetsTab } from './storage/AlistTargetsTab';
 import { MountChecksTab } from './storage/MountChecksTab';
 import { RcloneTargetsTab } from './storage/RcloneTargetsTab';
+import { TasksListProvider } from './tasks/list/TasksListProvider';
 import { TasksListTable } from './tasks/TasksListTable';
+import { registerJobPollTrigger } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
 
 describe('Mobile responsive card views', () => {
   const originalMatchMedia = window.matchMedia;
@@ -98,29 +102,31 @@ describe('Mobile responsive card views', () => {
             onControlJob: vi.fn().mockResolvedValue(undefined),
           }}
         />
-        <TasksListTable
-          tasks={[task]}
-          filtered={[task]}
-          drives={[drive]}
-          pools={[]}
-          accounts={[account]}
-          activeJobs={[]}
-          kw=""
-          statusFilter="all"
-          driveFilter=""
-          runningTaskId=""
-          runningLabel=""
-          onKwChange={vi.fn()}
-          onStatusFilterChange={vi.fn()}
-          onDriveFilterChange={vi.fn()}
-          onCreateNew={vi.fn()}
-          onEditTask={vi.fn()}
-          onCloneTask={vi.fn()}
-          onRunTask={onRunTask}
-          onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
+        <TasksListProvider
+          value={{
+            tasks: [task],
+            filtered: [task],
+            drives: [drive],
+            pools: [],
+            accounts: [account],
+            activeJobs: [],
+            kw: '',
+            statusFilter: 'all',
+            driveFilter: '',
+            runningTaskId: '',
+            runningLabel: '',
+            syncingAll: false,
+            onKwChange: vi.fn(),
+            onStatusFilterChange: vi.fn(),
+            onDriveFilterChange: vi.fn(),
+            onCreateNew: vi.fn(),
+            onEditTask: vi.fn(),
+            onCloneTask: vi.fn(),
+            onRunTask,
+          }}
+        >
+          <TasksListTable />
+        </TasksListProvider>
       </ConfirmProvider>
     );
 
@@ -389,7 +395,7 @@ describe('Mobile responsive card views', () => {
   it('supports active/cancelling task jobs, error status, and cancel flow on mobile', async () => {
     const cancelSpy = vi.spyOn(authApi, 'cancelJob').mockResolvedValue({ ok: true });
     const onTriggerJobPoll = vi.fn();
-    const notify = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
     const account = makeAccount();
     const drive = makeDrive();
 
@@ -434,29 +440,31 @@ describe('Mobile responsive card views', () => {
     try {
       render(
         <ConfirmProvider>
-          <TasksListTable
-            tasks={[runningTask, cancellingTask, erroredTask]}
-            filtered={[runningTask, cancellingTask, erroredTask]}
-            drives={[drive]}
-            pools={[]}
-            accounts={[account]}
-            activeJobs={activeJobs}
-            kw=""
-            statusFilter="all"
-            driveFilter=""
-            runningTaskId=""
-            runningLabel=""
-            onKwChange={vi.fn()}
-            onStatusFilterChange={vi.fn()}
-            onDriveFilterChange={vi.fn()}
-            onCreateNew={vi.fn()}
-            onEditTask={vi.fn()}
-            onCloneTask={vi.fn()}
-            onRunTask={vi.fn()}
-            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-            onTriggerJobPoll={onTriggerJobPoll}
-            notify={notify}
-          />
+          <TasksListProvider
+            value={{
+              tasks: [runningTask, cancellingTask, erroredTask],
+              filtered: [runningTask, cancellingTask, erroredTask],
+              drives: [drive],
+              pools: [],
+              accounts: [account],
+              activeJobs,
+              kw: '',
+              statusFilter: 'all',
+              driveFilter: '',
+              runningTaskId: '',
+              runningLabel: '',
+              syncingAll: false,
+              onKwChange: vi.fn(),
+              onStatusFilterChange: vi.fn(),
+              onDriveFilterChange: vi.fn(),
+              onCreateNew: vi.fn(),
+              onEditTask: vi.fn(),
+              onCloneTask: vi.fn(),
+              onRunTask: vi.fn(),
+            }}
+          >
+            <TasksListTable />
+          </TasksListProvider>
         </ConfirmProvider>
       );
 
@@ -473,7 +481,9 @@ describe('Mobile responsive card views', () => {
       await waitFor(() => {
         expect(cancelSpy).toHaveBeenCalledWith('job-run-1');
       });
-      expect(notify).toHaveBeenCalledWith('info', '正在安全停止「Running Sync」...');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'info', text: '正在安全停止「Running Sync」...' })
+      );
       expect(onTriggerJobPoll).toHaveBeenCalledTimes(1);
 
       const cancellingCard = screen.getByTestId('task-mobile-card-task-cancel');
@@ -663,7 +673,11 @@ describe('Mobile responsive card views', () => {
       handleDropOnTarget: vi.fn(),
     } as unknown as FilePaneController;
 
-    const { container } = render(<FilePaneTable ctrl={ctrl} />);
+    const { container } = render(
+      <FilePaneProvider ctrl={ctrl}>
+        <FilePaneTable />
+      </FilePaneProvider>
+    );
 
     const renderedRows = container.querySelectorAll('[data-index]');
     expect(renderedRows.length).toBeGreaterThan(0);
@@ -817,29 +831,31 @@ describe('Mobile responsive card views', () => {
 
     render(
       <ConfirmProvider>
-        <TasksListTable
-          tasks={[enabledTask, disabledStrmOnlyTask]}
-          filtered={[enabledTask, disabledStrmOnlyTask]}
-          drives={[drive]}
-          pools={[pool]}
-          accounts={[account, sa2, sa3]}
-          activeJobs={[]}
-          kw=""
-          statusFilter="all"
-          driveFilter=""
-          runningTaskId=""
-          runningLabel=""
-          onKwChange={vi.fn()}
-          onStatusFilterChange={vi.fn()}
-          onDriveFilterChange={vi.fn()}
-          onCreateNew={vi.fn()}
-          onEditTask={vi.fn()}
-          onCloneTask={vi.fn()}
-          onRunTask={vi.fn()}
-          onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
+        <TasksListProvider
+          value={{
+            tasks: [enabledTask, disabledStrmOnlyTask],
+            filtered: [enabledTask, disabledStrmOnlyTask],
+            drives: [drive],
+            pools: [pool],
+            accounts: [account, sa2, sa3],
+            activeJobs: [],
+            kw: '',
+            statusFilter: 'all',
+            driveFilter: '',
+            runningTaskId: '',
+            runningLabel: '',
+            syncingAll: false,
+            onKwChange: vi.fn(),
+            onStatusFilterChange: vi.fn(),
+            onDriveFilterChange: vi.fn(),
+            onCreateNew: vi.fn(),
+            onEditTask: vi.fn(),
+            onCloneTask: vi.fn(),
+            onRunTask: vi.fn(),
+          }}
+        >
+          <TasksListTable />
+        </TasksListProvider>
       </ConfirmProvider>
     );
 

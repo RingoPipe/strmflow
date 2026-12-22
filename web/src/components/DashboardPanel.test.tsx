@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { subscribeUnauthorized } from '../api/client';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
 import { setOverviewSnapshot } from '../stores/overviewStore';
 
 const sectionRenderCounts = vi.hoisted(() => ({
@@ -107,17 +108,12 @@ describe('DashboardPanel visibility-aware media polling', () => {
       return new Promise<Response>(() => {});
     });
 
-    const { unmount } = render(
-      <DashboardPanel
-        overview={makeOverview()}
-        config={makeConfig()}
-        drives={[makeDrive()]}
-        tasks={[makeTask()]}
-        onNavigate={vi.fn()}
-        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-        notify={vi.fn()}
-      />
-    );
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      drives: [makeDrive()],
+      tasks: [makeTask()],
+    });
+    const { unmount } = render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(signals[0]).toBeInstanceOf(AbortSignal);
@@ -142,17 +138,12 @@ describe('DashboardPanel visibility-aware media polling', () => {
       return Promise.resolve(jsonResponse(makeMediaResp()));
     });
 
-    render(
-      <DashboardPanel
-        overview={makeOverview()}
-        config={makeConfig()}
-        drives={[makeDrive()]}
-        tasks={[makeTask()]}
-        onNavigate={vi.fn()}
-        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-        notify={vi.fn()}
-      />
-    );
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      drives: [makeDrive()],
+      tasks: [makeTask()],
+    });
+    render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(signals[0]?.aborted).toBe(false);
@@ -188,17 +179,12 @@ describe('DashboardPanel visibility-aware media polling', () => {
     fetchMock.mockResolvedValue(jsonResponse({ error: 'unauthorized' }, 401));
 
     try {
-      render(
-        <DashboardPanel
-          overview={makeOverview()}
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onNavigate={vi.fn()}
-          onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-          notify={vi.fn()}
-        />
-      );
+      setAppDomainsStateForTest({
+        config: makeConfig(),
+        drives: [makeDrive()],
+        tasks: [makeTask()],
+      });
+      render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
 
       await act(async () => {
         await Promise.resolve();
@@ -249,17 +235,12 @@ describe('DashboardPanel accessibility', () => {
       }),
     });
 
-    render(
-      <DashboardPanel
-        overview={makeOverview()}
-        config={makeConfig()}
-        drives={[]}
-        tasks={[]}
-        onNavigate={vi.fn()}
-        onRefreshAll={vi.fn(async () => {})}
-        notify={vi.fn()}
-      />
-    );
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      drives: [],
+      tasks: [],
+    });
+    render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
 
     const mediaLink = await screen.findByRole('link', { name: /Interstellar/ });
     expect(mediaLink).toHaveClass('rounded-lg');
@@ -270,8 +251,6 @@ describe('DashboardPanel accessibility', () => {
 describe('DashboardPanel decomposed sections', () => {
   it('renders KPI cards, library filter, expand/collapse poster wall, activity feeds, and tasks table', async () => {
     const onNavigate = vi.fn();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn(async () => {});
 
     const latestItems = Array.from({ length: 9 }, (_, idx) => ({
       server_id: 'emby-1',
@@ -360,15 +339,15 @@ describe('DashboardPanel decomposed sections', () => {
       last_status: '完成',
     });
 
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      drives: [drive],
+      tasks: [task],
+    });
     render(
       <DashboardPanel
         overview={makeOverview({ total_indexed_nodes: 9876, active_watches: 2, total_drives: 3 })}
-        config={makeConfig()}
-        drives={[drive]}
-        tasks={[task]}
         onNavigate={onNavigate}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
       />
     );
 
@@ -440,23 +419,14 @@ describe('DashboardPanel overview render isolation', () => {
       );
     });
 
-    const config = makeConfig();
-    const drives = [makeDrive()];
-    const tasks = [makeTask()];
     const onNavigate = vi.fn();
-    const onRefreshAll = vi.fn(async () => {});
-    const notify = vi.fn();
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      drives: [makeDrive()],
+      tasks: [makeTask()],
+    });
 
-    render(
-      <DashboardPanel
-        config={config}
-        drives={drives}
-        tasks={tasks}
-        onNavigate={onNavigate}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
-      />
-    );
+    render(<DashboardPanel onNavigate={onNavigate} />);
 
     expect(await screen.findByText('连续运行 1h 0m')).toBeInTheDocument();
 

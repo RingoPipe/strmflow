@@ -11,11 +11,13 @@ import {
 } from '../../test/fixtures';
 import { FileManagerPanel } from '../FileManagerPanel';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
+import { setAppDomainsStateForTest } from '../../stores/appDomainsStore';
 import { FilePaneRow } from './FilePaneRow';
 import { compareFmEntries, FILE_NAME_COLLATOR, useFilePaneState } from './hooks/useFilePaneState';
 import type { FmEntry } from '../../types';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import { FilePaneTable } from './FilePaneTable';
+import { FilePaneProvider } from './context/FilePaneProvider';
 
 function makeController(overrides: Partial<FilePaneController> = {}): FilePaneController {
   const activeMedium = makeMedium();
@@ -32,7 +34,6 @@ function makeController(overrides: Partial<FilePaneController> = {}): FilePaneCo
     onAnyPaneShouldReload: vi.fn(),
     onMediaChanged: vi.fn().mockResolvedValue(undefined),
     onOpenAddRoot: vi.fn(),
-    notify: vi.fn(),
     selectedMediumId: activeMedium.id,
     setSelectedMediumId: vi.fn(),
     activeMedium,
@@ -159,12 +160,14 @@ describe('FilePaneTable', () => {
     );
 
     const { container } = render(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           displayedEntries: entries,
           entryCounts: { total: entries.length, folders: 0, files: entries.length },
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     const renderedDataRows = container.querySelectorAll('tbody tr[data-index]');
@@ -186,7 +189,7 @@ describe('FilePaneTable', () => {
     const toggleSelectAll = vi.fn();
 
     const { rerender } = render(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           displayedEntries: entries,
           selectedIds: new Set(['f1', 'f2']),
@@ -194,7 +197,9 @@ describe('FilePaneTable', () => {
           toggleSort,
           toggleSelectAll,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     const selectAllCheckbox = screen.getByRole('checkbox', { name: '全选当前目录' });
@@ -208,21 +213,25 @@ describe('FilePaneTable', () => {
     expect(toggleSort.mock.calls).toEqual([['name'], ['size'], ['modified_time']]);
 
     rerender(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           compact: true,
           displayedEntries: entries,
           toggleSort,
           toggleSelectAll,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
     expect(screen.queryByRole('button', { name: '修改时间' })).not.toBeInTheDocument();
   });
 
   it('renders loading skeletons when loading with no displayed entries', () => {
     const { container } = render(
-      <FilePaneTable ctrl={makeController({ loading: true, displayedEntries: [] })} />
+      <FilePaneProvider ctrl={makeController({ loading: true, displayedEntries: [] })}>
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     expect(container.querySelectorAll('tbody tr')).toHaveLength(5);
@@ -235,14 +244,16 @@ describe('FilePaneTable', () => {
     const onOpenAddRoot = vi.fn();
 
     const { rerender } = render(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           isMissingRoot: true,
           initializingRoot: false,
           handleInitMissingRoot,
           onOpenAddRoot,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     expect(screen.getByText('本地目录尚未创建')).toBeInTheDocument();
@@ -255,14 +266,16 @@ describe('FilePaneTable', () => {
     expect(onOpenAddRoot).toHaveBeenCalledTimes(1);
 
     rerender(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           isMissingRoot: true,
           initializingRoot: true,
           handleInitMissingRoot,
           onOpenAddRoot,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
     expect(screen.getByRole('button', { name: '正在创建...' })).toBeDisabled();
   });
@@ -272,24 +285,32 @@ describe('FilePaneTable', () => {
     const refreshCurrent = vi.fn().mockResolvedValue(undefined);
 
     const { rerender } = render(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           error: 'permission denied',
           displayedEntries: [],
           refreshCurrent,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     expect(screen.getByText('目录列表加载失败，请检查权限或目录状态后重试。')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '重新加载' }));
     expect(refreshCurrent).toHaveBeenCalledWith(false);
 
-    rerender(<FilePaneTable ctrl={makeController({ displayedEntries: [], searchInput: '' })} />);
+    rerender(
+      <FilePaneProvider ctrl={makeController({ displayedEntries: [], searchInput: '' })}>
+        <FilePaneTable />
+      </FilePaneProvider>
+    );
     expect(screen.getByText('当前目录为空（右键可新建文件夹）')).toBeInTheDocument();
 
     rerender(
-      <FilePaneTable ctrl={makeController({ displayedEntries: [], searchInput: 'nonexistent' })} />
+      <FilePaneProvider ctrl={makeController({ displayedEntries: [], searchInput: 'nonexistent' })}>
+        <FilePaneTable />
+      </FilePaneProvider>
     );
     expect(screen.getByText('没有匹配的文件或文件夹')).toBeInTheDocument();
   });
@@ -298,7 +319,6 @@ describe('FilePaneTable', () => {
 describe('FilePaneTable virtualization and memoized counts', () => {
   it('renders bounded DOM rows for 2,100 entries in single and dual-pane modes while preserving counts, Shift-click range selection, and sorting', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     const localMedium = makeMedium({
       id: 'local:/data/strm',
@@ -356,9 +376,10 @@ describe('FilePaneTable virtualization and memoized counts', () => {
       }),
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 
@@ -465,7 +486,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
 
   it('mounts fewer than 60 rows for 2,000 entries, updates visible rows on scroll, renders strm targets, and defers local filtering', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const localMedium = makeMedium({
       id: 'local:/data/strm',
       medium: 'local',
@@ -514,9 +534,10 @@ describe('FilePaneTable virtualization and memoized counts', () => {
       }),
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 
@@ -553,7 +574,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
 
   it('does not re-render unaffected FilePaneRow instances when toggling a single row checkbox', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onActivatePane = vi.fn();
     const onLocationChange = vi.fn();
     const onDragPayloadChange = vi.fn();
@@ -600,7 +620,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
         isActivePane: true,
         onActivatePane,
         media: [localMedium],
-        tasks: [],
         initialMediumId: localMedium.id,
         compact: false,
         peerLocation: null,
@@ -610,7 +629,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
         onLocationChange,
         onAnyPaneShouldReload,
         onMediaChanged,
-        notify,
       });
 
       const trackedEntries = useMemo(
@@ -715,7 +733,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
 
   it('memoizes FileManagerPanel against unrelated parent re-renders when tasks and drives are unchanged', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const tasks = [makeTask()];
     const rawDrives = [makeDrive()];
     let panelRenderReads = 0;
@@ -751,6 +768,7 @@ describe('FilePaneTable virtualization and memoized counts', () => {
       }),
     });
 
+    setAppDomainsStateForTest({ tasks, drives: trackedDrives });
     function ParentHarness() {
       const [tick, setTick] = useState(0);
       return (
@@ -758,7 +776,7 @@ describe('FilePaneTable virtualization and memoized counts', () => {
           <button type="button" onClick={() => setTick((n) => n + 1)}>
             unrelated-tick-{tick}
           </button>
-          <FileManagerPanel tasks={tasks} drives={trackedDrives} notify={notify} />
+          <FileManagerPanel />
         </div>
       );
     }
@@ -782,7 +800,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
 
   it('renders only one visible FloatingActionDock for the active pane in dual-pane mode and switches on pane focus', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     const localMedium = makeMedium({
       id: 'local:/data/strm',
@@ -847,9 +864,10 @@ describe('FilePaneTable virtualization and memoized counts', () => {
       },
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 

@@ -1,14 +1,14 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { FileManagerPanel } from './FileManagerPanel';
 import { ConfirmProvider } from './ui/ConfirmDialog';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
 import { installFetchRouter, makeDrive, makeFmEntry, makeMedium, makeTask } from '../test/fixtures';
 
 describe('FileManagerPanel single rename, delete confirmation, and transfer flows', () => {
   it('supports single rename, respects delete confirmation gate, and copies/moves selected files across dual panes', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     const localMedium = makeMedium({
       id: 'local:/data/strm',
@@ -67,9 +67,10 @@ describe('FileManagerPanel single rename, delete confirmation, and transfer flow
       'POST /api/fm/move': () => ({ succeeded: 1, failed: 0, errors: [] }),
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 

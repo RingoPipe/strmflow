@@ -13,9 +13,12 @@ import {
 } from '../../test/fixtures';
 import { FileManagerPanel } from '../FileManagerPanel';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
+import { setAppDomainsStateForTest } from '../../stores/appDomainsStore';
+import { getToasts } from '../../stores/toastStore';
 import type { ContextMenuState, PaneLocation } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import { FilePaneContextMenu } from './FilePaneContextMenu';
+import { FilePaneProvider } from './context/FilePaneProvider';
 
 const fileEntry = makeFmEntry({
   id: 'file-1',
@@ -77,7 +80,11 @@ function createController(overrides: Partial<FilePaneController> = {}): FilePane
 
 describe('FilePaneContextMenu', () => {
   it('renders nothing when ctxMenu has never been opened', () => {
-    render(<FilePaneContextMenu ctrl={createController({ ctxMenu: null })} />);
+    render(
+      <FilePaneProvider ctrl={createController({ ctxMenu: null })}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
 
@@ -85,7 +92,11 @@ describe('FilePaneContextMenu', () => {
     const user = userEvent.setup();
     const ctrl = createController();
 
-    render(<FilePaneContextMenu ctrl={ctrl} />);
+    render(
+      <FilePaneProvider ctrl={ctrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
 
     const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     const items = within(menu).getAllByRole('menuitem');
@@ -145,7 +156,11 @@ describe('FilePaneContextMenu', () => {
       readOnly: false,
       canTransferToPeer: true,
     });
-    const { rerender } = render(<FilePaneContextMenu ctrl={gdCtrl} />);
+    const { rerender } = render(
+      <FilePaneProvider ctrl={gdCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
 
     let menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /打开文件夹/ })).toBeInTheDocument();
@@ -165,7 +180,11 @@ describe('FilePaneContextMenu', () => {
       isGdrive: false,
       readOnly: false,
     });
-    rerender(<FilePaneContextMenu ctrl={multiCtrl} />);
+    rerender(
+      <FilePaneProvider ctrl={multiCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
     menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     expect(within(menu).getByText('已选 2 项批量操作')).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /预览 \/ 编辑/ })).not.toBeInTheDocument();
@@ -188,7 +207,11 @@ describe('FilePaneContextMenu', () => {
       readOnly: true,
       canTransferToPeer: true,
     });
-    rerender(<FilePaneContextMenu ctrl={roCtrl} />);
+    rerender(
+      <FilePaneProvider ctrl={roCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
     menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /复制到\.\.\./ })).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /移动到\.\.\./ })).not.toBeInTheDocument();
@@ -207,7 +230,11 @@ describe('FilePaneContextMenu', () => {
       readOnly: false,
       selectedIds: new Set(['1', '2', '3', '4', '5']),
     });
-    const { rerender } = render(<FilePaneContextMenu ctrl={localCtrl} />);
+    const { rerender } = render(
+      <FilePaneProvider ctrl={localCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
 
     let menu = await screen.findByRole('menu', { name: '目录操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /取消全选/ })).toBeInTheDocument();
@@ -233,7 +260,11 @@ describe('FilePaneContextMenu', () => {
       readOnly: true,
       selectedIds: new Set(),
     });
-    rerender(<FilePaneContextMenu ctrl={gdBlankCtrl} />);
+    rerender(
+      <FilePaneProvider ctrl={gdBlankCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
     menu = await screen.findByRole('menu', { name: '目录操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /全选当前列表/ })).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /新建文件夹/ })).not.toBeInTheDocument();
@@ -249,7 +280,11 @@ describe('FilePaneContextMenu', () => {
     const user = userEvent.setup();
     const ctrl = createController();
 
-    render(<FilePaneContextMenu ctrl={ctrl} />);
+    render(
+      <FilePaneProvider ctrl={ctrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
 
     const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     const archiveTrigger = within(menu).getByRole('menuitem', { name: /打包下载/ });
@@ -285,7 +320,6 @@ describe('FilePaneContextMenu', () => {
 
 describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => {
   function setupFileManagerWithEntries() {
-    const notify = vi.fn();
     const localMedium = makeMedium({
       id: 'local:/data/strm',
       medium: 'local',
@@ -315,13 +349,14 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
       }),
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 
-    return { notify, entryA };
+    return { entryA };
   }
 
   it('opens from per-row More actions button with ARIA roles, supports roving focus, and restores focus on Escape without clearing selection', async () => {
@@ -392,7 +427,7 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
       value: { writeText },
     });
 
-    const { notify } = setupFileManagerWithEntries();
+    setupFileManagerWithEntries();
     expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
 
     const rowCheckbox = screen.getByRole('checkbox', { name: '选择 Inception.mkv' });
@@ -416,7 +451,9 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
 
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('/data/strm/Inception.mkv');
-      expect(notify).toHaveBeenCalledWith('info', '已复制路径：/data/strm/Inception.mkv');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'info', text: '已复制路径：/data/strm/Inception.mkv' })
+      );
     });
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     expect(rowCheckbox).toHaveFocus();

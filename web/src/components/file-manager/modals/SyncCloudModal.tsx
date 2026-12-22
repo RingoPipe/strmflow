@@ -15,7 +15,6 @@ export function SyncCloudModal({
   defaultOutputDir,
   onClose,
   onDone,
-  notify,
 }: {
   open?: boolean;
   driveId: string;
@@ -24,7 +23,6 @@ export function SyncCloudModal({
   defaultOutputDir?: string;
   onClose: () => void;
   onDone?: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const {
     driveTasks,
@@ -41,7 +39,6 @@ export function SyncCloudModal({
     tasks,
     defaultOutputDir,
     onDone,
-    notify,
   });
 
   const presetCards: { key: SyncPresetKey; title: string; desc: string; disabled?: boolean }[] = [

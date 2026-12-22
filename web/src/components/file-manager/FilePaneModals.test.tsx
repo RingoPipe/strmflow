@@ -6,6 +6,7 @@ import type { FmEntry, FmListResp, FmStorageMedium, SyncTask } from '../../types
 import { makeFmEntry, makeMedium, makeTask } from '../../test/fixtures';
 import type { PaneLocation } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
+import { FilePaneProvider } from './context/FilePaneProvider';
 import { FilePaneModals } from './FilePaneModals';
 
 interface TransferTarget {
@@ -44,7 +45,6 @@ interface CapturedPreviewEditProps {
   readOnly: boolean;
   onClose: () => void;
   onSaved: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
 interface CapturedBatchRenameProps {
@@ -54,7 +54,6 @@ interface CapturedBatchRenameProps {
   items: FmEntry[];
   onClose: () => void;
   onDone: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
 interface CapturedTargetDirPickerProps {
@@ -75,7 +74,6 @@ interface CapturedSyncCloudProps {
   defaultOutputDir?: string;
   onClose: () => void;
   onDone?: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
 interface CapturedCompareStrmProps {
@@ -85,7 +83,6 @@ interface CapturedCompareStrmProps {
   cloudPath: string;
   tasks: SyncTask[];
   onClose: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
 interface CapturedLocalOrganizeProps {
@@ -93,7 +90,6 @@ interface CapturedLocalOrganizeProps {
   rootPath: string;
   onClose: () => void;
   onDone: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
 const captured = {
@@ -335,7 +331,6 @@ function createMockController(overrides: Partial<FilePaneController> = {}): File
     media: [localMedium, gdriveMedium],
     tasks: sampleTasks,
     onAnyPaneShouldReload: vi.fn(),
-    notify: vi.fn(),
     activeMedium: localMedium,
     listing: localListing,
     showMkdir: false,
@@ -377,6 +372,14 @@ function createMockController(overrides: Partial<FilePaneController> = {}): File
   return { ...base, ...overrides } as unknown as FilePaneController;
 }
 
+function renderWithPane(ctrl: FilePaneController) {
+  return (
+    <FilePaneProvider ctrl={ctrl}>
+      <FilePaneModals />
+    </FilePaneProvider>
+  );
+}
+
 describe('FilePaneModals', () => {
   beforeEach(() => {
     captured.mkdir = null;
@@ -390,7 +393,7 @@ describe('FilePaneModals', () => {
   });
 
   it('renders no modals when all modal flags and targets are inactive', () => {
-    render(<FilePaneModals ctrl={createMockController()} />);
+    render(renderWithPane(createMockController()));
 
     expect(screen.queryByTestId('modal-mkdir')).not.toBeInTheDocument();
     expect(screen.queryByTestId('modal-single-rename')).not.toBeInTheDocument();
@@ -411,7 +414,7 @@ describe('FilePaneModals', () => {
       mkdirError: '',
     });
 
-    const { rerender } = render(<FilePaneModals ctrl={ctrlNoErr} />);
+    const { rerender } = render(renderWithPane(ctrlNoErr));
 
     expect(screen.getByTestId('modal-mkdir')).toBeInTheDocument();
     expect(captured.mkdir?.open).toBe(true);
@@ -429,7 +432,7 @@ describe('FilePaneModals', () => {
       mkdirBusy: false,
       mkdirError: '目录已存在',
     });
-    rerender(<FilePaneModals ctrl={ctrlWithErr} />);
+    rerender(renderWithPane(ctrlWithErr));
 
     expect(captured.mkdir?.error).toBe('目录已存在');
 
@@ -455,7 +458,7 @@ describe('FilePaneModals', () => {
       renameError: '',
     });
 
-    const { rerender } = render(<FilePaneModals ctrl={ctrlNoErr} />);
+    const { rerender } = render(renderWithPane(ctrlNoErr));
 
     expect(screen.getByTestId('modal-single-rename')).toBeInTheDocument();
     expect(captured.singleRename?.open).toBe(true);
@@ -474,7 +477,7 @@ describe('FilePaneModals', () => {
       renameBusy: false,
       renameError: '名称冲突',
     });
-    rerender(<FilePaneModals ctrl={ctrlWithErr} />);
+    rerender(renderWithPane(ctrlWithErr));
 
     expect(captured.singleRename?.error).toBe('名称冲突');
 
@@ -493,12 +496,12 @@ describe('FilePaneModals', () => {
   it('gates PreviewEditModal on previewTarget and activeMedium and wires save and close callbacks', async () => {
     const user = userEvent.setup();
     const { rerender } = render(
-      <FilePaneModals
-        ctrl={createMockController({
+      renderWithPane(
+        createMockController({
           previewTarget: sampleEntries[0],
           activeMedium: undefined,
-        })}
-      />
+        })
+      )
     );
     expect(screen.queryByTestId('modal-preview-edit')).not.toBeInTheDocument();
 
@@ -507,7 +510,7 @@ describe('FilePaneModals', () => {
       activeMedium: gdriveMedium,
       readOnly: true,
     });
-    rerender(<FilePaneModals ctrl={ctrl} />);
+    rerender(renderWithPane(ctrl));
 
     expect(await screen.findByTestId('modal-preview-edit')).toBeInTheDocument();
     expect(captured.previewEdit?.open).toBe(true);
@@ -515,7 +518,6 @@ describe('FilePaneModals', () => {
     expect(captured.previewEdit?.driveId).toBe('drv-1');
     expect(captured.previewEdit?.item).toBe(sampleEntries[0]);
     expect(captured.previewEdit?.readOnly).toBe(true);
-    expect(captured.previewEdit?.notify).toBe(ctrl.notify);
 
     await user.click(screen.getByRole('button', { name: 'preview-save' }));
     expect(ctrl.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
@@ -530,13 +532,13 @@ describe('FilePaneModals', () => {
   it('gates BatchRenameModal on showBatchRename, activeMedium, and non-empty selectedItems', async () => {
     const user = userEvent.setup();
     const { rerender } = render(
-      <FilePaneModals
-        ctrl={createMockController({
+      renderWithPane(
+        createMockController({
           showBatchRename: true,
           activeMedium: localMedium,
           selectedItems: [],
-        })}
-      />
+        })
+      )
     );
     expect(screen.queryByTestId('modal-batch-rename')).not.toBeInTheDocument();
 
@@ -545,14 +547,13 @@ describe('FilePaneModals', () => {
       activeMedium: gdriveMedium,
       selectedItems: sampleEntries,
     });
-    rerender(<FilePaneModals ctrl={ctrl} />);
+    rerender(renderWithPane(ctrl));
 
     expect(await screen.findByTestId('modal-batch-rename')).toBeInTheDocument();
     expect(captured.batchRename?.open).toBe(true);
     expect(captured.batchRename?.medium).toBe('gdrive');
     expect(captured.batchRename?.driveId).toBe('drv-1');
     expect(captured.batchRename?.items).toEqual(sampleEntries);
-    expect(captured.batchRename?.notify).toBe(ctrl.notify);
 
     await user.click(screen.getByRole('button', { name: 'batch-done' }));
     expect(ctrl.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
@@ -567,13 +568,13 @@ describe('FilePaneModals', () => {
   it('wires TargetDirPickerModal labels for move vs copy, peerLocation fallback, and confirm/close', async () => {
     const user = userEvent.setup();
     const { rerender } = render(
-      <FilePaneModals
-        ctrl={createMockController({
+      renderWithPane(
+        createMockController({
           transferAction: 'move',
           activeMedium: localMedium,
           selectedItems: [],
-        })}
-      />
+        })
+      )
     );
     expect(screen.queryByTestId('modal-target-picker')).not.toBeInTheDocument();
 
@@ -583,7 +584,7 @@ describe('FilePaneModals', () => {
       selectedItems: sampleEntries,
       peerLocation: samplePeerLocation,
     });
-    rerender(<FilePaneModals ctrl={moveCtrl} />);
+    rerender(renderWithPane(moveCtrl));
 
     expect(await screen.findByTestId('modal-target-picker')).toBeInTheDocument();
     expect(screen.getByTestId('slot-移动项目到目标位置')).toHaveAttribute(
@@ -610,7 +611,7 @@ describe('FilePaneModals', () => {
       selectedItems: [sampleEntries[0]],
       peerLocation: null,
     });
-    rerender(<FilePaneModals ctrl={copyCtrl} />);
+    rerender(renderWithPane(copyCtrl));
 
     expect(await screen.findByTestId('modal-target-picker')).toBeInTheDocument();
     expect(screen.getByTestId('slot-复制项目到目标位置')).toHaveAttribute(
@@ -628,26 +629,26 @@ describe('FilePaneModals', () => {
   it('gates SyncCloudModal on isGdrive and selectedItems and wires props and callbacks', async () => {
     const user = userEvent.setup();
     const { rerender } = render(
-      <FilePaneModals
-        ctrl={createMockController({
+      renderWithPane(
+        createMockController({
           showSyncModal: true,
           activeMedium: localMedium,
           isGdrive: false,
           selectedItems: sampleEntries,
-        })}
-      />
+        })
+      )
     );
     expect(screen.queryByTestId('modal-sync-cloud')).not.toBeInTheDocument();
 
     rerender(
-      <FilePaneModals
-        ctrl={createMockController({
+      renderWithPane(
+        createMockController({
           showSyncModal: true,
           activeMedium: gdriveMedium,
           isGdrive: true,
           selectedItems: [],
-        })}
-      />
+        })
+      )
     );
     expect(screen.queryByTestId('modal-sync-cloud')).not.toBeInTheDocument();
 
@@ -658,7 +659,7 @@ describe('FilePaneModals', () => {
       selectedItems: sampleEntries,
       suggestedLocalOutputDir: '/data/strm/Peer',
     });
-    rerender(<FilePaneModals ctrl={ctrl} />);
+    rerender(renderWithPane(ctrl));
 
     expect(await screen.findByTestId('modal-sync-cloud')).toBeInTheDocument();
     expect(captured.syncCloud?.open).toBe(true);
@@ -666,7 +667,6 @@ describe('FilePaneModals', () => {
     expect(captured.syncCloud?.selectedItems).toEqual(sampleEntries);
     expect(captured.syncCloud?.tasks).toEqual(sampleTasks);
     expect(captured.syncCloud?.defaultOutputDir).toBe('/data/strm/Peer');
-    expect(captured.syncCloud?.notify).toBe(ctrl.notify);
 
     await user.click(screen.getByRole('button', { name: 'sync-done' }));
     expect(ctrl.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
@@ -681,26 +681,26 @@ describe('FilePaneModals', () => {
   it('gates CompareStrmModal on isGdrive and listing and wires props and close callbacks', async () => {
     const user = userEvent.setup();
     const { rerender } = render(
-      <FilePaneModals
-        ctrl={createMockController({
+      renderWithPane(
+        createMockController({
           showCompareStrm: true,
           activeMedium: localMedium,
           isGdrive: false,
           listing: localListing,
-        })}
-      />
+        })
+      )
     );
     expect(screen.queryByTestId('modal-compare-strm')).not.toBeInTheDocument();
 
     rerender(
-      <FilePaneModals
-        ctrl={createMockController({
+      renderWithPane(
+        createMockController({
           showCompareStrm: true,
           activeMedium: gdriveMedium,
           isGdrive: true,
           listing: null,
-        })}
-      />
+        })
+      )
     );
     expect(screen.queryByTestId('modal-compare-strm')).not.toBeInTheDocument();
 
@@ -710,7 +710,7 @@ describe('FilePaneModals', () => {
       isGdrive: true,
       listing: gdriveListing,
     });
-    rerender(<FilePaneModals ctrl={ctrl} />);
+    rerender(renderWithPane(ctrl));
 
     expect(await screen.findByTestId('modal-compare-strm')).toBeInTheDocument();
     expect(captured.compareStrm?.open).toBe(true);
@@ -718,7 +718,6 @@ describe('FilePaneModals', () => {
     expect(captured.compareStrm?.folderId).toBe('folder-movies');
     expect(captured.compareStrm?.cloudPath).toBe('/Movies');
     expect(captured.compareStrm?.tasks).toEqual(sampleTasks);
-    expect(captured.compareStrm?.notify).toBe(ctrl.notify);
 
     await user.click(screen.getByRole('button', { name: 'compare-close' }));
     await user.click(screen.getByTestId('slot-close-网盘与本地 STRM 对照'));
@@ -730,26 +729,26 @@ describe('FilePaneModals', () => {
   it('gates LocalOrganizeModal on !isGdrive and listing and wires props and callbacks', async () => {
     const user = userEvent.setup();
     const { rerender } = render(
-      <FilePaneModals
-        ctrl={createMockController({
+      renderWithPane(
+        createMockController({
           showLocalOrganize: true,
           activeMedium: gdriveMedium,
           isGdrive: true,
           listing: gdriveListing,
-        })}
-      />
+        })
+      )
     );
     expect(screen.queryByTestId('modal-local-organize')).not.toBeInTheDocument();
 
     rerender(
-      <FilePaneModals
-        ctrl={createMockController({
+      renderWithPane(
+        createMockController({
           showLocalOrganize: true,
           activeMedium: localMedium,
           isGdrive: false,
           listing: null,
-        })}
-      />
+        })
+      )
     );
     expect(screen.queryByTestId('modal-local-organize')).not.toBeInTheDocument();
 
@@ -759,12 +758,11 @@ describe('FilePaneModals', () => {
       isGdrive: false,
       listing: localListing,
     });
-    rerender(<FilePaneModals ctrl={ctrl} />);
+    rerender(renderWithPane(ctrl));
 
     expect(await screen.findByTestId('modal-local-organize')).toBeInTheDocument();
     expect(captured.localOrganize?.open).toBe(true);
     expect(captured.localOrganize?.rootPath).toBe('/data/strm/Movies');
-    expect(captured.localOrganize?.notify).toBe(ctrl.notify);
 
     await user.click(screen.getByRole('button', { name: 'organize-done' }));
     expect(ctrl.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);

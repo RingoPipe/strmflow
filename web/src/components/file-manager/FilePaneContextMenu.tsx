@@ -24,11 +24,13 @@ import {
 import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
 import { PopoverMenuItem } from '../ui/PopoverMenu';
 import type { ContextMenuState } from './fileManagerTypes';
-import type { FilePaneController } from './hooks/useFilePaneState';
-
-interface FilePaneContextMenuProps {
-  ctrl: FilePaneController;
-}
+import {
+  useFilePaneMeta,
+  useFilePaneModalsContext,
+  useFilePaneNavigation,
+  useFilePaneSearch,
+  useFilePaneSelectionContext,
+} from './context/filePaneContext';
 
 const defaultItemCls =
   'w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08] focus:bg-black/[0.05] dark:focus:bg-white/[0.08] data-[highlighted]:bg-black/[0.05] dark:data-[highlighted]:bg-white/[0.08] focus-visible:outline-offset-[-2px] text-left';
@@ -54,37 +56,34 @@ function MenuItem({
   );
 }
 
-export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
+export function FilePaneContextMenu() {
+  const { readOnly, isGdrive, canTransferToPeer, peerLocation } = useFilePaneMeta();
+  const { handleOpenEntry, handleNotifyRefresh, refreshCurrent } = useFilePaneNavigation();
+  const { displayedEntries } = useFilePaneSearch();
   const {
     ctxMenu,
     ctxMenuRef: menuRef,
     selectedItems,
     selectedIds,
-    displayedEntries,
-    readOnly,
-    busyAction,
-    isGdrive,
-    canTransferToPeer,
-    peerLocation,
     closeContextMenu: onClose,
-    handleOpenEntry,
+    toggleSelectAll,
+  } = useFilePaneSelectionContext();
+  const {
+    busyAction,
     setShowSyncModal,
     setTransferAction,
     handleTransferSelectedTo,
     handleStartRename,
     setShowBatchRename,
-    handleNotifyRefresh,
     handleCopyPath,
     handleDelete,
     handleDownloadDirect,
     handleDownloadArchive,
-    refreshCurrent,
     setMkdirName,
     setShowMkdir,
-    toggleSelectAll,
     setShowCompareStrm,
     setShowLocalOrganize,
-  } = ctrl;
+  } = useFilePaneModalsContext();
   const selectedCount = selectedIds.size;
   const displayedCount = displayedEntries.length;
 

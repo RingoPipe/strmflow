@@ -5,6 +5,8 @@ import { OAuthStudioPanel } from './OAuthStudioPanel';
 import { AccountPoolTab } from './AccountPoolTab';
 import { SaAutoProvisionTab } from './SaAutoProvisionTab';
 import { ConfirmProvider } from './ui/ConfirmDialog';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
 import { openMock } from '../test/setup';
 import { installFetchRouter, makeAccount, makeConfig, makeDrive, makePool } from '../test/fixtures';
 
@@ -15,11 +17,15 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
 
   it('generates OAuth URL and exchanges callback code', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
-    const onRefreshConfig = vi.fn().mockResolvedValue(undefined);
 
     const calls = installFetchRouter({
+      'GET /api/config': () => makeConfig(),
+      'GET /api/accounts': () => [makeAccount()],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/drives': () => [makeDrive()],
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/overview': () => ({}),
       'POST /api/oauth/url': () => ({
         url: 'https://accounts.google.com/o/oauth2/v2/auth?state=abc',
         state: 'abc',
@@ -28,19 +34,18 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
         makeAccount({ id: 'acc-new', name: 'New OAuth', email: 'new@example.com' }),
     });
 
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      accounts: [makeAccount()],
+      pools: [],
+      accountHealth: [],
+      accountDriveRoles: [],
+      drives: [makeDrive()],
+    });
+
     render(
       <ConfirmProvider>
-        <OAuthStudioPanel
-          config={makeConfig()}
-          accounts={[makeAccount()]}
-          pools={[]}
-          accountHealth={[]}
-          accountDriveRoles={[]}
-          drives={[makeDrive()]}
-          onRefreshConfig={onRefreshConfig}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
+        <OAuthStudioPanel />
       </ConfirmProvider>
     );
 
@@ -68,7 +73,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       'noopener,noreferrer'
     );
     await waitFor(() => {
-      expect(onRefreshConfig).toHaveBeenCalledTimes(1);
+      expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/config')).toHaveLength(1);
     });
 
     // Exchange callback URL / code
@@ -85,32 +90,38 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       );
       expect(exCall?.body.state).toBe('abc');
     });
-    expect(onRefreshAll).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/accounts').length
+      ).toBeGreaterThanOrEqual(1);
+    });
   });
 
   it('imports accounts from rclone.conf', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
-    const onRefreshConfig = vi.fn().mockResolvedValue(undefined);
 
     const calls = installFetchRouter({
+      'GET /api/accounts': () => [makeAccount()],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/drives': () => [makeDrive()],
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/overview': () => ({}),
       'POST /api/accounts/import-rclone': () => ({ accounts_added: 2, drives_added: 3 }),
+    });
+
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      accounts: [makeAccount()],
+      pools: [],
+      accountHealth: [],
+      accountDriveRoles: [],
+      drives: [makeDrive()],
     });
 
     render(
       <ConfirmProvider>
-        <OAuthStudioPanel
-          config={makeConfig()}
-          accounts={[makeAccount()]}
-          pools={[]}
-          accountHealth={[]}
-          accountDriveRoles={[]}
-          drives={[makeDrive()]}
-          onRefreshConfig={onRefreshConfig}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
+        <OAuthStudioPanel />
       </ConfirmProvider>
     );
 
@@ -129,13 +140,15 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       expect(rcCall?.body.read_only_lock).toBe(true);
       expect(rcCall?.body.auto_add_team_drives).toBe(true);
     });
-    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/accounts').length
+      ).toBeGreaterThanOrEqual(1);
+    });
   });
 
   it('lazy-loads secondary OAuth tabs and maintenance modals on demand', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
     const sa = makeAccount({
       id: 'sa-1',
       name: 'sf-sa-01',
@@ -163,19 +176,18 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       'GET /api/sa-provision/free-groups': () => [],
     });
 
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      accounts: [oauth, sa],
+      pools: [makePool({ id: 'pool-1', name: 'Lazy Pool', account_ids: ['sa-1'] })],
+      accountHealth: [],
+      accountDriveRoles: [],
+      drives: [makeDrive()],
+    });
+
     render(
       <ConfirmProvider>
-        <OAuthStudioPanel
-          config={makeConfig()}
-          accounts={[oauth, sa]}
-          pools={[makePool({ id: 'pool-1', name: 'Lazy Pool', account_ids: ['sa-1'] })]}
-          accountHealth={[]}
-          accountDriveRoles={[]}
-          drives={[makeDrive()]}
-          onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
+        <OAuthStudioPanel />
       </ConfirmProvider>
     );
 
@@ -199,8 +211,6 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
 describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
   it('grants SA pool to drives and runs six-stage dry-run cleanup with stage payload verification', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
 
     const adminAcc = makeAccount({
       id: 'acc-admin',
@@ -221,6 +231,12 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
     const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Team Media', is_team_drive: true });
 
     const calls = installFetchRouter({
+      'GET /api/accounts': () => [adminAcc, sa1],
+      'GET /api/pools': () => ({ pools: [pool], health: [], drive_roles: [] }),
+      'GET /api/drives': () => [drive],
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/overview': () => ({}),
       'GET /api/pools/pool-1/sa-emails': () => ({
         emails: ['sf-sa-01@proj-1.iam.gserviceaccount.com'],
         count: 1,
@@ -283,8 +299,6 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
           healthList={[]}
           driveRoles={[]}
           drives={[drive]}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -332,8 +346,6 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
 describe('SaAutoProvisionTab GCP provisioning flow', () => {
   it('loads GCP projects, checks drive admin quotas, and submits SA provisioning request', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
 
     const gcpAdmin = makeAccount({
       id: 'acc-gcp',
@@ -346,6 +358,12 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
     const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Movies TD', is_team_drive: true });
 
     const calls = installFetchRouter({
+      'GET /api/accounts': () => [gcpAdmin],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/drives': () => [drive],
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/overview': () => ({}),
       'GET /api/sa-provision/gcp-projects': () => [
         {
           project_id: 'strmflow-proj-1',
@@ -394,8 +412,6 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
         pools={[]}
         drives={[drive]}
         onOpenAddOAuth={vi.fn()}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
       />
     );
 
@@ -441,8 +457,14 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
         drive_ids: ['drv-1'],
       });
     });
-    expect(onRefreshAll).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('success', '全自动 SA 签发/授权流程执行完成');
+    await waitFor(() => {
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/accounts').length
+      ).toBeGreaterThanOrEqual(1);
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '全自动 SA 签发/授权流程执行完成' })
+    );
     expect(screen.getByRole('status')).toBe(liveStatus);
     expect(liveStatus).toHaveTextContent('执行回执已完成');
     expect(liveStatus).toHaveTextContent('新签发 SA 5 个');

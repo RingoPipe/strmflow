@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { CloudNode, TaskFolderMapping } from '../../types';
+import { notify } from '../../stores/toastStore';
 import { Modal } from '../ui/Modal';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { CloudDirTree } from '../shared/CloudDirTree';
@@ -11,14 +12,12 @@ export function TaskDirPickerModal({
   driveName,
   onConfirm,
   onClose,
-  notify,
 }: {
   open?: boolean;
   driveId: string;
   driveName: string;
   onConfirm: (picked: TaskFolderMapping[]) => void;
   onClose: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [checkedDirs, setCheckedDirs] = useState<Record<string, TaskFolderMapping>>({});
 

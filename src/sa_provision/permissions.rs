@@ -164,6 +164,7 @@ impl SaProvisionService {
         perm_type: &str,
         email: &str,
         target_role: &str,
+        control: Option<&JobControl>,
         report: &mut SaProvisionRunReport,
     ) -> Result<()> {
         let perms = self
@@ -190,7 +191,9 @@ impl SaProvisionService {
                     drive_name, email, perm_type, target_role
                 ),
             });
-            gentle_throttle_sleep(1000, 300).await;
+            if gentle_throttle_sleep(1000, 300, control).await {
+                report.cancelled = true;
+            }
             return Ok(());
         };
 
@@ -220,7 +223,9 @@ impl SaProvisionService {
                 drive_name, email, existing.role, target_role
             ),
         });
-        gentle_throttle_sleep(900, 250).await;
+        if gentle_throttle_sleep(900, 250, control).await {
+            report.cancelled = true;
+        }
         Ok(())
     }
 
@@ -499,7 +504,7 @@ impl SaProvisionService {
                 });
             }
         }
-        gentle_throttle_sleep(750, 200).await;
+        gentle_throttle_sleep(750, 200, None).await;
     }
 }
 

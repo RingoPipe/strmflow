@@ -7,6 +7,7 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../types';
+import { refreshAccountsDomain } from '../stores/appDomainsStore';
 import { LazyModalPresence } from './ui/LazyModalPresence';
 import { Toolbar } from './ui/Layout';
 import { btnPrimaryCls, btnSecondaryCls } from './ui/styles';
@@ -35,9 +36,6 @@ export function AccountPoolTab({
   driveRoles = [],
   drives = [],
   activeJobs = [],
-  onTriggerJobPoll,
-  onRefreshAll,
-  notify,
 }: {
   accounts: GoogleAccount[];
   pools: AccountPool[];
@@ -45,9 +43,6 @@ export function AccountPoolTab({
   driveRoles?: AccountDriveRole[];
   drives?: DriveRecord[];
   activeJobs?: ActiveJob[];
-  onTriggerJobPoll?: () => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const ctrl = useAccountPools({
     accounts,
@@ -55,8 +50,6 @@ export function AccountPoolTab({
     healthList,
     driveRoles,
     drives,
-    onRefreshAll,
-    notify,
   });
 
   return (
@@ -89,7 +82,11 @@ export function AccountPoolTab({
                 )}
               </button>
             )}
-            <button type="button" onClick={() => void onRefreshAll()} className={btnSecondaryCls}>
+            <button
+              type="button"
+              onClick={() => void refreshAccountsDomain()}
+              className={btnSecondaryCls}
+            >
               <RefreshCw className="h-3.5 w-3.5" /> 刷新状态
             </button>
             <button type="button" onClick={ctrl.openNewPool} className={btnPrimaryCls}>
@@ -125,7 +122,6 @@ export function AccountPoolTab({
             poolName={copyEmailsModal.poolName}
             emails={copyEmailsModal.emails}
             onClose={() => ctrl.setCopyEmailsModal(null)}
-            notify={notify}
           />
         )}
       </LazyModalPresence>
@@ -162,10 +158,7 @@ export function AccountPoolTab({
                 accounts={accounts}
                 drives={drives}
                 activeJobs={activeJobs}
-                onTriggerJobPoll={onTriggerJobPoll}
                 onClose={() => ctrl.setAuthModalState(null)}
-                onRefreshAll={onRefreshAll}
-                notify={notify}
               />
             )}
           />
@@ -186,8 +179,7 @@ export function AccountPoolTab({
                 poolId={auditingPool.id}
                 poolName={auditingPool.name}
                 onClose={() => ctrl.setAuditingPool(null)}
-                onCleaned={onRefreshAll}
-                notify={notify}
+                onCleaned={refreshAccountsDomain}
               />
             )}
           />

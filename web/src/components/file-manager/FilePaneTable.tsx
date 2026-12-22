@@ -10,58 +10,64 @@ import { useIsMobile } from '../../hooks/useMediaQuery';
 import { floatingDockScrollCls, stickyHeaderScrollCls } from '../ui/styles';
 import { FilePaneMobileRow, FilePaneRow } from './FilePaneRow';
 import { FilePaneSelectionBar } from './FilePaneSelectionBar';
-import type { FilePaneController } from './hooks/useFilePaneState';
+import {
+  useFilePaneDnd,
+  useFilePaneMeta,
+  useFilePaneModalsContext,
+  useFilePaneNavigation,
+  useFilePaneSearch,
+  useFilePaneSelectionContext,
+} from './context/filePaneContext';
 import {
   DEFAULT_VIRTUAL_INITIAL_RECT,
   measureVirtualElement,
   observeVirtualElementRect,
 } from '../../utils/virtualizer';
 
-export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
+export function FilePaneTable() {
+  const { paneId, compact, activeMedium, onOpenAddRoot, readOnly, isGdrive } = useFilePaneMeta();
   const {
-    paneId,
-    compact,
-    dragPayload,
-    searchInput,
-    deferredSearchInput,
-    activeMedium,
     isMissingRoot,
     initializingRoot,
     handleInitMissingRoot,
-    onOpenAddRoot,
     refreshCurrent,
     listing,
     loading,
     error,
-    selectedIds,
+    handleOpenEntry,
+  } = useFilePaneNavigation();
+  const {
+    searchInput,
+    deferredSearchInput,
     globalResults,
     sortKey,
     sortAsc,
-    busyAction,
     displayedEntries,
     kindFilter,
-    readOnly,
-    isGdrive,
     toggleSort,
+  } = useFilePaneSearch();
+  const {
+    selectedIds,
     toggleSelectAll,
     handleRowSelect,
-    handleStartRename,
-    handleOpenEntry,
-    handleDelete,
-    handleDownloadDirect,
     ctxMenu,
     closeContextMenu,
     openRowContextMenu,
     openBlankContextMenu,
     openRowContextMenuFromElement,
     openBlankContextMenuFromElement,
+  } = useFilePaneSelectionContext();
+  const { busyAction, handleStartRename, handleDelete, handleDownloadDirect } =
+    useFilePaneModalsContext();
+  const {
+    dragPayload,
     dropHighlight,
     clearDropHighlightForKey,
     handleRowDragStart,
     handleRowDragEnd,
     handleDragOverTarget,
     handleDropOnTarget,
-  } = ctrl;
+  } = useFilePaneDnd();
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const colSpan = compact ? 4 : 5;
@@ -547,7 +553,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
         )}
       </div>
 
-      <FilePaneSelectionBar ctrl={ctrl} />
+      <FilePaneSelectionBar />
     </>
   );
 }
