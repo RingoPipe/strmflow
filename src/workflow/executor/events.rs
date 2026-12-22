@@ -1,0 +1,159 @@
+use super::runner::execute_workflow;
+use crate::engine::SyncCoordinator;
+use crate::models::WorkflowNode;
+use serde_json::Value;
+use std::sync::Arc;
+
+fn matches_optional_filter(cfg: &Value, key: &str, expected: Option<&str>) -> bool {
+    let Some(exp) = expected else {
+        return true;
+    };
+    let filter_val = cfg.get(key).and_then(|v| v.as_str()).unwrap_or("").trim();
+    filter_val.is_empty() || filter_val == exp
+}
+
+fn matches_event_trigger(
+    node: &WorkflowNode,
+    event_type: &str,
+    drive_id: Option<&str>,
+    task_id: Option<&str>,
+) -> bool {
+    if node.kind != "trigger_event" {
+        return false;
+    }
+    let cfg_et = node
+        .config
+        .get("event_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    cfg_et == event_type
+        && matches_optional_filter(&node.config, "drive_id", drive_id)
+        && matches_optional_filter(&node.config, "task_id", task_id)
+}
+
+fn is_expected_dispatch_skip(coord: &SyncCoordinator, err: &anyhow::Error) -> bool {
+    let msg = err.to_string();
+    coord.is_shutting_down()
+        || msg.contains("正在运行中，已跳过重复触发")
+        || msg.contains("服务正在关闭")
+}
+
+pub(in crate::workflow) fn log_background_workflow_error(
+    coord: &SyncCoordinator,
+    wf_name: &str,
+    trigger_source: &str,
+    err: &anyhow::Error,
+) {
+    if is_expected_dispatch_skip(coord, err) {
+        tracing::debug!(
+            workflow_name = %wf_name,
+            trigger_source = %trigger_source,
+            error = %err,
+            "Skipping expected background workflow rejection"
+        );
+        return;
+    }
+    tracing::error!(
+        workflow_name = %wf_name,
+        trigger_source = %trigger_source,
+        error = %err,
+        "Background workflow execution failed"
+    );
+    coord.emit_log(
+        "ERROR",
+        "Workflow",
+        format!(
+            "工作流 '{}' ({}) 触发执行失败：{}",
+            wf_name, trigger_source, err
+        ),
+    );
+}
+
+/// Dispatches an internal event to all enabled workflows containing a matching `trigger_event` node.
+/// Runs asynchronously and skips workflows that are already running to avoid recursion loops.
+pub fn dispatch_internal_event(
+    coord: SyncCoordinator,
+    event_type: &str,
+    drive_id: Option<String>,
+    task_id: Option<String>,
+    payload: Value,
+) {
+    if coord.is_shutting_down() {
+        return;
+    }
+    let et = event_type.to_string();
+    let coord_bg = coord.clone();
+    let _ = coord.spawn_background_task(async move {
+        let shutdown_rx = coord_bg.shutdown_rx();
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        let workflows = match coord_bg.db.list_workflows().await {
+            Ok(workflows) => workflows,
+            Err(err) => {
+                tracing::error!(
+                    event_type = %et,
+                    error = %err,
+                    "Failed to load workflows for internal event dispatch"
+                );
+                crate::metrics::record_background_error("workflow_event", "list_workflows");
+                coord_bg.emit_log(
+                    "ERROR",
+                    "Workflow",
+                    format!("内部事件 '{}' 加载工作流列表失败：{}", et, err),
+                );
+                return;
+            }
+        };
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        let sem = coord_bg.workflow_semaphore();
+        let mut wf_tasks = tokio::task::JoinSet::new();
+        for wf in workflows.into_iter().filter(|w| w.enabled) {
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            let matching_nodes: Vec<String> = wf
+                .nodes
+                .iter()
+                .filter(|n| matches_event_trigger(n, &et, drive_id.as_deref(), task_id.as_deref()))
+                .map(|n| n.id.clone())
+                .collect();
+            if matching_nodes.is_empty() {
+                continue;
+            }
+            let (c, trigger_label, pl, sem, mut rx) = (
+                coord_bg.clone(),
+                format!("Event:{}", et),
+                payload.clone(),
+                Arc::clone(&sem),
+                shutdown_rx.clone(),
+            );
+            wf_tasks.spawn(async move {
+                if *rx.borrow() {
+                    return;
+                }
+                let _permit = tokio::select! {
+                    biased;
+                    _ = crate::engine::wait_for_shutdown(&mut rx) => return,
+                    res = sem.acquire_owned() => match res {
+                        Ok(permit) => permit,
+                        Err(_) => return,
+                    }
+                };
+                if *rx.borrow() {
+                    return;
+                }
+                if let Err(err) =
+                    execute_workflow(&c, &wf, &trigger_label, matching_nodes, pl).await
+                {
+                    log_background_workflow_error(&c, &wf.name, &trigger_label, &err);
+                }
+            });
+        }
+        while let Some(res) = wf_tasks.join_next().await {
+            crate::metrics::record_join_result("workflow_event", res, Some(&coord_bg));
+        }
+    });
+}
