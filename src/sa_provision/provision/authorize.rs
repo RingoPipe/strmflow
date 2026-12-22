@@ -1,5 +1,4 @@
 use super::ProvisionJobCtx;
-use crate::gdrive::GoogleDriveHub;
 use crate::models::{
     DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRunReport, SaProvisionRunReq,
     SaProvisionStepLog,
@@ -137,6 +136,7 @@ impl SaProvisionService {
         );
         let group_handle = self
             .gdrive
+            .admin()
             .org_ensure_group(&org_acc, ge, &req.group_name, req.create_group_if_missing)
             .await?;
         let ci_res = if group_handle.starts_with("groups/") {
@@ -219,6 +219,7 @@ impl SaProvisionService {
             );
             match self
                 .gdrive
+                .admin()
                 .org_add_group_member(org_acc, ge, ci_res, email)
                 .await
             {
@@ -387,6 +388,7 @@ impl SaProvisionService {
         let target_count = report.target_sa_emails.len();
         match self
             .gdrive
+            .admin()
             .get_drive_admin_meta(admin_acc, &drv.drive_id)
             .await
         {
@@ -416,6 +418,7 @@ impl SaProvisionService {
 
         let existing_perms = match self
             .gdrive
+            .admin()
             .list_drive_permissions(admin_acc, &drv.drive_id)
             .await
         {
@@ -440,7 +443,7 @@ impl SaProvisionService {
             .filter(|em| !existing_by_email.contains_key(&em.to_lowercase()))
             .count();
         if let Err(e) =
-            GoogleDriveHub::check_drive_member_headroom(existing_perms.len(), new_unique, 595)
+            crate::gdrive::check_drive_member_headroom(existing_perms.len(), new_unique, 595)
         {
             let msg = format!("网盘「{}」：{}", drv.drive_name, e);
             report.errors.push(msg.clone());
@@ -530,6 +533,7 @@ impl SaProvisionService {
             }
             let ok = match self
                 .gdrive
+                .admin()
                 .update_drive_permission(admin_acc, &drv.drive_id, &ex.id, norm_role)
                 .await
             {
@@ -554,6 +558,7 @@ impl SaProvisionService {
 
         let ok = match self
             .gdrive
+            .admin()
             .create_drive_permission(admin_acc, &drv.drive_id, "user", email, norm_role)
             .await
         {

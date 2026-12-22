@@ -34,14 +34,15 @@ RUN mkdir -p src \
         /build/target/release/deps/libstrmflow* \
         /build/target/release/.fingerprint/strmflow-*
 
+COPY build.rs ./
+COPY src ./src
+COPY --from=web-builder /build/web/dist ./web/dist
+
 ARG STRMFLOW_BUILD_COMMIT=unknown
 ARG STRMFLOW_BUILD_CHANNEL=stable
 ENV STRMFLOW_BUILD_COMMIT=${STRMFLOW_BUILD_COMMIT} \
     STRMFLOW_BUILD_CHANNEL=${STRMFLOW_BUILD_CHANNEL}
 
-COPY build.rs ./
-COPY src ./src
-COPY --from=web-builder /build/web/dist ./web/dist
 RUN touch src/lib.rs src/main.rs \
     && cargo build --release --locked \
     && cp /build/target/release/strmflow /build/strmflow \

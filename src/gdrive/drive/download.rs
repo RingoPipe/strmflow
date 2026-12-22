@@ -1,5 +1,6 @@
 use super::super::http::{read_bounded_error_text, MAX_GDRIVE_ERROR_BODY_BYTES};
-use super::super::{ControlledTokenOutcome, GoogleDriveHub, RequestAbortCtx};
+use super::super::{ControlledTokenOutcome, RequestAbortCtx};
+use super::GdriveDriveClient;
 use super::{
     is_retryable_transfer_status, TransferRetryCtx, TransferSuccessOutcome, TRANSFER_MAX_RETRIES,
 };
@@ -120,7 +121,7 @@ pub(in crate::gdrive) struct StreamDownloadOptions<'a> {
     pub control: Option<&'a JobControl>,
 }
 
-impl GoogleDriveHub {
+impl GdriveDriveClient<'_> {
     pub async fn download_file_bytes(&self, acc: &GoogleAccount, file_id: &str) -> Result<Vec<u8>> {
         self.download_file_bytes_controlled(acc, file_id, None)
             .await
@@ -160,8 +161,8 @@ impl GoogleDriveHub {
         control: Option<&JobControl>,
     ) -> Result<Vec<u8>> {
         let abort_ctx = control.map(|c| RequestAbortCtx::from_control(Some(c)));
-        let client = self.get_client();
-        let file_url = self.drive_v3_url(&format!("/files/{}", file_id));
+        let client = self.inner.get_client();
+        let file_url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
         let network_prefix = format!("Download file {}", file_id);
         let ctx = TransferRetryCtx {
             method_label: "GET",
@@ -289,7 +290,7 @@ impl GoogleDriveHub {
         range_header: Option<&str>,
         policy: StreamDownloadRetryPolicy,
     ) -> Result<reqwest::Response> {
-        let url = self.drive_v3_url(&format!("/files/{}", file_id));
+        let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
         self.download_file_stream_from_url_with_options(
             acc,
             &url,
@@ -355,7 +356,7 @@ impl GoogleDriveHub {
         opts: StreamDownloadOptions<'_>,
     ) -> Result<reqwest::Response> {
         let abort_ctx = opts.control.map(|c| RequestAbortCtx::from_control(Some(c)));
-        let client = self.get_transfer_client();
+        let client = self.inner.get_transfer_client();
         let max_attempts = opts.policy.max_http_attempts.max(1);
         let mut attempt = 0u32;
         let mut refreshed_auth = false;
@@ -364,6 +365,7 @@ impl GoogleDriveHub {
                 bail!("任务已取消");
             }
             if self
+                .inner
                 .acquire_rate_slot_for_controlled(acc, abort_ctx)
                 .await
                 .is_err()
@@ -371,6 +373,8 @@ impl GoogleDriveHub {
                 bail!("任务已取消");
             }
             let token = match self
+                .inner
+                .auth()
                 .get_access_token_controlled(acc, false, abort_ctx)
                 .await?
             {
@@ -400,7 +404,7 @@ impl GoogleDriveHub {
                     if status.is_success() {
                         return Ok(resp);
                     }
-                    let retry_after = self.parse_retry_after_headers(resp.headers());
+                    let retry_after = self.inner.parse_retry_after_headers(resp.headers());
                     let txt =
                         match read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, abort_ctx)
                             .await
@@ -414,6 +418,8 @@ impl GoogleDriveHub {
                         refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("GET", "401");
                         match self
+                            .inner
+                            .auth()
                             .get_access_token_controlled(acc, true, abort_ctx)
                             .await?
                         {
@@ -428,7 +434,7 @@ impl GoogleDriveHub {
                             || status == reqwest::StatusCode::FORBIDDEN)
                     {
                         if let Some(ra) = retry_after {
-                            self.apply_retry_after_cooldown(&acc.id, ra);
+                            self.inner.apply_retry_after_cooldown(&acc.id, ra);
                         }
                     }
                     if is_retryable && attempt + 1 < max_attempts {
@@ -442,8 +448,16 @@ impl GoogleDriveHub {
                         crate::metrics::record_gdrive_retry("GET", reason);
                         if opts.policy.sleep_on_retry {
                             let local_dur = self.transfer_backoff_duration(attempt);
-                            let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
-                            if self.sleep_retry_backoff(dur, abort_ctx).await.is_some() {
+                            let dur = super::super::http::compute_rate_limit_delay(
+                                local_dur,
+                                retry_after,
+                            );
+                            if self
+                                .inner
+                                .sleep_retry_backoff(dur, abort_ctx)
+                                .await
+                                .is_some()
+                            {
                                 bail!("任务已取消");
                             }
                         }
@@ -457,6 +471,7 @@ impl GoogleDriveHub {
                         crate::metrics::record_gdrive_retry("GET", "network");
                         if opts.policy.sleep_on_retry
                             && self
+                                .inner
                                 .sleep_retry_backoff(
                                     self.transfer_backoff_duration(attempt),
                                     abort_ctx,
@@ -513,7 +528,7 @@ impl GoogleDriveHub {
         target: &Path,
         opts: StreamDownloadOptions<'_>,
     ) -> Result<u64> {
-        let url = self.drive_v3_url(&format!("/files/{}", file_id));
+        let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
         self.download_file_to_path_from_url_with_options(acc, &url, file_id, target, opts)
             .await
     }
@@ -629,6 +644,7 @@ impl GoogleDriveHub {
                     crate::metrics::record_gdrive_retry("GET", "stream_resume");
                     if opts.policy.sleep_on_retry
                         && self
+                            .inner
                             .sleep_retry_backoff(
                                 self.transfer_backoff_duration(stream_attempt),
                                 abort_ctx,

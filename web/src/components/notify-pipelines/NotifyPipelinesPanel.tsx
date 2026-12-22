@@ -22,7 +22,7 @@ import { PageHeader } from '../ui/PageHeader';
 import { Skeleton } from '../ui/Status';
 import { TabPanel, UnderlineTabs } from '../ui/UnderlineTabs';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { CustomNotifyTab } from './CustomNotifyTab';
 import { OutboundWebhookModal } from './OutboundWebhookModal';
 import { OutboundWebhooksTab } from './OutboundWebhooksTab';

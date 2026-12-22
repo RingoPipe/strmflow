@@ -21,7 +21,7 @@ fn test_service_account_json_parse_and_rs256_jwt_signing() {
     ]))
     .unwrap();
 
-    let parsed = GoogleDriveHub::parse_service_account_jsons(&raw_json).unwrap();
+    let parsed = crate::gdrive::parse_service_account_jsons(&raw_json).unwrap();
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].project_id, "proj-alpha");
 
@@ -31,7 +31,7 @@ fn test_service_account_json_parse_and_rs256_jwt_signing() {
     acc.sa_private_key = parsed[0].private_key.clone();
     acc.sa_project_id = parsed[0].project_id.clone();
 
-    let jwt = GoogleDriveHub::sign_service_account_jwt(&acc, 1700000000).unwrap();
+    let jwt = crate::gdrive::sign_service_account_jwt(&acc, 1700000000).unwrap();
     let parts: Vec<&str> = jwt.split('.').collect();
     assert_eq!(parts.len(), 3);
     let claims_bytes = URL_SAFE_NO_PAD.decode(parts[1]).unwrap();
@@ -70,7 +70,7 @@ async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
         let h = hub.clone();
         let a = acc.clone();
         tasks.push(tokio::spawn(async move {
-            h.get_access_token(&a, false).await.unwrap()
+            h.auth().get_access_token(&a, false).await.unwrap()
         }));
     }
     for t in tasks {
@@ -92,7 +92,7 @@ async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
         let h = hub.clone();
         let a = acc.clone();
         force_tasks.push(tokio::spawn(async move {
-            h.get_access_token(&a, true).await.unwrap()
+            h.auth().get_access_token(&a, true).await.unwrap()
         }));
     }
     for t in force_tasks {
@@ -109,7 +109,10 @@ async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
     assert!(!hub.inner.tokens.read().contains_key(&acc.id));
     assert!(!hub.inner.sa_signing_keys.read().contains_key(&acc.id));
 
-    assert_eq!(hub.get_access_token(&acc, false).await.unwrap(), "tok_3");
+    assert_eq!(
+        hub.auth().get_access_token(&acc, false).await.unwrap(),
+        "tok_3"
+    );
     assert!(hub.inner.sa_signing_keys.read().contains_key(&acc.id));
 
     hub.reset_accounts_health(&[acc.id.clone()]);
@@ -144,6 +147,7 @@ async fn test_get_access_token_spawn_blocking_error_and_retry_releases_lock() {
     let hub = GoogleDriveHub::new("", 20.0).unwrap();
     hub.set_test_token_uri_override(format!("{}/token", base_url));
     let err = hub
+        .auth()
         .get_access_token(&acc, false)
         .await
         .expect_err("invalid PKCS#8 PEM must fail");
@@ -162,6 +166,7 @@ async fn test_get_access_token_spawn_blocking_error_and_retry_releases_lock() {
     acc.sa_private_key = test_sa_private_key_pem().to_string();
 
     let http_err = hub
+        .auth()
         .get_access_token(&acc, false)
         .await
         .expect_err("500 token endpoint response must return Err");
@@ -174,6 +179,7 @@ async fn test_get_access_token_spawn_blocking_error_and_retry_releases_lock() {
 
     // 3. Subsequent retry acquires the released lock and succeeds.
     let tok = hub
+        .auth()
         .get_access_token(&acc, false)
         .await
         .expect("retry after transient error must succeed");
@@ -239,6 +245,7 @@ async fn test_get_access_token_rejects_disallowed_token_uri_and_redacts_upstream
     ] {
         let acc = make_sa_account_with_token_uri("sa-disallowed", true, disallowed_uri.clone());
         let err = hub
+            .auth()
             .get_access_token(&acc, true)
             .await
             .expect_err("disallowed sa_token_uri must be rejected at runtime");
@@ -261,6 +268,7 @@ async fn test_get_access_token_rejects_disallowed_token_uri_and_redacts_upstream
     hub.set_test_token_uri_override(format!("{}/token", base_url));
     let valid_acc = make_sa_account_with_token_uri("sa-redact", true, String::new());
     let err = hub
+        .auth()
         .get_access_token(&valid_acc, true)
         .await
         .expect_err("400 response must fail");
@@ -281,7 +289,7 @@ async fn test_get_access_token_rejects_disallowed_token_uri_and_redacts_upstream
         err_msg
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(&err_msg),
+        crate::gdrive::classify_error(&err_msg),
         PoolErrorKind::AuthDead,
         "400 token refresh failure must still classify as AuthDead"
     );
@@ -317,10 +325,13 @@ async fn test_oauth_refresh_without_test_token_uri_override_does_not_deadlock() 
     acc.client_secret = "test-client-secret".to_string();
     acc.refresh_token = "test-refresh-token".to_string();
 
-    let token = tokio::time::timeout(Duration::from_secs(5), hub.get_access_token(&acc, true))
-        .await
-        .expect("OAuth token refresh must not self-deadlock when test_token_uri_override is None")
-        .expect("OAuth token refresh against injected oauth_base_url should succeed");
+    let token = tokio::time::timeout(
+        Duration::from_secs(5),
+        hub.auth().get_access_token(&acc, true),
+    )
+    .await
+    .expect("OAuth token refresh must not self-deadlock when test_token_uri_override is None")
+    .expect("OAuth token refresh against injected oauth_base_url should succeed");
     assert_eq!(token, "oauth-base-token");
 }
 
@@ -369,7 +380,8 @@ async fn test_get_access_token_controlled_aborts_waiting_lock_and_stalled_respon
     let ctrl1_t = Arc::clone(&ctrl1);
     let h1 = tokio::spawn(async move {
         let abort_ctx = RequestAbortCtx::from_control(Some(ctrl1_t.as_ref()));
-        hub1.get_access_token_controlled(&acc1, true, Some(abort_ctx))
+        hub1.auth()
+            .get_access_token_controlled(&acc1, true, Some(abort_ctx))
             .await
     });
 
@@ -382,7 +394,8 @@ async fn test_get_access_token_controlled_aborts_waiting_lock_and_stalled_respon
     let started2 = Instant::now();
     let h2 = tokio::spawn(async move {
         let abort_ctx = RequestAbortCtx::from_control(Some(ctrl2_t.as_ref()));
-        hub2.get_access_token_controlled(&acc2, true, Some(abort_ctx))
+        hub2.auth()
+            .get_access_token_controlled(&acc2, true, Some(abort_ctx))
             .await
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -461,7 +474,7 @@ async fn test_controlled_patch_post_delete_abort_during_retry_backoff() {
     for (label, path) in [("patch", "/patch"), ("post", "/post"), ("del", "/del")] {
         let mut acc = make_acc(&format!("ctrl-{}", label), true);
         acc.read_only_lock = false;
-        hub.seed_access_token(&acc.id, &format!("tok-{}", label));
+        hub.seed_test_access_token(&acc.id, &format!("tok-{}", label));
 
         let ctrl = Arc::new(crate::job_control::JobControl::new());
         let ctrl_c = Arc::clone(&ctrl);
@@ -477,14 +490,17 @@ async fn test_controlled_patch_post_delete_abort_during_retry_backoff() {
         let abort_ctx = RequestAbortCtx::from_control(Some(ctrl.as_ref()));
         let outcome = match label {
             "patch" => hub
+                .inner
                 .patch_json_with_retry_controlled(&acc, &url, &[], &body, Some(abort_ctx))
                 .await
                 .expect("cancelled patch returns ControlledJsonOutcome::Aborted"),
             "post" => hub
+                .inner
                 .post_json_with_retry_controlled(&acc, &url, &[], &body, Some(abort_ctx))
                 .await
                 .expect("cancelled post returns ControlledJsonOutcome::Aborted"),
             _ => hub
+                .inner
                 .delete_generic_with_retry_controlled(&acc, &url, &[], Some(abort_ctx))
                 .await
                 .expect("cancelled delete returns ControlledJsonOutcome::Aborted"),
@@ -557,8 +573,16 @@ async fn test_get_access_token_honors_expires_in_and_default_fallback_ttl() {
     // Short expires_in within the safety margin expires immediately so the next call refreshes.
     *state.mode.lock() = "short".to_string();
     let short_acc = make_sa_account_with_token_uri("sa-ttl-short", true, String::new());
-    let first = hub.get_access_token(&short_acc, false).await.unwrap();
-    let second = hub.get_access_token(&short_acc, false).await.unwrap();
+    let first = hub
+        .auth()
+        .get_access_token(&short_acc, false)
+        .await
+        .unwrap();
+    let second = hub
+        .auth()
+        .get_access_token(&short_acc, false)
+        .await
+        .unwrap();
     assert_eq!(first, "short-tok-1");
     assert_eq!(second, "short-tok-2");
     assert_eq!(state.hits.load(Ordering::SeqCst), 2);
@@ -567,8 +591,16 @@ async fn test_get_access_token_honors_expires_in_and_default_fallback_ttl() {
     state.hits.store(0, Ordering::SeqCst);
     *state.mode.lock() = "absent".to_string();
     let absent_acc = make_sa_account_with_token_uri("sa-ttl-absent", true, String::new());
-    let a1 = hub.get_access_token(&absent_acc, false).await.unwrap();
-    let a2 = hub.get_access_token(&absent_acc, false).await.unwrap();
+    let a1 = hub
+        .auth()
+        .get_access_token(&absent_acc, false)
+        .await
+        .unwrap();
+    let a2 = hub
+        .auth()
+        .get_access_token(&absent_acc, false)
+        .await
+        .unwrap();
     assert_eq!(a1, "absent-tok-1");
     assert_eq!(a2, "absent-tok-1");
     assert_eq!(state.hits.load(Ordering::SeqCst), 1);
@@ -585,8 +617,8 @@ async fn test_get_access_token_honors_expires_in_and_default_fallback_ttl() {
     state.hits.store(0, Ordering::SeqCst);
     *state.mode.lock() = "long".to_string();
     let long_acc = make_sa_account_with_token_uri("sa-ttl-long", true, String::new());
-    let l1 = hub.get_access_token(&long_acc, false).await.unwrap();
-    let l2 = hub.get_access_token(&long_acc, false).await.unwrap();
+    let l1 = hub.auth().get_access_token(&long_acc, false).await.unwrap();
+    let l2 = hub.auth().get_access_token(&long_acc, false).await.unwrap();
     assert_eq!(l1, "long-tok-1");
     assert_eq!(l2, "long-tok-1");
     assert_eq!(state.hits.load(Ordering::SeqCst), 1);
@@ -606,7 +638,7 @@ async fn test_get_access_token_honors_expires_in_and_default_fallback_ttl() {
     state.hits.store(0, Ordering::SeqCst);
     *state.mode.lock() = "huge".to_string();
     let huge_acc = make_sa_account_with_token_uri("sa-ttl-huge", true, String::new());
-    let h1 = hub.get_access_token(&huge_acc, false).await.unwrap();
+    let h1 = hub.auth().get_access_token(&huge_acc, false).await.unwrap();
     assert_eq!(h1, "huge-tok-1");
     {
         let tokens = hub.inner.tokens.read();
@@ -683,9 +715,9 @@ async fn test_get_access_token_429_retry_after_cooldown_and_concurrent_backoff()
     for _ in 0..6 {
         let h = hub.clone();
         let a = acc.clone();
-        tasks.push(tokio::spawn(
-            async move { h.get_access_token(&a, false).await },
-        ));
+        tasks.push(tokio::spawn(async move {
+            h.auth().get_access_token(&a, false).await
+        }));
     }
     for t in tasks {
         let err = t
@@ -693,7 +725,7 @@ async fn test_get_access_token_429_retry_after_cooldown_and_concurrent_backoff()
             .unwrap()
             .expect_err("concurrent callers during 429 backoff must fail");
         assert_eq!(
-            GoogleDriveHub::classify_error(&err.to_string()),
+            crate::gdrive::classify_error(&err.to_string()),
             PoolErrorKind::RateLimited
         );
     }
@@ -712,6 +744,7 @@ async fn test_get_access_token_429_retry_after_cooldown_and_concurrent_backoff()
     state.allow_success.store(true, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(220)).await;
     let tok = hub
+        .auth()
         .get_access_token(&acc, false)
         .await
         .expect("token refresh must succeed after 429 backoff expires");

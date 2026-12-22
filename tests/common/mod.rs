@@ -1261,6 +1261,7 @@ impl TestHarness {
         };
         self.db.upsert_account(&acc).await.expect("upsert account");
         self.gdrive
+            .auth()
             .seed_access_token(id, &format!("mock_access_token_{}", id));
         acc
     }

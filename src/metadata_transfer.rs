@@ -320,14 +320,15 @@ impl MetadataTransferPipeline {
                             strategy: read_strat,
                             cooldown_base_secs: read_cd,
                         };
-                        hub.download_file_to_path_pooled_controlled(
-                            pool_ctx,
-                            &did,
-                            &item.node.id,
-                            &item.dst,
-                            Some(ctrl.as_ref()),
-                        )
-                        .await?;
+                        hub.pool()
+                            .download_file_to_path_pooled_controlled(
+                                pool_ctx,
+                                &did,
+                                &item.node.id,
+                                &item.dst,
+                                Some(ctrl.as_ref()),
+                            )
+                            .await?;
                     } else {
                         let pool_ctx = PoolCallCtx {
                             candidates: &accts,
@@ -336,6 +337,7 @@ impl MetadataTransferPipeline {
                             cooldown_base_secs: read_cd,
                         };
                         let bytes = hub
+                            .pool()
                             .download_file_bytes_pooled_controlled(
                                 pool_ctx,
                                 &did,
@@ -367,7 +369,7 @@ impl MetadataTransferPipeline {
                     }
                     Err(e) => {
                         if !item.use_local_mount
-                            && GoogleDriveHub::classify_error(&e.to_string())
+                            && crate::gdrive::classify_error(&e.to_string())
                                 == PoolErrorKind::RateLimited
                         {
                             if let Some((prev, next)) = lim.record_rate_limit() {
@@ -505,18 +507,19 @@ impl MetadataTransferPipeline {
                     cooldown_base_secs: w_cd,
                 };
                 let upload_res = if use_resumable {
-                    hub.upload_file_resumable_pooled_controlled(
-                        pool_ctx,
-                        ResumableUploadSpec {
-                            drive_id: &item.drive_id,
-                            parent_id: &item.parent_id,
-                            existing_file_id: item.existing_file_id.as_deref(),
-                            file_name: &item.file_name,
-                            source_path: &item.src,
-                            control: Some(ctrl.as_ref()),
-                        },
-                    )
-                    .await
+                    hub.pool()
+                        .upload_file_resumable_pooled_controlled(
+                            pool_ctx,
+                            ResumableUploadSpec {
+                                drive_id: &item.drive_id,
+                                parent_id: &item.parent_id,
+                                existing_file_id: item.existing_file_id.as_deref(),
+                                file_name: &item.file_name,
+                                source_path: &item.src,
+                                control: Some(ctrl.as_ref()),
+                            },
+                        )
+                        .await
                 } else {
                     let src_path = item.src.clone();
                     let bytes = match tokio::task::spawn_blocking(move || {
@@ -544,18 +547,19 @@ impl MetadataTransferPipeline {
                     if ctrl.is_cancelled() {
                         return None;
                     }
-                    hub.upload_metadata_file_pooled_controlled(
-                        pool_ctx,
-                        MetadataUploadSpec {
-                            drive_id: &item.drive_id,
-                            parent_id: &item.parent_id,
-                            existing_file_id: item.existing_file_id.as_deref(),
-                            file_name: &item.file_name,
-                            content: &bytes,
-                            control: Some(ctrl.as_ref()),
-                        },
-                    )
-                    .await
+                    hub.pool()
+                        .upload_metadata_file_pooled_controlled(
+                            pool_ctx,
+                            MetadataUploadSpec {
+                                drive_id: &item.drive_id,
+                                parent_id: &item.parent_id,
+                                existing_file_id: item.existing_file_id.as_deref(),
+                                file_name: &item.file_name,
+                                content: &bytes,
+                                control: Some(ctrl.as_ref()),
+                            },
+                        )
+                        .await
                 };
 
                 if ctrl.is_cancelled() && upload_res.is_err() {
@@ -1282,12 +1286,13 @@ mod tests {
         let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
         // Large inner backoff ensures any accidental inner sleep fails timing checks.
         hub.set_retry_backoff_ms(5_000);
-        hub.set_max_pool_cooldown_wait(Duration::from_millis(50));
+        hub.pool()
+            .set_max_pool_cooldown_wait(Duration::from_millis(50));
 
         let a1 = test_google_account("meta-a1");
         let a2 = test_google_account("meta-a2");
-        hub.seed_access_token(&a1.id, "tok-meta-1");
-        hub.seed_access_token(&a2.id, "tok-meta-2");
+        hub.auth().seed_access_token(&a1.id, "tok-meta-1");
+        hub.auth().seed_access_token(&a2.id, "tok-meta-2");
         let read_pool = MetaReadPool {
             accounts: Arc::new(vec![a1.clone(), a2.clone()]),
             pool_key: "pool_meta_stream".into(),
@@ -1342,6 +1347,7 @@ mod tests {
             elapsed_ok
         );
         let snap_a1 = hub
+            .pool()
             .get_account_health_snapshots(&read_pool.accounts)
             .into_iter()
             .find(|s| s.account_id == a1.id)
@@ -1350,8 +1356,8 @@ mod tests {
 
         // When all pooled accounts return 429, batch fails fast and triggers on_rate_limit_backoff.
         hub.reset_accounts_health(&[a1.id.clone(), a2.id.clone()]);
-        hub.seed_access_token(&a1.id, "tok-meta-1");
-        hub.seed_access_token(&a2.id, "tok-meta-2");
+        hub.auth().seed_access_token(&a1.id, "tok-meta-1");
+        hub.auth().seed_access_token(&a2.id, "tok-meta-2");
         throttle_all.store(true, Ordering::SeqCst);
         let backoff_events: Arc<Mutex<Vec<(usize, usize)>>> = Arc::new(Mutex::new(Vec::new()));
         let backoff_cb = Arc::clone(&backoff_events);
@@ -1404,7 +1410,7 @@ mod tests {
         );
         for (_, err_msg) in &rl_outcome.errors {
             assert_eq!(
-                GoogleDriveHub::classify_error(err_msg),
+                crate::gdrive::classify_error(err_msg),
                 PoolErrorKind::RateLimited,
                 "unexpected error classification: {}",
                 err_msg
@@ -1453,7 +1459,7 @@ mod tests {
         let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
         let mut acc = test_google_account("meta-up-cancel");
         acc.read_only_lock = false;
-        hub.seed_access_token(&acc.id, "tok-up-cancel");
+        hub.seed_test_access_token(&acc.id, "tok-up-cancel");
 
         let mut items = Vec::new();
         for i in 0..4 {
