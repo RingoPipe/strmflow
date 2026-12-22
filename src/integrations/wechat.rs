@@ -425,7 +425,14 @@ pub(super) async fn send_wechat_payload(
             bail!("未填写企业微信群机器人 Webhook Key");
         }
         let url = join_url(proxy, "/cgi-bin/webhook/send");
-        validate_target_url(dispatcher, IntegrationTarget::Wechat, &url)?;
+        if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::Wechat, &url) {
+            tracing::warn!(
+                mode = "webhook_bot",
+                error = %e,
+                "WeChat webhook_bot target URL validation failed"
+            );
+            return Err(e);
+        }
         let bodies = build_wechat_body_chunks(payload, true, "", 0);
         for body_json in bodies {
             let req = dispatcher
@@ -436,7 +443,15 @@ pub(super) async fn send_wechat_payload(
                 .json(&body_json);
             let (r, mut pending_metric) = send_measured_deferred(IntegrationTarget::Wechat, req)
                 .await
-                .map_err(|e| anyhow!("企微机器人请求失败: {}", e.without_url()))?;
+                .map_err(|e| {
+                    let safe_err = e.without_url();
+                    tracing::warn!(
+                        mode = "webhook_bot",
+                        error = %safe_err,
+                        "WeChat webhook_bot request failed"
+                    );
+                    anyhow!("企微机器人请求失败: {}", safe_err)
+                })?;
             let status = r.status();
             let body = match read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES).await {
                 Ok(text) => text,
@@ -444,11 +459,19 @@ pub(super) async fn send_wechat_payload(
                     if let Some(m) = pending_metric.take() {
                         m.record(classify_reqwest_error(&e));
                     }
-                    return Err(anyhow!("读取企微机器人响应失败: {}", e));
+                    let safe_err = e.without_url();
+                    tracing::warn!(
+                        mode = "webhook_bot",
+                        status = status.as_u16(),
+                        error = %safe_err,
+                        "Failed to read WeChat webhook_bot response body"
+                    );
+                    return Err(anyhow!("读取企微机器人响应失败: {}", safe_err));
                 }
             };
             if !status.is_success() {
                 tracing::warn!(
+                    mode = "webhook_bot",
                     status = status.as_u16(),
                     body_snippet = %truncate_body_for_log(&body, 256),
                     "WeChat webhook_bot returned non-success status"
@@ -457,10 +480,17 @@ pub(super) async fn send_wechat_payload(
             }
             let val: Value = match serde_json::from_str(&body) {
                 Ok(val) => val,
-                Err(_) => {
+                Err(e) => {
                     if let Some(m) = pending_metric.take() {
                         m.record(IntegrationOutcome::AppError);
                     }
+                    tracing::warn!(
+                        mode = "webhook_bot",
+                        status = status.as_u16(),
+                        error = %e,
+                        body_snippet = %truncate_body_for_log(&body, 256),
+                        "WeChat webhook_bot returned invalid JSON response"
+                    );
                     bail!("企微机器人返回无效响应 (HTTP {})", status.as_u16());
                 }
             };
@@ -469,6 +499,13 @@ pub(super) async fn send_wechat_payload(
                 if let Some(m) = pending_metric.take() {
                     m.record(IntegrationOutcome::AppError);
                 }
+                tracing::warn!(
+                    mode = "webhook_bot",
+                    status = status.as_u16(),
+                    errcode,
+                    body_snippet = %truncate_body_for_log(&body, 256),
+                    "WeChat webhook_bot returned API error"
+                );
                 bail!(
                     "企微机器人返回错误 (HTTP {}, 错误码 {})",
                     status.as_u16(),
@@ -494,7 +531,14 @@ pub(super) async fn send_wechat_payload(
         wc.touser.trim()
     };
     let send_url = join_url(proxy, "/cgi-bin/message/send");
-    validate_target_url(dispatcher, IntegrationTarget::Wechat, &send_url)?;
+    if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::Wechat, &send_url) {
+        tracing::warn!(
+            mode = "app",
+            error = %e,
+            "WeChat app target URL validation failed"
+        );
+        return Err(e);
+    }
 
     let bodies = build_wechat_body_chunks(payload, false, touser, agent_id);
     for body_json in bodies {
@@ -511,7 +555,16 @@ pub(super) async fn send_wechat_payload(
             let (send_resp, mut pending_metric) =
                 send_measured_deferred(IntegrationTarget::Wechat, send_req)
                     .await
-                    .map_err(|e| anyhow!("企微消息请求失败: {}", e.without_url()))?;
+                    .map_err(|e| {
+                        let safe_err = e.without_url();
+                        tracing::warn!(
+                            mode = "app",
+                            attempt,
+                            error = %safe_err,
+                            "WeChat app message request failed"
+                        );
+                        anyhow!("企微消息请求失败: {}", safe_err)
+                    })?;
             let send_status = send_resp.status();
             let send_body = match read_bounded_text(send_resp, MAX_CONTROL_RESPONSE_BYTES).await {
                 Ok(text) => text,
@@ -519,18 +572,41 @@ pub(super) async fn send_wechat_payload(
                     if let Some(m) = pending_metric.take() {
                         m.record(classify_reqwest_error(&e));
                     }
-                    return Err(anyhow!("读取企微消息响应失败: {}", e));
+                    let safe_err = e.without_url();
+                    tracing::warn!(
+                        mode = "app",
+                        attempt,
+                        status = send_status.as_u16(),
+                        error = %safe_err,
+                        "Failed to read WeChat app message response body"
+                    );
+                    return Err(anyhow!("读取企微消息响应失败: {}", safe_err));
                 }
             };
             if !send_status.is_success() {
+                tracing::warn!(
+                    mode = "app",
+                    attempt,
+                    status = send_status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&send_body, 256),
+                    "WeChat app message returned non-success status"
+                );
                 bail!("企微发送失败 (HTTP {})", send_status.as_u16());
             }
             let send_val: Value = match serde_json::from_str(&send_body) {
                 Ok(val) => val,
-                Err(_) => {
+                Err(e) => {
                     if let Some(m) = pending_metric.take() {
                         m.record(IntegrationOutcome::AppError);
                     }
+                    tracing::warn!(
+                        mode = "app",
+                        attempt,
+                        status = send_status.as_u16(),
+                        error = %e,
+                        body_snippet = %truncate_body_for_log(&send_body, 256),
+                        "WeChat app message returned invalid JSON response"
+                    );
                     bail!("企微发送失败 (HTTP {})", send_status.as_u16());
                 }
             };
@@ -562,6 +638,14 @@ pub(super) async fn send_wechat_payload(
                     continue;
                 }
             }
+            tracing::warn!(
+                mode = "app",
+                attempt,
+                status = send_status.as_u16(),
+                errcode,
+                body_snippet = %truncate_body_for_log(&send_body, 256),
+                "WeChat app message returned API error"
+            );
             bail!(
                 "企微发送失败 (HTTP {}, 错误码 {})",
                 send_status.as_u16(),

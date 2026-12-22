@@ -357,6 +357,7 @@ fn ensure_queue_sender(
             return Some(tx.clone());
         }
     }
+    let prev_handle = state.worker_handle.take();
     let (tx, mut rx) = mpsc::channel::<QueuedNotifyJob>(dispatcher.notify_runtime.queue_capacity);
     let disp = dispatcher.detached_for_delivery();
     let queue_depth = Arc::clone(&dispatcher.notify_runtime.queue_depth);
@@ -407,10 +408,25 @@ fn ensure_queue_sender(
             };
             let outcome = classify_delivery_outcome(&results);
             crate::metrics::record_notify_delivery(job_kind, outcome);
+            if matches!(outcome, "error" | "partial") {
+                tracing::warn!(
+                    job_kind,
+                    outcome,
+                    results = %results.join(" | "),
+                    "Queued notification delivery completed with errors"
+                );
+            }
         }
     });
     state.queue_tx = Some(tx.clone());
     state.worker_handle = Some(handle);
+    drop(state);
+    if let Some(prev_handle) = prev_handle {
+        tokio::spawn(async move {
+            let res = prev_handle.await;
+            crate::metrics::record_join_result("notify_worker", res, None);
+        });
+    }
     Some(tx)
 }
 
@@ -493,35 +509,117 @@ pub(crate) async fn resolve_emby_local_roots(
     local_roots
 }
 
+struct InFlightEmbyBatchGuard {
+    series_key: String,
+    season_number: u32,
+    episode_count: usize,
+    armed: bool,
+}
+
+impl InFlightEmbyBatchGuard {
+    fn new(key: &EmbyAggregateKey, batch: &PendingEmbyBatch) -> Self {
+        Self {
+            series_key: key.series_key.clone(),
+            season_number: key.season_number,
+            episode_count: batch.episodes.len(),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for InFlightEmbyBatchGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            crate::metrics::record_notify_dropped("shutdown_timeout");
+            tracing::warn!(
+                series_key = %self.series_key,
+                season_number = self.season_number,
+                episode_count = self.episode_count,
+                "Aborted in-flight Emby notification batch before enqueueing"
+            );
+        }
+    }
+}
+
+fn build_unenriched_emby_batch_card(
+    mut card: EmbyMediaNotifyCard,
+    specs_consensus: &SpecsConsensus,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+) -> EmbyMediaNotifyCard {
+    if card.poster_bytes.is_none() {
+        if let Some((bytes, ctype)) = uploaded_image {
+            if !bytes.is_empty() {
+                card.poster_bytes = Some(bytes);
+                card.poster_content_type = Some(ctype);
+            }
+        }
+    }
+    apply_specs_to_card(&mut card, specs_consensus.resolved_specs());
+    if specs_consensus.has_any_conflict() {
+        card.suppress_path_spec_fallback = true;
+    }
+    card
+}
+
+async fn wait_for_any_shutdown(
+    shutdown_rx: &mut watch::Receiver<bool>,
+    flush_rx: &mut watch::Receiver<bool>,
+) {
+    tokio::select! {
+        _ = crate::engine::wait_for_shutdown(shutdown_rx) => {}
+        _ = crate::engine::wait_for_shutdown(flush_rx) => {}
+    }
+}
+
 async fn finalize_flushed_emby_batch(
     disp: &IntegrationDispatcher,
     key: &EmbyAggregateKey,
     mut batch: PendingEmbyBatch,
     shutdown_triggered: bool,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    flush_rx: &mut watch::Receiver<bool>,
 ) -> (AppConfig, Client, EmbyMediaNotifyCard) {
     let mut final_card = if let Some(ctx) = batch.enrichment.take() {
-        if shutdown_triggered || disp.notify_runtime.is_shutting_down() {
-            if batch.card.poster_bytes.is_none() {
-                if let Some((bytes, ctype)) = ctx.uploaded_image {
-                    if !bytes.is_empty() {
-                        batch.card.poster_bytes = Some(bytes);
-                        batch.card.poster_content_type = Some(ctype);
-                    }
-                }
+        'enrich: {
+            if shutdown_triggered
+                || disp.notify_runtime.is_shutting_down()
+                || *shutdown_rx.borrow()
+                || *flush_rx.borrow()
+            {
+                break 'enrich build_unenriched_emby_batch_card(
+                    batch.card,
+                    &batch.specs_consensus,
+                    ctx.uploaded_image,
+                );
             }
-            apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
-            if batch.specs_consensus.has_any_conflict() {
-                batch.card.suppress_path_spec_fallback = true;
-            }
-            batch.card
-        } else {
-            let _permit = disp
-                .notify_runtime
-                .enrichment_semaphore
-                .acquire()
-                .await
-                .ok();
-            let local_roots = resolve_emby_local_roots(ctx.db.as_ref(), &batch.cfg).await;
+            let permit = tokio::select! {
+                biased;
+                _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
+                res = disp.notify_runtime.enrichment_semaphore.acquire() => Some(res.ok()),
+            };
+            let Some(_permit) = permit else {
+                break 'enrich build_unenriched_emby_batch_card(
+                    batch.card,
+                    &batch.specs_consensus,
+                    ctx.uploaded_image,
+                );
+            };
+            let local_roots = tokio::select! {
+                biased;
+                _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
+                roots = resolve_emby_local_roots(ctx.db.as_ref(), &batch.cfg) => Some(roots),
+            };
+            let Some(local_roots) = local_roots else {
+                break 'enrich build_unenriched_emby_batch_card(
+                    batch.card,
+                    &batch.specs_consensus,
+                    ctx.uploaded_image,
+                );
+            };
             let cover_opts = super::EmbyCoverFetchOptions {
                 poster_style: &batch.cfg.telegram.emby_poster_style,
                 tmdb_api_key: &batch.cfg.telegram.tmdb_api_key,
@@ -535,15 +633,25 @@ async fn finalize_flushed_emby_batch(
             } else {
                 disp.lan_client.clone()
             };
-            let mut enriched = disp
-                .enrich_emby_media_card_with_options(
+            let fallback_image = ctx.uploaded_image.clone();
+            let enriched = tokio::select! {
+                biased;
+                _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
+                card = disp.enrich_emby_media_card_with_options(
                     &batch.cfg.emby_servers,
                     &ctx.payload,
                     ctx.uploaded_image,
                     Some(&http_cli),
                     Some(&cover_opts),
-                )
-                .await;
+                ) => Some(card),
+            };
+            let Some(mut enriched) = enriched else {
+                break 'enrich build_unenriched_emby_batch_card(
+                    batch.card,
+                    &batch.specs_consensus,
+                    fallback_image,
+                );
+            };
             merge_emby_cards(&mut enriched, &batch.card);
             batch.specs_consensus.fold(&specs_from_card(&enriched));
             apply_specs_to_card(&mut enriched, batch.specs_consensus.resolved_specs());
@@ -556,11 +664,7 @@ async fn finalize_flushed_emby_batch(
             enriched
         }
     } else {
-        apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
-        if batch.specs_consensus.has_any_conflict() {
-            batch.card.suppress_path_spec_fallback = true;
-        }
-        batch.card
+        build_unenriched_emby_batch_card(batch.card, &batch.specs_consensus, None)
     };
 
     if !batch.episodes.is_empty() {
@@ -785,8 +889,17 @@ fn enqueue_emby_batch_inner(
             }
         };
         if let Some(batch) = ready {
-            let (cfg, proxy_client, card) =
-                finalize_flushed_emby_batch(&disp, &key, batch, shutdown_triggered).await;
+            let mut batch_guard = InFlightEmbyBatchGuard::new(&key, &batch);
+            let (cfg, proxy_client, card) = finalize_flushed_emby_batch(
+                &disp,
+                &key,
+                batch,
+                shutdown_triggered,
+                &mut shutdown_rx,
+                &mut flush_rx,
+            )
+            .await;
+            batch_guard.disarm();
             enqueue_notify_job(
                 &disp,
                 QueuedNotifyJob::EmbyMedia {
@@ -909,6 +1022,8 @@ mod tests {
         };
 
         let disp = IntegrationDispatcher::new().unwrap();
+        let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (_flush_tx, mut flush_rx) = watch::channel(false);
         let key = EmbyAggregateKey {
             series_key: "sid:series-consensus-1".into(),
             season_number: 2,
@@ -931,7 +1046,15 @@ mod tests {
             generation: 1,
             enrichment: None,
         };
-        let (_, _, out_same) = finalize_flushed_emby_batch(&disp, &key, batch_same, false).await;
+        let (_, _, out_same) = finalize_flushed_emby_batch(
+            &disp,
+            &key,
+            batch_same,
+            false,
+            &mut shutdown_rx,
+            &mut flush_rx,
+        )
+        .await;
         assert_eq!(out_same.episode_label, "S02 E01-E02");
         assert_eq!(out_same.resolution, "1080p");
         assert_eq!(out_same.media_source, "WEB-DL");
@@ -956,8 +1079,15 @@ mod tests {
             generation: 1,
             enrichment: None,
         };
-        let (_, _, out_diff_grp) =
-            finalize_flushed_emby_batch(&disp, &key, batch_diff_grp, false).await;
+        let (_, _, out_diff_grp) = finalize_flushed_emby_batch(
+            &disp,
+            &key,
+            batch_diff_grp,
+            false,
+            &mut shutdown_rx,
+            &mut flush_rx,
+        )
+        .await;
         assert_eq!(out_diff_grp.resolution, "1080p");
         assert_eq!(out_diff_grp.media_source, "WEB-DL");
         assert_eq!(out_diff_grp.release_group, "");
@@ -980,8 +1110,15 @@ mod tests {
             generation: 1,
             enrichment: None,
         };
-        let (_, _, out_diff_res) =
-            finalize_flushed_emby_batch(&disp, &key, batch_diff_res, false).await;
+        let (_, _, out_diff_res) = finalize_flushed_emby_batch(
+            &disp,
+            &key,
+            batch_diff_res,
+            false,
+            &mut shutdown_rx,
+            &mut flush_rx,
+        )
+        .await;
         assert_eq!(out_diff_res.resolution, "");
         assert_eq!(out_diff_res.media_source, "");
         assert_eq!(out_diff_res.video_codec, "");
@@ -1408,5 +1545,392 @@ mod tests {
             first_seq
         );
         assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
+    }
+
+    #[tokio::test]
+    async fn test_worker_logs_warning_on_failed_and_partial_deliveries() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+        let handle =
+            crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+        let app = Router::new()
+            .route("/ok", post(|| async { StatusCode::OK }))
+            .route(
+                "/fail",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/cgi-bin/webhook/send",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        r#"{"errcode":40001,"errmsg":"invalid credential"}"#,
+                    )
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = AbortOnDrop(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+
+        let snap_before = handle.render();
+        let error_before = parse_metric_value(
+            &snap_before,
+            "strmflow_notify_delivery_total",
+            &[("job_kind", "generic"), ("outcome", "error")],
+        );
+        let partial_before = parse_metric_value(
+            &snap_before,
+            "strmflow_notify_delivery_total",
+            &[("job_kind", "generic"), ("outcome", "partial")],
+        );
+
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("warn"))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(buf.clone()),
+            );
+        let _log_guard = tracing::subscriber::set_default(subscriber);
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+
+        let err_cfg = custom_notify_config(format!("http://{}/fail", addr), 0);
+        dispatcher.enqueue_notification(
+            err_cfg,
+            dispatcher.lan_client.clone(),
+            "sync_task".into(),
+            "ErrorTitle".into(),
+            "ErrorBody".into(),
+        );
+
+        let mut partial_cfg = custom_notify_config(format!("http://{}/ok", addr), 0);
+        partial_cfg.wechat.enabled = true;
+        partial_cfg.wechat.mode = "webhook_bot".to_string();
+        partial_cfg.wechat.proxy_url = format!("http://{}", addr);
+        partial_cfg.wechat.bot_webhook_key = "secret-webhook-key-xyz".to_string();
+        dispatcher.enqueue_notification(
+            partial_cfg,
+            dispatcher.lan_client.clone(),
+            "sync_task".into(),
+            "PartialTitle".into(),
+            "PartialBody".into(),
+        );
+
+        assert!(dispatcher.shutdown_drain(Duration::from_secs(5)).await);
+
+        let snap_after = handle.render();
+        let error_after = parse_metric_value(
+            &snap_after,
+            "strmflow_notify_delivery_total",
+            &[("job_kind", "generic"), ("outcome", "error")],
+        );
+        let partial_after = parse_metric_value(
+            &snap_after,
+            "strmflow_notify_delivery_total",
+            &[("job_kind", "generic"), ("outcome", "partial")],
+        );
+        assert!(error_after - error_before >= 1.0);
+        assert!(partial_after - partial_before >= 1.0);
+
+        let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+        assert!(
+            logs.contains("Queued notification delivery completed with errors")
+                && (logs.contains("outcome=\"error\"") || logs.contains("outcome=error")),
+            "expected error outcome warning log, got: {}",
+            logs
+        );
+        assert!(
+            logs.contains("outcome=\"partial\"") || logs.contains("outcome=partial"),
+            "expected partial outcome warning log, got: {}",
+            logs
+        );
+        assert!(
+            logs.contains("WeChat webhook_bot returned API error"),
+            "expected structured WeChat API error warning log, got: {}",
+            logs
+        );
+        assert!(
+            !logs.contains("secret-webhook-key-xyz"),
+            "webhook key must not appear in logs: {}",
+            logs
+        );
+    }
+
+    #[tokio::test]
+    async fn test_respawn_reaps_panicked_worker_handle_into_panic_metric() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+        let handle =
+            crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+        let snap_before = handle.render();
+        let panics_before = parse_metric_value(
+            &snap_before,
+            "strmflow_background_task_panics_total",
+            &[("pool", "notify_worker")],
+        );
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let (closed_tx, closed_rx) = mpsc::channel::<QueuedNotifyJob>(1);
+        drop(closed_rx);
+        let panicked_handle = tokio::spawn(async {
+            panic!("simulated notify worker crash");
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !panicked_handle.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("simulated panicked worker should finish");
+
+        {
+            let mut state = dispatcher.notify_runtime.worker.lock();
+            state.queue_tx = Some(closed_tx);
+            state.worker_handle = Some(panicked_handle);
+        }
+
+        dispatcher.enqueue_notification(
+            AppConfig::default(),
+            dispatcher.lan_client.clone(),
+            "sync_task".into(),
+            "Respawn".into(),
+            "Body".into(),
+        );
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let panics_now = parse_metric_value(
+                    &handle.render(),
+                    "strmflow_background_task_panics_total",
+                    &[("pool", "notify_worker")],
+                );
+                if panics_now - panics_before >= 1.0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("respawning worker should reap crashed worker handle into panic metric");
+
+        assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
+    }
+
+    #[tokio::test]
+    async fn test_finalize_flushed_emby_batch_falls_back_on_shutdown_during_enrichment() {
+        let (hit_tx, mut hit_rx) = watch::channel(false);
+        let app = Router::new().route(
+            "/emby/Items",
+            axum::routing::get(move || {
+                let hit_tx = hit_tx.clone();
+                async move {
+                    let _ = hit_tx.send(true);
+                    std::future::pending::<StatusCode>().await
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = AbortOnDrop(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+
+        let disp = IntegrationDispatcher::new().unwrap();
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (_flush_tx, mut flush_rx) = watch::channel(false);
+
+        let mut cfg = AppConfig::default();
+        cfg.emby_servers.push(crate::models::EmbyServerConfig {
+            id: "emby-test".to_string(),
+            name: "TestEmby".to_string(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "test-key".to_string(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: Vec::new(),
+        });
+
+        let card = EmbyMediaNotifyCard {
+            media_kind: "episode".to_string(),
+            title: "Stalling Series".to_string(),
+            series_id: "series-stall-1".to_string(),
+            season_number: Some(1),
+            episode_numbers: vec![1],
+            resolution: "1080p".to_string(),
+            media_source: "WEB-DL".to_string(),
+            video_codec: "HEVC".to_string(),
+            release_group: "LoliHouse".to_string(),
+            ..Default::default()
+        };
+        let mut consensus = SpecsConsensus::default();
+        consensus.fold(&specs_from_card(&card));
+        let key = EmbyAggregateKey {
+            series_key: "sid:series-stall-1".to_string(),
+            season_number: 1,
+        };
+        let uploaded_bytes = vec![0xFFu8, 0xD8, 0xFF, 0xE0];
+        let batch = PendingEmbyBatch {
+            cfg,
+            proxy_client: disp.lan_client.clone(),
+            card,
+            specs_consensus: consensus,
+            episodes: BTreeSet::from([1, 2]),
+            first_seen: Instant::now(),
+            deadline: Instant::now(),
+            generation: 1,
+            enrichment: Some(DeferredEmbyEnrichment {
+                payload: serde_json::json!({
+                    "Event": "library.new",
+                    "Item": {
+                        "Id": "ep-101",
+                        "Type": "Episode",
+                        "SeriesId": "series-stall-1",
+                        "SeriesName": "Stalling Series",
+                        "ParentIndexNumber": 1,
+                        "IndexNumber": 1
+                    }
+                }),
+                uploaded_image: Some((uploaded_bytes.clone(), "image/jpeg")),
+                db: None,
+                blocking_fs_semaphore: None,
+                local_cover_timeout: Some(Duration::from_secs(5)),
+            }),
+        };
+
+        let disp_clone = disp.clone();
+        let key_clone = key.clone();
+        let task = tokio::spawn(async move {
+            finalize_flushed_emby_batch(
+                &disp_clone,
+                &key_clone,
+                batch,
+                false,
+                &mut shutdown_rx,
+                &mut flush_rx,
+            )
+            .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), hit_rx.wait_for(|&hit| hit))
+            .await
+            .expect("enrichment should reach stalling Emby endpoint")
+            .unwrap();
+
+        let started = Instant::now();
+        shutdown_tx.send(true).unwrap();
+
+        let (_, _, fallback_card) = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("enrichment should cancel promptly on shutdown")
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            fallback_card.poster_bytes.as_deref(),
+            Some(uploaded_bytes.as_slice())
+        );
+        assert_eq!(fallback_card.poster_content_type, Some("image/jpeg"));
+        assert_eq!(fallback_card.resolution, "1080p");
+        assert_eq!(fallback_card.episode_label, "S01 E01-E02");
+        assert_eq!(fallback_card.episode_numbers, vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn test_inflight_emby_batch_drop_guard_records_shutdown_timeout_metric_and_log() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+        let handle =
+            crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+        let snap_before = handle.render();
+        let dropped_before = parse_metric_value(
+            &snap_before,
+            "strmflow_notify_dropped_total",
+            &[("reason", "shutdown_timeout")],
+        );
+
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("warn"))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(buf.clone()),
+            );
+        let _log_guard = tracing::subscriber::set_default(subscriber);
+
+        let disp = IntegrationDispatcher::new().unwrap();
+        let key = EmbyAggregateKey {
+            series_key: "sid:abort-guard-1".to_string(),
+            season_number: 3,
+        };
+        let mk_batch = || PendingEmbyBatch {
+            cfg: AppConfig::default(),
+            proxy_client: disp.lan_client.clone(),
+            card: EmbyMediaNotifyCard::default(),
+            specs_consensus: SpecsConsensus::default(),
+            episodes: BTreeSet::from([1, 2]),
+            first_seen: Instant::now(),
+            deadline: Instant::now(),
+            generation: 1,
+            enrichment: None,
+        };
+
+        // Disarmed guard must not record a drop.
+        {
+            let batch = mk_batch();
+            let mut disarmed_guard = InFlightEmbyBatchGuard::new(&key, &batch);
+            disarmed_guard.disarm();
+        }
+        let dropped_after_disarmed = parse_metric_value(
+            &handle.render(),
+            "strmflow_notify_dropped_total",
+            &[("reason", "shutdown_timeout")],
+        );
+        assert_eq!(dropped_after_disarmed, dropped_before);
+
+        // Armed guard dropped by task abort must record shutdown_timeout drop and warn.
+        let (entered_tx, mut entered_rx) = watch::channel(false);
+        let aborted_task = tokio::spawn({
+            let key = key.clone();
+            let batch = mk_batch();
+            async move {
+                let _guard = InFlightEmbyBatchGuard::new(&key, &batch);
+                let _ = entered_tx.send(true);
+                std::future::pending::<()>().await;
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered_rx.wait_for(|&v| v))
+            .await
+            .expect("task should arm drop guard")
+            .unwrap();
+        aborted_task.abort();
+        let _ = aborted_task.await;
+
+        let dropped_after_abort = parse_metric_value(
+            &handle.render(),
+            "strmflow_notify_dropped_total",
+            &[("reason", "shutdown_timeout")],
+        );
+        assert!(
+            dropped_after_abort - dropped_before >= 1.0,
+            "expected shutdown_timeout drop metric to increment"
+        );
+
+        let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+        assert!(
+            logs.contains("Aborted in-flight Emby notification batch before enqueueing"),
+            "expected abort warning log, got: {}",
+            logs
+        );
     }
 }
