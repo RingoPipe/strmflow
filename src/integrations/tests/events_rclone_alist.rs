@@ -833,6 +833,199 @@ fn test_prefix_mapping_trailing_slashes_sibling_boundaries_and_windows_roots() {
         reverse_map_emby_path("/shared2/anime/ep1.strm", &servers, None, None, None),
         "/shared2/anime/ep1.strm"
     );
+    // Unknown or disabled explicit server_id must not fall through to enabled servers' path_mappings.
+    assert_eq!(
+        reverse_map_emby_path(
+            "/shared/anime/ep1.strm",
+            &servers,
+            Some("unknown-node"),
+            None,
+            None
+        ),
+        "/shared/anime/ep1.strm"
+    );
+    assert_eq!(
+        reverse_map_emby_path(
+            "/shared/anime/ep1.strm",
+            &servers,
+            Some("srv-disabled"),
+            None,
+            None
+        ),
+        "/shared/anime/ep1.strm"
+    );
+    // Explicit enabled server_id whose path_mappings do not match must not fall through to other servers.
+    assert_eq!(
+        reverse_map_emby_path(
+            "/shared/movies/film.strm",
+            &servers,
+            Some("srv-2"),
+            None,
+            None
+        ),
+        "/shared/movies/film.strm"
+    );
+}
+
+#[test]
+fn test_resolve_emby_webhook_server_precedence_and_unknown_guard() {
+    use super::super::mapping::{
+        resolve_emby_aggregate_server_key, resolve_emby_enrichment_server, EmbyServerResolution,
+        EmbyWebhookServerHints,
+    };
+
+    let make_srv = |id: &str, name: &str, enabled: bool, api_key: &str, rules: Vec<PathRule>| {
+        EmbyServerConfig {
+            id: id.into(),
+            name: name.into(),
+            enabled,
+            host: format!("http://127.0.0.1/{}", id),
+            public_host: format!("https://{}.example.com", id),
+            api_key: api_key.into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: rules,
+        }
+    };
+
+    let servers = vec![
+        make_srv(
+            "srv-no-creds",
+            "NoCreds",
+            true,
+            "",
+            vec![PathRule {
+                from_prefix: "/mnt/nocreds/".into(),
+                to_prefix: "/nocreds/".into(),
+            }],
+        ),
+        make_srv(
+            "srv-1",
+            "PrimaryEmby",
+            true,
+            "key-1",
+            vec![PathRule {
+                from_prefix: "/mnt/primary/".into(),
+                to_prefix: "/shared/".into(),
+            }],
+        ),
+        make_srv(
+            "srv-2",
+            "SecondaryEmby",
+            true,
+            "key-2",
+            vec![PathRule {
+                from_prefix: "/mnt/secondary/".into(),
+                to_prefix: "/shared/anime/".into(),
+            }],
+        ),
+        make_srv("srv-disabled", "DisabledEmby", false, "key-3", vec![]),
+    ];
+
+    // Explicit query server_id wins over payload metadata and path_mappings.
+    let res = resolve_emby_enrichment_server(
+        &servers,
+        EmbyWebhookServerHints {
+            server_id_hint: Some("srv-1"),
+            payload_server_id: Some("srv-2"),
+            payload_server_name: Some("SecondaryEmby"),
+            item_path: Some("/shared/anime/ep1.strm"),
+        },
+    );
+    assert!(matches!(res, EmbyServerResolution::Matched(s) if s.id == "srv-1"));
+
+    // Explicit unknown or disabled query server_id never falls back to another server.
+    let unknown_res = resolve_emby_enrichment_server(
+        &servers,
+        EmbyWebhookServerHints {
+            server_id_hint: Some("does-not-exist"),
+            payload_server_name: Some("PrimaryEmby"),
+            item_path: Some("/shared/anime/ep1.strm"),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        unknown_res,
+        EmbyServerResolution::ExplicitServerUnknown
+    ));
+    let disabled_res = resolve_emby_enrichment_server(
+        &servers,
+        EmbyWebhookServerHints {
+            server_id_hint: Some("srv-disabled"),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        disabled_res,
+        EmbyServerResolution::ExplicitServerUnknown
+    ));
+
+    // Payload Server.Id takes precedence over Server.Name and path_mappings.
+    let by_payload_id = resolve_emby_enrichment_server(
+        &servers,
+        EmbyWebhookServerHints {
+            payload_server_id: Some("srv-1"),
+            payload_server_name: Some("SecondaryEmby"),
+            item_path: Some("/shared/anime/ep1.strm"),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(by_payload_id, EmbyServerResolution::Matched(s) if s.id == "srv-1"));
+
+    // Payload Server.Name matches when Server.Id is a remote Emby UUID not matching config IDs.
+    let by_name = resolve_emby_enrichment_server(
+        &servers,
+        EmbyWebhookServerHints {
+            payload_server_id: Some("remote-uuid"),
+            payload_server_name: Some("SecondaryEmby"),
+            item_path: Some("/shared/movie.strm"),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(by_name, EmbyServerResolution::Matched(s) if s.id == "srv-2"));
+
+    // Longest-prefix path_mappings selects srv-2 over srv-1 when no server metadata matches.
+    let by_path = resolve_emby_enrichment_server(
+        &servers,
+        EmbyWebhookServerHints {
+            item_path: Some("/shared/anime/ep1.strm"),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(by_path, EmbyServerResolution::Matched(s) if s.id == "srv-2"));
+
+    // When no hint matches, falls back to the first enabled server with credentials (skipping srv-no-creds).
+    let fallback = resolve_emby_enrichment_server(&servers, EmbyWebhookServerHints::default());
+    assert!(matches!(fallback, EmbyServerResolution::Matched(s) if s.id == "srv-1"));
+
+    // Aggregate keys remain distinct across matched servers and unknown hints.
+    let key1 = resolve_emby_aggregate_server_key(
+        &servers,
+        EmbyWebhookServerHints {
+            server_id_hint: Some("srv-1"),
+            ..Default::default()
+        },
+    );
+    let key2 = resolve_emby_aggregate_server_key(
+        &servers,
+        EmbyWebhookServerHints {
+            server_id_hint: Some("srv-2"),
+            ..Default::default()
+        },
+    );
+    let key_unknown = resolve_emby_aggregate_server_key(
+        &servers,
+        EmbyWebhookServerHints {
+            server_id_hint: Some("missing"),
+            ..Default::default()
+        },
+    );
+    assert_eq!(key1, "srv:srv-1");
+    assert_eq!(key2, "srv:srv-2");
+    assert_eq!(key_unknown, "unknown:missing");
 }
 
 #[test]

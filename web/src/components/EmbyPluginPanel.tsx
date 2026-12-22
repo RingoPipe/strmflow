@@ -117,6 +117,7 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
           <EmbyWebhookTab
             webhookCfg={state.webhookCfg}
             webhookUrlInfo={state.webhookUrlInfo}
+            serverWebhookUrls={state.serverWebhookUrls}
             onChangeWebhookCfg={state.setWebhookCfg}
             onResetSecret={state.resetWebhookSecret}
           />

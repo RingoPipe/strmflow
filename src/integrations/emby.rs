@@ -2111,18 +2111,36 @@ pub struct EmbyCoverFetchOptions<'a> {
     pub local_cover_timeout: Option<Duration>,
 }
 
-pub(crate) fn select_emby_public_link(servers: &[EmbyServerConfig]) -> &str {
-    servers
-        .iter()
-        .find(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        .or_else(|| {
-            servers
+fn resolve_emby_enrichment_target<'a>(
+    servers: &'a [EmbyServerConfig],
+    payload: &serde_json::Value,
+    server_id_hint: Option<&str>,
+) -> (Option<&'a EmbyServerConfig>, &'a str) {
+    let hints = super::extract_emby_webhook_server_hints(payload, server_id_hint);
+    match super::resolve_emby_enrichment_server(servers, hints) {
+        super::EmbyServerResolution::Matched(srv) => {
+            let api_srv =
+                (!srv.host.trim().is_empty() && !srv.api_key.trim().is_empty()).then_some(srv);
+            (api_srv, srv.public_host.as_str())
+        }
+        super::EmbyServerResolution::ExplicitServerUnknown => (None, ""),
+        super::EmbyServerResolution::None => {
+            let public_link = servers
                 .iter()
-                .find(|s| !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        })
-        .map(|s| s.public_host.as_str())
-        .or_else(|| servers.first().map(|s| s.public_host.as_str()))
-        .unwrap_or("")
+                .find(|s| s.enabled)
+                .map(|s| s.public_host.as_str())
+                .unwrap_or("");
+            (None, public_link)
+        }
+    }
+}
+
+pub(crate) fn select_emby_public_link_for_webhook<'a>(
+    servers: &'a [EmbyServerConfig],
+    payload: &serde_json::Value,
+    server_id_hint: Option<&str>,
+) -> &'a str {
+    resolve_emby_enrichment_target(servers, payload, server_id_hint).1
 }
 
 async fn read_local_cover_with_guard(
@@ -2450,8 +2468,16 @@ pub(super) async fn enrich_emby_media_card(
     payload: &serde_json::Value,
     uploaded_image: Option<(Vec<u8>, &'static str)>,
 ) -> EmbyMediaNotifyCard {
-    enrich_emby_media_card_with_options(dispatcher, servers, payload, uploaded_image, None, None)
-        .await
+    enrich_emby_media_card_with_options(
+        dispatcher,
+        servers,
+        payload,
+        uploaded_image,
+        None,
+        None,
+        None,
+    )
+    .await
 }
 
 pub(super) async fn enrich_emby_media_card_with_options(
@@ -2461,22 +2487,12 @@ pub(super) async fn enrich_emby_media_card_with_options(
     uploaded_image: Option<(Vec<u8>, &'static str)>,
     http_client: Option<&reqwest::Client>,
     cover_opts: Option<&EmbyCoverFetchOptions<'_>>,
+    server_id_hint: Option<&str>,
 ) -> EmbyMediaNotifyCard {
     let prefer_backdrop = cover_opts
         .map(|o| !o.poster_style.trim().eq_ignore_ascii_case("poster"))
         .unwrap_or(true);
-    let srv_opt = servers
-        .iter()
-        .find(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        .or_else(|| {
-            servers
-                .iter()
-                .find(|s| !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        });
-    let public_link = srv_opt
-        .map(|s| s.public_host.as_str())
-        .or_else(|| servers.first().map(|s| s.public_host.as_str()))
-        .unwrap_or("");
+    let (srv_opt, public_link) = resolve_emby_enrichment_target(servers, payload, server_id_hint);
 
     let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
     let (mut card, item_id, series_id) =
@@ -3125,6 +3141,7 @@ mod cover_pipeline_tests {
             None,
             Some(&dispatcher.lan_client),
             Some(&opts_blocked),
+            None,
         )
         .await;
         assert!(
@@ -3154,6 +3171,7 @@ mod cover_pipeline_tests {
             None,
             Some(&dispatcher.lan_client),
             Some(&opts_open),
+            None,
         )
         .await;
         assert_eq!(
@@ -3494,6 +3512,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card1.episode_label, "S02 E11");
@@ -3535,6 +3554,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card2.resolution, "1080p");
@@ -3565,6 +3585,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card3.resolution, "1080p");
@@ -3598,6 +3619,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card4.resolution, "");
@@ -3624,6 +3646,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card5.resolution, "1080p");
@@ -3656,6 +3679,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card6.episode_label, "S01 E11");

@@ -26,6 +26,7 @@ pub struct DeferredEmbyBatchInput {
     pub db: Option<crate::db::Database>,
     pub blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
     pub local_cover_timeout: Option<Duration>,
+    pub server_id_hint: Option<String>,
 }
 
 struct DeferredEmbyEnrichment {
@@ -34,6 +35,7 @@ struct DeferredEmbyEnrichment {
     db: Option<crate::db::Database>,
     blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
     local_cover_timeout: Option<Duration>,
+    server_id_hint: Option<String>,
 }
 
 pub(crate) enum QueuedNotifyJob {
@@ -61,6 +63,7 @@ pub(crate) enum QueuedNotifyJob {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct EmbyAggregateKey {
+    server_key: String,
     series_key: String,
     season_number: u32,
 }
@@ -446,7 +449,7 @@ pub(crate) fn enqueue_notify_job(dispatcher: &IntegrationDispatcher, job: Queued
     };
 }
 
-fn emby_aggregate_key(card: &EmbyMediaNotifyCard) -> Option<EmbyAggregateKey> {
+fn emby_aggregate_key(card: &EmbyMediaNotifyCard, server_key: String) -> Option<EmbyAggregateKey> {
     if card.media_kind != "episode" {
         return None;
     }
@@ -464,6 +467,7 @@ fn emby_aggregate_key(card: &EmbyMediaNotifyCard) -> Option<EmbyAggregateKey> {
         return None;
     };
     Some(EmbyAggregateKey {
+        server_key,
         series_key,
         season_number: season,
     })
@@ -542,6 +546,7 @@ async fn finalize_flushed_emby_batch(
                     ctx.uploaded_image,
                     Some(&http_cli),
                     Some(&cover_opts),
+                    ctx.server_id_hint.as_deref(),
                 )
                 .await;
             merge_emby_cards(&mut enriched, &batch.card);
@@ -576,25 +581,31 @@ pub(crate) fn enqueue_emby_media_with_debounce(
     proxy_client: Client,
     card: EmbyMediaNotifyCard,
 ) {
-    enqueue_emby_batch_inner(dispatcher, cfg, proxy_client, card, None);
+    let server_key = card.public_link.trim().to_ascii_lowercase();
+    enqueue_emby_batch_inner(dispatcher, cfg, proxy_client, card, server_key, None);
 }
 
 pub(crate) fn enqueue_deferred_emby_media_with_debounce(
     dispatcher: &IntegrationDispatcher,
     input: DeferredEmbyBatchInput,
 ) {
+    let hints =
+        super::extract_emby_webhook_server_hints(&input.payload, input.server_id_hint.as_deref());
+    let server_key = super::resolve_emby_aggregate_server_key(&input.cfg.emby_servers, hints);
     let enrichment = DeferredEmbyEnrichment {
         payload: input.payload,
         uploaded_image: input.uploaded_image,
         db: input.db,
         blocking_fs_semaphore: input.blocking_fs_semaphore,
         local_cover_timeout: input.local_cover_timeout,
+        server_id_hint: input.server_id_hint,
     };
     enqueue_emby_batch_inner(
         dispatcher,
         input.cfg,
         input.proxy_client,
         input.card,
+        server_key,
         Some(enrichment),
     );
 }
@@ -604,6 +615,7 @@ fn enqueue_emby_batch_inner(
     cfg: AppConfig,
     proxy_client: Client,
     mut card: EmbyMediaNotifyCard,
+    server_key: String,
     enrichment: Option<DeferredEmbyEnrichment>,
 ) {
     if dispatcher.notify_runtime.is_closed() {
@@ -614,7 +626,7 @@ fn enqueue_emby_batch_inner(
 
     let window_secs = cfg.telegram.emby_aggregate_window_secs.min(30);
     let Some(key) = (window_secs > 0)
-        .then(|| emby_aggregate_key(&card))
+        .then(|| emby_aggregate_key(&card, server_key))
         .flatten()
     else {
         if card.poster_bytes.is_none() {
@@ -735,6 +747,11 @@ fn enqueue_emby_batch_inner(
                     {
                         existing_enrichment.blocking_fs_semaphore =
                             incoming_enrichment.blocking_fs_semaphore;
+                    }
+                    if existing_enrichment.server_id_hint.is_none()
+                        && incoming_enrichment.server_id_hint.is_some()
+                    {
+                        existing_enrichment.server_id_hint = incoming_enrichment.server_id_hint;
                     }
                 }
             }
@@ -910,6 +927,7 @@ mod tests {
 
         let disp = IntegrationDispatcher::new().unwrap();
         let key = EmbyAggregateKey {
+            server_key: String::new(),
             series_key: "sid:series-consensus-1".into(),
             season_number: 2,
         };
@@ -1356,6 +1374,139 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_debounced_emby_batches_are_isolated_by_source_server() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+        let received_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let received_srv = Arc::clone(&received_bodies);
+        let (count_tx, mut count_rx) = watch::channel(0usize);
+
+        let app = Router::new().route(
+            "/notify",
+            post(move |body: String| {
+                let bodies = Arc::clone(&received_srv);
+                let tx = count_tx.clone();
+                async move {
+                    let len = {
+                        let mut guard = bodies.lock();
+                        guard.push(body);
+                        guard.len()
+                    };
+                    let _ = tx.send(len);
+                    StatusCode::OK
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = AbortOnDrop(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let dispatcher = IntegrationDispatcher::new()
+            .unwrap()
+            .with_shutdown_rx(shutdown_rx);
+        let mut cfg = custom_notify_config(format!("http://{}/notify", addr), 30);
+        cfg.emby_servers = vec![
+            crate::models::EmbyServerConfig {
+                id: "emby-1".into(),
+                name: "Primary".into(),
+                enabled: true,
+                host: "http://127.0.0.1:8096".into(),
+                public_host: "https://primary.example.com".into(),
+                api_key: "key-1".into(),
+                time_delay: 1,
+                refresh_on_strm: true,
+                refresh_on_metadata: true,
+                refresh_on_wash: true,
+                sync_subtitles_via_strm_assistant: false,
+                path_mappings: vec![],
+            },
+            crate::models::EmbyServerConfig {
+                id: "emby-2".into(),
+                name: "Secondary".into(),
+                enabled: true,
+                host: "http://127.0.0.1:8097".into(),
+                public_host: "https://secondary.example.com".into(),
+                api_key: "key-2".into(),
+                time_delay: 1,
+                refresh_on_strm: true,
+                refresh_on_metadata: true,
+                refresh_on_wash: true,
+                sync_subtitles_via_strm_assistant: false,
+                path_mappings: vec![],
+            },
+        ];
+
+        for (server_id, public_link, ep) in [
+            ("emby-1", "https://primary.example.com", 1u32),
+            ("emby-2", "https://secondary.example.com", 2u32),
+        ] {
+            let card = EmbyMediaNotifyCard {
+                media_kind: "episode".to_string(),
+                title: "Shared Show".to_string(),
+                series_id: "series-99".to_string(),
+                season_number: Some(1),
+                episode_numbers: vec![ep],
+                public_link: public_link.to_string(),
+                ..Default::default()
+            };
+            dispatcher.enqueue_deferred_emby_media_notification(DeferredEmbyBatchInput {
+                cfg: cfg.clone(),
+                proxy_client: dispatcher.lan_client.clone(),
+                card,
+                payload: serde_json::json!({
+                    "Event": "library.new",
+                    "Item": {
+                        "Id": format!("ep-{}", ep),
+                        "SeriesId": "series-99",
+                        "Type": "Episode",
+                        "Name": format!("Episode {}", ep),
+                        "SeriesName": "Shared Show",
+                        "ParentIndexNumber": 1,
+                        "IndexNumber": ep
+                    }
+                }),
+                uploaded_image: None,
+                db: None,
+                blocking_fs_semaphore: None,
+                local_cover_timeout: None,
+                server_id_hint: Some(server_id.to_string()),
+            });
+        }
+
+        shutdown_tx.send(true).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), count_rx.wait_for(|&c| c >= 2))
+            .await
+            .expect("both server-scoped debounce batches must flush separately")
+            .unwrap();
+
+        assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
+        let bodies = received_bodies.lock().clone();
+        assert_eq!(
+            bodies.len(),
+            2,
+            "simultaneous episodes from two Emby servers must not merge into one batch"
+        );
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b.contains("S01 E01") && b.contains("https://primary.example.com")),
+            "expected primary server batch with S01 E01 and primary public_host, got: {:?}",
+            bodies
+        );
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b.contains("S01 E02") && b.contains("https://secondary.example.com")),
+            "expected secondary server batch with S01 E02 and secondary public_host, got: {:?}",
+            bodies
+        );
+    }
+
+    #[tokio::test]
     async fn test_emby_debounce_uses_monotonic_sequence_tokens_across_recreated_batches() {
         let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
         let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -1370,7 +1521,7 @@ mod tests {
             episode_numbers: vec![1],
             ..Default::default()
         };
-        let key = emby_aggregate_key(&card1).expect("aggregate key");
+        let key = emby_aggregate_key(&card1, String::new()).expect("aggregate key");
 
         dispatcher.enqueue_emby_media_notification(
             cfg.clone(),
