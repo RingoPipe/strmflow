@@ -115,8 +115,9 @@
     --edge-true: #10b981;
     --edge-false: #f59e0b;
 
-    /* Scroll padding offset to clear sticky UnsavedChangesBar + focus ring + mobile safe area (WCAG 2.2 SC 2.4.11) */
+    /* Scroll padding offsets to clear sticky bars/docks + focus ring + mobile safe area (WCAG 2.2 SC 2.4.11) */
     --scroll-pad-unsaved-bar: calc(7rem + env(safe-area-inset-bottom, 0px));
+    --scroll-pad-floating-dock: 0px;
   }
 
   :root[data-theme='mist-light'] {
@@ -538,7 +539,11 @@
     box-shadow: var(--shadow-popover);
   }
   .scroll-pb-unsaved-bar {
-    scroll-padding-bottom: var(--scroll-pad-unsaved-bar);
+    scroll-padding-bottom: max(var(--scroll-pad-unsaved-bar), var(--scroll-pad-floating-dock, 0px));
+  }
+  .scroll-pb-floating-dock {
+    scroll-padding-bottom: var(--scroll-pad-floating-dock, 0px);
+    padding-bottom: var(--scroll-pad-floating-dock, 0px);
   }
   .sf-app-shell {
     height: 100vh;

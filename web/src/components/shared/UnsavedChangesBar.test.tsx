@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
-import { stickyActionScrollCls, stickyHeaderScrollCls } from '../ui/styles';
+import { floatingDockScrollCls, stickyActionScrollCls, stickyHeaderScrollCls } from '../ui/styles';
 import { UnsavedChangesBar } from './UnsavedChangesBar';
 
 describe('UnsavedChangesBar', () => {
@@ -91,6 +91,7 @@ describe('UnsavedChangesBar', () => {
     expect(stickyHeaderScrollCls).toContain('scroll-pt-');
     expect(stickyActionScrollCls).toContain('overflow-x-auto');
     expect(stickyActionScrollCls).toContain('md:scroll-pr-');
+    expect(floatingDockScrollCls).toContain('scroll-pb-floating-dock');
 
     const { container } = render(
       <main id="main-content" className="overflow-y-auto scroll-pb-unsaved-bar">
