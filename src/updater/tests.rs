@@ -3208,3 +3208,194 @@ fn test_replace_executable_atomically_and_rollback_retry_handling() {
         msg
     );
 }
+
+#[tokio::test]
+async fn test_update_manager_isolates_cached_checks_per_channel() {
+    let app = Router::new()
+        .route(
+            "/repos/RingoPipe/strmflow/releases/latest",
+            get(|| async {
+                Json(json!({
+                    "tag_name": "v0.0.1",
+                    "published_at": "2026-12-14T06:00:00Z",
+                    "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v0.0.1",
+                    "body": "stable release",
+                    "assets": []
+                }))
+            }),
+        )
+        .route(
+            "/repos/RingoPipe/strmflow/commits/dev",
+            get(|| async {
+                Json(json!({
+                    "sha": "deadbeef1234567890",
+                    "html_url": "https://github.com/RingoPipe/strmflow/commit/deadbeef",
+                    "commit": {
+                        "message": "feat: dev commit",
+                        "committer": { "date": "2026-12-16T06:00:00Z" }
+                    }
+                }))
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mgr = UpdateManager::new().with_github_api_base(format!("http://{}", addr));
+    let mut cfg = AppConfig::default();
+    cfg.update.channel = "stable".to_string();
+
+    // Checking dev must store under "dev" without leaking into the default "stable" snapshot.
+    let dev_snap = mgr
+        .check_for_updates(&cfg, Some("dev"))
+        .await
+        .expect("dev check should succeed");
+    assert_eq!(dev_snap.effective_channel, "dev");
+    assert_eq!(
+        dev_snap.latest.as_ref().map(|l| l.latest_version.as_str()),
+        Some("dev-deadbee")
+    );
+    assert!(dev_snap.latest.as_ref().is_some_and(|l| l.has_update));
+
+    let stable_before = mgr.status_snapshot(&cfg, None).await;
+    assert_eq!(stable_before.effective_channel, "stable");
+    assert!(
+        stable_before.latest.is_none(),
+        "dev check must not leak into stable status snapshot"
+    );
+
+    // Checking stable stores under "stable" while keeping the cached "dev" entry intact.
+    let stable_after = mgr
+        .check_for_updates(&cfg, Some("stable"))
+        .await
+        .expect("stable check should succeed");
+    assert_eq!(
+        stable_after
+            .latest
+            .as_ref()
+            .map(|l| l.latest_version.as_str()),
+        Some("v0.0.1")
+    );
+    assert!(stable_after.latest.as_ref().is_some_and(|l| !l.has_update));
+
+    let dev_cached = mgr.status_snapshot(&cfg, Some("dev")).await;
+    assert_eq!(
+        dev_cached
+            .latest
+            .as_ref()
+            .map(|l| l.latest_version.as_str()),
+        Some("dev-deadbee")
+    );
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[test]
+fn test_resolve_canonical_exe_follows_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let real_bin = tmp_dir.path().join("strmflow-real");
+    let link_bin = tmp_dir.path().join("strmflow-link");
+    std::fs::write(&real_bin, b"binary").unwrap();
+    symlink(&real_bin, &link_bin).unwrap();
+
+    let resolved = binary::resolve_canonical_exe(&link_bin).expect("resolve symlinked exe");
+    let expected = crate::path_utils::canonicalize_clean(&real_bin).unwrap();
+    assert_eq!(resolved, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_smoke_test_binary_valid_invalid_and_timeout() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+
+    let good = tmp_dir.path().join("strmflow-good");
+    std::fs::write(&good, "#!/bin/sh\necho \"strmflow 9.9.9\"\n").unwrap();
+    let out = binary::smoke_test_binary(&good).expect("valid --version binary should pass");
+    assert_eq!(out, "strmflow 9.9.9");
+
+    let bad_exit = tmp_dir.path().join("strmflow-fail");
+    std::fs::write(&bad_exit, "#!/bin/sh\necho \"broken\" >&2\nexit 2\n").unwrap();
+    let err = binary::smoke_test_binary(&bad_exit).expect_err("non-zero exit must fail");
+    assert!(err.to_string().contains("自检 (--version) 失败"));
+
+    let bad_output = tmp_dir.path().join("strmflow-wrong");
+    std::fs::write(&bad_output, "#!/bin/sh\necho \"unrelated-tool 1.0\"\n").unwrap();
+    let out_err = binary::smoke_test_binary(&bad_output).expect_err("unexpected output must fail");
+    assert!(out_err.to_string().contains("输出异常"));
+
+    let hang = tmp_dir.path().join("strmflow-hang");
+    std::fs::write(&hang, "#!/bin/sh\nsleep 5\n").unwrap();
+    let timeout_err = binary::smoke_test_binary_with_timeout(&hang, Duration::from_millis(150))
+        .expect_err("hanging binary must time out");
+    assert!(timeout_err.to_string().contains("超时"));
+}
+
+#[test]
+fn test_restore_and_cleanup_backup_executable() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let target = tmp_dir.path().join("strmflow");
+    let new_bin = tmp_dir.path().join("strmflow-new");
+    let backup = binary::backup_path_for(&target).unwrap();
+
+    std::fs::write(&target, b"old-v1").unwrap();
+    std::fs::write(&new_bin, b"new-v2").unwrap();
+    binary::replace_executable_atomically(&target, &new_bin).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new-v2");
+    assert_eq!(std::fs::read(&backup).unwrap(), b"old-v1");
+
+    binary::restore_backup_executable(&target).expect("restore .bak should succeed");
+    assert_eq!(std::fs::read(&target).unwrap(), b"old-v1");
+    assert!(!backup.exists());
+
+    std::fs::write(&backup, b"stale-bak").unwrap();
+    assert!(binary::cleanup_stale_backup(&target).unwrap());
+    assert!(!backup.exists());
+    assert!(!binary::cleanup_stale_backup(&target).unwrap());
+}
+
+#[test]
+fn test_sync_coordinator_update_restart_shutdown_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = crate::db::Database::open(&tmp.path().join("shutdown_reason.db")).unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let coord = crate::engine::SyncCoordinator::new(
+        db.clone(),
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(rx)
+    .with_shutdown_tx(tx);
+
+    assert_eq!(
+        coord.shutdown_reason(),
+        crate::engine::ShutdownReason::Terminate
+    );
+    coord.request_graceful_shutdown();
+    assert!(coord.is_shutting_down());
+    assert_eq!(
+        coord.shutdown_reason(),
+        crate::engine::ShutdownReason::Terminate
+    );
+
+    let (tx2, rx2) = tokio::sync::watch::channel(false);
+    let coord2 = crate::engine::SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(rx2)
+    .with_shutdown_tx(tx2);
+
+    coord2.request_update_restart();
+    assert!(coord2.is_shutting_down());
+    assert_eq!(
+        coord2.shutdown_reason(),
+        crate::engine::ShutdownReason::UpdateRestart
+    );
+}

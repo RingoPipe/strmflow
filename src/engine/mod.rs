@@ -56,6 +56,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Semaphore};
 
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
+pub const DEFAULT_BLOCKING_FS_CONCURRENCY: usize = 8;
+pub const DEFAULT_BLOCKING_FS_INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(12);
+pub const DEFAULT_BLOCKING_FS_BULK_TIMEOUT: Duration = Duration::from_secs(60);
+const MIN_BLOCKING_FS_TIMEOUT: Duration = Duration::from_millis(10);
 pub(super) const INCREMENTAL_DELETE_WINDOW: Duration = Duration::from_secs(15 * 60);
 pub(super) const INCREMENTAL_DELETE_WINDOW_MINS: u16 = 15;
 pub(super) const MAX_SAMPLE_ACTIONS: usize = 100;
@@ -70,6 +74,12 @@ pub type InternalEventSink = Arc<
         + Send
         + Sync,
 >;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownReason {
+    Terminate,
+    UpdateRestart,
+}
 
 #[derive(Clone)]
 pub struct SyncCoordinator {
@@ -97,9 +107,13 @@ pub struct SyncCoordinator {
     in_flight_approvals: Arc<Mutex<HashSet<String>>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
     workflow_semaphore: Arc<Semaphore>,
+    blocking_fs_semaphore: Arc<Semaphore>,
+    blocking_fs_interactive_timeout: Duration,
+    blocking_fs_bulk_timeout: Duration,
     drain_notify: Arc<tokio::sync::Notify>,
     _default_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
     restart_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
+    shutdown_reason: Arc<Mutex<ShutdownReason>>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
     background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     internal_event_sink: Option<InternalEventSink>,
@@ -159,9 +173,13 @@ impl SyncCoordinator {
             in_flight_approvals: Arc::new(Mutex::new(HashSet::new())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
+            blocking_fs_semaphore: Arc::new(Semaphore::new(DEFAULT_BLOCKING_FS_CONCURRENCY)),
+            blocking_fs_interactive_timeout: DEFAULT_BLOCKING_FS_INTERACTIVE_TIMEOUT,
+            blocking_fs_bulk_timeout: DEFAULT_BLOCKING_FS_BULK_TIMEOUT,
             drain_notify: Arc::new(tokio::sync::Notify::new()),
             _default_shutdown_tx: Some(Arc::new(default_shutdown_tx)),
             restart_shutdown_tx: None,
+            shutdown_reason: Arc::new(Mutex::new(ShutdownReason::Terminate)),
             shutdown_rx,
             background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             internal_event_sink: None,
@@ -187,6 +205,15 @@ impl SyncCoordinator {
         if let Some(tx) = &self.restart_shutdown_tx {
             let _ = tx.send(true);
         }
+    }
+
+    pub fn request_update_restart(&self) {
+        *self.shutdown_reason.lock() = ShutdownReason::UpdateRestart;
+        self.request_graceful_shutdown();
+    }
+
+    pub fn shutdown_reason(&self) -> ShutdownReason {
+        *self.shutdown_reason.lock()
     }
 
     pub fn shutdown_rx(&self) -> tokio::sync::watch::Receiver<bool> {
@@ -247,6 +274,30 @@ impl SyncCoordinator {
 
     pub fn workflow_semaphore(&self) -> Arc<Semaphore> {
         Arc::clone(&self.workflow_semaphore)
+    }
+
+    pub fn with_blocking_fs_semaphore(mut self, semaphore: Arc<Semaphore>) -> Self {
+        self.blocking_fs_semaphore = semaphore;
+        self
+    }
+
+    pub fn blocking_fs_semaphore(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.blocking_fs_semaphore)
+    }
+
+    pub fn blocking_fs_interactive_timeout(&self) -> Duration {
+        self.blocking_fs_interactive_timeout
+    }
+
+    pub fn blocking_fs_bulk_timeout(&self) -> Duration {
+        self.blocking_fs_bulk_timeout
+    }
+
+    #[doc(hidden)]
+    pub fn with_blocking_fs_timeouts(mut self, interactive: Duration, bulk: Duration) -> Self {
+        self.blocking_fs_interactive_timeout = interactive.max(MIN_BLOCKING_FS_TIMEOUT);
+        self.blocking_fs_bulk_timeout = bulk.max(MIN_BLOCKING_FS_TIMEOUT);
+        self
     }
 
     pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {

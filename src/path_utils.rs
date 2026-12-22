@@ -570,6 +570,26 @@ pub fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Re
 
 /// Copies `src` to `dst` via a sibling temporary file without ever overwriting an existing `dst`.
 pub fn atomic_copy_file_no_clobber(src: &Path, dst: &Path) -> std::io::Result<()> {
+    atomic_copy_file_no_clobber_cancellable(src, dst, || false)
+}
+
+/// Copies `src` to `dst` in `ATOMIC_COPY_CHUNK_BYTES` chunks via a sibling temporary file
+/// without ever overwriting an existing `dst`, checking `is_cancelled` before each chunk
+/// and cleaning up the temporary file on cancellation or error.
+pub fn atomic_copy_file_no_clobber_cancellable<F>(
+    src: &Path,
+    dst: &Path,
+    mut is_cancelled: F,
+) -> std::io::Result<()>
+where
+    F: FnMut() -> bool,
+{
+    if is_cancelled() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "operation cancelled",
+        ));
+    }
     if std::fs::symlink_metadata(dst).is_ok() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
@@ -581,7 +601,37 @@ pub fn atomic_copy_file_no_clobber(src: &Path, dst: &Path) -> std::io::Result<()
     }
     let tmp_path = unique_sibling_tmp_path(dst);
     let res = (|| -> std::io::Result<()> {
-        std::fs::copy(src, &tmp_path)?;
+        let mut reader = std::fs::File::open(src)?;
+        let mut writer = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        let mut buf = vec![0u8; ATOMIC_COPY_CHUNK_BYTES];
+        loop {
+            if is_cancelled() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "operation cancelled",
+                ));
+            }
+            let n = match reader.read(&mut buf) {
+                Ok(n) => n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n])?;
+        }
+        writer.flush()?;
+        drop(writer);
+        if is_cancelled() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "operation cancelled",
+            ));
+        }
         promote_temp_file_no_clobber(&tmp_path, dst)
     })();
     if res.is_err() {

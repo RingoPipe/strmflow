@@ -93,6 +93,14 @@ impl GoogleDriveHub {
         }
         if let Some(len) = resp.content_length() {
             if len > MAX_DOWNLOAD_FILE_BYTES as u64 {
+                crate::metrics::record_gdrive_download_size_limit_rejection("content_length");
+                tracing::warn!(
+                    file_id = %file_id,
+                    content_length = len,
+                    max_bytes = MAX_DOWNLOAD_FILE_BYTES,
+                    stage = "content_length",
+                    "Rejected in-memory Google Drive download exceeding size ceiling"
+                );
                 bail!(
                     "文件体积 ({} 字节) 超过内存下载安全上限 ({} MiB)，请改用流式落盘下载",
                     len,
@@ -108,7 +116,16 @@ impl GoogleDriveHub {
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
-            if buf.len().saturating_add(chunk.len()) > MAX_DOWNLOAD_FILE_BYTES {
+            let received_bytes = buf.len().saturating_add(chunk.len());
+            if received_bytes > MAX_DOWNLOAD_FILE_BYTES {
+                crate::metrics::record_gdrive_download_size_limit_rejection("stream");
+                tracing::warn!(
+                    file_id = %file_id,
+                    received_bytes,
+                    max_bytes = MAX_DOWNLOAD_FILE_BYTES,
+                    stage = "stream",
+                    "Aborted in-memory Google Drive download exceeding size ceiling during stream"
+                );
                 bail!(
                     "文件下载体积超过内存安全上限 ({} MiB)，已中断以防止内存溢出",
                     MAX_DOWNLOAD_FILE_BYTES / (1024 * 1024)

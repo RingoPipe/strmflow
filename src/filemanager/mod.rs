@@ -1,3 +1,4 @@
+mod blocking;
 mod browse;
 mod download;
 mod rename;
@@ -6,6 +7,11 @@ mod sync;
 mod transfer;
 mod types;
 
+pub use blocking::{
+    is_blocking_fs_timeout_error, is_blocking_fs_unavailable_error, run_blocking_fs,
+    run_blocking_fs_cancellable, BlockingFsTier, BLOCKING_FS_BULK_TIMEOUT,
+    BLOCKING_FS_INTERACTIVE_TIMEOUT, BLOCKING_FS_TIMEOUT_PREFIX, BLOCKING_FS_UNAVAILABLE_PREFIX,
+};
 pub use browse::{
     list_directory, list_storage_media, open_raw_stream, preview_file, save_file_content,
     search_files,

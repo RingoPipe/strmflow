@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::Parser;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -10,7 +11,9 @@ use std::time::Duration;
 use strmflow::api::{build_router, ApiState};
 use strmflow::cli::CliArgs;
 use strmflow::db::{Database, DEFAULT_SELF_UPLOAD_TTL_SECS};
-use strmflow::engine::{renew_drive_watch_channel, should_renew_watch_channel, SyncCoordinator};
+use strmflow::engine::{
+    renew_drive_watch_channel, should_renew_watch_channel, ShutdownReason, SyncCoordinator,
+};
 use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
 use strmflow::metrics::MetricsRuntimeOverrides;
@@ -343,7 +346,15 @@ fn shutdown_runtime_bounded(
     !reached_cap
 }
 
+struct ServerExit {
+    shutdown_started_at: Option<std::time::Instant>,
+    report: ShutdownTeardownReport,
+    reason: ShutdownReason,
+}
+
 fn main() -> Result<()> {
+    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let canonical_exe = strmflow::updater::binary::resolve_canonical_current_exe();
     let args = CliArgs::parse();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -409,16 +420,36 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let run_result = runtime.block_on(run_server(args));
+    let startup_exe = canonical_exe.as_ref().ok().cloned();
+    let run_result = runtime.block_on(run_server(args, startup_exe));
     match run_result {
-        Ok((shutdown_started_at, report)) => {
+        Ok(exit) => {
             let grace = compute_runtime_teardown_grace(
-                shutdown_started_at,
+                exit.shutdown_started_at,
                 std::time::Instant::now(),
                 SHUTDOWN_DRAIN_TIMEOUT,
                 SHUTDOWN_RUNTIME_TEARDOWN_BUFFER,
             );
-            let _ = shutdown_runtime_bounded(runtime, grace, Some(report));
+            let _ = shutdown_runtime_bounded(runtime, grace, Some(exit.report));
+            if exit.reason == ShutdownReason::UpdateRestart {
+                match canonical_exe {
+                    Ok(exe_path) => {
+                        if let Err(err) =
+                            strmflow::updater::binary::perform_self_restart(&exe_path, &raw_args)
+                        {
+                            eprintln!("StrmFlow self-restart failed: {}", err);
+                            std::process::exit(1);
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "StrmFlow self-restart failed: unable to resolve executable path: {}",
+                            err
+                        );
+                        std::process::exit(1);
+                    }
+                }
+            }
             Ok(())
         }
         Err(err) => {
@@ -428,7 +459,7 @@ fn main() -> Result<()> {
     }
 }
 
-async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, ShutdownTeardownReport)> {
+async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<ServerExit> {
     let rust_log_env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
     let (startup_log_level_override, initial_filter) =
         resolve_startup_log_level_override(rust_log_env.as_deref(), args.log_level.as_deref());
@@ -538,9 +569,7 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
             strmflow::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
         workflow_webhook_semaphore: coord.workflow_semaphore(),
-        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            strmflow::api::BLOCKING_FS_CONCURRENCY,
-        )),
+        blocking_fs_semaphore: coord.blocking_fs_semaphore(),
         shutdown_rx: shutdown_rx.clone(),
     };
 
@@ -564,6 +593,9 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    if let Some(exe_path) = canonical_exe.or_else(|| std::env::current_exe().ok()) {
+        strmflow::updater::binary::spawn_stale_backup_cleanup(exe_path);
+    }
     let server_fut = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -589,6 +621,7 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
     serve_with_bounded_shutdown(server_fut, signal_fired_rx, budgets.http_drain_cap).await?;
 
     let started_at = *shutdown_started_at.lock();
+    let reason = coord.shutdown_reason();
     let report = run_shutdown_teardown(ShutdownTeardownContext {
         shutdown_tx,
         coord,
@@ -600,7 +633,11 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
     })
     .await;
 
-    Ok((started_at.map(Instant::into_std), report))
+    Ok(ServerExit {
+        shutdown_started_at: started_at.map(Instant::into_std),
+        report,
+        reason,
+    })
 }
 
 #[derive(Clone, Default)]
@@ -942,7 +979,7 @@ fn spawn_background_schedulers(
                                                     false,
                                                     false,
                                                     coord_bg.has_active_work(),
-                                                    move || coord_sd.request_graceful_shutdown(),
+                                                    move || coord_sd.request_update_restart(),
                                                 )
                                                 .await
                                             {

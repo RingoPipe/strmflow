@@ -362,10 +362,13 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
     crate::metrics::record_gdrive_retry("GET", "429");
     crate::metrics::record_gdrive_retry("POST", "403_rate_limit");
     crate::metrics::record_gdrive_retry("PATCH", "5xx");
+    crate::metrics::record_gdrive_download_size_limit_rejection("content_length");
 
     // 3. Trigger Sync & Workflow metrics
     crate::metrics::record_sync_run("full_tree", "success", 1.25);
     crate::metrics::record_workflow_run("success", 0.42);
+    crate::metrics::record_oversized_meta_skipped("full", "cloud");
+    crate::metrics::record_oversized_meta_action("enqueued");
 
     // 4. Trigger SQLite reader, writer, and pending approval batch gauge
     let _ = state.coord.db.list_drives().await.unwrap();
@@ -383,6 +386,36 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
         oversized_meta_items: Vec::new(),
     };
     state.coord.db.save_pending_approval(&batch).await.unwrap();
+    let oversized_batch = PendingApprovalBatch {
+        id: "batch-oversized-metrics-test".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: "task-1".into(),
+        task_name: "Task 1".into(),
+        created_at: Utc::now(),
+        reason: "oversized test".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
+        oversized_meta_items: vec![PendingOversizedMetaItem {
+            item_key: "big.nfo".into(),
+            drive_id: "drv-1".into(),
+            file_id: "file-1".into(),
+            rel_path: "big.nfo".into(),
+            full_cloud_path: "/big.nfo".into(),
+            dst_path: "/tmp/big.nfo".into(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            file_size: 20 * 1024 * 1024,
+            limit_mb: 10,
+        }],
+    };
+    state
+        .coord
+        .db
+        .save_pending_approval(&oversized_batch)
+        .await
+        .unwrap();
 
     // Scrape /metrics (default config requires loopback peer + auth.api_token when metrics_token is unset)
     let mut req_metrics = Request::builder()
@@ -400,11 +433,16 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
     let (st, _, body) = call_router(state.clone(), req_metrics).await;
     assert_eq!(st, StatusCode::OK);
 
-    // Clean up pending approval batch
+    // Clean up pending approval batches
     let _ = state
         .coord
         .db
         .take_pending_approval("batch-metrics-test")
+        .await;
+    let _ = state
+        .coord
+        .db
+        .take_pending_approval("batch-oversized-metrics-test")
         .await;
 
     // Verify all expected metric families appear in Prometheus output
@@ -416,11 +454,15 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
         "strmflow_gdrive_rate_slot_wait_seconds_bucket",
         "strmflow_gdrive_retries_total",
         "strmflow_gdrive_pool_errors_total",
+        "strmflow_gdrive_download_size_limit_rejections_total",
         "strmflow_sync_runs_total",
         "strmflow_sync_duration_seconds_bucket",
         "strmflow_workflow_runs_total",
         "strmflow_workflow_duration_seconds_bucket",
         "strmflow_pending_approval_batches",
+        "strmflow_pending_oversized_meta_batches",
+        "strmflow_oversized_meta_skipped_total",
+        "strmflow_oversized_meta_actions_total",
         "strmflow_sqlite_reader_wait_seconds_bucket",
         "strmflow_sqlite_active_readers",
         "strmflow_sqlite_writer_wait_seconds_bucket",
@@ -1100,6 +1142,72 @@ async fn test_healthz_and_readyz_unauthenticated_draining_and_db_failure() {
     );
     let unready_json: serde_json::Value = serde_json::from_slice(&unready_bytes).unwrap();
     assert_eq!(unready_json["status"], "unready");
+}
+
+#[tokio::test]
+async fn test_healthz_returns_stable_boot_id_and_version() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = crate::db::Database::open(&tmp.path().join("health_boot.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let state = ApiState {
+        coord,
+        webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+        webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: Vec::new(),
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+        metrics_handle: crate::metrics::install_prometheus_recorder()
+            .expect("install test prometheus recorder"),
+        metrics_overrides: MetricsRuntimeOverrides::default(),
+        import_root: tmp.path().to_path_buf(),
+        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        )),
+        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        )),
+        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        shutdown_rx,
+    };
+    let mut app = build_router(state);
+
+    let resp1 = tower::Service::call(
+        &mut app,
+        Request::builder()
+            .method("GET")
+            .uri("/healthz")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let body1 = read_json_body(resp1).await;
+    assert_eq!(body1["status"], "ok");
+    assert_eq!(body1["version"], crate::updater::current_version());
+    let boot1 = body1["boot_id"].as_str().expect("boot_id must be a string");
+    assert!(!boot1.is_empty());
+    assert_eq!(boot1, crate::updater::process_boot_id());
+
+    let resp2 = tower::Service::call(
+        &mut app,
+        Request::builder()
+            .method("GET")
+            .uri("/healthz")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let body2 = read_json_body(resp2).await;
+    assert_eq!(body2["boot_id"], boot1);
 }
 
 #[tokio::test]

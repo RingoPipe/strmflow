@@ -1130,6 +1130,18 @@ impl SyncCoordinator {
         ) {
             if let Some(max_bytes) = ctx.rules.max_meta_bytes {
                 if fsize > max_bytes {
+                    if !ctx.dry_run {
+                        crate::metrics::record_oversized_meta_skipped("full", "local_mount");
+                        tracing::warn!(
+                            task_id = %ctx.scoped_task.id,
+                            rel_path = %rel_path,
+                            file_size = fsize,
+                            limit_mb = ctx.scoped_task.max_meta_size_mb,
+                            mode = "full",
+                            source = "local_mount",
+                            "Skipped oversized metadata file"
+                        );
+                    }
                     *meta_oversize_skipped += 1;
                     if oversized_meta_items.len() < 200 {
                         oversized_meta_items.push(OversizedMetaSummary {
@@ -1532,6 +1544,27 @@ impl SyncCoordinator {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
                 if let Some(max_bytes) = ctx.rules.max_meta_bytes {
                     if node.size > max_bytes {
+                        let use_local_mount = ctx.scoped_task.meta_download_source
+                            == MetaDownloadSource::LocalMount
+                            && !ctx.scoped_task.local_mount_root.trim().is_empty();
+                        if !ctx.dry_run {
+                            let source = if use_local_mount {
+                                "local_mount"
+                            } else {
+                                "cloud"
+                            };
+                            crate::metrics::record_oversized_meta_skipped("full", source);
+                            tracing::warn!(
+                                task_id = %ctx.scoped_task.id,
+                                rel_path = %rel_path,
+                                file_id = %node.id,
+                                file_size = node.size,
+                                limit_mb = ctx.scoped_task.max_meta_size_mb,
+                                mode = "full",
+                                source = source,
+                                "Skipped oversized metadata file"
+                            );
+                        }
                         out.meta_oversize_skipped += 1;
                         if out.oversized_meta_items.len() < 200 {
                             out.oversized_meta_items.push(OversizedMetaSummary {
@@ -1551,9 +1584,6 @@ impl SyncCoordinator {
                             && ctx.scoped_task.oversized_meta_approval_enabled
                             && out.pending_oversized_meta.len() < 200
                         {
-                            let use_local_mount = ctx.scoped_task.meta_download_source
-                                == MetaDownloadSource::LocalMount
-                                && !ctx.scoped_task.local_mount_root.trim().is_empty();
                             out.pending_oversized_meta.push(PendingOversizedMetaItem {
                                 item_key: if !node.id.is_empty() {
                                     node.id.clone()
@@ -2166,6 +2196,13 @@ impl SyncCoordinator {
         let stats = state.stats;
         if !ctx.dry_run && stats.meta_oversize_skipped > 0 && !task.oversized_meta_approval_enabled
         {
+            crate::metrics::record_oversized_meta_action("silent_ignored");
+            tracing::info!(
+                task_id = %task.id,
+                skipped = stats.meta_oversize_skipped,
+                limit_mb = task.max_meta_size_mb,
+                "Silently ignored oversized metadata files because approval reminders are disabled"
+            );
             self.emit_log(
                 "INFO",
                 "OversizedMetaGuard",

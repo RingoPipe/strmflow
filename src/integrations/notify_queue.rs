@@ -8,7 +8,7 @@ use crate::models::{AppConfig, DownstreamChangeEvent, SyncExecutionStats};
 use parking_lot::{Mutex, RwLock};
 use reqwest::Client;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -90,6 +90,7 @@ pub(crate) struct NotifyRuntime {
     worker: Mutex<NotifyWorkerState>,
     queue_depth: Arc<AtomicUsize>,
     queue_capacity: usize,
+    next_batch_seq: AtomicU64,
     emby_batches: Arc<Mutex<HashMap<EmbyAggregateKey, PendingEmbyBatch>>>,
     debounce_tasks: Mutex<tokio::task::JoinSet<()>>,
     enrichment_semaphore: Arc<tokio::sync::Semaphore>,
@@ -129,6 +130,7 @@ impl NotifyRuntime {
             }),
             queue_depth: Arc::new(AtomicUsize::new(0)),
             queue_capacity,
+            next_batch_seq: AtomicU64::new(1),
             emby_batches: Arc::new(Mutex::new(HashMap::new())),
             debounce_tasks: Mutex::new(tokio::task::JoinSet::new()),
             enrichment_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -198,7 +200,7 @@ impl NotifyRuntime {
         let deadline = tokio::time::Instant::now() + timeout;
 
         // Wake any sleeping debounce timers and flush buffered batches before closing queue_tx.
-        let _ = self.flush_tx.send(true);
+        self.flush_tx.send_replace(true);
         Self::flush_pending_emby_batches(dispatcher);
 
         let mut pending_timers = std::mem::take(&mut *self.debounce_tasks.lock());
@@ -757,7 +759,10 @@ fn enqueue_emby_batch_inner(
         for &ep in &card.episode_numbers {
             entry.episodes.insert(ep);
         }
-        entry.generation = entry.generation.wrapping_add(1);
+        entry.generation = dispatcher
+            .notify_runtime
+            .next_batch_seq
+            .fetch_add(1, Ordering::Relaxed);
         let max_deadline = entry.first_seen + AGGREGATOR_MAX_WAIT;
         entry.deadline = (now + window).min(max_deadline);
         let wait = entry.deadline.saturating_duration_since(now);
@@ -1370,6 +1375,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_debounced_emby_batches_are_isolated_by_source_server() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
         let received_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
         let received_srv = Arc::clone(&received_bodies);
         let (count_tx, mut count_rx) = watch::channel(0usize);
@@ -1498,5 +1504,60 @@ mod tests {
             "expected secondary server batch with S01 E02 and secondary public_host, got: {:?}",
             bodies
         );
+    }
+
+    #[tokio::test]
+    async fn test_emby_debounce_uses_monotonic_sequence_tokens_across_recreated_batches() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.telegram.emby_aggregate_window_secs = 30;
+
+        let card1 = EmbyMediaNotifyCard {
+            media_kind: "episode".to_string(),
+            title: "Seq Series".to_string(),
+            series_id: "seq-series-1".to_string(),
+            season_number: Some(1),
+            episode_numbers: vec![1],
+            ..Default::default()
+        };
+        let key = emby_aggregate_key(&card1, String::new()).expect("aggregate key");
+
+        dispatcher.enqueue_emby_media_notification(
+            cfg.clone(),
+            dispatcher.lan_client.clone(),
+            card1.clone(),
+        );
+        let first_seq = dispatcher
+            .notify_runtime
+            .emby_batches
+            .lock()
+            .get(&key)
+            .expect("first batch")
+            .generation;
+
+        // Simulate the first batch being flushed before a new batch arrives for the same key.
+        dispatcher.notify_runtime.emby_batches.lock().remove(&key);
+
+        let card2 = EmbyMediaNotifyCard {
+            episode_numbers: vec![2],
+            ..card1
+        };
+        dispatcher.enqueue_emby_media_notification(cfg, dispatcher.lan_client.clone(), card2);
+        let second_seq = dispatcher
+            .notify_runtime
+            .emby_batches
+            .lock()
+            .get(&key)
+            .expect("second batch")
+            .generation;
+
+        assert!(
+            second_seq > first_seq,
+            "re-created batch sequence ({}) must be strictly greater than previous ({})",
+            second_seq,
+            first_seq
+        );
+        assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
     }
 }

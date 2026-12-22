@@ -1,3 +1,6 @@
+use super::super::blocking::{
+    check_blocking_fs_cancelled, run_blocking_fs_cancellable, BlockingFsTier,
+};
 use super::super::security::{collect_allowed_local_roots, resolve_allowed_target_path_with_roots};
 use super::super::types::{FmOpResult, FmTransferReq};
 use super::super::{ensure_cloud_node_belongs_to_drive, validate_cloud_id};
@@ -162,61 +165,67 @@ async fn plan_cloud_download_jobs(
 ) -> Result<DownloadPlan> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let coord_plan = coord.clone();
-    tokio::task::spawn_blocking(move || -> Result<DownloadPlan> {
-        let dst_dir = resolve_allowed_target_path_with_roots(
-            &coord_plan,
-            dst_path_raw.trim(),
-            &allowed_roots,
-        )?;
-        std::fs::create_dir_all(&dst_dir)?;
-        let data_dir = coord_plan.db.data_dir().map(Path::to_path_buf);
-        let mut dst_validator = ScopedRootValidator::with_guards(
-            &dst_dir,
-            Some(allowed_roots.clone()),
-            data_dir.clone(),
-        )?;
+    run_blocking_fs_cancellable(
+        coord,
+        BlockingFsTier::Bulk,
+        "下载目标准备",
+        move |cancel| -> Result<DownloadPlan> {
+            check_blocking_fs_cancelled(&cancel, "下载目标准备")?;
+            let dst_dir = resolve_allowed_target_path_with_roots(
+                &coord_plan,
+                dst_path_raw.trim(),
+                &allowed_roots,
+            )?;
+            std::fs::create_dir_all(&dst_dir)?;
+            let data_dir = coord_plan.db.data_dir().map(Path::to_path_buf);
+            let mut dst_validator = ScopedRootValidator::with_guards(
+                &dst_dir,
+                Some(allowed_roots.clone()),
+                data_dir.clone(),
+            )?;
 
-        let mut plan = DownloadPlan {
-            dir_summaries: Vec::new(),
-            jobs: Vec::new(),
-            plan_failed: missing_count,
-            plan_errors: Vec::new(),
-        };
-
-        for (node, sub) in fetched_items {
-            if node.is_dir {
-                plan_folder_download_jobs(
-                    &mut dst_validator,
-                    data_dir.as_deref(),
-                    node,
-                    sub,
-                    &allowed_roots,
-                    &mut plan,
-                )?;
-                continue;
-            }
-            let file_seg = Database::sanitize_drive_segment(&node.name);
-            let Some(target) = resolve_safe_download_target(
-                &mut dst_validator,
-                &file_seg,
-                "文件",
-                &node.id,
-                &mut plan,
-            ) else {
-                continue;
+            let mut plan = DownloadPlan {
+                dir_summaries: Vec::new(),
+                jobs: Vec::new(),
+                plan_failed: missing_count,
+                plan_errors: Vec::new(),
             };
-            plan.jobs.push(PendingFmDownload {
-                file_id: node.id,
-                name: node.name,
-                size: node.size,
-                target,
-                dir_idx: None,
-            });
-        }
-        Ok(plan)
-    })
+
+            for (node, sub) in fetched_items {
+                check_blocking_fs_cancelled(&cancel, "下载目标准备")?;
+                if node.is_dir {
+                    plan_folder_download_jobs(
+                        &mut dst_validator,
+                        data_dir.as_deref(),
+                        node,
+                        sub,
+                        &allowed_roots,
+                        &mut plan,
+                    )?;
+                    continue;
+                }
+                let file_seg = Database::sanitize_drive_segment(&node.name);
+                let Some(target) = resolve_safe_download_target(
+                    &mut dst_validator,
+                    &file_seg,
+                    "文件",
+                    &node.id,
+                    &mut plan,
+                ) else {
+                    continue;
+                };
+                plan.jobs.push(PendingFmDownload {
+                    file_id: node.id,
+                    name: node.name,
+                    size: node.size,
+                    target,
+                    dir_idx: None,
+                });
+            }
+            Ok(plan)
+        },
+    )
     .await
-    .map_err(|e| anyhow!("下载目标准备任务异常: {}", e))?
 }
 
 pub(super) fn effective_download_streams(
