@@ -950,14 +950,18 @@ async fn test_action_rclone_full_refresh_runs_targets_in_parallel_and_preserves_
     let tmp = tempfile::TempDir::new().unwrap();
     let mut cfg = AppConfig::default();
     let mut handles = Vec::new();
-    let delays_ms = [180u64, 30, 180];
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
 
-    for (idx, delay) in delays_ms.iter().copied().enumerate() {
+    for idx in 0..3 {
+        let barrier_c = barrier.clone();
         let app = Router::new().route(
             "/vfs/refresh",
-            post(move || async move {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-                StatusCode::OK
+            post(move || {
+                let b = barrier_c.clone();
+                async move {
+                    b.wait().await;
+                    StatusCode::OK
+                }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -982,19 +986,18 @@ async fn test_action_rclone_full_refresh_runs_targets_in_parallel_and_preserves_
     }
 
     let state = build_test_api_state(tmp.path(), &cfg);
-    let t0 = std::time::Instant::now();
-    let Json(body) = action_rclone_full_refresh(State(state)).await.unwrap();
-    let elapsed = t0.elapsed();
+    let Json(body) = tokio::time::timeout(
+        Duration::from_secs(5),
+        action_rclone_full_refresh(State(state)),
+    )
+    .await
+    .expect("action_rclone_full_refresh must run all 3 targets concurrently")
+    .unwrap();
 
     for h in handles {
         h.abort();
     }
 
-    assert!(
-        elapsed < Duration::from_millis(320),
-        "action_rclone_full_refresh must run targets concurrently (<320ms vs serial >=390ms), took {:?}",
-        elapsed
-    );
     let results = body["results"].as_array().unwrap();
     assert_eq!(results.len(), 3);
     for (idx, item) in results.iter().enumerate() {

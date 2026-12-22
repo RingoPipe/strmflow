@@ -1,7 +1,7 @@
 use super::super::*;
 use serde_json::json;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[tokio::test]
 async fn test_notify_emby_changes_dispatches_servers_concurrently() {
@@ -166,16 +166,18 @@ async fn test_notify_emby_changes_and_manual_force_refresh_concurrent() {
     }];
 
     let dispatcher = IntegrationDispatcher::new().unwrap();
-    let t0 = Instant::now();
-    let logs = dispatcher
-        .notify_emby_changes(&servers, &events, &["/strm/Movies".into()])
-        .await;
-    let elapsed = t0.elapsed();
+    let logs = tokio::time::timeout(
+        Duration::from_secs(5),
+        dispatcher.notify_emby_changes(&servers, &events, &["/strm/Movies".into()]),
+    )
+    .await
+    .expect("notify_emby_changes timed out");
 
+    let notify_peak = max_in_flight.load(Ordering::SeqCst);
     assert!(
-        elapsed < Duration::from_millis(1500),
-        "2 servers with 1s delay + 4 refresh items (80ms each) must overlap (<1.5s), took {:?}",
-        elapsed
+        notify_peak >= 2,
+        "2 servers x 4 refresh items must overlap concurrently, peak={}",
+        notify_peak
     );
     assert_eq!(item_refresh_hits.load(Ordering::SeqCst), 8);
     assert_eq!(logs.len(), 4);
@@ -186,27 +188,30 @@ async fn test_notify_emby_changes_and_manual_force_refresh_concurrent() {
 
     // Verify manual_force_refresh_emby also runs servers & per-item refreshes concurrently
     item_refresh_hits.store(0, Ordering::SeqCst);
-    let t1 = Instant::now();
-    let manual_logs = dispatcher
-        .manual_force_refresh_emby(
+    max_in_flight.store(0, Ordering::SeqCst);
+    let manual_logs = tokio::time::timeout(
+        Duration::from_secs(5),
+        dispatcher.manual_force_refresh_emby(
             &servers,
             None,
             "/strm/Movies/Demo (2026)/Demo.strm",
             false,
             true,
-        )
-        .await
-        .unwrap();
-    let manual_elapsed = t1.elapsed();
+        ),
+    )
+    .await
+    .expect("manual_force_refresh_emby timed out")
+    .unwrap();
 
     for h in handles {
         h.abort();
     }
 
+    let manual_peak = max_in_flight.load(Ordering::SeqCst);
     assert!(
-        manual_elapsed < Duration::from_millis(300),
-        "manual_force_refresh_emby across 2 servers x 4 items (80ms each) must run concurrently (<300ms), took {:?}",
-        manual_elapsed
+        manual_peak >= 2,
+        "manual_force_refresh_emby across 2 servers x 4 items must overlap concurrently, peak={}",
+        manual_peak
     );
     assert_eq!(item_refresh_hits.load(Ordering::SeqCst), 8);
     assert_eq!(manual_logs.len(), 2);
