@@ -20,7 +20,7 @@ fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
 
 impl BlockingReadDb {
     pub fn list_tasks(&self) -> Result<Vec<SyncTask>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare("SELECT id, json FROM sync_tasks ORDER BY rowid ASC")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
@@ -34,7 +34,7 @@ impl BlockingReadDb {
     }
 
     pub fn get_task(&self, id: &str) -> Result<Option<SyncTask>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM sync_tasks WHERE id = ?1",
@@ -302,7 +302,7 @@ impl BlockingWriteDb {
 
 impl BlockingReadDb {
     pub fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt =
             conn.prepare("SELECT id, json FROM pending_approvals ORDER BY rowid DESC")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -318,7 +318,7 @@ impl BlockingReadDb {
         Ok(out)
     }
     pub fn get_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM pending_approvals WHERE id = ?1",
@@ -330,7 +330,7 @@ impl BlockingReadDb {
     }
 
     pub fn list_ignored_oversized_meta(&self, task_id: &str) -> Result<HashMap<String, i64>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn
             .prepare("SELECT item_key, file_size FROM ignored_oversized_meta WHERE task_id = ?1")?;
         let rows = stmt.query_map(params![task_id], |r| {
@@ -578,12 +578,12 @@ impl BlockingReadDb {
     }
 
     pub(crate) fn count_completed_runs_at(&self, now: DateTime<Utc>) -> Result<(usize, usize)> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         count_completed_runs_on_conn(&conn, now)
     }
 
     pub fn get_overview_counts(&self) -> Result<OverviewCounts> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let total_accounts: i64 =
             conn.query_row("SELECT COUNT(*) FROM gd_accounts", [], |r| r.get(0))?;
         let (total_drives, total_indexed_nodes, active_watches): (i64, i64, i64) = conn.query_row(
@@ -640,7 +640,7 @@ impl BlockingReadDb {
     }
 
     pub fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn
             .prepare("SELECT id, created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1")?;
         let rows = stmt.query_map(params![limit as i64], |r| {
@@ -724,7 +724,7 @@ impl BlockingReadDb {
              ORDER BY id DESC LIMIT ?",
             placeholders
         );
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare(&sql)?;
         let mut param_vals: Vec<rusqlite::types::Value> = actions
             .iter()
@@ -764,7 +764,7 @@ impl BlockingReadDb {
         &self,
         now: DateTime<Utc>,
     ) -> Result<(usize, usize)> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let (day_start, next_day_start) = utc_day_bounds(now);
         let (added, deleted): (i64, i64) = conn.query_row(
             "SELECT
@@ -999,7 +999,7 @@ mod tests {
 
         // Verify EXPLAIN QUERY PLAN uses idx_sync_history_created and idx_media_activity_created
         let (day_start, next_day_start) = utc_day_bounds(target_now);
-        let conn = bdb.read_conn();
+        let conn = bdb.read_conn().unwrap();
 
         let mut hist_stmt = conn
             .prepare(
@@ -1350,7 +1350,7 @@ mod tests {
 
         // Verify EXPLAIN QUERY PLAN uses idx_task_delete_events_task_recorded
         {
-            let conn = bdb.read_conn();
+            let conn = bdb.read_conn().unwrap();
             let mut stmt = conn
                 .prepare(
                     "EXPLAIN QUERY PLAN
@@ -1403,7 +1403,7 @@ mod tests {
         let bdb = db.blocking();
 
         assert_eq!(
-            count_pending_approvals_by_kind_on_conn(&bdb.read_conn()),
+            count_pending_approvals_by_kind_on_conn(&bdb.read_conn().unwrap()),
             (0, 0)
         );
 
@@ -1433,7 +1433,7 @@ mod tests {
         };
         bdb.save_pending_approval(&oversized).unwrap();
         assert_eq!(
-            count_pending_approvals_by_kind_on_conn(&bdb.read_conn()),
+            count_pending_approvals_by_kind_on_conn(&bdb.read_conn().unwrap()),
             (0, 1)
         );
         assert_eq!(bdb.get_overview_counts().unwrap().pending_approvals, 1);
@@ -1453,7 +1453,7 @@ mod tests {
         };
         bdb.save_pending_approval(&del).unwrap();
         assert_eq!(
-            count_pending_approvals_by_kind_on_conn(&bdb.read_conn()),
+            count_pending_approvals_by_kind_on_conn(&bdb.read_conn().unwrap()),
             (1, 1)
         );
 
@@ -1476,7 +1476,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            count_pending_approvals_by_kind_on_conn(&bdb.read_conn()),
+            count_pending_approvals_by_kind_on_conn(&bdb.read_conn().unwrap()),
             (2, 1)
         );
         assert_eq!(bdb.get_overview_counts().unwrap().pending_approvals, 3);

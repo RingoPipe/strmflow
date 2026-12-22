@@ -200,7 +200,7 @@ impl BlockingWriteDb {
 
 impl BlockingReadDb {
     pub fn get_kv(&self, key: &str) -> Result<Option<String>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         conn.query_row("SELECT val FROM app_kv WHERE key = ?1", params![key], |r| {
             r.get(0)
         })

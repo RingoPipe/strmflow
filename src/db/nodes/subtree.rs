@@ -177,7 +177,7 @@ impl BlockingReadDb {
         drive_id: &str,
         rel_segments: &[&str],
     ) -> Result<Vec<CloudNode>> {
-        let mut conn = self.read_conn();
+        let mut conn = self.read_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
 
         if rel_segments.is_empty() {
@@ -277,7 +277,7 @@ impl BlockingReadDb {
     }
 
     pub fn count_subtree_files(&self, folder_id: &str) -> Result<usize> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let file_count: i64 = conn.query_row(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT id, is_dir FROM gd_nodes WHERE id = ?1
@@ -300,7 +300,7 @@ impl BlockingReadDb {
         parent_id: &str,
         name: &str,
     ) -> Result<Vec<CloudNode>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare_cached(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -346,7 +346,7 @@ impl BlockingReadDb {
             return Ok(out);
         }
 
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         for (parent_id, names) in names_by_parent {
             for chunk in names.chunks(SQLITE_IN_CHUNK_SIZE) {
                 let placeholders = (3..=chunk.len() + 2)
@@ -382,7 +382,7 @@ impl BlockingReadDb {
         drive_id: &str,
         parent_id: &str,
     ) -> Result<Vec<CloudNode>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare_cached(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -405,7 +405,7 @@ impl BlockingReadDb {
         if dir_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         query_active_descendants_for_dirs(&conn, drive_id, dir_ids)
     }
 
@@ -417,7 +417,7 @@ impl BlockingReadDb {
         name: &str,
         excluded_id: &str,
     ) -> Result<Option<CloudNode>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         conn.query_row(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -436,7 +436,7 @@ impl BlockingReadDb {
         drive_id: &str,
         root_folder_id: &str,
     ) -> Result<Vec<(CloudNode, String)>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT g.id, g.is_dir
@@ -500,7 +500,7 @@ impl BlockingReadDb {
             return Ok(Some(drive_id.to_string()));
         }
         let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let Some(root_node) = Self::get_node_on_conn(&conn, drive_id)? else {
             return Ok(None);
         };
@@ -551,7 +551,7 @@ impl BlockingReadDb {
             return Ok(out);
         }
 
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let Some(root_node) = Self::get_node_on_conn(&conn, drive_id)? else {
             for cloud_path in non_empty_paths {
                 out.insert(cloud_path.clone(), None);
@@ -612,7 +612,7 @@ impl BlockingReadDb {
         } else {
             parent_id
         };
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed

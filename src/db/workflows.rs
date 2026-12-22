@@ -13,7 +13,7 @@ pub struct WorkflowRecoveryReport {
 
 impl BlockingReadDb {
     pub fn list_workflows(&self) -> Result<Vec<WorkflowDefinition>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare("SELECT id, json FROM workflows ORDER BY rowid ASC")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
@@ -29,7 +29,7 @@ impl BlockingReadDb {
     }
 
     pub fn get_workflow(&self, id: &str) -> Result<Option<WorkflowDefinition>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM workflows WHERE id = ?1",
@@ -293,7 +293,7 @@ impl BlockingReadDb {
         workflow_id: &str,
         limit: usize,
     ) -> Result<Vec<WorkflowRunRecord>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, json FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC LIMIT ?2",
         )?;

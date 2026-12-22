@@ -143,7 +143,7 @@ fn test_batch_path_resolver_caches_shared_ancestors_under_single_lock() {
     let matched: Vec<CloudNode> = nodes.iter().filter(|n| !n.is_dir).cloned().collect();
     let mut fetch_counts: HashMap<String, usize> = HashMap::new();
     {
-        let conn = db.read_conn();
+        let conn = db.read_conn().unwrap();
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
@@ -198,7 +198,7 @@ fn test_batch_path_resolver_caches_shared_ancestors_under_single_lock() {
     // Verify search_drive_nodes holds at most ONE reader connection from the pool:
     // hold READER_POOL_SIZE - 1 connections so only 1 remains; nested acquire would deadlock.
     let _held_readers: Vec<_> = (0..(READER_POOL_SIZE - 1))
-        .map(|_| db.read_conn())
+        .map(|_| db.read_conn().unwrap())
         .collect();
     let results = db.search_drive_nodes("drv1", "Episode", "all", 50).unwrap();
     assert_eq!(results.len(), 30);
@@ -711,7 +711,7 @@ fn test_find_folder_lookup_uses_four_column_seek_and_slash_fallback_parity() {
 
     // Verify exact lookup fast path seeks all four leading index columns.
     {
-        let conn = db.read_conn();
+        let conn = db.read_conn().unwrap();
         let plan: String = conn
             .query_row(
                 "EXPLAIN QUERY PLAN
@@ -1424,7 +1424,7 @@ fn test_list_active_descendants_for_dirs_nested_trashed_cycles_and_single_reader
 
     // Hold READER_POOL_SIZE - 1 connections so only one reader remains available.
     let _held_readers: Vec<_> = (0..(READER_POOL_SIZE - 1))
-        .map(|_| db.read_conn())
+        .map(|_| db.read_conn().unwrap())
         .collect();
 
     let desc_ids: HashSet<String> = db

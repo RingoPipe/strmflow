@@ -776,6 +776,85 @@ fn resolve_confined_sqlite_import_path(
     Ok(canonical_path)
 }
 
+fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    std::path::PathBuf::from(os)
+}
+
+fn ensure_external_sqlite_snapshot_checkpointed(db_path: &Path) -> anyhow::Result<()> {
+    let wal_path = sqlite_sidecar_path(db_path, "-wal");
+    let shm_path = sqlite_sidecar_path(db_path, "-shm");
+
+    match std::fs::symlink_metadata(&wal_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                anyhow::bail!(
+                    "外部 SQLite 快照的 WAL 伴随路径异常（{}）；请先关闭源数据库并清理符号链接或异常伴随文件后再导入",
+                    wal_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("-wal")
+                );
+            }
+            if meta.len() > 0 {
+                anyhow::bail!(
+                    "外部 SQLite 快照存在未 checkpoint 的 WAL 文件（{}，{} 字节）；请先对源数据库执行 PRAGMA wal_checkpoint(TRUNCATE) 或正常关闭源数据库后再导入",
+                    wal_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("-wal"),
+                    meta.len()
+                );
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            anyhow::bail!(
+                "无法检查外部 SQLite 快照的 WAL 伴随文件 ({}): {}",
+                wal_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("-wal"),
+                err
+            );
+        }
+    }
+
+    match std::fs::symlink_metadata(&shm_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                anyhow::bail!(
+                    "外部 SQLite 快照的 SHM 伴随路径异常（{}）；请先关闭源数据库并清理符号链接或异常伴随文件后再导入",
+                    shm_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("-shm")
+                );
+            }
+            if meta.len() > 0 {
+                tracing::debug!(
+                    shm_bytes = meta.len(),
+                    "External SQLite snapshot has a sibling -shm file with an empty or absent -wal file; proceeding with read-only import"
+                );
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            anyhow::bail!(
+                "无法检查外部 SQLite 快照的 SHM 伴随文件 ({}): {}",
+                shm_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("-shm"),
+                err
+            );
+        }
+    }
+
+    Ok(())
+}
+
 fn validate_imported_drive_name(name: &str) -> anyhow::Result<()> {
     let trimmed = name.trim();
     if trimmed.is_empty() || matches!(trimmed, "." | "..") || name.chars().any(|c| c.is_control()) {
@@ -826,10 +905,11 @@ async fn import_existing_sqlite_tree_impl(
             let _permit = fs_permit;
             let canonical_path =
                 resolve_confined_sqlite_import_path(&raw_sqlite_path, &import_root)?;
+            ensure_external_sqlite_snapshot_checkpointed(&canonical_path)?;
 
             // Open strictly read-only without SQLITE_OPEN_CREATE or SQLITE_OPEN_URI.
-            // Imported snapshots should be closed or in rollback journal mode so SQLite
-            // does not need to create WAL/SHM sidecar files.
+            // Imported snapshots must already be checkpointed or in rollback journal mode so
+            // SQLite does not miss uncheckpointed WAL frames or create sidecar files.
             let src_conn = rusqlite::Connection::open_with_flags(
                 &canonical_path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -963,13 +1043,7 @@ async fn import_existing_sqlite_tree_impl(
         let write_res = st
             .coord
             .db
-            .run_blocking_write(move |db| {
-                for (rec, nodes) in &prepared {
-                    db.upsert_drive(rec)?;
-                    db.replace_drive_tree(rec, nodes)?;
-                }
-                Ok(())
-            })
+            .run_blocking_write(move |db| db.import_drive_trees_atomic(&prepared))
             .await;
         drop(drive_guards);
         drop(maintenance_guards);
@@ -1590,6 +1664,164 @@ mod import_concurrency_tests {
 
         drop(held_permit);
         assert_eq!(bounded_sem.available_permits(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_rejects_non_empty_wal_sidecar_and_preserves_target() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Seed an existing target drive to verify failed imports leave target tables unchanged.
+        let existing_drive = DriveRecord {
+            drive_id: "drv-existing".into(),
+            account_id: "acc0".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Existing Target".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok-existing".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        state.coord.db.upsert_drive(&existing_drive).await.unwrap();
+
+        // Create a WAL-mode external snapshot with a multi-dot filename so OsString suffixing
+        // is exercised, keeping the connection open so a non-empty -wal sidecar exists.
+        let snap_name = "external.v1.db";
+        let snap_path = state.import_root.join(snap_name);
+        let src_conn = rusqlite::Connection::open(&snap_path).unwrap();
+        src_conn
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE gd_drives (
+                     drive_id TEXT PRIMARY KEY,
+                     drive_name TEXT NOT NULL,
+                     start_page_token TEXT NOT NULL
+                 );
+                 CREATE TABLE gd_nodes (
+                     id TEXT NOT NULL,
+                     drive_id TEXT NOT NULL,
+                     parent_id TEXT NOT NULL,
+                     name TEXT NOT NULL,
+                     is_dir INTEGER NOT NULL,
+                     size INTEGER NOT NULL
+                 );
+                 INSERT INTO gd_drives (drive_id, drive_name, start_page_token)
+                     VALUES ('drv-wal', 'WalDrive', 'tok-wal');
+                 INSERT INTO gd_nodes (id, drive_id, parent_id, name, is_dir, size)
+                     VALUES ('n-wal', 'drv-wal', 'drv-wal', 'movie.mkv', 0, 4096);",
+            )
+            .unwrap();
+
+        let wal_path = sqlite_sidecar_path(&snap_path, "-wal");
+        assert!(
+            std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0) > 0,
+            "external snapshot must have a non-empty -wal sidecar before rejection test"
+        );
+
+        let status = post_import_bench_db(state.clone(), &api_token, snap_name, "acc1").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let drives_after_reject = state.coord.db.list_drives().await.unwrap();
+        assert_eq!(drives_after_reject.len(), 1);
+        assert_eq!(drives_after_reject[0].drive_id, "drv-existing");
+
+        // Once the source snapshot is checkpointed (0-byte -wal), import succeeds.
+        let (busy, _, _): (i64, i64, i64) = src_conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(busy, 0);
+        assert_eq!(
+            std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0),
+            0
+        );
+        drop(src_conn);
+
+        let ok_status = post_import_bench_db(state.clone(), &api_token, snap_name, "acc1").await;
+        assert_eq!(ok_status, StatusCode::OK);
+        assert_eq!(state.coord.db.list_drives().await.unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_rejects_symlinked_wal_and_shm_sidecars() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let outside = tempfile::TempDir::new().unwrap();
+        let outside_empty = outside.path().join("outside_empty.bin");
+        std::fs::write(&outside_empty, b"").unwrap();
+
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let snap_name = "symlink_sidecar.db";
+        let snap_path = state.import_root.join(snap_name);
+        {
+            let src_conn = rusqlite::Connection::open(&snap_path).unwrap();
+            src_conn
+                .execute_batch(
+                    "CREATE TABLE gd_drives (
+                         drive_id TEXT PRIMARY KEY,
+                         drive_name TEXT NOT NULL,
+                         start_page_token TEXT NOT NULL
+                     );
+                     CREATE TABLE gd_nodes (
+                         id TEXT NOT NULL,
+                         drive_id TEXT NOT NULL,
+                         parent_id TEXT NOT NULL,
+                         name TEXT NOT NULL,
+                         is_dir INTEGER NOT NULL,
+                         size INTEGER NOT NULL
+                     );
+                     INSERT INTO gd_drives (drive_id, drive_name, start_page_token)
+                         VALUES ('drv-sym', 'SymDrive', 'tok-sym');
+                     INSERT INTO gd_nodes (id, drive_id, parent_id, name, is_dir, size)
+                         VALUES ('n-sym', 'drv-sym', 'drv-sym', 'clip.mkv', 0, 1024);",
+                )
+                .unwrap();
+        }
+
+        let wal_path = sqlite_sidecar_path(&snap_path, "-wal");
+        let shm_path = sqlite_sidecar_path(&snap_path, "-shm");
+
+        // Symlinked -wal pointing to an empty file outside import_root must be rejected.
+        symlink(&outside_empty, &wal_path).unwrap();
+        let status = post_import_bench_db(state.clone(), &api_token, snap_name, "acc1").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        std::fs::remove_file(&wal_path).unwrap();
+
+        // Dangling symlinked -wal must also be rejected.
+        symlink(outside.path().join("missing.wal"), &wal_path).unwrap();
+        let status = post_import_bench_db(state.clone(), &api_token, snap_name, "acc1").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        std::fs::remove_file(&wal_path).unwrap();
+
+        // Symlinked -shm pointing outside import_root must be rejected.
+        symlink(&outside_empty, &shm_path).unwrap();
+        let status = post_import_bench_db(state.clone(), &api_token, snap_name, "acc1").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        std::fs::remove_file(&shm_path).unwrap();
+
+        // Without symlinked sidecars, import succeeds cleanly.
+        let ok_status = post_import_bench_db(state.clone(), &api_token, snap_name, "acc1").await;
+        assert_eq!(ok_status, StatusCode::OK);
+        assert_eq!(state.coord.db.list_drives().await.unwrap().len(), 1);
     }
 
     #[test]
