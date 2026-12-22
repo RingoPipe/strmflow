@@ -140,6 +140,7 @@ impl Database {
                 &deleted_dir_ids,
                 &deleted_file_ids,
                 new_token.as_deref(),
+                &super::IncrementalCommitSideEffects::default(),
             )
         })
         .await

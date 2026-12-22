@@ -419,6 +419,7 @@ fn test_fts5_triggers_consistency_across_mutations_and_backfill() {
         &["dir_del".to_string()],
         &["f1".to_string()],
         Some("tok2"),
+        &crate::db::IncrementalCommitSideEffects::default(),
     )
     .unwrap();
     assert_eq!(
@@ -524,8 +525,15 @@ fn test_gd_nodes_upserts_preserve_rowid_and_skip_fts5_rewrites_on_unchanged_name
     db.upsert_node(&node).unwrap();
 
     node.modified_time = 2_000;
-    db.commit_incremental_batch("drv_cnt", std::slice::from_ref(&node), &[], &[], Some("t2"))
-        .unwrap();
+    db.commit_incremental_batch(
+        "drv_cnt",
+        std::slice::from_ref(&node),
+        &[],
+        &[],
+        Some("t2"),
+        &crate::db::IncrementalCommitSideEffects::default(),
+    )
+    .unwrap();
 
     node.md5_checksum = "md5_updated".to_string();
     db.record_self_uploads_and_upsert_nodes(std::slice::from_ref(&node))

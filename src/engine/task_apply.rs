@@ -116,6 +116,15 @@ struct TaskApplyEnv<'a> {
     dry_run: bool,
 }
 
+pub(super) struct DeferredApprovalTelemetry {
+    pub(super) task_id: String,
+    pub(super) task_name: String,
+    pub(super) max_meta_size_mb: u64,
+    pub(super) triggered_cb_log: Option<(CircuitBreakerReason, String)>,
+    pub(super) oversized_meta_log: Option<(String, usize, String)>,
+    pub(super) silent_ignored_oversized: usize,
+}
+
 pub(super) struct TaskLocalApplyOutput {
     pub(super) stats: SyncExecutionStats,
     plan: TaskApplyPlan,
@@ -301,9 +310,16 @@ impl SyncCoordinator {
                 cached_read_pool,
             )
             .await?;
-        let (stats, pending_downstream) = self
-            .apply_committed_task_local_changes(task, drive, cfg, dry_run, prepared)
+        let (stats, pending_downstream, actual_net_deletes, approval_telemetry) = self
+            .apply_committed_task_local_changes(task, drive, cfg, dry_run, false, prepared)
             .await?;
+        if let Some(telemetry) = approval_telemetry {
+            self.emit_deferred_approval_telemetry(&[telemetry]);
+        }
+        if !dry_run && actual_net_deletes > 0 {
+            self.record_task_deletes(&task.id, actual_net_deletes)
+                .await?;
+        }
         Ok((
             stats,
             pending_downstream,
@@ -373,7 +389,6 @@ impl SyncCoordinator {
                 &mut plan,
             )
             .await?;
-
         if !dry_run && !stats.circuit_breaker_triggered {
             Self::probe_pending_file_deletes(&mut plan, &mut stats).await?;
         }
@@ -481,56 +496,97 @@ impl SyncCoordinator {
         Ok((local_out, approval_batches, deferred_uploaded_nodes))
     }
 
-    /// Post-commit local apply phase (run under per-task `strm_dir_locks` only after CAS commit
-    /// succeeds): executes local deletes, then STRM creates, then moves staged metadata downloads
-    /// into place, records actual net deletes in the SQLite ledger, and builds downstream events.
+    pub(super) fn emit_deferred_approval_telemetry(&self, items: &[DeferredApprovalTelemetry]) {
+        for item in items {
+            if let Some((reason, ref msg)) = item.triggered_cb_log {
+                crate::metrics::record_circuit_breaker_trigger("incremental", reason.as_str());
+                self.emit_log("WARN", "DeleteGuard", msg);
+            }
+            if let Some((ref batch_id, item_count, ref msg)) = item.oversized_meta_log {
+                crate::metrics::record_oversized_meta_action("enqueued");
+                tracing::warn!(
+                    task_id = %item.task_id,
+                    batch_id = %batch_id,
+                    item_count,
+                    limit_mb = item.max_meta_size_mb,
+                    "Enqueued oversized metadata approval batch"
+                );
+                self.emit_log("WARN", "OversizedMetaGuard", msg);
+            } else if item.silent_ignored_oversized > 0 {
+                crate::metrics::record_oversized_meta_action("silent_ignored");
+                tracing::info!(
+                    task_id = %item.task_id,
+                    skipped = item.silent_ignored_oversized,
+                    limit_mb = item.max_meta_size_mb,
+                    "Silently ignored oversized metadata files because approval reminders are disabled"
+                );
+                self.emit_log(
+                    "INFO",
+                    "OversizedMetaGuard",
+                    format!(
+                        "任务 '{}' 跳过了 {} 个超过 {} MB 上限的元数据文件（已关闭待办提醒，自动静默忽略）",
+                        item.task_name, item.silent_ignored_oversized, item.max_meta_size_mb
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Local filesystem apply phase (run under per-task `strm_dir_locks` before atomic CAS
+    /// commit): executes local deletes (unless `skip_local_deletes` is set on a deferred window),
+    /// then deferred STRM creates, then moves staged metadata downloads into place, and returns
+    /// actual net STRM deletes plus deferred approval telemetry so the caller only emits approval
+    /// logs/metrics after SQLite actually persists `pending_approvals`.
     pub(super) async fn apply_committed_task_local_changes(
         &self,
         task: &SyncTask,
         drive: &DriveRecord,
         cfg: &AppConfig,
         dry_run: bool,
+        skip_local_deletes: bool,
         mut local_out: TaskLocalApplyOutput,
-    ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
-        if let Some((reason, msg)) = local_out.triggered_cb_log.take() {
-            crate::metrics::record_circuit_breaker_trigger("incremental", reason.as_str());
-            self.emit_log("WARN", "DeleteGuard", &msg);
-        }
-        if let Some((batch_id, item_count, msg)) = local_out.oversized_meta_log.take() {
-            crate::metrics::record_oversized_meta_action("enqueued");
-            tracing::warn!(
-                task_id = %task.id,
-                batch_id = %batch_id,
-                item_count,
-                limit_mb = task.max_meta_size_mb,
-                "Enqueued oversized metadata approval batch"
-            );
-            self.emit_log("WARN", "OversizedMetaGuard", &msg);
-        } else if !dry_run
-            && local_out.stats.meta_oversize_skipped > 0
-            && !task.oversized_meta_approval_enabled
-        {
-            crate::metrics::record_oversized_meta_action("silent_ignored");
-            tracing::info!(
-                task_id = %task.id,
-                skipped = local_out.stats.meta_oversize_skipped,
-                limit_mb = task.max_meta_size_mb,
-                "Silently ignored oversized metadata files because approval reminders are disabled"
-            );
-            self.emit_log(
-                "INFO",
-                "OversizedMetaGuard",
-                format!(
-                    "任务 '{}' 跳过了 {} 个超过 {} MB 上限的元数据文件（已关闭待办提醒，自动静默忽略）",
-                    task.name, local_out.stats.meta_oversize_skipped, task.max_meta_size_mb
-                ),
-            );
-        }
+    ) -> Result<(
+        SyncExecutionStats,
+        Option<PendingTaskDownstream>,
+        usize,
+        Option<DeferredApprovalTelemetry>,
+    )> {
+        let approval_telemetry = if !dry_run && !skip_local_deletes {
+            let triggered_cb_log = local_out.triggered_cb_log.take();
+            let oversized_meta_log = local_out.oversized_meta_log.take();
+            let silent_ignored_oversized = if oversized_meta_log.is_none()
+                && local_out.stats.meta_oversize_skipped > 0
+                && !task.oversized_meta_approval_enabled
+            {
+                local_out.stats.meta_oversize_skipped
+            } else {
+                0
+            };
+            if triggered_cb_log.is_some()
+                || oversized_meta_log.is_some()
+                || silent_ignored_oversized > 0
+            {
+                Some(DeferredApprovalTelemetry {
+                    task_id: task.id.clone(),
+                    task_name: task.name.clone(),
+                    max_meta_size_mb: task.max_meta_size_mb,
+                    triggered_cb_log,
+                    oversized_meta_log,
+                    silent_ignored_oversized,
+                })
+            } else {
+                None
+            }
+        } else {
+            local_out.triggered_cb_log.take();
+            local_out.oversized_meta_log.take();
+            None
+        };
 
         let has_local_deletes = !local_out.plan.pending_folder_deletes.is_empty()
             || !local_out.plan.pending_strm_deletes.is_empty()
             || !local_out.plan.pending_meta_deletes.is_empty();
-        if has_local_deletes {
+        if !skip_local_deletes && has_local_deletes {
             let del_res = Self::run_blocking_local_deletes(
                 std::mem::take(&mut local_out.plan.pending_folder_deletes),
                 std::mem::take(&mut local_out.plan.pending_strm_deletes),
@@ -557,7 +613,7 @@ impl SyncCoordinator {
             local_out.plan.downstream_events.extend(del_res.events);
         }
 
-        if !local_out.strms_applied_pre_commit {
+        if !skip_local_deletes && !local_out.strms_applied_pre_commit {
             let strm_events = Self::execute_strm_create_candidates(
                 dry_run,
                 &mut local_out.stats,
@@ -568,11 +624,18 @@ impl SyncCoordinator {
             Self::resolve_strm_candidate_slots(&mut local_out.candidate_events, strm_events);
         }
 
-        if let Some(staged_batch) = local_out.staged_meta_downloads.take() {
-            let dl_outcome = Self::commit_staged_meta_downloads(staged_batch, None).await;
-            local_out.stats.meta_downloaded += dl_outcome.downloaded;
-            local_out.stats.errors.extend(dl_outcome.errors);
-            Self::resolve_meta_candidate_slots(&mut local_out.candidate_events, dl_outcome.events);
+        if let Some(mut staged_batch) = local_out.staged_meta_downloads.take() {
+            if skip_local_deletes && !local_out.strms_applied_pre_commit {
+                staged_batch.cleanup_async().await;
+            } else {
+                let dl_outcome = Self::commit_staged_meta_downloads(staged_batch, None).await;
+                local_out.stats.meta_downloaded += dl_outcome.downloaded;
+                local_out.stats.errors.extend(dl_outcome.errors);
+                Self::resolve_meta_candidate_slots(
+                    &mut local_out.candidate_events,
+                    dl_outcome.events,
+                );
+            }
         }
 
         for slot in local_out.candidate_events {
@@ -581,23 +644,15 @@ impl SyncCoordinator {
             }
         }
 
-        if !dry_run && !local_out.stats.circuit_breaker_triggered {
-            let actual_net_deletes = local_out
-                .stats
-                .strm_deleted
-                .saturating_sub(local_out.stats.strm_created);
-            if let Err(e) = self.record_task_deletes(&task.id, actual_net_deletes).await {
-                tracing::error!(
-                    task_id = %task.id,
-                    error = %e,
-                    "Failed to record post-commit task delete ledger event"
-                );
+        let actual_net_deletes =
+            if !dry_run && !skip_local_deletes && !local_out.stats.circuit_breaker_triggered {
                 local_out
                     .stats
-                    .errors
-                    .push(format!("记录删除熔断台账失败: {}", e));
-            }
-        }
+                    .strm_deleted
+                    .saturating_sub(local_out.stats.strm_created)
+            } else {
+                0
+            };
 
         Self::append_created_or_moved_dir_events(&mut local_out.plan).await?;
         local_out.stats.duration_ms = local_out.t0.elapsed().as_millis();
@@ -613,7 +668,12 @@ impl SyncCoordinator {
             )
             .await;
 
-        Ok((local_out.stats, pending_downstream))
+        Ok((
+            local_out.stats,
+            pending_downstream,
+            actual_net_deletes,
+            approval_telemetry,
+        ))
     }
 
     async fn classify_mapping_changes(
@@ -749,7 +809,7 @@ impl SyncCoordinator {
         if ctx.rules.strm_exts.contains(&ext) {
             match target_strm_file_path_async(ctx.m_strm_root.to_path_buf(), o_rel.clone()).await {
                 Ok(sp) => {
-                    if tokio::fs::try_exists(&sp).await.unwrap_or(false) {
+                    if Self::path_exists_or_inaccessible(&sp).await {
                         plan.pending_strm_deletes.push(PendingStrmDelete {
                             local_path: sp,
                             rel_label: o_rel,
@@ -973,12 +1033,14 @@ impl SyncCoordinator {
         if ctx.rules.strm_exts.contains(&old_ext) {
             match target_strm_file_path_async(ctx.m_strm_root.to_path_buf(), o_rel.clone()).await {
                 Ok(sp) => {
-                    plan.pending_strm_deletes.push(PendingStrmDelete {
-                        local_path: sp,
-                        rel_label: o_rel,
-                        mapping_strm_root: ctx.m_strm_root.to_path_buf(),
-                        cloud_full_path: cloud_fp,
-                    });
+                    if Self::path_exists_or_inaccessible(&sp).await {
+                        plan.pending_strm_deletes.push(PendingStrmDelete {
+                            local_path: sp,
+                            rel_label: o_rel,
+                            mapping_strm_root: ctx.m_strm_root.to_path_buf(),
+                            cloud_full_path: cloud_fp,
+                        });
+                    }
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -1611,10 +1673,20 @@ impl SyncCoordinator {
         .map_err(|e| anyhow!("执行本地删除任务异常: {}", e))?
     }
 
-    fn probe_deletable_file(path: &Path) -> std::io::Result<()> {
+    /// Pure existence check for pre-breaker pruning: only returns `false` when `symlink_metadata`
+    /// confirms `NotFound`. Permission/ACL/directory errors still return `true` so they cannot
+    /// shrink `planned_strm_deletes` and bypass the delete circuit breaker.
+    async fn path_exists_or_inaccessible(path: &Path) -> bool {
+        !matches!(
+            tokio::fs::symlink_metadata(path).await,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        )
+    }
+
+    fn probe_deletable_file(path: &Path) -> std::io::Result<bool> {
         let meta = match std::fs::symlink_metadata(path) {
             Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
         };
         if meta.is_dir() {
@@ -1627,7 +1699,7 @@ impl SyncCoordinator {
         {
             std::fs::OpenOptions::new().write(true).open(path)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn probe_pending_file_deletes(
@@ -1657,7 +1729,8 @@ impl SyncCoordinator {
                     continue;
                 }
                 match Self::probe_deletable_file(&item.local_path) {
-                    Ok(()) => kept_strms.push(item),
+                    Ok(true) => kept_strms.push(item),
+                    Ok(false) => {}
                     Err(e) => {
                         errors.push(format!("删除本地 STRM 失败 {}: {}", item.rel_label, e));
                     }
@@ -1672,7 +1745,8 @@ impl SyncCoordinator {
                     continue;
                 }
                 match Self::probe_deletable_file(&item.local_path) {
-                    Ok(()) => kept_metas.push(item),
+                    Ok(true) => kept_metas.push(item),
+                    Ok(false) => {}
                     Err(e) => {
                         errors.push(format!("{} {}: {}", item.error_prefix, item.rel_label, e));
                     }
@@ -2100,5 +2174,536 @@ impl SyncCoordinator {
             stats: stats.clone(),
             extra_broadcasts: plan.extra_broadcasts,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn test_probe_prunes_already_deleted_strms_before_circuit_breaker_on_retry() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("probe_cb.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 5.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        // Only one of the two planned STRM deletes still exists on disk; the other was already
+        // deleted before a deferred retry.
+        let existing_strm = strm_root.join("StillHere.strm");
+        std::fs::write(&existing_strm, "/mnt/Movies/StillHere.mkv").unwrap();
+        // Keep enough surviving STRMs so max_delete_ratio does not trip for 1 delete.
+        for i in 0..10 {
+            std::fs::write(strm_root.join(format!("Keep{}.strm", i)), "x").unwrap();
+        }
+
+        let drive = DriveRecord {
+            drive_id: "drv_probe".into(),
+            account_id: "acc_probe".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        };
+        let task = SyncTask {
+            id: "task_probe_cb".into(),
+            name: "ProbeCB".into(),
+            enabled: true,
+            drive_id: drive.drive_id.clone(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: drive.drive_id.clone(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_root.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 2,
+            meta_download_cap: 2,
+            meta_upload_streams: 1,
+            meta_upload_cap: 1,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            // Threshold is 2: without probing first, 2 deleted cloud nodes would falsely trip
+            // the circuit breaker even though only 1 STRM remains on disk.
+            max_delete_count: 2,
+            max_delete_ratio: 0.99,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let changes = vec![
+            ResolvedCloudChange {
+                file_id: "f_gone_removed".into(),
+                is_dir: false,
+                old_path: Some("/Movies/AlreadyGone.mkv".into()),
+                new_path: None,
+                old_parent_id: "drv_probe".into(),
+                old_name: "AlreadyGone.mkv".into(),
+                old_md5: String::new(),
+                old_size: 1024,
+                new_node: None,
+                deleted_subtree_files: 0,
+            },
+            ResolvedCloudChange {
+                file_id: "f_gone_moved".into(),
+                is_dir: false,
+                old_path: Some("/Movies/AlreadyMovedGone.mkv".into()),
+                new_path: Some("/Movies/RenamedTarget.mkv".into()),
+                old_parent_id: "drv_probe".into(),
+                old_name: "AlreadyMovedGone.mkv".into(),
+                old_md5: String::new(),
+                old_size: 1024,
+                new_node: Some(CloudNode {
+                    id: "f_gone_moved".into(),
+                    drive_id: "drv_probe".into(),
+                    parent_id: "drv_probe".into(),
+                    name: "RenamedTarget.mkv".into(),
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 1024,
+                    md5_checksum: String::new(),
+                    modified_time: 100,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                }),
+                deleted_subtree_files: 0,
+            },
+            ResolvedCloudChange {
+                file_id: "f_here".into(),
+                is_dir: false,
+                old_path: Some("/Movies/StillHere.mkv".into()),
+                new_path: None,
+                old_parent_id: "drv_probe".into(),
+                old_name: "StillHere.mkv".into(),
+                old_md5: String::new(),
+                old_size: 1024,
+                new_node: None,
+                deleted_subtree_files: 0,
+            },
+        ];
+        let snapshot = IncrementalApplySnapshot::default();
+
+        let planned = coord
+            .plan_task_local_changes_snapshot(
+                &task,
+                &drive,
+                &changes,
+                &snapshot,
+                "ManualIncremental",
+                false,
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            !planned.stats.circuit_breaker_triggered,
+            "already-deleted local STRMs (removed or moved) must not count toward delete circuit breaker"
+        );
+        assert!(planned.deferred_pending_approval.is_none());
+        assert_eq!(
+            planned.plan.pending_strm_deletes.len(),
+            1,
+            "only the existing local STRM must remain in pending_strm_deletes"
+        );
+        assert_eq!(
+            planned.plan.pending_strm_deletes[0].local_path,
+            existing_strm
+        );
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_unprobeable_and_permission_denied_strms_do_not_bypass_circuit_breaker() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("probe_eacces_cb.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 5.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        let normal_strm = strm_root.join("Normal.strm");
+        std::fs::write(&normal_strm, "/mnt/Movies/Normal.mkv").unwrap();
+        // Directory at a .strm path fails probe_deletable_file with IsADirectory on all platforms.
+        let dir_obstruction_strm = strm_root.join("DirBlocked.strm");
+        std::fs::create_dir_all(&dir_obstruction_strm).unwrap();
+
+        #[cfg(unix)]
+        let (locked_dir, locked_strm) = {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = strm_root.join("Locked");
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("Denied.strm");
+            std::fs::write(&file, "/mnt/Movies/Locked/Denied.mkv").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            (dir, file)
+        };
+
+        for i in 0..10 {
+            std::fs::write(strm_root.join(format!("Keep{}.strm", i)), "x").unwrap();
+        }
+
+        let drive = DriveRecord {
+            drive_id: "drv_eacces".into(),
+            account_id: "acc_eacces".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        };
+        let mut expected_count = 2usize;
+        let mut changes = vec![
+            ResolvedCloudChange {
+                file_id: "f_norm".into(),
+                is_dir: false,
+                old_path: Some("/Movies/Normal.mkv".into()),
+                new_path: None,
+                old_parent_id: "drv_eacces".into(),
+                old_name: "Normal.mkv".into(),
+                old_md5: String::new(),
+                old_size: 1024,
+                new_node: None,
+                deleted_subtree_files: 0,
+            },
+            ResolvedCloudChange {
+                file_id: "f_dir".into(),
+                is_dir: false,
+                old_path: Some("/Movies/DirBlocked.mkv".into()),
+                new_path: None,
+                old_parent_id: "drv_eacces".into(),
+                old_name: "DirBlocked.mkv".into(),
+                old_md5: String::new(),
+                old_size: 1024,
+                new_node: None,
+                deleted_subtree_files: 0,
+            },
+        ];
+        #[cfg(unix)]
+        {
+            expected_count += 1;
+            changes.push(ResolvedCloudChange {
+                file_id: "f_denied".into(),
+                is_dir: false,
+                old_path: Some("/Movies/Locked/Denied.mkv".into()),
+                new_path: None,
+                old_parent_id: "drv_eacces".into(),
+                old_name: "Denied.mkv".into(),
+                old_md5: String::new(),
+                old_size: 1024,
+                new_node: None,
+                deleted_subtree_files: 0,
+            });
+        }
+
+        let task = SyncTask {
+            id: "task_eacces_cb".into(),
+            name: "EaccesCB".into(),
+            enabled: true,
+            drive_id: drive.drive_id.clone(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: drive.drive_id.clone(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_root.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 2,
+            meta_download_cap: 2,
+            meta_upload_streams: 1,
+            meta_upload_cap: 1,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            // Threshold is expected_count - 1 (breaker triggers on > max_delete_count): dropping
+            // any PermissionDenied / IsADirectory entry before circuit-breaker evaluation would
+            // shrink the count to <= max_delete_count and bypass the breaker.
+            max_delete_count: expected_count - 1,
+            max_delete_ratio: 0.99,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let snapshot = IncrementalApplySnapshot::default();
+        let planned = coord
+            .plan_task_local_changes_snapshot(
+                &task,
+                &drive,
+                &changes,
+                &snapshot,
+                "ManualIncremental",
+                false,
+            )
+            .await
+            .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755));
+            let _ = std::fs::set_permissions(&locked_strm, std::fs::Permissions::from_mode(0o644));
+        }
+
+        assert!(
+            planned.stats.circuit_breaker_triggered,
+            "PermissionDenied and unprobeable paths must still count toward delete circuit breaker"
+        );
+        assert!(
+            planned.stats.errors.is_empty(),
+            "probe_pending_file_deletes must not run or pollute stats.errors when circuit breaker triggers: {:?}",
+            planned.stats.errors
+        );
+        let batch = planned
+            .deferred_pending_approval
+            .expect("circuit breaker must produce a PendingApprovalBatch");
+        assert_eq!(batch.delete_strm_paths.len(), expected_count);
+        assert!(batch
+            .delete_strm_paths
+            .contains(&normal_strm.to_string_lossy().to_string()));
+        assert!(batch
+            .delete_strm_paths
+            .contains(&dir_obstruction_strm.to_string_lossy().to_string()));
+        #[cfg(unix)]
+        assert!(batch
+            .delete_strm_paths
+            .contains(&locked_strm.to_string_lossy().to_string()));
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_deferred_skip_local_deletes_cleans_up_staged_meta_downloads() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("defer_stage_cleanup.db")).unwrap();
+        let cfg = db.load_config().unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 5.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        let old_strm = strm_root.join("Old.strm");
+        std::fs::write(&old_strm, "old").unwrap();
+
+        let stage_dir = strm_root.join(".stage_test_cleanup");
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        let staged_file = stage_dir.join("0.tmp");
+        std::fs::write(&staged_file, "<movie/>").unwrap();
+        let target_meta = strm_root.join("New.nfo");
+
+        let drive = DriveRecord {
+            drive_id: "drv_stage".into(),
+            account_id: "acc_stage".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        };
+        let task = SyncTask {
+            id: "task_stage".into(),
+            name: "StageCleanup".into(),
+            enabled: true,
+            drive_id: drive.drive_id.clone(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: drive.drive_id.clone(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_root.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 2,
+            meta_download_cap: 2,
+            meta_upload_streams: 1,
+            meta_upload_cap: 1,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: false,
+            max_delete_count: 10,
+            max_delete_ratio: 0.99,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let changes = vec![ResolvedCloudChange {
+            file_id: "f_old".into(),
+            is_dir: false,
+            old_path: Some("/Movies/Old.mkv".into()),
+            new_path: None,
+            old_parent_id: "drv_stage".into(),
+            old_name: "Old.mkv".into(),
+            old_md5: String::new(),
+            old_size: 1024,
+            new_node: None,
+            deleted_subtree_files: 0,
+        }];
+        let mut planned = coord
+            .plan_task_local_changes_snapshot(
+                &task,
+                &drive,
+                &changes,
+                &IncrementalApplySnapshot::default(),
+                "ManualIncremental",
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !planned.strms_applied_pre_commit,
+            "pending delete must defer STRM creates"
+        );
+        planned.staged_meta_downloads = Some(StagedMetaDownloadBatch::new_for_test(
+            stage_dir.clone(),
+            vec![(
+                0,
+                staged_file,
+                target_meta.clone(),
+                "New.nfo".into(),
+                DownstreamChangeEvent {
+                    action: "create".into(),
+                    media_kind: "metadata".into(),
+                    is_dir: false,
+                    cloud_rel_path: "/Movies/New.nfo".into(),
+                    local_path: target_meta.to_string_lossy().to_string(),
+                    file_size: 8,
+                },
+            )],
+        ));
+
+        let (stats, _pd, actual_net_deletes, _telemetry) = coord
+            .apply_committed_task_local_changes(&task, &drive, &cfg, false, true, planned)
+            .await
+            .unwrap();
+
+        assert_eq!(actual_net_deletes, 0);
+        assert_eq!(stats.meta_downloaded, 0);
+        assert!(old_strm.exists(), "deferred skip must keep old STRM");
+        assert!(
+            !target_meta.exists(),
+            "deferred skip with pending deletes must not move staged metadata into place"
+        );
+        assert!(
+            !stage_dir.exists(),
+            "deferred skip must clean up temp staging directory"
+        );
+
+        coord.shutdown_log_writer().await;
     }
 }

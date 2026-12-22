@@ -7031,6 +7031,8 @@ async fn test_incremental_post_commit_cancellation_completes_committed_task_appl
     db.upsert_task(&task).await.unwrap();
 
     let ctrl = Arc::new(JobControl::new());
+    let entered_apply_notify = Arc::new(tokio::sync::Notify::new());
+    coord.set_test_post_token_check_notify(Arc::clone(&entered_apply_notify));
     let coord_bg = coord.clone();
     let ctrl_bg = Arc::clone(&ctrl);
     let handle = tokio::spawn(async move {
@@ -7044,31 +7046,45 @@ async fn test_incremental_post_commit_cancellation_completes_committed_task_appl
             .await
     });
 
-    // Wait until CAS commit has advanced start_page_token to tok_2 while post-commit apply
-    // is blocked on our held strm_dir_locks guard.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(Some(d)) = db.get_drive("drv_pc").await {
-                if d.start_page_token == "tok_2" {
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("CAS commit must advance start_page_token to tok_2");
+    // Wait deterministically until pre-apply token check has passed and the sync has entered
+    // the non-cancellable local apply phase (where it blocks on our held strm_dir_locks guard).
+    tokio::time::timeout(Duration::from_secs(5), entered_apply_notify.notified())
+        .await
+        .expect("sync must reach post-token-check local apply phase");
+    assert!(
+        held_guard.lock().is_some(),
+        "metadata download handler must have acquired held_guard before local apply"
+    );
+    assert_eq!(
+        db.get_drive("drv_pc")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_1",
+        "start_page_token must remain at base_token while local apply is blocked on strm_dir_locks"
+    );
 
-    // Trigger cancellation after cursor commit, then release strm_dir_locks.
+    // Trigger cancellation while local apply is queued on strm_dir_locks, then release the lock.
     ctrl.cancel();
     tokio::task::yield_now().await;
     drop(held_guard.lock().take());
 
     let reports = tokio::time::timeout(Duration::from_secs(5), handle)
         .await
-        .expect("post-commit apply must complete after lock release")
+        .expect("local apply and atomic CAS commit must complete after lock release")
         .unwrap()
-        .expect("post-commit cancellation must not abort already-committed task apply");
+        .expect("in-flight local apply and CAS commit must not abort on cancellation");
+
+    assert_eq!(
+        db.get_drive("drv_pc")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_2",
+        "CAS commit must advance start_page_token to tok_2 after local apply completes"
+    );
 
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].strm_deleted, 1);

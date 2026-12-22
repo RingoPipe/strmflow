@@ -6,7 +6,7 @@ use super::locks::{
 };
 use super::overlay::{IncrementalApplySnapshot, ResolvedCloudChange, StagedTreeOverlay};
 use super::pool::ResolvedReadPool;
-use super::task_apply::{TaskDeferredTransferCtx, TaskLocalApplyOutput};
+use super::task_apply::{DeferredApprovalTelemetry, TaskDeferredTransferCtx, TaskLocalApplyOutput};
 use super::{SyncCoordinator, MAX_CONSECUTIVE_TOKEN_DEFERRALS};
 use crate::db::BlockingReadDb;
 use crate::gdrive::DriveChangeEntry;
@@ -146,6 +146,9 @@ struct PreCommitTaskPlanAggregate {
 struct TaskApplyAggregate {
     all_reports: Vec<SyncExecutionStats>,
     pending_downstream: Vec<PendingTaskDownstream>,
+    task_updates: Vec<(SyncTask, SyncExecutionStats)>,
+    delete_events: Vec<crate::db::IncrementalDeleteEvent>,
+    approval_telemetry: Vec<DeferredApprovalTelemetry>,
 }
 
 struct IncrementalRunCtx<'a> {
@@ -610,22 +613,16 @@ impl SyncCoordinator {
             };
 
             // Pre-commit planning, circuit-breaker evaluation, and deferred metadata transfers.
-            // Local STRM deletes and delete-ledger writes wait until CAS commit returns Ok(true).
             let pre_commit = self
                 .plan_incremental_tasks_before_commit(&run_ctx, &window, &apply_snapshot)
                 .await?;
 
-            let pre_commit_total_errors: usize = pre_commit
-                .planned_tasks
-                .iter()
-                .map(|pt| pt.local_out.stats.errors.len())
-                .sum();
-            let retryable_apply_errors: usize = pre_commit
+            let pre_commit_retryable_errors: usize = pre_commit
                 .planned_tasks
                 .iter()
                 .map(|pt| count_retryable_apply_errors(&pt.local_out.stats))
                 .sum();
-            if retryable_apply_errors > 0 {
+            if pre_commit_retryable_errors > 0 {
                 window.defer_token_advance = true;
             }
 
@@ -634,55 +631,122 @@ impl SyncCoordinator {
             } else {
                 0
             };
-            let force_advance_on_cap = !dry_run
+            let mut force_advance_on_cap = !dry_run
                 && window.defer_token_advance
                 && prev_deferrals >= MAX_CONSECUTIVE_TOKEN_DEFERRALS;
             if force_advance_on_cap {
                 window.defer_token_advance = false;
             }
+
+            // Verify `cur_token == window.base_token` under `drive_locks` (without holding
+            // `strm_dir_locks`) before executing any destructive local deletes.
+            if !dry_run {
+                let token_still_matches = {
+                    let _drive_guard = lock_mutex_cancellable(&lock, effective_ctrl_ref).await?;
+                    let cur_token = self
+                        .db
+                        .get_drive(drive_id)
+                        .await?
+                        .map(|d| d.start_page_token)
+                        .unwrap_or_default();
+                    cur_token == window.base_token
+                };
+                if !token_still_matches {
+                    continue;
+                }
+            }
+
+            #[cfg(test)]
+            if let Some(notify) = self.test_post_token_check_notify.lock().clone() {
+                notify.notify_one();
+            }
+
+            let skip_local_deletes = !dry_run && window.defer_token_advance;
+            let mut agg = self
+                .apply_committed_incremental_tasks(
+                    &run_ctx,
+                    &window,
+                    pre_commit.planned_tasks,
+                    skip_local_deletes,
+                )
+                .await?;
+
+            let post_apply_retryable_errors: usize = agg
+                .all_reports
+                .iter()
+                .map(count_retryable_apply_errors)
+                .sum();
+            let new_post_apply_retryable_errors =
+                post_apply_retryable_errors.saturating_sub(pre_commit_retryable_errors);
+            if !dry_run && new_post_apply_retryable_errors > 0 && !force_advance_on_cap {
+                if prev_deferrals >= MAX_CONSECUTIVE_TOKEN_DEFERRALS {
+                    force_advance_on_cap = true;
+                    window.defer_token_advance = false;
+                } else {
+                    window.defer_token_advance = true;
+                }
+            }
+            let retryable_apply_errors = post_apply_retryable_errors;
             let suppress_deferred_retry_side_effects =
                 !dry_run && window.defer_token_advance && prev_deferrals >= 1;
 
+            if !dry_run && window.defer_token_advance {
+                // Pending approval batches are discarded when deferring cursor advance; strip
+                // unpersisted approval IDs and alert broadcasts so history and notifications stay
+                // consistent with SQLite `pending_approvals`.
+                for rep in &mut agg.all_reports {
+                    rep.pending_approval_id = None;
+                }
+                for (_, rep) in &mut agg.task_updates {
+                    rep.pending_approval_id = None;
+                }
+                for pd in &mut agg.pending_downstream {
+                    pd.extra_broadcasts.clear();
+                    pd.stats.pending_approval_id = None;
+                }
+                agg.pending_downstream
+                    .retain(|pd| !pd.downstream_events.is_empty());
+            }
+
             if !dry_run {
+                // Local filesystem apply has already run; acquire `drive_locks` non-cancellably
+                // so cancellation does not leave disk mutations uncommitted.
                 let committed = {
-                    let _drive_guard = lock_mutex_cancellable(&lock, effective_ctrl_ref).await?;
+                    let _drive_guard = lock.lock().await;
                     self.commit_incremental_batch_cas(
                         drive_id,
                         &mut window,
                         pre_commit.uploaded_meta_nodes,
                         pre_commit.pending_approval_batches,
+                        agg.delete_events,
                     )
                     .await?
                 };
                 if !committed {
                     continue;
                 }
-            }
 
-            let agg = self
-                .apply_committed_incremental_tasks(
-                    &run_ctx,
-                    &window,
-                    pre_commit.planned_tasks,
-                    suppress_deferred_retry_side_effects,
-                )
-                .await?;
-
-            if !dry_run {
-                let post_commit_total_errors: usize =
-                    agg.all_reports.iter().map(|r| r.errors.len()).sum();
-                let new_post_commit_errors =
-                    post_commit_total_errors.saturating_sub(pre_commit_total_errors);
-                if new_post_commit_errors > 0 && !window.defer_token_advance {
-                    self.emit_log(
-                        "ERROR",
-                        trigger_source,
-                        format!(
-                            "网盘 '{}' 游标已推进至 {} 后本地落盘阶段出现 {} 项错误（请检查磁盘权限/空间并按需执行全量对账）",
-                            window.drive.drive_name, window.new_token, new_post_commit_errors
-                        ),
-                    );
+                let approvals_persisted = !window.defer_token_advance;
+                if approvals_persisted && !agg.approval_telemetry.is_empty() {
+                    self.emit_deferred_approval_telemetry(&agg.approval_telemetry);
                 }
+
+                if !agg.task_updates.is_empty() {
+                    if let Err(e) = self
+                        .persist_incremental_task_updates(
+                            agg.task_updates,
+                            suppress_deferred_retry_side_effects,
+                        )
+                        .await
+                    {
+                        tracing::error!(
+                            drive_id = %drive_id,
+                            error = %e,
+                            "Failed to persist post-commit incremental task status updates"
+                        );
+                    }
+                }
+
                 if force_advance_on_cap {
                     self.clear_token_deferral(drive_id);
                     self.emit_log(
@@ -727,6 +791,7 @@ impl SyncCoordinator {
                         &window.drive.drive_name,
                         trigger_source,
                         &agg.all_reports,
+                        approvals_persisted,
                     );
                 }
             }
@@ -1886,13 +1951,15 @@ impl SyncCoordinator {
         ctx: &IncrementalRunCtx<'_>,
         window: &StagedIncrementalWindow,
         planned_tasks: Vec<PlannedIncrementalTask>,
-        skip_history: bool,
+        skip_local_deletes: bool,
     ) -> Result<TaskApplyAggregate> {
         let mut agg = TaskApplyAggregate {
             all_reports: Vec::new(),
             pending_downstream: Vec::new(),
+            task_updates: Vec::new(),
+            delete_events: Vec::new(),
+            approval_telemetry: Vec::new(),
         };
-        let mut task_updates: Vec<(SyncTask, SyncExecutionStats)> = Vec::new();
         let mut contended_tasks: Vec<PlannedIncrementalTask> = Vec::new();
 
         for item in planned_tasks {
@@ -1901,8 +1968,8 @@ impl SyncCoordinator {
                     ctx,
                     window,
                     item,
+                    skip_local_deletes,
                     None,
-                    &mut task_updates,
                     &mut agg,
                 )
                 .await;
@@ -1913,8 +1980,8 @@ impl SyncCoordinator {
                     ctx,
                     window,
                     item,
+                    skip_local_deletes,
                     Some(fs_guard),
-                    &mut task_updates,
                     &mut agg,
                 )
                 .await;
@@ -1923,32 +1990,18 @@ impl SyncCoordinator {
             }
         }
 
-        // Already-committed cursor work must not abort on cancellation; acquire locks
-        // non-cancellably and continue across tasks so no committed updates are dropped.
+        // Acquire per-task `strm_dir_locks` without holding `drive_locks` to preserve lock ordering.
         for item in contended_tasks {
             let fs_guard = self.lock_for_strm_dirs(&item.task_roots).await;
             self.apply_single_committed_incremental_task(
                 ctx,
                 window,
                 item,
+                skip_local_deletes,
                 Some(fs_guard),
-                &mut task_updates,
                 &mut agg,
             )
             .await;
-        }
-
-        if !ctx.dry_run && !task_updates.is_empty() {
-            if let Err(e) = self
-                .persist_incremental_task_updates(task_updates, skip_history)
-                .await
-            {
-                tracing::error!(
-                    drive_id = %ctx.drive_id,
-                    error = %e,
-                    "Failed to persist post-commit incremental task status updates"
-                );
-            }
         }
 
         Ok(agg)
@@ -1981,8 +2034,8 @@ impl SyncCoordinator {
         ctx: &IncrementalRunCtx<'_>,
         window: &StagedIncrementalWindow,
         item: PlannedIncrementalTask,
+        skip_local_deletes: bool,
         fs_guard: Option<StrmDirLockGuard>,
-        task_updates: &mut Vec<(SyncTask, SyncExecutionStats)>,
         agg: &mut TaskApplyAggregate,
     ) {
         let PlannedIncrementalTask {
@@ -1990,19 +2043,20 @@ impl SyncCoordinator {
             local_out,
             ..
         } = item;
-        let (rep, pd) = match self
+        let (rep, pd, actual_net_deletes, approval_telemetry) = match self
             .apply_committed_task_local_changes(
                 &task,
                 &window.drive,
                 ctx.cfg,
                 ctx.dry_run,
+                skip_local_deletes,
                 local_out,
             )
             .await
         {
-            Ok(pair) => pair,
+            Ok(quad) => quad,
             Err(e) => {
-                let err_msg = format!("提交后本地落盘失败: {}", e);
+                let err_msg = format!("本地落盘失败: {}", e);
                 self.emit_log(
                     "ERROR",
                     ctx.trigger_source,
@@ -2016,11 +2070,23 @@ impl SyncCoordinator {
                     ..Default::default()
                 };
                 fallback.errors.push(err_msg);
-                (fallback, None)
+                (fallback, None, 0, None)
             }
         };
         drop(fs_guard);
 
+        if let Some(telemetry) = approval_telemetry {
+            agg.approval_telemetry.push(telemetry);
+        }
+
+        if actual_net_deletes > 0 {
+            agg.delete_events.push(crate::db::IncrementalDeleteEvent {
+                task_id: task.id.clone(),
+                net_deletes: actual_net_deletes,
+                recorded_at: Utc::now().timestamp(),
+                window_secs: super::INCREMENTAL_DELETE_WINDOW.as_secs() as i64,
+            });
+        }
         if let Some(pd) = pd {
             agg.pending_downstream.push(pd);
         }
@@ -2041,7 +2107,7 @@ impl SyncCoordinator {
                 "{}: +{} / ~{} / -{} STRM",
                 ctx.trigger_source, rep.strm_created, rep.strm_updated, rep.strm_deleted
             );
-            task_updates.push((task, rep.clone()));
+            agg.task_updates.push((task, rep.clone()));
         }
         agg.all_reports.push(rep);
     }
@@ -2052,6 +2118,7 @@ impl SyncCoordinator {
         window: &mut StagedIncrementalWindow,
         uploaded_meta_nodes: Vec<CloudNode>,
         pending_approval_batches: Vec<PendingApprovalBatch>,
+        delete_events: Vec<crate::db::IncrementalDeleteEvent>,
     ) -> Result<bool> {
         let cur_token = self
             .db
@@ -2063,39 +2130,51 @@ impl SyncCoordinator {
             return Ok(false);
         }
         let defer_token_advance = window.defer_token_advance;
-        let (ordered_upserts, deleted_dir_ids, deleted_file_ids, token_opt) = if defer_token_advance
-        {
-            // Keep `gd_nodes` and `start_page_token` aligned at `base_token` when deferring
-            // so retries replay the full delta without split-brain path resolution loss.
-            (Vec::new(), Vec::new(), Vec::new(), None)
-        } else {
-            let mut overlay = std::mem::take(&mut window.overlay);
-            for up_node in uploaded_meta_nodes {
-                overlay.upsert(up_node);
-            }
-            (
-                overlay.ordered_upserts(),
-                overlay.deleted_dir_ids,
-                overlay.deleted_file_ids,
-                Some(window.new_token.clone()),
-            )
-        };
+        let (ordered_upserts, deleted_dir_ids, deleted_file_ids, token_opt, approvals, del_events) =
+            if defer_token_advance {
+                // Keep `gd_nodes` deletes, `start_page_token`, and unpersisted approvals deferred
+                // at `base_token`, while persisting `uploaded_meta_nodes` already sent to Google
+                // Drive and `delete_events` for local STRM deletes that already executed on disk.
+                (
+                    uploaded_meta_nodes,
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    delete_events,
+                )
+            } else {
+                let mut overlay = std::mem::take(&mut window.overlay);
+                for up_node in uploaded_meta_nodes {
+                    overlay.upsert(up_node);
+                }
+                (
+                    overlay.ordered_upserts(),
+                    overlay.deleted_dir_ids,
+                    overlay.deleted_file_ids,
+                    Some(window.new_token.clone()),
+                    pending_approval_batches,
+                    delete_events,
+                )
+            };
+        if defer_token_advance && ordered_upserts.is_empty() && del_events.is_empty() {
+            return Ok(true);
+        }
         let drive_id_owned = drive_id.to_string();
         self.db
             .run_blocking_write(move |db| {
-                if !defer_token_advance {
-                    db.commit_incremental_batch(
-                        &drive_id_owned,
-                        &ordered_upserts,
-                        &deleted_dir_ids,
-                        &deleted_file_ids,
-                        token_opt.as_deref(),
-                    )?;
-                }
-                for batch in &pending_approval_batches {
-                    db.save_pending_approval(batch)?;
-                }
-                Ok(())
+                let side_effects = crate::db::IncrementalCommitSideEffects {
+                    pending_approvals: &approvals,
+                    delete_events: &del_events,
+                };
+                db.commit_incremental_batch(
+                    &drive_id_owned,
+                    &ordered_upserts,
+                    &deleted_dir_ids,
+                    &deleted_file_ids,
+                    token_opt.as_deref(),
+                    &side_effects,
+                )
             })
             .await?;
         Ok(true)
@@ -2107,13 +2186,14 @@ impl SyncCoordinator {
         drive_name: &str,
         trigger_source: &str,
         all_reports: &[SyncExecutionStats],
+        approvals_persisted: bool,
     ) {
         if trigger_source == "WorkflowIncremental" {
             return;
         }
         let total_created: usize = all_reports.iter().map(|r| r.strm_created).sum();
         let total_deleted: usize = all_reports.iter().map(|r| r.strm_deleted).sum();
-        let any_cb = all_reports.iter().any(|r| r.circuit_breaker_triggered);
+        let any_cb = approvals_persisted && all_reports.iter().any(|r| r.circuit_breaker_triggered);
         self.emit_internal_event(
             "drive_push_completed",
             Some(drive_id.to_string()),
@@ -2531,7 +2611,7 @@ mod ancestor_pruning_bench {
             deferred_rclone_alist: false,
         };
         let committed = coord
-            .commit_incremental_batch_cas(&drive.drive_id, &mut window, vec![], vec![])
+            .commit_incremental_batch_cas(&drive.drive_id, &mut window, vec![], vec![], vec![])
             .await
             .unwrap();
         assert!(committed);
@@ -2573,6 +2653,898 @@ mod ancestor_pruning_bench {
             "ManualIncremental: +3 / ~0 / -0 STRM"
         );
         assert!(db.get_task("task-deleted").await.unwrap().is_none());
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_deferred_window_upserts_uploaded_meta_nodes_and_skips_deletes_ledger_approvals() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("inc_defer_meta.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.logging.log_save_enabled = false;
+        db.save_config(&cfg).await.unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            crate::gdrive::GoogleDriveHub::new("", 5.0).unwrap(),
+            crate::integrations::IntegrationDispatcher::new().unwrap(),
+        );
+
+        let acc = GoogleAccount {
+            id: "acc-defer".into(),
+            name: "Acc".into(),
+            email: "defer@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        let drive = DriveRecord {
+            drive_id: "drv-defer".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok-1".into(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 1,
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+        db.upsert_node(&CloudNode {
+            id: "f-keep-until-commit".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: drive.drive_id.clone(),
+            name: "KeepMe.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1024,
+            md5_checksum: "md5-keep".into(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        })
+        .await
+        .unwrap();
+
+        let uploaded_node = CloudNode {
+            id: "f-uploaded-nfo".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: drive.drive_id.clone(),
+            name: "KeepMe.nfo".into(),
+            mime_type: "text/xml".into(),
+            is_dir: false,
+            size: 42,
+            md5_checksum: "md5-up".into(),
+            modified_time: 200,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        let approval = PendingApprovalBatch {
+            id: "appr-defer".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: "task-defer".into(),
+            task_name: "DeferTask".into(),
+            created_at: Utc::now(),
+            reason: "blocked".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec!["/tmp/KeepMe.strm".into()],
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        let del_ev = crate::db::IncrementalDeleteEvent {
+            task_id: "task-defer".into(),
+            net_deletes: 2,
+            recorded_at: Utc::now().timestamp(),
+            window_secs: 3600,
+        };
+
+        let mut overlay = StagedTreeOverlay::default();
+        overlay.mark_deleted_file("f-keep-until-commit".into());
+        let mut window = StagedIncrementalWindow {
+            drive: drive.clone(),
+            acc,
+            base_token: "tok-1".into(),
+            new_token: "tok-2".into(),
+            overlay,
+            resolved_changes: vec![],
+            defer_token_advance: true,
+            rclone_hints: vec![],
+            alist_refresh_paths: vec![],
+            deferred_rclone_alist: false,
+        };
+
+        let committed = coord
+            .commit_incremental_batch_cas(
+                &drive.drive_id,
+                &mut window,
+                vec![uploaded_node.clone()],
+                vec![approval],
+                vec![del_ev],
+            )
+            .await
+            .unwrap();
+        assert!(committed);
+
+        // Cursor must stay at base_token, existing node must not be deleted, uploaded_meta_nodes
+        // and already-executed disk delete_events must be persisted, and approvals must be skipped
+        // until commit.
+        assert_eq!(
+            db.get_drive(&drive.drive_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .start_page_token,
+            "tok-1"
+        );
+        assert!(db.get_node("f-uploaded-nfo").await.unwrap().is_some());
+        assert!(db.get_node("f-keep-until-commit").await.unwrap().is_some());
+        assert!(db.list_pending_approvals().await.unwrap().is_empty());
+        assert_eq!(
+            coord.recent_task_delete_count("task-defer").await.unwrap(),
+            2
+        );
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_local_strm_write_and_delete_errors_defer_cursor_and_recover_on_retry() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        use serde_json::json;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("inc_disk_err.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.logging.log_save_enabled = false;
+        db.save_config(&cfg).await.unwrap();
+
+        let strm_dir = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        // Inject a cross-platform local write error by placing a directory at the target STRM path,
+        // and a cross-platform local delete error by placing a directory at the deleted STRM path.
+        let blocked_create_strm = strm_dir.join("NewMovie.strm");
+        let blocked_delete_strm = strm_dir.join("OldMovie.strm");
+        std::fs::create_dir_all(&blocked_create_strm).unwrap();
+        std::fs::create_dir_all(&blocked_delete_strm).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async { Json(json!({ "access_token": "tok_disk", "expires_in": 3600 })) }),
+            )
+            .route(
+                "/drive/v3/changes",
+                get(|| async {
+                    Json(json!({
+                        "newStartPageToken": "tok_2",
+                        "changes": [
+                            { "fileId": "f_old", "removed": true },
+                            {
+                                "fileId": "f_new",
+                                "removed": false,
+                                "file": {
+                                    "id": "f_new",
+                                    "name": "NewMovie.mkv",
+                                    "mimeType": "video/x-matroska",
+                                    "parents": ["drv_disk"],
+                                    "size": "1048576",
+                                    "md5Checksum": "md5_new",
+                                    "modifiedTime": "2026-01-02T00:00:00Z",
+                                    "trashed": false
+                                }
+                            }
+                        ]
+                    }))
+                }),
+            );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let acc = GoogleAccount {
+            id: "acc_disk".into(),
+            name: "DiskAcc".into(),
+            email: "disk@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        let drive = DriveRecord {
+            drive_id: "drv_disk".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 1,
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+        db.replace_drive_tree(
+            &drive,
+            &[CloudNode {
+                id: "f_old".into(),
+                drive_id: "drv_disk".into(),
+                parent_id: "drv_disk".into(),
+                name: "OldMovie.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1048576,
+                md5_checksum: "md5_old".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            }],
+        )
+        .await
+        .unwrap();
+
+        let task = SyncTask {
+            id: "task_disk".into(),
+            name: "DiskTask".into(),
+            enabled: true,
+            drive_id: "drv_disk".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "drv_disk".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 2,
+            meta_download_cap: 2,
+            meta_upload_streams: 1,
+            meta_upload_cap: 1,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 10,
+            max_delete_ratio: 0.99,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_task(&task).await.unwrap();
+
+        let gdrive =
+            crate::gdrive::GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url)
+                .unwrap();
+        gdrive.set_test_token_uri_override(format!("{}/token", base_url));
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            gdrive,
+            crate::integrations::IntegrationDispatcher::new().unwrap(),
+        );
+
+        // First attempt hits local delete + STRM write errors: cursor must stay at tok_1.
+        let outcome1 = coord
+            .run_drive_incremental_sync_with_outcome(
+                "drv_disk",
+                "ManualIncremental",
+                false,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome1.status, IncrementalSyncStatus::Deferred);
+        assert_eq!(
+            db.get_drive("drv_disk")
+                .await
+                .unwrap()
+                .unwrap()
+                .start_page_token,
+            "tok_1",
+            "local disk error must hold start_page_token at base_token"
+        );
+        assert!(
+            db.get_node("f_old").await.unwrap().is_some(),
+            "deferred window must not delete gd_nodes"
+        );
+        assert!(
+            db.get_node("f_new").await.unwrap().is_none(),
+            "deferred window must not advance gd_nodes"
+        );
+
+        // Resolve disk obstructions: turn OldMovie.strm into a normal file and clear NewMovie.strm.
+        std::fs::remove_dir(&blocked_create_strm).unwrap();
+        std::fs::remove_dir(&blocked_delete_strm).unwrap();
+        std::fs::write(&blocked_delete_strm, "old-link").unwrap();
+
+        // Retry replays tok_1, completes both local delete and STRM create, and commits tok_2.
+        let outcome2 = coord
+            .run_drive_incremental_sync_with_outcome(
+                "drv_disk",
+                "ManualIncremental",
+                false,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        srv.abort();
+
+        assert_eq!(outcome2.status, IncrementalSyncStatus::Committed);
+        assert_eq!(
+            db.get_drive("drv_disk")
+                .await
+                .unwrap()
+                .unwrap()
+                .start_page_token,
+            "tok_2"
+        );
+        assert!(!blocked_delete_strm.exists());
+        assert!(blocked_create_strm.is_file());
+        assert!(db.get_node("f_old").await.unwrap().is_none());
+        assert!(db.get_node("f_new").await.unwrap().is_some());
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_post_apply_deferral_persists_delete_events_and_suppresses_ghost_approvals() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        use serde_json::json;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("inc_post_apply_defer.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.logging.log_save_enabled = false;
+        db.save_config(&cfg).await.unwrap();
+
+        // Task 1: deletable OldMovie.strm (succeeds in post-apply -> delete_events) + directory
+        // obstruction at NewMovie.strm (deferred STRM create fails in post-apply -> flips
+        // defer_token_advance = true after Task 1 already deleted OldMovie.strm).
+        let strm_dir_1 = tmp.path().join("strm_1");
+        std::fs::create_dir_all(&strm_dir_1).unwrap();
+        let old_strm_1 = strm_dir_1.join("OldMovie.strm");
+        std::fs::write(&old_strm_1, "old-link").unwrap();
+        let blocked_new_strm_1 = strm_dir_1.join("NewMovie.strm");
+        std::fs::create_dir_all(&blocked_new_strm_1).unwrap();
+
+        // Task 2: triggers delete circuit breaker in pre-commit; its PendingApprovalBatch is
+        // discarded when Task 1 flips defer_token_advance = true post-apply.
+        let strm_dir_2 = tmp.path().join("strm_2");
+        std::fs::create_dir_all(&strm_dir_2).unwrap();
+        let trigger_strm_2 = strm_dir_2.join("OldMovie.strm");
+        std::fs::write(&trigger_strm_2, "old-link-2").unwrap();
+        for i in 0..5 {
+            std::fs::write(strm_dir_2.join(format!("Keep{}.strm", i)), "keep").unwrap();
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async { Json(json!({ "access_token": "tok_pa", "expires_in": 3600 })) }),
+            )
+            .route(
+                "/drive/v3/changes",
+                get(|| async {
+                    Json(json!({
+                        "newStartPageToken": "tok_2",
+                        "changes": [
+                            { "fileId": "f_old", "removed": true },
+                            {
+                                "fileId": "f_new",
+                                "removed": false,
+                                "file": {
+                                    "id": "f_new",
+                                    "name": "NewMovie.mkv",
+                                    "mimeType": "video/x-matroska",
+                                    "parents": ["drv_pa"],
+                                    "size": "1048576",
+                                    "md5Checksum": "md5_new",
+                                    "modifiedTime": "2026-01-02T00:00:00Z",
+                                    "trashed": false
+                                }
+                            }
+                        ]
+                    }))
+                }),
+            );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let acc = GoogleAccount {
+            id: "acc_pa".into(),
+            name: "PaAcc".into(),
+            email: "pa@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        let drive = DriveRecord {
+            drive_id: "drv_pa".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 1,
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+        db.replace_drive_tree(
+            &drive,
+            &[CloudNode {
+                id: "f_old".into(),
+                drive_id: "drv_pa".into(),
+                parent_id: "drv_pa".into(),
+                name: "OldMovie.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1048576,
+                md5_checksum: "md5_old".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            }],
+        )
+        .await
+        .unwrap();
+
+        let make_task =
+            |id: &str, name: &str, dir: &std::path::Path, cb: bool, max_del: usize| SyncTask {
+                id: id.into(),
+                name: name.into(),
+                enabled: true,
+                drive_id: "drv_pa".into(),
+                cloud_monitor_path: "/Movies".into(),
+                cloud_monitor_folder_id: "drv_pa".into(),
+                local_mount_root: String::new(),
+                strm_output_dir: dir.to_string_lossy().to_string(),
+                folder_mappings: vec![],
+                mount_check_group_id: String::new(),
+                realtime_webhook_enabled: false,
+                poll_interval_seconds: 300,
+                full_sync_interval_hours: 24,
+                num_threads: 2,
+                meta_download_cap: 2,
+                meta_upload_streams: 1,
+                meta_upload_cap: 1,
+                strm_mode: StrmMode::Cloud,
+                cloud_link_type: CloudLinkType::Custom,
+                cloud_base_url: "https://example.com".into(),
+                cloud_url_suffix: String::new(),
+                strm_strip_prefix: String::new(),
+                strm_exts: ".mkv".into(),
+                min_video_size_mb: 0,
+                exclude_keywords: String::new(),
+                skip_bdmv_fragments: true,
+                force_overwrite_strm: false,
+                download_missing_meta: false,
+                meta_download_source: MetaDownloadSource::DriveApi,
+                meta_exts: ".nfo".into(),
+                max_meta_size_mb: 100,
+                oversized_meta_approval_enabled: true,
+                conflict_policy: MetaConflictPolicy::KeepLocal,
+                local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+                upload_meta_whitelist: String::new(),
+                enable_paired_orphan_gc: false,
+                protect_subtitles_on_delete: false,
+                clean_empty_folders: false,
+                direct_folder_delete_fastpath: true,
+                circuit_breaker_enabled: cb,
+                max_delete_count: max_del,
+                max_delete_ratio: 0.99,
+                last_run_at: None,
+                last_status: String::new(),
+            };
+        let task1 = make_task("task_pa_1", "PaTask1", &strm_dir_1, false, 10);
+        // Task 2 has only f_old deleted (no net create offset since NewMovie.strm is already on
+        // disk), and max_delete_count = 0 so 1 net delete triggers the delete circuit breaker.
+        std::fs::write(strm_dir_2.join("NewMovie.strm"), "existing").unwrap();
+        let task2 = make_task("task_pa_2", "PaTask2", &strm_dir_2, true, 0);
+        db.upsert_task(&task1).await.unwrap();
+        db.upsert_task(&task2).await.unwrap();
+
+        let gdrive =
+            crate::gdrive::GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url)
+                .unwrap();
+        gdrive.set_test_token_uri_override(format!("{}/token", base_url));
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            gdrive,
+            crate::integrations::IntegrationDispatcher::new().unwrap(),
+        );
+
+        // Attempt 1: Task 1 deletes OldMovie.strm on disk then fails deferred create of NewMovie.strm
+        // in post-apply, flipping defer_token_advance = true.
+        let outcome1 = coord
+            .run_drive_incremental_sync_with_outcome(
+                "drv_pa",
+                "ManualIncremental",
+                false,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome1.status, IncrementalSyncStatus::Deferred);
+        assert_eq!(
+            db.get_drive("drv_pa")
+                .await
+                .unwrap()
+                .unwrap()
+                .start_page_token,
+            "tok_1"
+        );
+        assert!(
+            !old_strm_1.exists(),
+            "Task 1 local delete executed on disk before post-apply error"
+        );
+        assert_eq!(
+            coord.recent_task_delete_count("task_pa_1").await.unwrap(),
+            1,
+            "real disk delete must be persisted to task_delete_events even on post-apply deferral"
+        );
+        assert!(
+            db.list_pending_approvals().await.unwrap().is_empty(),
+            "deferred window must not persist pending_approvals"
+        );
+        for rep in &outcome1.reports {
+            assert!(
+                rep.pending_approval_id.is_none(),
+                "deferred reports must not expose unpersisted pending_approval_id"
+            );
+        }
+        let history1 = db.list_history(10).await.unwrap();
+        assert!(
+            history1
+                .iter()
+                .all(|(_, h)| h.pending_approval_id.is_none()),
+            "sync_history must not record ghost pending_approval_id when deferred"
+        );
+        assert!(
+            trigger_strm_2.exists(),
+            "Task 2 circuit breaker protected Trigger STRM on disk"
+        );
+
+        // Clear the directory obstruction and retry: cursor commits, delete ledger is not
+        // double-counted, and Task 2's approval batch is now persisted.
+        std::fs::remove_dir(&blocked_new_strm_1).unwrap();
+        let outcome2 = coord
+            .run_drive_incremental_sync_with_outcome(
+                "drv_pa",
+                "ManualIncremental",
+                false,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        srv.abort();
+
+        assert_eq!(outcome2.status, IncrementalSyncStatus::Committed);
+        assert_eq!(
+            db.get_drive("drv_pa")
+                .await
+                .unwrap()
+                .unwrap()
+                .start_page_token,
+            "tok_2"
+        );
+        assert!(blocked_new_strm_1.is_file());
+        assert_eq!(
+            coord.recent_task_delete_count("task_pa_1").await.unwrap(),
+            1,
+            "retry must not double-count already-deleted STRM in task_delete_events"
+        );
+        let approvals = db.list_pending_approvals().await.unwrap();
+        assert_eq!(approvals.len(), 1);
+        let task2_rep = outcome2
+            .reports
+            .iter()
+            .find(|r| r.task_id == "task_pa_2")
+            .unwrap();
+        assert_eq!(
+            task2_rep.pending_approval_id.as_deref(),
+            Some(approvals[0].id.as_str())
+        );
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_post_apply_permanent_error_does_not_defer_cursor() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        use serde_json::json;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("inc_perm_post_apply.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.logging.log_save_enabled = false;
+        db.save_config(&cfg).await.unwrap();
+
+        let strm_dir = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        let old_strm = strm_dir.join("OldMovie.strm");
+        std::fs::write(&old_strm, "old-link").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let long_name = format!("{}.mkv", "a".repeat(300));
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async { Json(json!({ "access_token": "tok_perm", "expires_in": 3600 })) }),
+            )
+            .route(
+                "/drive/v3/changes",
+                get(move || {
+                    let long_name = long_name.clone();
+                    async move {
+                        Json(json!({
+                            "newStartPageToken": "tok_2",
+                            "changes": [
+                                { "fileId": "f_old", "removed": true },
+                                {
+                                    "fileId": "f_too_long",
+                                    "removed": false,
+                                    "file": {
+                                        "id": "f_too_long",
+                                        "name": long_name,
+                                        "mimeType": "video/x-matroska",
+                                        "parents": ["drv_perm"],
+                                        "size": "1048576",
+                                        "md5Checksum": "md5_long",
+                                        "modifiedTime": "2026-01-02T00:00:00Z",
+                                        "trashed": false
+                                    }
+                                }
+                            ]
+                        }))
+                    }
+                }),
+            );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let acc = GoogleAccount {
+            id: "acc_perm".into(),
+            name: "PermAcc".into(),
+            email: "perm@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        let drive = DriveRecord {
+            drive_id: "drv_perm".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 1,
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+        db.replace_drive_tree(
+            &drive,
+            &[CloudNode {
+                id: "f_old".into(),
+                drive_id: "drv_perm".into(),
+                parent_id: "drv_perm".into(),
+                name: "OldMovie.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1048576,
+                md5_checksum: "md5_old".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            }],
+        )
+        .await
+        .unwrap();
+
+        let task = SyncTask {
+            id: "task_perm".into(),
+            name: "PermTask".into(),
+            enabled: true,
+            drive_id: "drv_perm".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "drv_perm".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 2,
+            meta_download_cap: 2,
+            meta_upload_streams: 1,
+            meta_upload_cap: 1,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: false,
+            max_delete_count: 10,
+            max_delete_ratio: 0.99,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_task(&task).await.unwrap();
+
+        let gdrive =
+            crate::gdrive::GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url)
+                .unwrap();
+        gdrive.set_test_token_uri_override(format!("{}/token", base_url));
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            gdrive,
+            crate::integrations::IntegrationDispatcher::new().unwrap(),
+        );
+
+        let outcome = coord
+            .run_drive_incremental_sync_with_outcome(
+                "drv_perm",
+                "ManualIncremental",
+                false,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        srv.abort();
+
+        assert_eq!(
+            outcome.status,
+            IncrementalSyncStatus::Committed,
+            "permanent unsafe relative path error in deferred STRM create must not defer cursor"
+        );
+        assert_eq!(
+            db.get_drive("drv_perm")
+                .await
+                .unwrap()
+                .unwrap()
+                .start_page_token,
+            "tok_2"
+        );
+        assert!(!old_strm.exists());
+        assert_eq!(outcome.reports.len(), 1);
+        assert_eq!(outcome.reports[0].errors.len(), 1);
 
         coord.shutdown_log_writer().await;
     }

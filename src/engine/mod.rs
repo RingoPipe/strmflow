@@ -116,6 +116,8 @@ pub struct SyncCoordinator {
     background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     internal_event_sink: Option<InternalEventSink>,
     pub allowed_local_roots: Vec<PathBuf>,
+    #[cfg(test)]
+    test_post_token_check_notify: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 /// Waits until `rx` observes `true`. If all senders are dropped without sending `true`,
@@ -181,6 +183,8 @@ impl SyncCoordinator {
             background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             internal_event_sink: None,
             allowed_local_roots: Vec::new(),
+            #[cfg(test)]
+            test_post_token_check_notify: Arc::new(Mutex::new(None)),
         };
         coord.refresh_validated_log_dir();
         coord
@@ -196,6 +200,11 @@ impl SyncCoordinator {
     pub fn with_shutdown_tx(mut self, shutdown_tx: tokio::sync::watch::Sender<bool>) -> Self {
         self.restart_shutdown_tx = Some(Arc::new(shutdown_tx));
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_post_token_check_notify(&self, notify: Arc<tokio::sync::Notify>) {
+        *self.test_post_token_check_notify.lock() = Some(notify);
     }
 
     pub fn request_graceful_shutdown(&self) {

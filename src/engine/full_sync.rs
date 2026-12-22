@@ -302,6 +302,21 @@ impl StagedMetaDownloadBatch {
             guard.cleanup_async().await;
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test(
+        stage_dir: PathBuf,
+        ready_moves: Vec<(usize, PathBuf, PathBuf, String, DownstreamChangeEvent)>,
+    ) -> Self {
+        let orig_len = ready_moves.len();
+        Self {
+            stage_guard: Some(StageDirGuard::new(stage_dir)),
+            orig_len,
+            ready_moves,
+            errors: Vec::new(),
+            was_cancelled: false,
+        }
+    }
 }
 
 fn is_doomed_by_paired_strm_gc(
