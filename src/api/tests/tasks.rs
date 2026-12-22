@@ -1165,3 +1165,110 @@ async fn test_http_async_approval_start_duplicate_and_background_completion() {
     assert!(db.get_pending_approval(&batch.id).await.unwrap().is_none());
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_http_task_mount_check_group_id_validation() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+    let strm_tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_mount_task");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut cfg = db.load_config().unwrap();
+    cfg.mount_checks = vec![CloudStatusRule {
+        id: "mc-valid-1".into(),
+        name: "主挂载检测".into(),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: String::new(),
+    }];
+    db.save_config(&cfg).await.unwrap();
+
+    let mut invalid_task = sample_valid_sync_task(&strm_dir);
+    invalid_task.id = "task-mc-1".into();
+    invalid_task.mount_check_group_id = "mc-nonexistent".into();
+    let invalid_body = serde_json::to_string(&invalid_task).unwrap();
+
+    // POST /api/tasks rejects unknown mount_check_group_id with 400.
+    let create_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(invalid_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_bad.status(), StatusCode::BAD_REQUEST);
+    let create_bad_json = read_json_body(create_bad).await;
+    assert!(create_bad_json["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("mc-nonexistent"));
+
+    // PUT /api/tasks/:id rejects unknown mount_check_group_id with 400.
+    let update_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/tasks/task-mc-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(invalid_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(update_bad.status(), StatusCode::BAD_REQUEST);
+    let update_bad_json = read_json_body(update_bad).await;
+    assert!(update_bad_json["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("mc-nonexistent"));
+
+    // Existing mount_check_group_id succeeds on POST /api/tasks.
+    let mut valid_task = sample_valid_sync_task(&strm_dir);
+    valid_task.id = "task-mc-1".into();
+    valid_task.mount_check_group_id = " mc-valid-1 ".into();
+    let create_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&valid_task).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_ok.status(), StatusCode::OK);
+    let created_json = read_json_body(create_ok).await;
+    assert_eq!(created_json["mount_check_group_id"], "mc-valid-1");
+
+    // Empty mount_check_group_id succeeds on PUT /api/tasks/:id (unbinding).
+    valid_task.mount_check_group_id.clear();
+    let update_ok = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/tasks/task-mc-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&valid_task).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(update_ok.status(), StatusCode::OK);
+    let updated_json = read_json_body(update_ok).await;
+    assert_eq!(updated_json["mount_check_group_id"], "");
+}

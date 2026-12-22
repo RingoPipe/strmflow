@@ -4,8 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { StoragePanel } from './StoragePanel';
 import { ConfirmProvider } from './UiPrimitives';
-import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../types';
-import { installFetchRouter, jsonResponse, makeConfig } from '../test/fixtures';
+import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget, SyncTask } from '../types';
+import { installFetchRouter, jsonResponse, makeConfig, makeTask } from '../test/fixtures';
 
 function makeRclone(overrides: Partial<RcloneTarget> = {}): RcloneTarget {
   return {
@@ -51,11 +51,13 @@ function makeMountCheck(overrides: Partial<CloudStatusRule> = {}): CloudStatusRu
 
 function renderStoragePanel(options?: {
   config?: AppConfig;
+  tasks?: SyncTask[];
   onSaveConfig?: (next: AppConfig) => Promise<void>;
   notify?: ReturnType<typeof vi.fn>;
 }) {
   const notify = options?.notify ?? vi.fn();
   const initialConfig = options?.config ?? makeConfig();
+  const tasks = options?.tasks ?? [];
   const onSaveConfig = options?.onSaveConfig ?? vi.fn(async () => {});
 
   function Harness() {
@@ -64,6 +66,7 @@ function renderStoragePanel(options?: {
       <ConfirmProvider>
         <StoragePanel
           config={cfg}
+          tasks={tasks}
           onSaveConfig={async (next) => {
             await onSaveConfig(next);
             setCfg(structuredClone(next));
@@ -282,5 +285,32 @@ describe('StoragePanel', () => {
     );
     expect(screen.getByRole('switch', { name: '启用 Rclone Main Rclone' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '删除 Rclone Main Rclone' })).toBeInTheDocument();
+  });
+
+  it('blocks deleting bound mount-check rules and confirms before disabling bound rules', async () => {
+    const user = userEvent.setup();
+    const { notify, onSaveConfig } = renderStoragePanel({
+      config: makeConfig({ mount_checks: [makeMountCheck({ id: 'mnt-1', name: 'GD Guard' })] }),
+      tasks: [makeTask({ id: 'task-1', name: '4K 电影同步', mount_check_group_id: 'mnt-1' })],
+    });
+
+    await user.click(screen.getByRole('tab', { name: /掉盘检测/ }));
+
+    // Delete is blocked and shows bound task name without saving.
+    await user.click(screen.getByRole('button', { name: '删除掉盘检测 GD Guard' }));
+    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('4K 电影同步'));
+    expect(onSaveConfig).not.toHaveBeenCalled();
+
+    // Disabling opens confirmation listing affected tasks.
+    await user.click(screen.getByRole('switch', { name: '启用掉盘检测 GD Guard' }));
+    expect(await screen.findByText(/4K 电影同步/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(onSaveConfig).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('switch', { name: '启用掉盘检测 GD Guard' }));
+    await user.click(await screen.findByRole('button', { name: '确认禁用' }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
   });
 });

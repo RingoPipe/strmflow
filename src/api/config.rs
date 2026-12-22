@@ -1621,6 +1621,59 @@ fn merge_config_diff(
     auth_changed
 }
 
+fn check_removed_mount_checks_bound_tasks(
+    prev_rules: &[CloudStatusRule],
+    next_rules: &[CloudStatusRule],
+    tasks: &[SyncTask],
+) -> Result<(), String> {
+    let next_ids: std::collections::HashSet<&str> = next_rules
+        .iter()
+        .map(|r| r.id.trim())
+        .filter(|id| !id.is_empty())
+        .collect();
+
+    let mut conflicts: Vec<String> = Vec::new();
+    for rule in prev_rules {
+        let rule_id = rule.id.trim();
+        if rule_id.is_empty() || next_ids.contains(rule_id) {
+            continue;
+        }
+        let bound_tasks: Vec<String> = tasks
+            .iter()
+            .filter(|t| t.mount_check_group_id.trim() == rule_id)
+            .map(|t| {
+                let name = t.name.trim();
+                if name.is_empty() {
+                    t.id.clone()
+                } else {
+                    name.to_string()
+                }
+            })
+            .collect();
+        if !bound_tasks.is_empty() {
+            let rule_label = if rule.name.trim().is_empty() {
+                rule_id
+            } else {
+                rule.name.trim()
+            };
+            conflicts.push(format!(
+                "掉盘检测规则「{}」仍被以下同步任务绑定：{}",
+                rule_label,
+                bound_tasks.join("、")
+            ));
+        }
+    }
+
+    if conflicts.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "无法删除已绑定的掉盘检测规则，请先在同步任务中解除绑定后再删除：{}",
+            conflicts.join("；")
+        ))
+    }
+}
+
 async fn put_config_with_query(
     State(st): State<ApiState>,
     Query(query): Query<PutConfigQuery>,
@@ -1632,6 +1685,17 @@ async fn put_config_with_query(
     let mut cfg = prepared.config;
     cfg.server.brand_icon = normalize_brand_icon(&cfg.server.brand_icon);
     validate_app_config(&cfg).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
+
+    let persisted_tasks_for_mount_check = if !query.restore
+        && cfg.mount_checks != existing.mount_checks
+    {
+        let tasks = st.coord.db.list_tasks().await.map_err(internal_err)?;
+        check_removed_mount_checks_bound_tasks(&existing.mount_checks, &cfg.mount_checks, &tasks)
+            .map_err(|msg| err_resp(StatusCode::CONFLICT, msg))?;
+        Some(tasks)
+    } else {
+        None
+    };
 
     let mut hashed_new_password: Option<String> = None;
     if let Some(raw_password) = prepared.pending_plaintext_password {
@@ -1840,7 +1904,18 @@ async fn put_config_with_query(
                 (restored, auth_changed)
             };
             if let Err(msg) = validate_app_config(&candidate) {
-                return Ok((false, Err(msg)));
+                return Ok((false, Err((StatusCode::BAD_REQUEST, msg))));
+            }
+            if !restore {
+                if let Some(tasks) = persisted_tasks_for_mount_check.as_deref() {
+                    if let Err(msg) = check_removed_mount_checks_bound_tasks(
+                        &live.mount_checks,
+                        &candidate.mount_checks,
+                        tasks,
+                    ) {
+                        return Ok((false, Err((StatusCode::CONFLICT, msg))));
+                    }
+                }
             }
             *live = candidate;
             let public_url_changed = live.server.public_url.trim() != prev_public_url;
@@ -1864,7 +1939,7 @@ async fn put_config_with_query(
         .await
         .map_err(internal_err)?;
     let (auth_changed, commit_seq, webhook_changed) =
-        commit_outcome.map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
+        commit_outcome.map_err(|(status, msg)| err_resp(status, msg))?;
 
     let final_gdrive = if saved_cfg.google.proxy_url.trim() == prepared_proxy_url
         && saved_cfg.google.qps_limit.to_bits() == prepared_qps_bits

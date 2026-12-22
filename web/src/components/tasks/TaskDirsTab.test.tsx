@@ -243,4 +243,46 @@ describe('TaskDirsTab', () => {
     expect(lastTask.folder_mappings?.[0]?.local_mount_path).toBe('');
     expect(lastTask.folder_mappings?.[1]?.local_mount_path).toBe('/mnt/dedicated/movies');
   });
+
+  it('renders a sentinel option and inline error for missing mount_check_group_id and allows unbinding when no rules exist', async () => {
+    const user = userEvent.setup();
+    const onChangeSpy = vi.fn();
+
+    function EmptyRulesHarness() {
+      const [editing, setEditing] = useState(makeTask({ mount_check_group_id: 'deleted-rule-99' }));
+      return (
+        <TaskDirsTab
+          editing={editing}
+          drives={[makeDrive({ drive_id: 'drv-1', drive_name: 'Movies Drive' })]}
+          config={makeConfig({ mount_checks: [] })}
+          onChange={(next) => {
+            setEditing(next);
+            onChangeSpy(next);
+          }}
+          onSetMappings={vi.fn()}
+          onOpenDirPicker={vi.fn()}
+        />
+      );
+    }
+
+    render(<EmptyRulesHarness />);
+
+    const mountCheckSelect = screen.getByLabelText(/掉盘检测组/, { selector: 'select' });
+    expect(mountCheckSelect).toHaveValue('deleted-rule-99');
+    expect(mountCheckSelect).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByRole('option', { name: /已删除的检测组 \(deleted-rule-99\)/ })
+    ).toBeInTheDocument();
+    expect(screen.getByText(/deleted-rule-99.*已不存在/)).toBeInTheDocument();
+
+    // Selecting "不启用" fires onChange even when config.mount_checks is empty.
+    await user.selectOptions(mountCheckSelect, '');
+    expect(onChangeSpy).toHaveBeenCalledTimes(1);
+    expect((onChangeSpy.mock.calls[0][0] as SyncTask).mount_check_group_id).toBe('');
+    expect(mountCheckSelect).toHaveValue('');
+    expect(mountCheckSelect).not.toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.queryByRole('option', { name: /已删除的检测组 \(deleted-rule-99\)/ })
+    ).not.toBeInTheDocument();
+  });
 });

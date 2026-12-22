@@ -3530,3 +3530,130 @@ async fn test_put_config_post_commit_diverged_log_dir_revalidates_off_worker() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_put_config_rejects_deleting_referenced_mount_check_and_allows_restore() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+    let strm_tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_mount_integrity");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut init_cfg = db.load_config().unwrap();
+    init_cfg.mount_checks = vec![
+        CloudStatusRule {
+            id: "mc-bound".into(),
+            name: "GD 主挂载".into(),
+            enabled: true,
+            sign_file: String::new(),
+            sign_file_url: String::new(),
+        },
+        CloudStatusRule {
+            id: "mc-unbound".into(),
+            name: "备用挂载".into(),
+            enabled: true,
+            sign_file: String::new(),
+            sign_file_url: String::new(),
+        },
+    ];
+    db.save_config(&init_cfg).await.unwrap();
+
+    let mut task_a = sample_valid_sync_task(&strm_dir);
+    task_a.id = "task-bound-a".into();
+    task_a.name = "电影库同步".into();
+    task_a.mount_check_group_id = "mc-bound".into();
+    db.upsert_task(&task_a).await.unwrap();
+
+    let mut task_b = sample_valid_sync_task(&strm_dir);
+    task_b.id = "task-bound-b".into();
+    task_b.name = "剧集库同步".into();
+    task_b.mount_check_group_id = "mc-bound".into();
+    db.upsert_task(&task_b).await.unwrap();
+
+    // Legacy task referencing an already-missing rule should not block unrelated updates.
+    let mut legacy_task = sample_valid_sync_task(&strm_dir);
+    legacy_task.id = "task-legacy-missing".into();
+    legacy_task.name = "历史遗留任务".into();
+    legacy_task.mount_check_group_id = "mc-deleted-long-ago".into();
+    db.upsert_task(&legacy_task).await.unwrap();
+
+    // Non-restore PUT removing a referenced rule returns 409 with bound task names.
+    let mut remove_bound_cfg = redact_config(init_cfg.clone());
+    remove_bound_cfg.mount_checks.retain(|r| r.id != "mc-bound");
+    let conflict_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    serde_json::to_string(&remove_bound_cfg).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+    let conflict_body = read_json_body(conflict_resp).await;
+    let err_msg = conflict_body["error"].as_str().unwrap_or_default();
+    assert!(
+        err_msg.contains("电影库同步") && err_msg.contains("剧集库同步"),
+        "expected bound task names in 409 error, got: {}",
+        err_msg
+    );
+    assert!(
+        db.load_config()
+            .unwrap()
+            .mount_checks
+            .iter()
+            .any(|r| r.id == "mc-bound"),
+        "bound mount check rule must remain persisted after 409"
+    );
+
+    // Removing an unbound rule succeeds even when a legacy task has a dangling rule ID.
+    let mut remove_unbound_cfg = redact_config(init_cfg.clone());
+    remove_unbound_cfg
+        .mount_checks
+        .retain(|r| r.id != "mc-unbound");
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    serde_json::to_string(&remove_unbound_cfg).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let after_unbound = db.load_config().unwrap();
+    assert_eq!(after_unbound.mount_checks.len(), 1);
+    assert_eq!(after_unbound.mount_checks[0].id, "mc-bound");
+
+    // Restore query bypasses the deletion guard so backup restoration keeps working.
+    let mut restore_cfg = redact_config(after_unbound);
+    restore_cfg.mount_checks.clear();
+    let restore_resp = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&restore_cfg).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+    assert!(db.load_config().unwrap().mount_checks.is_empty());
+}

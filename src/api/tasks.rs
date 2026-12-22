@@ -33,9 +33,32 @@ async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
 
 fn normalize_task_mount_paths(task: &mut SyncTask) {
     task.local_mount_root = task.local_mount_root.trim().to_string();
+    task.mount_check_group_id = task.mount_check_group_id.trim().to_string();
     for mapping in &mut task.folder_mappings {
         mapping.local_mount_path = mapping.local_mount_path.trim().to_string();
     }
+}
+
+fn validate_task_mount_check_group(
+    st: &ApiState,
+    task: &SyncTask,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let group_id = task.mount_check_group_id.trim();
+    if group_id.is_empty() {
+        return Ok(());
+    }
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let exists = cfg
+        .mount_checks
+        .iter()
+        .any(|rule| rule.id.trim() == group_id);
+    if !exists {
+        return Err(bad_request_err(format!(
+            "掉盘检测规则 '{}' 不存在或已被删除，请重新选择有效的检测组或改为不启用",
+            group_id
+        )));
+    }
+    Ok(())
 }
 
 async fn validate_task_local_roots(
@@ -119,6 +142,7 @@ async fn create_task(
 ) -> ApiResult<SyncTask> {
     normalize_task_mount_paths(&mut task);
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
+    validate_task_mount_check_group(&st, &task)?;
     validate_task_local_roots(&st, &task).await?;
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
@@ -136,6 +160,7 @@ async fn update_task(
 ) -> ApiResult<SyncTask> {
     normalize_task_mount_paths(&mut task);
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
+    validate_task_mount_check_group(&st, &task)?;
     validate_task_local_roots(&st, &task).await?;
     task.id = id;
     st.coord.db.upsert_task(&task).await.map_err(internal_err)?;
