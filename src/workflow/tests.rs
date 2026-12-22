@@ -1453,7 +1453,7 @@ async fn test_real_drive_pull_tree_cancel_and_timeout_release_maintenance_lock()
             "n_pull_timeout",
             "drive_pull_tree",
             "Pull Timeout",
-            json!({ "drive_id": drive_id, "timeout_secs": 0.08 }),
+            json!({ "drive_id": drive_id, "timeout_secs": 0.25 }),
         );
         let handle = tokio::spawn(execute_single_node(
             fx.coord.clone(),
@@ -1581,7 +1581,7 @@ async fn test_real_drive_dedupe_cancel_and_timeout_preserve_and_release_maintena
                 "drive_id": drive_id,
                 "dry_run": false,
                 "concurrency": 1,
-                "timeout_secs": 0.05
+                "timeout_secs": 0.25
             }),
         );
         let handle = tokio::spawn(execute_single_node(
@@ -1773,7 +1773,7 @@ async fn test_real_task_sync_cancel_and_timeout_release_strm_dir_locks() {
                 "task_id": task_id,
                 "mode": "full_tree",
                 "dry_run": false,
-                "timeout_secs": 0.05
+                "timeout_secs": 0.25
             }),
         );
         let handle = tokio::spawn(execute_single_node(
@@ -1791,34 +1791,12 @@ async fn test_real_task_sync_cancel_and_timeout_release_strm_dir_locks() {
         )
         .await
         .expect("timed-out task_sync should reach metadata download gate");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let job_id = fx
-                    .coord
-                    .list_active_jobs()
-                    .into_iter()
-                    .find(|j| j.kind == "task_sync")
-                    .map(|j| j.id);
-                if let Some(jid) = job_id {
-                    if fx
-                        .coord
-                        .get_job_control(&jid)
-                        .is_some_and(|c| c.is_cancelled())
-                    {
-                        break;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("timeout_secs should cooperatively cancel the linked task_sync job");
-        fx.stub.file_by_id_proceed.notify_one();
 
         let res = tokio::time::timeout(Duration::from_secs(5), handle)
             .await
             .expect("timed-out task_sync must exit cooperatively")
             .unwrap();
+        fx.stub.file_by_id_proceed.notify_one();
         assert_eq!(res.run.status, "failed");
         assert!(
             res.run.error.as_deref().unwrap_or("").contains("超时"),

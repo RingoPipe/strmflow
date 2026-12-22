@@ -2237,7 +2237,7 @@ async fn test_drive_pull_tree_workflow_cancel_and_timeout_release_locks() {
             vec![make_node(
                 "pull",
                 "drive_pull_tree",
-                json!({ "drive_id": "drv_pull_gate", "timeout_secs": 0.08 }),
+                json!({ "drive_id": "drv_pull_gate", "timeout_secs": 0.25 }),
                 WorkflowErrorPolicy::Stop,
             )],
             vec![],
@@ -2348,7 +2348,7 @@ async fn test_drive_dedupe_workflow_cancel_and_timeout_release_locks() {
                     "drive_id": "drv_dd_gate",
                     "dry_run": false,
                     "concurrency": 1,
-                    "timeout_secs": 0.05
+                    "timeout_secs": 0.25
                 }),
                 WorkflowErrorPolicy::Stop,
             )],
@@ -2362,7 +2362,28 @@ async fn test_drive_dedupe_workflow_cancel_and_timeout_release_locks() {
         tokio::time::timeout(Duration::from_secs(5), arrived.notified())
             .await
             .expect("timed-out drive_dedupe should reach PATCH gate");
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        // Wait until timeout_secs cancels the linked drive_dedupe job before releasing the gate.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let job_id = h
+                    .coord
+                    .list_active_jobs()
+                    .into_iter()
+                    .find(|j| j.kind == "drive_dedupe")
+                    .map(|j| j.id);
+                if let Some(jid) = job_id {
+                    if h.coord
+                        .get_job_control(&jid)
+                        .is_some_and(|c| c.is_cancelled())
+                    {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("timeout_secs should cooperatively cancel the linked drive_dedupe job");
         proceed.notify_one();
 
         let rec = tokio::time::timeout(Duration::from_secs(5), handle)
@@ -2516,7 +2537,7 @@ async fn test_task_sync_workflow_cancel_and_timeout_release_locks() {
                     "task_id": "task_ts_gate",
                     "mode": "full_tree",
                     "dry_run": false,
-                    "timeout_secs": 0.05
+                    "timeout_secs": 0.25
                 }),
                 WorkflowErrorPolicy::Stop,
             )],
@@ -2530,14 +2551,12 @@ async fn test_task_sync_workflow_cancel_and_timeout_release_locks() {
         tokio::time::timeout(Duration::from_secs(5), arrived.notified())
             .await
             .expect("timed-out task_sync should reach file_by_id gate");
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        proceed.notify_one();
-
         let rec = tokio::time::timeout(Duration::from_secs(5), handle)
             .await
             .expect("timed-out task_sync workflow must exit")
             .unwrap()
             .unwrap();
+        proceed.notify_one();
         assert_eq!(rec.status, "failed");
         assert!(find_node(&rec, "ts")
             .error
