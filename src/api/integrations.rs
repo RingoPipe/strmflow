@@ -693,7 +693,7 @@ fn is_emby_delete_excluded_with_case(
     exclude_dirs: &str,
     case_insensitive: bool,
 ) -> bool {
-    let clean_local = crate::path_utils::strip_windows_verbatim_prefix_str(local_p);
+    let clean_local = crate::path_utils::strip_windows_verbatim_prefix_str(local_p.trim());
     let norm_local = crate::path_utils::norm_slash_path_cow(&clean_local);
     if norm_local.is_empty() {
         return false;
@@ -707,7 +707,7 @@ fn is_emby_delete_excluded_with_case(
         .replace('；', ";")
         .split(';')
         .filter_map(|raw| {
-            let clean_kw = crate::path_utils::strip_windows_verbatim_prefix_str(raw);
+            let clean_kw = crate::path_utils::strip_windows_verbatim_prefix_str(raw.trim());
             let norm_kw = crate::path_utils::norm_slash_path(&clean_kw);
             if norm_kw.is_empty() {
                 None

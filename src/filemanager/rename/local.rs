@@ -311,6 +311,10 @@ fn rename_local_path_pair(
             tmp = parent.join(compact_local_rename_tmp_name());
         }
         std::fs::rename(to_windows_io_path(src), to_windows_io_path(&tmp))?;
+        if std::fs::symlink_metadata(to_windows_io_path(dst)).is_ok() {
+            let _ = std::fs::rename(to_windows_io_path(&tmp), to_windows_io_path(src));
+            bail!("目标名称 '{}' 已存在", new_name);
+        }
         if let Err(err) = std::fs::rename(to_windows_io_path(&tmp), to_windows_io_path(dst)) {
             let _ = std::fs::rename(to_windows_io_path(&tmp), to_windows_io_path(src));
             return Err(err.into());
@@ -786,6 +790,12 @@ mod tests {
         std::fs::write(&other, b"OTHER").unwrap();
         let err = rename_local_path_pair(&dst_case, &other, "other.strm", false).unwrap_err();
         assert!(err.to_string().contains("已存在"));
+        assert_eq!(std::fs::read(&other).unwrap(), b"OTHER");
+
+        // Case-only branch also rejects an existing distinct destination and rolls back src.
+        let err_case = rename_local_path_pair(&dst_case, &other, "other.strm", true).unwrap_err();
+        assert!(err_case.to_string().contains("已存在"));
+        assert_eq!(std::fs::read(&dst_case).unwrap(), b"STRM_CONTENT");
         assert_eq!(std::fs::read(&other).unwrap(), b"OTHER");
     }
 

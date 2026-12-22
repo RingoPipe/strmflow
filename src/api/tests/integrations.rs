@@ -61,6 +61,11 @@ fn test_emby_delete_exclude_dirs_normalization_and_case_rules() {
         true
     ));
     assert!(is_emby_delete_excluded_with_case(
+        r"  \\?\C:\Media\Keep\movie.strm  ",
+        r"D:\Other; \\?\C:\Media\Keep ",
+        true
+    ));
+    assert!(is_emby_delete_excluded_with_case(
         "/Media/Keep/movie.strm",
         r"\Keep\",
         false
