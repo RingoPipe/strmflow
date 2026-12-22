@@ -953,8 +953,7 @@ fn enqueue_emby_batch_inner(
                         existing_enrichment.server_id_hint =
                             incoming_enrichment.server_id_hint.clone();
                     }
-                    let incoming_needs_enrichment =
-                        card.item_path.trim().is_empty() || specs_from_card(&card).is_empty();
+                    let incoming_needs_enrichment = card.item_path.trim().is_empty();
                     if incoming_needs_enrichment
                         && existing_enrichment.extra_payloads.len() < MAX_EXTRA_ENRICHMENT_PAYLOADS
                     {

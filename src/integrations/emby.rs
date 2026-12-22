@@ -1363,7 +1363,20 @@ struct GroupedEpisodeInfo {
     label: String,
 }
 
-fn extract_grouped_episode_info(text: &str) -> Option<GroupedEpisodeInfo> {
+fn extract_grouped_episode_count(title: &str) -> Option<usize> {
+    static COUNT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = COUNT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d{1,3})\s+new\s+episodes?\b").expect("valid episode count regex")
+    });
+    re.captures(title)
+        .and_then(|caps| caps[1].parse::<usize>().ok())
+        .filter(|&n| n > 0)
+}
+
+fn extract_grouped_episode_info(
+    text: &str,
+    expected_count: Option<usize>,
+) -> Option<GroupedEpisodeInfo> {
     static EP_RE: OnceLock<Regex> = OnceLock::new();
     let re = EP_RE.get_or_init(|| {
         Regex::new(
@@ -1396,6 +1409,21 @@ fn extract_grouped_episode_info(text: &str) -> Option<GroupedEpisodeInfo> {
     }
     match season {
         Some(s) if !episodes.is_empty() => {
+            // Emby grouped notifications can summarize a contiguous span by listing only the
+            // boundary episodes while declaring the total count in the title (e.g. "8 new episodes").
+            if let (Some(expected), Some(&lo), Some(&hi)) =
+                (expected_count, episodes.first(), episodes.last())
+            {
+                let span = hi.saturating_sub(lo);
+                if expected > episodes.len()
+                    && span <= 100
+                    && (span as usize).saturating_add(1) == expected
+                {
+                    for ep in lo..=hi {
+                        episodes.insert(ep);
+                    }
+                }
+            }
             let label = super::notify_queue::format_episode_set(s, &episodes);
             Some(GroupedEpisodeInfo {
                 season: s,
@@ -1511,8 +1539,9 @@ pub(crate) fn parse_emby_media_card_from_payload_with_mp(
             .get("Title")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
-        if let Some(info) = extract_grouped_episode_info(desc)
-            .or_else(|| extract_grouped_episode_info(webhook_title))
+        let expected_count = extract_grouped_episode_count(webhook_title);
+        if let Some(info) = extract_grouped_episode_info(desc, expected_count)
+            .or_else(|| extract_grouped_episode_info(webhook_title, expected_count))
         {
             episode_label = info.label;
             if season_number.is_none() {
