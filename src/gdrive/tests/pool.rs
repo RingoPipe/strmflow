@@ -496,7 +496,7 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
     );
 
     // Expired read and write denials recover automatically without reset_accounts_health.
-    hub.set_drive_denial_ttl(Duration::from_millis(25));
+    hub.set_drive_denial_ttl(Duration::from_secs(60));
     hub.record_pool_error("w-a1", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 403");
     hub.record_pool_error("w-a2", "d1", PoolErrorKind::WriteDenied, 15, "HTTP 403");
 
@@ -524,7 +524,7 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
         )
         .is_none());
 
-    tokio::time::sleep(Duration::from_millis(45)).await;
+    hub.advance_clock(Duration::from_secs(61));
 
     let snaps_after = hub.get_account_health_snapshots(&accts);
     assert!(snaps_after
@@ -2357,7 +2357,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
 
     // TTL expiry also restores status from restricted back to healthy.
     hub.seed_test_access_token(&a1.id, "tok-a1");
-    hub.set_drive_denial_ttl(Duration::from_millis(40));
+    hub.set_drive_denial_ttl(Duration::from_secs(60));
     let _ = hub
         .download_file_bytes_pooled(
             &accounts,
@@ -2375,7 +2375,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
         .unwrap();
     assert_eq!(s1_restricted.status, "restricted");
 
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    hub.advance_clock(Duration::from_secs(61));
     let s1_expired = hub
         .get_account_health_snapshots(std::slice::from_ref(&a1))
         .pop()

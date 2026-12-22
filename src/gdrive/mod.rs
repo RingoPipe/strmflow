@@ -120,6 +120,7 @@ struct HubInner {
     account_slots: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Instant>>>>,
     // Pool scheduling and health subsystem
     pool: Arc<Mutex<PoolState>>,
+    clock_offset_ns: AtomicU64,
     #[cfg(test)]
     test_overrides: RwLock<TestOverrides>,
 }
@@ -395,6 +396,7 @@ impl GoogleDriveHub {
                 token_locks: Mutex::new(HashMap::new()),
                 account_slots: Mutex::new(HashMap::new()),
                 pool: Arc::new(Mutex::new(PoolState::default())),
+                clock_offset_ns: AtomicU64::new(0),
                 #[cfg(test)]
                 test_overrides: RwLock::new(TestOverrides::default()),
             }),
@@ -728,7 +730,7 @@ impl GoogleDriveHub {
 
     fn reset_all_account_slots(&self) {
         let mut slots = self.inner.account_slots.lock();
-        let now = Instant::now();
+        let now = self.now();
         for pacer in slots.values() {
             if let Ok(mut next_slot) = pacer.try_lock() {
                 if *next_slot > now {
@@ -741,7 +743,7 @@ impl GoogleDriveHub {
 
     fn reset_account_slots(&self, account_ids: &[&str]) {
         let mut slots = self.inner.account_slots.lock();
-        let now = Instant::now();
+        let now = self.now();
         for id in account_ids {
             if let Some(pacer) = slots.remove(*id) {
                 if let Ok(mut next_slot) = pacer.try_lock() {
@@ -810,7 +812,7 @@ impl GoogleDriveHub {
         accounts: &[GoogleAccount],
     ) -> Vec<AccountHealthSnapshot> {
         let pool = self.inner.pool.lock();
-        let now = Instant::now();
+        let now = self.now();
         accounts
             .iter()
             .map(|acc| {
@@ -898,6 +900,27 @@ impl GoogleDriveHub {
 
     pub fn calibration_interval(&self) -> Duration {
         *self.inner.calibration_interval.read()
+    }
+
+    pub(in crate::gdrive) fn now(&self) -> Instant {
+        let offset_ns = self.inner.clock_offset_ns.load(Ordering::Acquire);
+        let base = Instant::now();
+        if offset_ns == 0 {
+            base
+        } else {
+            base + Duration::from_nanos(offset_ns)
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn advance_clock(&self, delta: Duration) {
+        let add_ns = u64::try_from(delta.as_nanos()).unwrap_or(u64::MAX);
+        let _ = self
+            .inner
+            .clock_offset_ns
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                Some(cur.saturating_add(add_ns))
+            });
     }
 
     #[doc(hidden)]

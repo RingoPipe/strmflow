@@ -107,8 +107,8 @@ struct ApplyGuard<'a> {
 }
 
 impl ApplyGuard<'_> {
-    fn enter_restart_pending(mut self, lease: Duration) -> Instant {
-        let expires_at = Instant::now() + lease;
+    fn enter_restart_pending(mut self, now: Instant, lease: Duration) -> Instant {
+        let expires_at = now + lease;
         let mut state = self.state.lock();
         *state = ApplyLockState::RestartPending { expires_at };
         self.armed = false;
@@ -144,6 +144,8 @@ pub struct UpdateManager {
     test_docker_runtime: Option<Option<docker::DockerRuntimeInfo>>,
     #[cfg(test)]
     test_native_apply_result: Option<String>,
+    #[cfg(test)]
+    test_clock_offset: Arc<Mutex<Duration>>,
 }
 
 impl Default for UpdateManager {
@@ -180,6 +182,8 @@ impl UpdateManager {
             test_docker_runtime: None,
             #[cfg(test)]
             test_native_apply_result: None,
+            #[cfg(test)]
+            test_clock_offset: Arc::new(Mutex::new(Duration::ZERO)),
         }
     }
 
@@ -228,6 +232,23 @@ impl UpdateManager {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn advance_test_clock(&self, delta: Duration) {
+        let mut offset = self.test_clock_offset.lock();
+        *offset += delta;
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            let offset = *self.test_clock_offset.lock();
+            if !offset.is_zero() {
+                return Instant::now() + offset;
+            }
+        }
+        Instant::now()
+    }
+
     fn expire_stale_restart_lease(state: &mut ApplyLockState, now: Instant) -> bool {
         if let ApplyLockState::RestartPending { expires_at } = *state {
             if now >= expires_at {
@@ -241,7 +262,7 @@ impl UpdateManager {
     fn try_acquire_apply_guard(&self) -> Option<ApplyGuard<'_>> {
         let expired = {
             let mut state = self.apply_state.lock();
-            let expired = Self::expire_stale_restart_lease(&mut state, Instant::now());
+            let expired = Self::expire_stale_restart_lease(&mut state, self.now());
             if *state != ApplyLockState::Idle {
                 return None;
             }
@@ -350,7 +371,7 @@ impl UpdateManager {
                     "Self-update apply completed"
                 );
                 if ok.will_restart {
-                    let expires_at = guard.enter_restart_pending(self.restart_lease);
+                    let expires_at = guard.enter_restart_pending(self.now(), self.restart_lease);
                     if let Some(hid) = helper_id {
                         self.spawn_helper_exit_monitor(hid, expires_at);
                     }
@@ -380,7 +401,7 @@ impl UpdateManager {
     pub fn is_applying(&self) -> bool {
         let (applying, expired) = {
             let mut state = self.apply_state.lock();
-            let expired = Self::expire_stale_restart_lease(&mut state, Instant::now());
+            let expired = Self::expire_stale_restart_lease(&mut state, self.now());
             (*state != ApplyLockState::Idle, expired)
         };
         if expired {

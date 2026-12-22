@@ -228,14 +228,14 @@ impl GoogleDriveHub {
         if retry_after.is_zero() {
             return;
         }
-        let deadline = Instant::now() + retry_after;
+        let deadline = self.now() + retry_after;
         let mut pool = self.inner.pool.lock();
         let st = pool.health.entry(account_id.to_string()).or_default();
         Self::extend_cooldown_until(st, deadline);
     }
 
     pub(in crate::gdrive) fn is_account_cooling(&self, account_id: &str) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         self.inner
             .pool
             .lock()
@@ -256,7 +256,7 @@ impl GoogleDriveHub {
         crate::metrics::record_gdrive_pool_error(kind);
         {
             let denial_ttl = self.drive_denial_ttl();
-            let now = Instant::now();
+            let now = self.now();
             let mut pool = self.inner.pool.lock();
             let st = pool.health.entry(account_id.to_string()).or_default();
             let base = cooldown_base_secs.max(5);
@@ -335,6 +335,7 @@ impl GoogleDriveHub {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn select_candidate_index_locked(
         pool: &mut PoolState,
         pool_key: &str,
@@ -343,9 +344,8 @@ impl GoogleDriveHub {
         drive_id: &str,
         exclude_ids: &HashSet<String>,
         require_write: bool,
+        now: Instant,
     ) -> PoolSelectionOutcome {
-        let now = Instant::now();
-
         let eligible: Vec<usize> = candidates
             .iter()
             .enumerate()
@@ -440,6 +440,7 @@ impl GoogleDriveHub {
         exclude_ids: &HashSet<String>,
         require_write: bool,
     ) -> Option<GoogleAccount> {
+        let now = self.now();
         let outcome = {
             let mut pool = self.inner.pool.lock();
             Self::select_candidate_index_locked(
@@ -450,6 +451,7 @@ impl GoogleDriveHub {
                 drive_id,
                 exclude_ids,
                 require_write,
+                now,
             )
         };
         match outcome {
@@ -469,6 +471,7 @@ impl GoogleDriveHub {
         exclude_ids: &HashSet<String>,
         require_write: bool,
     ) -> PoolBeginOutcome {
+        let now = self.now();
         let idx = {
             let mut pool = self.inner.pool.lock();
             match Self::select_candidate_index_locked(
@@ -479,6 +482,7 @@ impl GoogleDriveHub {
                 drive_id,
                 exclude_ids,
                 require_write,
+                now,
             ) {
                 PoolSelectionOutcome::Ready(idx) => {
                     let st = pool.health.entry(candidates[idx].id.clone()).or_default();
@@ -509,6 +513,7 @@ impl GoogleDriveHub {
         exclude_ids: &HashSet<String>,
         require_write: bool,
     ) -> PoolSelectionOutcome {
+        let now = self.now();
         let mut pool = self.inner.pool.lock();
         Self::select_candidate_index_locked(
             &mut pool,
@@ -518,6 +523,7 @@ impl GoogleDriveHub {
             drive_id,
             exclude_ids,
             require_write,
+            now,
         )
     }
 
@@ -566,7 +572,7 @@ impl GoogleDriveHub {
             ) {
                 PoolBeginOutcome::Ready(idx, guard) => (idx, guard),
                 PoolBeginOutcome::AllCooling { earliest_until } => {
-                    let remaining = earliest_until.saturating_duration_since(Instant::now());
+                    let remaining = earliest_until.saturating_duration_since(self.now());
                     if cooldown_waits < MAX_POOL_COOLDOWN_WAITS
                         && remaining <= self.max_pool_cooldown_wait()
                     {

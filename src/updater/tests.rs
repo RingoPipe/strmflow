@@ -3508,7 +3508,7 @@ async fn test_apply_update_recovers_after_restart_lease_expires() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let lease = Duration::from_millis(50);
+    let lease = Duration::from_secs(60);
     let mgr = UpdateManager::new()
         .with_github_api_base(format!("http://{}", addr))
         .with_restart_lease(lease);
@@ -3538,7 +3538,7 @@ async fn test_apply_update_recovers_after_restart_lease_expires() {
     assert!(err.to_string().contains("已有更新任务正在执行中"));
     assert_eq!(requests.load(Ordering::SeqCst), 0);
 
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    mgr.advance_test_clock(lease + Duration::from_secs(1));
     assert!(!mgr.is_applying());
 
     // Re-enter RestartPending and verify apply_update atomically expires a stale lease
@@ -3558,7 +3558,7 @@ async fn test_apply_update_recovers_after_restart_lease_expires() {
     )
     .expect("finish_apply second restart");
 
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    mgr.advance_test_clock(lease + Duration::from_secs(1));
 
     let retry_res = mgr
         .apply_update(&cfg, Some("stable"), false, false, false, || {})

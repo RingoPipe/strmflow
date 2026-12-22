@@ -1561,7 +1561,7 @@ async fn test_scoped_dedupe_loads_only_target_subtree_from_50k_drive() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
     let tmp_dir = _tmp_dir_guard.path().to_path_buf();
@@ -1701,20 +1701,27 @@ async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
         ..Default::default()
     };
 
-    let stop = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let stop = Arc::new(tokio::sync::Notify::new());
     let ticks = Arc::new(AtomicUsize::new(0));
+    let ready_bg = Arc::clone(&ready);
     let stop_bg = Arc::clone(&stop);
     let ticks_bg = Arc::clone(&ticks);
     let heartbeat = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_millis(1));
-        while !stop_bg.load(Ordering::Relaxed) {
-            interval.tick().await;
-            ticks_bg.fetch_add(1, Ordering::Relaxed);
+        ready_bg.notify_one();
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop_bg.notified() => break,
+                _ = tokio::task::yield_now() => {
+                    ticks_bg.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
     });
 
-    // Let the heartbeat task start before kicking off the 50k-node dry-run.
-    tokio::task::yield_now().await;
+    // Wait for the probe task to register before kicking off the 50k-node dry-run.
+    ready.notified().await;
     let ticks_before = ticks.load(Ordering::Relaxed);
 
     let (report, _) = coord
@@ -1737,7 +1744,7 @@ async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
         .await
         .unwrap();
 
-    stop.store(true, Ordering::Relaxed);
+    stop.notify_one();
     heartbeat.await.unwrap();
     let ticks_during = ticks.load(Ordering::Relaxed).saturating_sub(ticks_before);
 
