@@ -42,7 +42,7 @@ describe('BatchRenameModal', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveAttribute('aria-modal', 'true');
-    expect(screen.getByText('智能批量重命名（已选 1 项 · Google Drive）')).toBeInTheDocument();
+    expect(screen.getByText('批量重命名（已选 1 项 · Google Drive）')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeInTheDocument();
     expect(screen.getByRole('tablist')).toBeInTheDocument();
 
@@ -160,7 +160,7 @@ describe('BatchRenameModal', () => {
       />
     );
 
-    expect(screen.getByText('智能批量重命名（已选 1 项 · 本地文件）')).toBeInTheDocument();
+    expect(screen.getByText('批量重命名（已选 1 项 · 本地文件）')).toBeInTheDocument();
     const previewAlert = await screen.findByRole('alert');
     expect(previewAlert).toHaveTextContent(/无效正则表达式 syntax error/);
     expect(screen.getByRole('button', { name: /执行重命名/ })).toBeDisabled();

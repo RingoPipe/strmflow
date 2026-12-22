@@ -139,7 +139,7 @@ export function PoolAuthAndCleanupModal({
   return (
     <Modal
       open={open}
-      title={`号池授权与全链路清理 · ${pool.name}`}
+      title={`号池授权与清理 · ${pool.name}`}
       widthCls="max-w-5xl"
       heightCls="sm:sf-modal-h-640"
       error={tab === 'grant' && grantSubmitError ? grantSubmitError : undefined}
@@ -153,7 +153,7 @@ export function PoolAuthAndCleanupModal({
           }}
           tabs={[
             { key: 'grant', label: '批量授权（3 模式）' },
-            { key: 'cleanup', label: '全链路安全清理（授权 / 群组 / SA / 本地）' },
+            { key: 'cleanup', label: '安全清理（授权 / 群组 / SA / 本地）' },
           ]}
         />
       }

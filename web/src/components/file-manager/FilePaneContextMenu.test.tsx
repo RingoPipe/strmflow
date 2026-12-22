@@ -185,9 +185,7 @@ describe('FilePaneContextMenu', () => {
     expect(within(menu).getByRole('menuitem', { name: /复制到\.\.\./ })).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /移动到\.\.\./ })).not.toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /移动到对侧栏/ })).not.toBeInTheDocument();
-    expect(
-      within(menu).queryByRole('menuitem', { name: /智能批量重命名/ })
-    ).not.toBeInTheDocument();
+    expect(within(menu).queryByRole('menuitem', { name: /批量重命名/ })).not.toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /删除/ })).not.toBeInTheDocument();
   });
 

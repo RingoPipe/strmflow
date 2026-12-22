@@ -71,7 +71,7 @@ describe('WorkflowInspector', () => {
     // When token is masked, copy button is hidden and masked notice is displayed
     rerender(<WorkflowInspector {...props} visibleWebhookToken="" />);
     expect(screen.queryByTitle('复制 URL')).not.toBeInTheDocument();
-    expect(screen.getByText(/出于安全原因，已有密钥不回显/)).toBeInTheDocument();
+    expect(screen.getByText(/已有密钥不回显/)).toBeInTheDocument();
   });
 
   it('updates node label, coordinates, and nudges by 10px or 50px with Shift', async () => {
