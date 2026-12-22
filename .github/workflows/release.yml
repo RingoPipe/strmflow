@@ -14,8 +14,97 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-release-metadata:
+    name: Verify Release Metadata
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Validate version parity and CHANGELOG.md section
+        shell: bash
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import tomllib
+
+          ref_name = os.environ["GITHUB_REF_NAME"]
+          tag_version = ref_name.removeprefix("v")
+          errors = []
+
+          with open("Cargo.toml", "rb") as f:
+              cargo_toml = tomllib.load(f)
+          cargo_version = cargo_toml.get("package", {}).get("version", "")
+          if cargo_version != tag_version:
+              errors.append(
+                  f"Cargo.toml [package].version ({cargo_version!r}) does not match tag {ref_name} ({tag_version!r})"
+              )
+
+          with open("Cargo.lock", "rb") as f:
+              cargo_lock = tomllib.load(f)
+          strmflow_pkgs = [
+              pkg for pkg in cargo_lock.get("package", []) if pkg.get("name") == "strmflow"
+          ]
+          if len(strmflow_pkgs) != 1:
+              errors.append(
+                  f"Expected exactly 1 strmflow package entry in Cargo.lock, found {len(strmflow_pkgs)}"
+              )
+          else:
+              lock_version = strmflow_pkgs[0].get("version", "")
+              if lock_version != tag_version:
+                  errors.append(
+                      f"Cargo.lock strmflow version ({lock_version!r}) does not match tag {ref_name} ({tag_version!r})"
+                  )
+
+          with open("web/package.json", encoding="utf-8") as f:
+              web_pkg = json.load(f)
+          web_version = web_pkg.get("version", "")
+          if web_version != tag_version:
+              errors.append(
+                  f"web/package.json version ({web_version!r}) does not match tag {ref_name} ({tag_version!r})"
+              )
+
+          if not os.path.isfile("CHANGELOG.md"):
+              errors.append("CHANGELOG.md is missing")
+          else:
+              changelog = open("CHANGELOG.md", encoding="utf-8").read()
+              pat = re.compile(
+                  rf"^##\s+\[v{re.escape(tag_version)}\](?:\s|$)[^\n]*\n(.*?)(?=^##\s+|\Z)",
+                  re.M | re.S,
+              )
+              m = pat.search(changelog)
+              if not m or not m.group(1).strip():
+                  errors.append(
+                      f"CHANGELOG.md is missing a non-empty '## [v{tag_version}]' section"
+                  )
+
+          if errors:
+              for err in errors:
+                  print(f"[FAIL] {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print(
+              f"[OK] Release metadata verified for {ref_name}: "
+              f"Cargo.toml={cargo_version}, Cargo.lock={tag_version}, "
+              f"web/package.json={web_version}, CHANGELOG.md section present"
+          )
+          PY
+
   ci-checks:
     name: CI Checks (Linux + Frontend)
+    needs: verify-release-metadata
+    if: >-
+      always() &&
+      !cancelled() &&
+      (needs.verify-release-metadata.result == 'success' || needs.verify-release-metadata.result == 'skipped')
     uses: ./.github/workflows/ci-checks.yml
     with:
       run_windows: false
@@ -24,12 +113,22 @@ jobs:
 
   security-audit:
     name: Security Audit
+    needs: verify-release-metadata
+    if: >-
+      always() &&
+      !cancelled() &&
+      (needs.verify-release-metadata.result == 'success' || needs.verify-release-metadata.result == 'skipped')
     uses: ./.github/workflows/security-audit.yml
     with:
       frontend_prod_only: true
 
   build-web:
     name: Build Frontend Assets
+    needs: verify-release-metadata
+    if: >-
+      always() &&
+      !cancelled() &&
+      (needs.verify-release-metadata.result == 'success' || needs.verify-release-metadata.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -84,29 +183,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-
-      - name: Verify release tag matches Cargo.toml version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          CARGO_VERSION="$(awk -F'"' '
-            /^\[package\]/ { in_pkg = 1; next }
-            /^\[/ { in_pkg = 0 }
-            in_pkg && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
-          ' Cargo.toml)"
-          if [ -z "$CARGO_VERSION" ]; then
-            echo "Failed to extract [package].version from Cargo.toml." >&2
-            exit 1
-          fi
-          echo "Tag version: ${TAG_VERSION} | Cargo.toml version: ${CARGO_VERSION}"
-          if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
-            echo "Release tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${CARGO_VERSION}." >&2
-            exit 1
-          fi
 
       - name: Download frontend dist artifact
         uses: actions/download-artifact@v8
@@ -207,7 +283,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY' > release_body.md
-          import os, re, subprocess
+          import os, re, subprocess, sys
 
           version = os.environ["VERSION"]
           repo = os.environ["REPO"]
@@ -218,12 +294,19 @@ jobs:
           if os.path.isfile("CHANGELOG.md"):
               text = open("CHANGELOG.md", encoding="utf-8").read()
               pat = re.compile(
-                  rf"^##\s+\[?v?{re.escape(bare)}\]?(?:\s|$)[^\n]*\n(.*?)(?=^##\s+|\Z)",
+                  rf"^##\s+\[v{re.escape(bare)}\](?:\s|$)[^\n]*\n(.*?)(?=^##\s+|\Z)",
                   re.M | re.S,
               )
               m = pat.search(text)
               if m:
                   section = m.group(1).strip()
+
+          if not section:
+              print(
+                  f"CHANGELOG.md is missing a non-empty '## [v{bare}]' section for release {version}.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
 
           prev_tag = ""
           tags = subprocess.check_output(
@@ -233,35 +316,6 @@ jobs:
               if t == version and idx + 1 < len(tags):
                   prev_tag = tags[idx + 1]
                   break
-
-          if not section:
-              rng = f"{prev_tag}..{version}" if prev_tag else version
-              log_lines = subprocess.check_output(
-                  ["git", "log", "--no-merges", "--pretty=format:%h %s", rng],
-                  text=True,
-              ).splitlines()
-              buckets = {
-                  "### 新增": [],
-                  "### 修复": [],
-                  "### 变更": [],
-              }
-              for line in log_lines:
-                  if not line.strip():
-                      continue
-                  sha, msg = line.split(" ", 1)
-                  entry = f"- {msg} (`{sha}`)"
-                  low = msg.lower()
-                  if low.startswith("feat"):
-                      buckets["### 新增"].append(entry)
-                  elif low.startswith("fix"):
-                      buckets["### 修复"].append(entry)
-                  else:
-                      buckets["### 变更"].append(entry)
-              parts = []
-              for heading, items in buckets.items():
-                  if items:
-                      parts.append(heading + "\n" + "\n".join(items))
-              section = "\n\n".join(parts) or "- Maintenance release."
 
           out = [
               section,
@@ -293,13 +347,11 @@ jobs:
     needs: [build-web, release]
     if: >-
       always() &&
+      !cancelled() &&
       needs.build-web.result == 'success' &&
       (needs.release.result == 'success' || !startsWith(github.ref, 'refs/tags/v'))
-    continue-on-error: true
     runs-on: windows-latest
     timeout-minutes: 45
-    permissions:
-      contents: write
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -382,10 +434,9 @@ jobs:
             Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Package and backfill Windows archive
+      - name: Package Windows archive
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
@@ -399,24 +450,28 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $archive = "dist\strmflow-$version-windows-amd64.zip"
           Compress-Archive -Path "target\x86_64-pc-windows-msvc\release\strmflow.exe" -DestinationPath $archive -Force
-          if ($env:GITHUB_REF -like "refs/tags/v*") {
-            gh release upload $version $archive --clobber
-          }
+
+      - name: Upload Windows release archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-amd64
+          path: dist/strmflow-*-windows-amd64.zip
+          retention-days: 7
+          if-no-files-found: error
 
   build-macos-backfill:
     name: backfill-binary (macos arm64 + amd64)
     needs: [build-web, release]
     if: >-
       always() &&
+      !cancelled() &&
       needs.build-web.result == 'success' &&
       (needs.release.result == 'success' || !startsWith(github.ref, 'refs/tags/v'))
-    continue-on-error: true
     runs-on: macos-latest
     timeout-minutes: 45
-    permissions:
-      contents: write
     env:
       CARGO_TERM_COLOR: always
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -437,10 +492,9 @@ jobs:
         with:
           key: macos-universal
 
-      - name: Build, package, and backfill macOS archives
+      - name: Build, verify, and package macOS archives
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
@@ -454,36 +508,110 @@ jobs:
             VERSION="dry-run-${GITHUB_RUN_NUMBER}"
           fi
           mkdir -p dist
+
           cargo build --release --locked --target aarch64-apple-darwin
+          ARM64_BIN="target/aarch64-apple-darwin/release/strmflow"
+          ARM64_LIPO="$(lipo -info "$ARM64_BIN")"
+          echo "[OK] lipo -info (arm64) => ${ARM64_LIPO}"
+          if [[ "$ARM64_LIPO" != *"arm64"* ]]; then
+            echo "Expected arm64 architecture in ${ARM64_BIN}, got: ${ARM64_LIPO}" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            sh scripts/smoke-test-binary.sh --expected-version "${GITHUB_REF_NAME#v}" "$ARM64_BIN"
+          else
+            sh scripts/smoke-test-binary.sh "$ARM64_BIN"
+          fi
           tar -C "target/aarch64-apple-darwin/release" -czf "dist/strmflow-${VERSION}-macos-arm64.tar.gz" strmflow
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            gh release upload "$VERSION" "dist/strmflow-${VERSION}-macos-arm64.tar.gz" --clobber
-          fi
+
           cargo build --release --locked --target x86_64-apple-darwin
-          tar -C "target/x86_64-apple-darwin/release" -czf "dist/strmflow-${VERSION}-macos-amd64.tar.gz" strmflow
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            gh release upload "$VERSION" "dist/strmflow-${VERSION}-macos-amd64.tar.gz" --clobber
+          AMD64_BIN="target/x86_64-apple-darwin/release/strmflow"
+          AMD64_LIPO="$(lipo -info "$AMD64_BIN")"
+          echo "[OK] lipo -info (amd64) => ${AMD64_LIPO}"
+          if [[ "$AMD64_LIPO" != *"x86_64"* ]]; then
+            echo "Expected x86_64 architecture in ${AMD64_BIN}, got: ${AMD64_LIPO}" >&2
+            exit 1
           fi
+          tar -C "target/x86_64-apple-darwin/release" -czf "dist/strmflow-${VERSION}-macos-amd64.tar.gz" strmflow
+
+      - name: Upload macOS arm64 release archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-arm64
+          path: dist/strmflow-*-macos-arm64.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload macOS amd64 release archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-amd64
+          path: dist/strmflow-*-macos-amd64.tar.gz
+          retention-days: 7
+          if-no-files-found: error
 
   refresh-checksums:
     name: Refresh SHA256SUMS.txt
     needs: [release, build-windows-backfill, build-macos-backfill]
-    if: always() && needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Recompute and upload authoritative SHA256SUMS.txt
+      - name: Download all 5 staged release archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: all-assets
+          merge-multiple: true
+
+      - name: Verify 5 platform archives and publish backfill assets with SHA256SUMS.txt
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           VERSION: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          mkdir -p all-assets
           cd all-assets
-          gh release download "$VERSION" -p "strmflow-*"
+
+          EXPECTED_FILES=(
+            "strmflow-${VERSION}-linux-amd64.tar.gz"
+            "strmflow-${VERSION}-linux-arm64.tar.gz"
+            "strmflow-${VERSION}-windows-amd64.zip"
+            "strmflow-${VERSION}-macos-arm64.tar.gz"
+            "strmflow-${VERSION}-macos-amd64.tar.gz"
+          )
+
+          for f in strmflow-*; do
+            if [[ "$f" == *unknown* ]]; then
+              echo "Unexpected raw Rust target triple in release archive filename: $f" >&2
+              exit 1
+            fi
+          done
+
+          for f in "${EXPECTED_FILES[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "Missing expected release archive: $f" >&2
+              exit 1
+            fi
+          done
+
+          ACTUAL_COUNT="$(find . -maxdepth 1 -type f -name 'strmflow-*' | wc -l | tr -d ' ')"
+          if [ "$ACTUAL_COUNT" -ne "${#EXPECTED_FILES[@]}" ]; then
+            echo "Expected ${#EXPECTED_FILES[@]} release archives, found ${ACTUAL_COUNT}." >&2
+            ls -la >&2
+            exit 1
+          fi
+
           LC_ALL=C sha256sum strmflow-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release upload "$VERSION" SHA256SUMS.txt --clobber
+
+          gh release upload "$VERSION" \
+            "strmflow-${VERSION}-windows-amd64.zip" \
+            "strmflow-${VERSION}-macos-arm64.tar.gz" \
+            "strmflow-${VERSION}-macos-amd64.tar.gz" \
+            SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber

@@ -47,8 +47,6 @@ services:
       # （可选）面板检测更新与容器热自更新运行时覆盖配置（默认自动探测 /var/run/docker.sock 与官方仓库 RingoPipe/strmflow；构建元数据由镜像内置）
       # - STRMFLOW_DOCKER_SOCKET=/var/run/docker.sock
       # - STRMFLOW_UPDATE_REPO=RingoPipe/strmflow
-      # - STRMFLOW_BUILD_COMMIT=
-      # - STRMFLOW_BUILD_CHANNEL=stable
     # （可选）为非 root 容器显式附加宿主机组（如宿主机 docker 组 GID）；与 no-new-privileges:true 兼容，entrypoint 降权时会保留所有非零附加组
     # group_add:
     #   - "999"
