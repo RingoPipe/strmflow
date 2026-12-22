@@ -268,19 +268,23 @@ async fn test_action_http_request_methods_headers_templates_and_errors() {
 #[tokio::test]
 async fn test_workflow_rclone_refresh_node_runs_targets_in_parallel_when_one_delays() {
     use axum::{http::StatusCode, routing::post, Router};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let (tmp_dir, coord) = make_test_coord("rclone_parallel");
     let mut app_cfg = coord.db.load_config().unwrap();
     let mut handles = Vec::new();
-    let delays_ms = [180u64, 30, 180];
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
 
-    for (idx, delay) in delays_ms.iter().copied().enumerate() {
+    for idx in 0..3 {
+        let barrier_c = barrier.clone();
         let app = Router::new().route(
             "/vfs/refresh",
-            post(move || async move {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-                StatusCode::OK
+            post(move || {
+                let b = barrier_c.clone();
+                async move {
+                    b.wait().await;
+                    StatusCode::OK
+                }
             }),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -305,28 +309,25 @@ async fn test_workflow_rclone_refresh_node_runs_targets_in_parallel_when_one_del
     }
     coord.db.save_config(&app_cfg).await.unwrap();
 
-    let t0 = Instant::now();
-    let out = execute_single_node(
-        coord.clone(),
-        "WF".into(),
-        "Manual".into(),
-        make_test_node("rc_par", "rclone_refresh", json!({})),
-        UpstreamContext::default(),
-        Arc::new(JobControl::new()),
+    let out = tokio::time::timeout(
+        Duration::from_secs(5),
+        execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("rc_par", "rclone_refresh", json!({})),
+            UpstreamContext::default(),
+            Arc::new(JobControl::new()),
+        ),
     )
-    .await;
-    let elapsed = t0.elapsed();
+    .await
+    .expect("rclone_refresh workflow node must run all 3 targets concurrently");
 
     for h in handles {
         h.abort();
     }
 
     assert_eq!(out.run.status, "success", "error: {:?}", out.run.error);
-    assert!(
-        elapsed < Duration::from_millis(320),
-        "rclone_refresh workflow node must run targets concurrently (<320ms vs serial >=390ms), took {:?}",
-        elapsed
-    );
     let pos0 = out.run.summary.find("WfRC-0").expect("missing WfRC-0");
     let pos1 = out.run.summary.find("WfRC-1").expect("missing WfRC-1");
     let pos2 = out.run.summary.find("WfRC-2").expect("missing WfRC-2");

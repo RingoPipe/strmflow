@@ -154,6 +154,11 @@ jobs:
       - name: Run conventional commit validator self-test
         run: sh scripts/check-conventional-commit.sh --self-test
 
+      - name: Check Rust test timing hygiene
+        run: |
+          sh scripts/check-test-timing-hygiene.sh --self-test
+          sh scripts/check-test-timing-hygiene.sh
+
   rust-fmt:
     name: rust-fmt
     runs-on: ubuntu-latest
