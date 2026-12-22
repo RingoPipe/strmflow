@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { BreadcrumbNav } from '../UiPrimitives';
+import { BreadcrumbNav } from '../ui/BreadcrumbNav';
 
 describe('BreadcrumbNav', () => {
   it('renders a labeled nav landmark, ordered list, hidden separators, and clickable aria-current location', async () => {

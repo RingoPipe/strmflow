@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
 import type { ActiveJob, SaCleanupReport } from '../../../types';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { useSaCleanupState, type SaCleanupFlowProps } from './useSaCleanupState';
 
 function makeCleanupReport(overrides: Partial<SaCleanupReport> = {}): SaCleanupReport {

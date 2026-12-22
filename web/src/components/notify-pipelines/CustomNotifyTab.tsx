@@ -1,14 +1,6 @@
-import {
-  FieldInput,
-  FieldSelect,
-  FieldTextarea,
-  FormRow,
-  Panel,
-  Switch,
-  inputCls,
-  selectCls,
-  textareaCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FieldTextarea, FormRow, Switch } from '../ui/FormControls';
+import { Panel } from '../ui/Layout';
+import { inputCls, selectCls, textareaCls } from '../ui/styles';
 import { HeadersEditor } from '../editors/RuleEditors';
 import type { CustomNotifyConfig } from './types';
 

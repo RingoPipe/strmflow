@@ -326,7 +326,11 @@ pub(super) async fn stop_cleared_watch_targets(
         };
         if let Err(err) = coord
             .gdrive
-            .stop_watch_channel(acc, &target.watch.channel_id, &target.watch.resource_id)
+            .stop_watch_channel_interactive(
+                acc,
+                &target.watch.channel_id,
+                &target.watch.resource_id,
+            )
             .await
         {
             tracing::warn!(
@@ -497,7 +501,7 @@ async fn register_drive_watch(
     let reg = st
         .coord
         .gdrive
-        .register_watch_channel(
+        .register_watch_channel_interactive(
             &acc,
             &drive.drive_id,
             drive.is_team_drive,
@@ -531,11 +535,19 @@ async fn register_drive_watch(
         }
         Ok(false) => {
             if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
-                let _ = st
+                if let Err(stop_err) = st
                     .coord
                     .gdrive
-                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
-                    .await;
+                    .stop_watch_channel_interactive(&acc, &reg.channel_id, &reg.resource_id)
+                    .await
+                {
+                    tracing::warn!(
+                        drive_id = %drive.drive_id,
+                        channel_id = %reg.channel_id,
+                        error = %stop_err,
+                        "Failed to stop orphaned watch channel after CAS conflict"
+                    );
+                }
             }
             return Err(err_resp(
                 StatusCode::CONFLICT,
@@ -544,11 +556,19 @@ async fn register_drive_watch(
         }
         Err(err) => {
             if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
-                let _ = st
+                if let Err(stop_err) = st
                     .coord
                     .gdrive
-                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
-                    .await;
+                    .stop_watch_channel_interactive(&acc, &reg.channel_id, &reg.resource_id)
+                    .await
+                {
+                    tracing::warn!(
+                        drive_id = %drive.drive_id,
+                        channel_id = %reg.channel_id,
+                        error = %stop_err,
+                        "Failed to stop leaked watch channel after DB persistence error"
+                    );
+                }
             }
             return Err(internal_err(err));
         }
@@ -559,11 +579,19 @@ async fn register_drive_watch(
         && !old_resource_id.is_empty()
         && old_channel_id != drive.watch_channel_id
     {
-        let _ = st
+        if let Err(stop_err) = st
             .coord
             .gdrive
-            .stop_watch_channel(&acc, &old_channel_id, &old_resource_id)
-            .await;
+            .stop_watch_channel_interactive(&acc, &old_channel_id, &old_resource_id)
+            .await
+        {
+            tracing::warn!(
+                drive_id = %drive.drive_id,
+                old_channel_id = %old_channel_id,
+                error = %stop_err,
+                "Failed to stop replaced watch channel after registration"
+            );
+        }
     }
 
     st.coord.emit_log(
@@ -610,11 +638,19 @@ async fn stop_drive_watch(
     crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
     if let (Some(cleared), Some(acc)) = (cleared_watch, acc_opt) {
         if !cleared.channel_id.is_empty() && !cleared.resource_id.is_empty() {
-            let _ = st
+            if let Err(stop_err) = st
                 .coord
                 .gdrive
-                .stop_watch_channel(&acc, &cleared.channel_id, &cleared.resource_id)
-                .await;
+                .stop_watch_channel_interactive(&acc, &cleared.channel_id, &cleared.resource_id)
+                .await
+            {
+                tracing::warn!(
+                    drive_id = %drive.drive_id,
+                    channel_id = %cleared.channel_id,
+                    error = %stop_err,
+                    "Failed to stop Google Drive watch channel"
+                );
+            }
         }
     }
     Ok(Json(drive))

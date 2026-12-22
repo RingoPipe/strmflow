@@ -1,6 +1,6 @@
 import { LayoutTemplate, Plus } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
-import { btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { buildStarterTemplate } from './starterTemplates';
 
 export function WorkflowEmptyState({

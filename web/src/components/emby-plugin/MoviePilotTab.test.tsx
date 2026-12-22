@@ -254,4 +254,80 @@ describe('MoviePilotTab', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('renders loading spinner states, fallback parse labels, and clamps low or unchanged timeout values', async () => {
+    const user = userEvent.setup();
+    const onChangeMpCfg = vi.fn();
+
+    const fallbackResult: MpTemplateParseResult = {
+      matched_by: 'custom_rule',
+      title: '',
+      year: '',
+      season_episode: '',
+      quality: '',
+      media_specs: '',
+      specs: {
+        resolution: '',
+        source: '',
+        video_codec: '',
+        hdr_range: '',
+        bit_depth: '',
+        audio_codec: '',
+        release_group: '',
+        language: '',
+      },
+    };
+
+    const { container } = render(
+      <MoviePilotTab
+        mpCfg={{
+          ...BASE_MP,
+          host: 'http://127.0.0.1:3000',
+          enable_recognize_fallback: true,
+          timeout_seconds: 3,
+        }}
+        testingMp={true}
+        syncingMp={true}
+        testingParse={true}
+        parseResult={fallbackResult}
+        onChangeMpCfg={onChangeMpCfg}
+        onTestConnection={vi.fn()}
+        onSyncTemplates={vi.fn()}
+        onTestParse={vi.fn()}
+      />
+    );
+
+    const parseBtn = screen.getByRole('button', { name: /测试解析/ });
+    const connBtn = screen.getByRole('button', { name: /测试连接/ });
+    const syncBtn = screen.getByRole('button', { name: /一键同步模板/ });
+    expect(parseBtn).toBeDisabled();
+    expect(connBtn).toBeDisabled();
+    expect(syncBtn).toBeDisabled();
+    expect(container.querySelectorAll('.animate-spin')).toHaveLength(3);
+
+    const statusRegion = screen.getByRole('status');
+    expect(within(statusRegion).getByText('custom_rule')).toBeInTheDocument();
+    expect(within(statusRegion).getByText('质量: 未命中')).toBeInTheDocument();
+    expect(within(statusRegion).getByText('规格: 无')).toBeInTheDocument();
+    expect(within(statusRegion).getByText('制作组: 未命中')).toBeInTheDocument();
+    expect(within(statusRegion).getByText('语言: 未命中')).toBeInTheDocument();
+    expect(within(statusRegion).queryByText(/季集:/)).not.toBeInTheDocument();
+    expect(within(statusRegion).queryByText(/年份:/)).not.toBeInTheDocument();
+
+    // Non-numeric timeout input is ignored on change and restored on blur.
+    const timeoutInput = screen.getByLabelText('兜底超时 (秒)');
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, 'abc');
+    expect(onChangeMpCfg).not.toHaveBeenCalled();
+    await user.tab();
+    expect(timeoutInput).toHaveValue('3');
+    expect(onChangeMpCfg).not.toHaveBeenCalled();
+
+    // Zero clamps to 1 on blur.
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, '0');
+    await user.tab();
+    expect(timeoutInput).toHaveValue('1');
+    expect(onChangeMpCfg).toHaveBeenCalledWith(expect.objectContaining({ timeout_seconds: 1 }));
+  });
 });

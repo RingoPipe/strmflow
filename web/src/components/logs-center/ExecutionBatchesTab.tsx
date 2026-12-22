@@ -2,23 +2,20 @@ import { Clock, Filter } from 'lucide-react';
 import type { SyncExecutionStats } from '../../types';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { formatCompactTime, formatDuration } from '../../utils/format';
+import { Checkbox, FilterSelect } from '../ui/FormControls';
+import { LiveStatus, SkeletonListRows, SkeletonTableRows } from '../ui/Status';
+import { MetaTag } from '../ui/PrecisionPrimitives';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { TabPanel } from '../ui/UnderlineTabs';
+import { Toolbar } from '../ui/Layout';
 import {
-  Checkbox,
-  FilterSelect,
-  LiveStatus,
-  MetaTag,
-  ScrollableTable,
-  SkeletonListRows,
-  SkeletonTableRows,
-  TabPanel,
-  Toolbar,
   btnGhostCls,
   selectInlineCls,
   stickyActionTdCls,
   stickyActionThCls,
   tableTdCls,
   tableThCls,
-} from '../UiPrimitives';
+} from '../ui/styles';
 import { stickyActionScrollCls } from '../ui/styles';
 import { ExecutionModeBadge } from './ExecutionModeBadge';
 import {

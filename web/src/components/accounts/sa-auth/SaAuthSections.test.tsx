@@ -4,7 +4,7 @@ import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeDrive } from '../../../test/fixtures';
 import type { DriveAdminCheckItem } from '../../../types';
-import { TooltipProvider } from '../../UiPrimitives';
+import { TooltipProvider } from '../../ui/Tooltip';
 import { AuthModeSelector } from './AuthModeSelector';
 import { DriveAuthorizationSection } from './DriveAuthorizationSection';
 import { DriveCheckStatusBadge } from './DriveCheckStatusBadge';

@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { TasksPanel } from './TasksPanel';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import { installFetchRouter, makeAccount, makeConfig, makeDrive, makeTask } from '../test/fixtures';
 
 describe('TasksPanel interactive flows', () => {

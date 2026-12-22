@@ -1,15 +1,8 @@
 import { useState } from 'react';
 import type { GoogleAccount, PoolScheduleStrategy } from '../../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
 import { CopySaEmailsBox } from '../CopySaEmailsBox';
 import { isServiceAccount } from '../accountFilters';
 

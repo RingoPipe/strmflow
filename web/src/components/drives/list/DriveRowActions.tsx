@@ -10,13 +10,8 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import {
-  RowActionMenu,
-  type RowActionItem,
-  btnDangerCls,
-  btnGhostCls,
-  stickyActionTdCls,
-} from '../../UiPrimitives';
+import { RowActionMenu, type RowActionItem } from '../../ui/PrecisionPrimitives';
+import { btnDangerCls, btnGhostCls, stickyActionTdCls } from '../../ui/styles';
 import type { DriveRowActionHandlers, DriveRowViewModel } from './driveListTypes';
 
 export function DriveRowActionButtons({

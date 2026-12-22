@@ -35,7 +35,8 @@ import { ToastViewport } from './components/shell/ToastViewport';
 import { WorkspacePanelRouter } from './components/shell/WorkspacePanelRouter';
 import { getActiveNavMeta, MODULE_TAB_LABELS } from './components/shell/navConfig';
 import { createRetryableLazy } from './components/shell/retryableLazy';
-import { LazyModalPresence, Skeleton } from './components/UiPrimitives';
+import { LazyModalPresence } from './components/ui/LazyModalPresence';
+import { Skeleton } from './components/ui/Status';
 import { LazyChunkBoundary } from './components/ui/LazyChunkBoundary';
 import { LazyModalSlot } from './components/ui/LazyModalSlot';
 

@@ -1,6 +1,8 @@
 import { Cloud, HardDrive, Lock, Radio, X } from 'lucide-react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
-import { FilterSelect, MetaTag, btnGhostCls, selectInlineCls } from '../../UiPrimitives';
+import { FilterSelect } from '../../ui/FormControls';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
+import { btnGhostCls, selectInlineCls } from '../../ui/styles';
 import { formatMediumOptionLabel } from './toolbarHelpers';
 
 interface ToolbarRootSelectorProps {

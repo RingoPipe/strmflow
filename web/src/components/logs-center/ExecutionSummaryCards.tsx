@@ -1,4 +1,5 @@
-import { MetricStrip, MetricStripCell, SkeletonKpiCard } from '../UiPrimitives';
+import { MetricStrip, MetricStripCell } from '../ui/PrecisionPrimitives';
+import { SkeletonKpiCard } from '../ui/Status';
 import type { ExecutionSummaryStats } from './logsCenterTypes';
 
 export function ExecutionSummaryCards({

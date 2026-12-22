@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { WorkflowDefinition, WorkflowNode } from '../../../types';
-import { btnDangerCls, btnPrimaryCls, selectCls } from '../../UiPrimitives';
+import { btnDangerCls, btnPrimaryCls, selectCls } from '../../ui/styles';
 import {
   type ConnectionPort,
   getAvailableTargetNodes,

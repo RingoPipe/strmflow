@@ -6,16 +6,26 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return;
-          if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) {
-            return 'vendor-react';
-          }
-          if (id.includes('/lucide-react/')) {
-            return 'vendor-icons';
-          }
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              priority: 30,
+              test: /node_modules\/.*\/(react-dom|react|scheduler)\//,
+            },
+            {
+              name: 'vendor-icons',
+              priority: 20,
+              test: /node_modules\/.*\/lucide-react\//,
+            },
+            {
+              name: 'vendor-radix',
+              priority: 10,
+              test: /node_modules\/.*\/(@radix-ui\/react-dialog|@radix-ui\/react-tooltip|@floating-ui)\//,
+            },
+          ],
         },
       },
     },

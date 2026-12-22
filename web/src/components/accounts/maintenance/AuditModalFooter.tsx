@@ -1,6 +1,6 @@
 import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { AccountAuditResp } from '../../../types';
-import { btnDangerCls, btnSecondaryCls } from '../../UiPrimitives';
+import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';
 import type { AuditCleanupMode } from './auditHelpers';
 
 interface AuditModalFooterProps {

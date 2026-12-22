@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CloudNode } from '../../types';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useDriveTree, type UseDriveTreeParams } from './useDriveTree';
 
 function makeNode(overrides: Partial<CloudNode> = {}): CloudNode {

@@ -1,5 +1,6 @@
 import type { WorkflowNode } from '../../../types';
-import { FieldInput, FieldSelect, FormField, inputCls, selectCls } from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
+import { inputCls, selectCls } from '../../ui/styles';
 import {
   conditionRuleRequiresKeyword,
   conditionRuleRequiresThreshold,

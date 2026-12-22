@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { seedSseLogs, syncSseConnection } from '../../stores/sseLogStore';
 import { installFetchRouter } from '../../test/fixtures';
 import { MockEventSource } from '../../test/setup';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { LiveLogsView } from './LiveLogsView';
 
 function renderLiveLogs(notify = vi.fn()) {

@@ -1,5 +1,5 @@
 import { ExternalLink } from 'lucide-react';
-import { btnPrimaryCls, btnSecondaryCls } from '../../../UiPrimitives';
+import { btnPrimaryCls, btnSecondaryCls } from '../../../ui/styles';
 import type { EditAccountBusyAction, EditingAccountState } from './editAccountTypes';
 
 interface EditAccountFooterProps {

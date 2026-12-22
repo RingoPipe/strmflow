@@ -7,7 +7,9 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../types';
-import { LazyModalPresence, Toolbar, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
+import { LazyModalPresence } from './ui/LazyModalPresence';
+import { Toolbar } from './ui/Layout';
+import { btnPrimaryCls, btnSecondaryCls } from './ui/styles';
 import { PoolListSection } from './account-pool/PoolListSection';
 import { useAccountPools } from './account-pool/useAccountPools';
 import { PoolDeleteModal } from './accounts/modals/PoolDeleteModal';
@@ -159,7 +161,7 @@ export function AccountPoolTab({
           <LazyModalSlot
             loader={poolAuthAndCleanupModalLoader}
             open={open}
-            label="号池授权与全链路清理"
+            label="号池授权与清理"
             contextDescription="当前号池列表状态已保留"
             onClose={() => ctrl.setAuthModalState(null)}
             render={(PoolAuthAndCleanupModal) => (

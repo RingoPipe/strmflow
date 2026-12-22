@@ -1,6 +1,8 @@
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
 import type { WorkflowNode } from '../../../types';
-import { FieldInput, FormField, IconButton, btnGhostCls, inputCls } from '../../UiPrimitives';
+import { FieldInput, FormField } from '../../ui/FormControls';
+import { IconButton } from '../../ui/IconButton';
+import { btnGhostCls, inputCls } from '../../ui/styles';
 import { getNodeMeta } from '../canvas/nodeCatalog';
 import type { CommitHistoryOptions } from '../useWorkflowHistory';
 import { nudgeCoordinate, parseNodeCoordinate } from './inspectorHelpers';

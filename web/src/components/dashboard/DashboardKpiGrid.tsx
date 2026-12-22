@@ -10,7 +10,7 @@ import type {
   OverviewResp,
   SyncTask,
 } from '../../types';
-import { Skeleton } from '../UiPrimitives';
+import { Skeleton } from '../ui/Status';
 
 interface DashboardKpiGridProps {
   overview: OverviewResp | null;

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
 import { InvalidAccountAuditModal } from './InvalidAccountAuditModal';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import {
   auditStatusBadge,
   buildCleanupConfirmMessage,

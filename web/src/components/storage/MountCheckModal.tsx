@@ -1,13 +1,8 @@
 import type { CloudStatusRule } from '../../types';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
-import {
-  FieldInput,
-  FormRow,
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../UiPrimitives';
+import { FieldInput, FormRow } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../ui/styles';
 
 interface MountCheckModalProps {
   open?: boolean;

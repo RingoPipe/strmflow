@@ -10,14 +10,9 @@ import {
   useActiveJobsState,
 } from '../../stores/activeJobsStore';
 import { notify } from '../../stores/toastStore';
-import {
-  DisclosureButton,
-  Modal,
-  btnDangerCls,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../UiPrimitives';
+import { DisclosureButton } from '../ui/DisclosureButton';
+import { Modal } from '../ui/Modal';
+import { btnDangerCls, btnPrimaryCls, btnSecondaryCls, inputCls } from '../ui/styles';
 
 interface DeleteApprovalsModalProps {
   open: boolean;

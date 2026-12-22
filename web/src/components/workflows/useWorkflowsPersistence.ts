@@ -6,7 +6,7 @@ import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { getActiveJobsSessionEpoch } from '../../stores/activeJobsStore';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
-import { useConfirm } from '../UiPrimitives';
+import { useConfirm } from '../ui/ConfirmDialog';
 import type { WorkflowNotifyFn } from './types';
 import { useWorkflowHistory } from './useWorkflowHistory';
 import { buildBlankWorkflowPayload } from './workflowEditorHelpers';

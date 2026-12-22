@@ -1,5 +1,8 @@
 import { memo } from 'react';
-import { FieldInput, FormRow, Panel, SecretInput, Switch, inputCls } from '../../UiPrimitives';
+import { FieldInput, FormRow, Switch } from '../../ui/FormControls';
+import { Panel } from '../../ui/Layout';
+import { SecretInput } from '../../ui/SecretInput';
+import { inputCls } from '../../ui/styles';
 import type { TelegramConfig } from '../types';
 
 export interface TelegramBasicSettingsSectionProps {

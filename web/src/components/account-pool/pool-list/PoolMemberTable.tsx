@@ -4,7 +4,9 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../../../types';
-import { MetaTag, ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
+import { ScrollableTable } from '../../ui/ScrollableTable';
+import { tableTdCls, tableThCls } from '../../ui/styles';
 import { DriveRoleBadge, HealthBadge } from '../poolScalePresets';
 
 interface PoolMemberTableProps {

@@ -2,7 +2,10 @@ import { Loader2, Square } from 'lucide-react';
 import type { ActiveJob, SyncTask } from '../../../types';
 import { authApi } from '../../../api/auth';
 import { getErrorMessage } from '../../../utils/error';
-import { MicroSparkline, StatusDotLabel, tableTdCls, useConfirm } from '../../UiPrimitives';
+import { MicroSparkline } from '../../ui/MicroSparkline';
+import { StatusDotLabel } from '../../ui/PrecisionPrimitives';
+import { tableTdCls } from '../../ui/styles';
+import { useConfirm } from '../../ui/ConfirmDialog';
 
 const FAILURE_RE = /失败|错误|异常|fail|error/i;
 

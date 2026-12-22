@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { Code2, FolderPlus, RotateCcw, Send } from 'lucide-react';
-import { CollapsiblePanel, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { CollapsiblePanel } from '../ui/CollapsiblePanel';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { Modal } from '../ui/Modal';
 import { InlineButtonsEditor } from './telegram-studio/InlineButtonsEditor';
 import {

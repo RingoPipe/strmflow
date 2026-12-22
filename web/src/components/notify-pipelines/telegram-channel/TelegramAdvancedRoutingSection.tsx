@@ -1,15 +1,10 @@
 import { memo, useId, useState } from 'react';
-import {
-  CollapsiblePanel,
-  DisclosureButton,
-  DisclosureChevron,
-  FieldInput,
-  FormRow,
-  Panel,
-  SecretInput,
-  Switch,
-  inputCls,
-} from '../../UiPrimitives';
+import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
+import { DisclosureButton } from '../../ui/DisclosureButton';
+import { FieldInput, FormRow, Switch } from '../../ui/FormControls';
+import { Panel } from '../../ui/Layout';
+import { SecretInput } from '../../ui/SecretInput';
+import { inputCls } from '../../ui/styles';
 import {
   TELEGRAM_TEMPLATE_EVENTS,
   type TelegramTemplateEventKey,

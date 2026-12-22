@@ -1,6 +1,7 @@
 import { Copy, Loader2 } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import { FieldSelect, FormRow, btnSecondaryCls, selectCls } from '../../UiPrimitives';
+import { FieldSelect, FormRow } from '../../ui/FormControls';
+import { btnSecondaryCls, selectCls } from '../../ui/styles';
 import { CopySaEmailsBox } from '../CopySaEmailsBox';
 
 interface ExistingPoolSourceSectionProps {

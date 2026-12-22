@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useInert } from '../../hooks/useInert';
 import { copyToClipboard } from '../../utils/clipboard';
-import { PageHeader, Skeleton, SkeletonListRows } from '../UiPrimitives';
+import { PageHeader } from '../ui/PageHeader';
+import { Skeleton, SkeletonListRows } from '../ui/Status';
 import { WorkflowCanvas } from '../WorkflowCanvas';
 import type { WorkflowRightMode, WorkflowsPanelProps } from './types';
 import { useWorkflowGraphActions } from './useWorkflowGraphActions';

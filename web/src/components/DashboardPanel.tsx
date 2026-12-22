@@ -9,7 +9,7 @@ import type {
   SyncTask,
 } from '../types';
 import { useOverview } from '../stores/overviewStore';
-import { PageHeader } from './UiPrimitives';
+import { PageHeader } from './ui/PageHeader';
 import { DashboardKpiGrid } from './dashboard/DashboardKpiGrid';
 import { MediaActivitySection } from './dashboard/MediaActivitySection';
 import { MediaPosterWall } from './dashboard/MediaPosterWall';

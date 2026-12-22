@@ -1,14 +1,9 @@
 import React, { useRef } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
-import {
-  FieldInput,
-  FormField,
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { FieldInput, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../../ui/styles';
 
 interface SingleRenameModalProps {
   open?: boolean;

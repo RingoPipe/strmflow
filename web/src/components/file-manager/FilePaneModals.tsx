@@ -1,4 +1,4 @@
-import { LazyModalPresence } from '../UiPrimitives';
+import { LazyModalPresence } from '../ui/LazyModalPresence';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyModalSlot } from '../ui/LazyModalSlot';
 import { MkdirModal } from './modals/MkdirModal';
@@ -148,7 +148,7 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
           <LazyModalSlot
             loader={batchRenameModalLoader}
             open={open}
-            label="智能批量重命名"
+            label="批量重命名"
             contextDescription="当前文件列表与选中状态已保留"
             onClose={() => setShowBatchRename(false)}
             render={(BatchRenameModal) => (

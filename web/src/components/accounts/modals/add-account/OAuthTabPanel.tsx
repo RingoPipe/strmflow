@@ -1,16 +1,9 @@
 import { ExternalLink } from 'lucide-react';
 import type { GoogleAccount, OAuthAppDraft } from '../../../../types';
-import {
-  CopyButton,
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  SecretInput,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../../UiPrimitives';
+import { CopyButton } from '../../../ui/CopyButton';
+import { FieldInput, FieldSelect, FormRow } from '../../../ui/FormControls';
+import { SecretInput } from '../../../ui/SecretInput';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../../ui/styles';
 import { GcpApiEnableCard } from '../../GcpApiEnableCard';
 import type { OAuthPermSelection } from '../../oauthScopeHelpers';
 import { DESKTOP_REDIRECT_URI } from './addAccountHelpers';

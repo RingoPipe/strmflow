@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { RefreshCw } from 'lucide-react';
-import { IconButton } from '../../UiPrimitives';
+import { IconButton } from '../../ui/IconButton';
 
 interface InspectorHeaderProps {
   rightMode: 'inspector' | 'runs';

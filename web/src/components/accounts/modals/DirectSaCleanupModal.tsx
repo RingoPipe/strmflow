@@ -1,6 +1,7 @@
 import { Loader2, Trash2 } from 'lucide-react';
 import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
-import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../../UiPrimitives';
+import { Modal } from '../../ui/Modal';
+import { btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';
 import { SaCleanupFlow } from '../SaCleanupFlow';
 
 export function DirectSaCleanupModal({

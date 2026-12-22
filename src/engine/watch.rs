@@ -619,14 +619,33 @@ async fn try_renew_drive_watch_channel_inner(
             );
             return Ok(WatchRenewalAttemptOutcome::Skipped);
         }
-        res = coord.gdrive.register_watch_channel(
-            &acc,
-            &fresh_drive.drive_id,
-            fresh_drive.is_team_drive,
-            &fresh_drive.start_page_token,
-            &cb,
-            gd_webhook_secret,
-        ) => match res {
+        res = async {
+            if enforce_throttle {
+                coord
+                    .gdrive
+                    .register_watch_channel_for_scheduler(
+                        &acc,
+                        &fresh_drive.drive_id,
+                        fresh_drive.is_team_drive,
+                        &fresh_drive.start_page_token,
+                        &cb,
+                        gd_webhook_secret,
+                    )
+                    .await
+            } else {
+                coord
+                    .gdrive
+                    .register_watch_channel(
+                        &acc,
+                        &fresh_drive.drive_id,
+                        fresh_drive.is_team_drive,
+                        &fresh_drive.start_page_token,
+                        &cb,
+                        gd_webhook_secret,
+                    )
+                    .await
+            }
+        } => match res {
             Ok(reg) => reg,
             Err(err) => {
                 record_register_watch_failure(

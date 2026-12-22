@@ -1,5 +1,5 @@
 import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../types';
-import { LazyModalPresence } from '../UiPrimitives';
+import { LazyModalPresence } from '../ui/LazyModalPresence';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyModalSlot } from '../ui/LazyModalSlot';
 import type { TelegramPosterStyle } from './TelegramRichPreview';
