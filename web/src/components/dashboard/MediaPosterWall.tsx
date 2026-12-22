@@ -194,7 +194,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
                       <div className="h-full w-full flex flex-col items-center justify-center p-2.5 text-center bg-surface-subtle">
                         <Film className="h-5 w-5 text-ink-muted/60 mb-1.5" aria-hidden="true" />
                         {item.library_name && (
-                          <span className="text-[10.5px] text-ink-muted/80 truncate max-w-full">
+                          <span className="text-[10.5px] text-ink-muted truncate max-w-full">
                             {item.library_name}
                           </span>
                         )}
