@@ -657,7 +657,7 @@ impl SyncCoordinator {
                 window_fetch_fut.await
             };
 
-            // Phase 2: Acquire `drive_locks` ONCE for atomic base tree + window staging/commit.
+            // Acquire `drive_locks` ONCE for atomic base tree + window staging/commit.
             let _guard = lock_mutex_cancellable(&lock, active_ctrl).await?;
             if active_ctrl.is_some_and(|c| c.is_cancelled()) {
                 self.emit_log(
@@ -803,7 +803,7 @@ impl SyncCoordinator {
         unreachable!("pull_drive_full_tree_two_phase retry loop always returns on final attempt")
     }
 
-    /// Caller MUST hold `self.lock_for_drive(&drive.drive_id)`!
+    /// Caller MUST hold `self.lock_for_drive(&drive.drive_id)`.
     /// Verifies `start_page_token == token_before` (CAS) before staging or committing window changes
     /// fetched outside `drive_locks`, preventing stale window catch-up from regressing a cursor
     /// already advanced by a concurrent sync.
@@ -1030,7 +1030,7 @@ impl SyncCoordinator {
                     overlay.mark_deleted_file(ch.file_id);
                 }
             } else {
-                // File vanished before full-tree paging reached it: must reconcile local disk!
+                // File vanished before full-tree paging reached it: must reconcile local disk.
                 has_unresolved_delete = true;
                 overlay.mark_deleted_file(ch.file_id);
             }
@@ -1039,7 +1039,7 @@ impl SyncCoordinator {
         Ok((overlay, rclone_hints, changed_paths, has_unresolved_delete))
     }
 
-    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`.
     /// Compares current `gd_drives.start_page_token` against `expected_token_before`; if a
     /// concurrent incremental sync already advanced the cursor, skips applying stale deferred
     /// window changes and prevents overwriting `start_page_token` backwards.
@@ -1087,7 +1087,7 @@ impl SyncCoordinator {
         Ok(true)
     }
 
-    /// Caller MUST NOT hold `self.lock_for_drive(drive_id)`!
+    /// Caller MUST NOT hold `self.lock_for_drive(drive_id)`.
     /// Never exposes SQLite split-brain (`gd_nodes @ T_win` vs `start_page_token @ T_0`):
     /// 1) Builds an in-memory read-only `StagedTreeOverlay` from `deferred_window_changes`
     ///    without mutating SQLite,
@@ -1475,7 +1475,7 @@ impl SyncCoordinator {
         .await
     }
 
-    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`.
     /// When `allow_window_commit` is true and the drive cursor still matches `expected_token_before`,
     /// applies `deferred_window_changes` with `token_to_commit = None` first, then reconciles all
     /// `healthy_tasks` REGARDLESS of whether the CAS matched (because Phase 2 already replaced

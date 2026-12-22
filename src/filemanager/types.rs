@@ -1,9 +1,7 @@
 use crate::models::{CloudLinkType, MetaConflictPolicy, MetaDownloadSource, StrmMode};
 use serde::{Deserialize, Serialize};
 
-// ============================================================================
 // Request / Response DTOs
-// ============================================================================
 
 fn default_true() -> bool {
     true

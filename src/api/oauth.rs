@@ -82,7 +82,7 @@ fn insert_oauth_state(
     );
 }
 
-// ---------------- OAuth Online Authorization Studio ----------------
+// OAuth Online Authorization Studio
 async fn generate_oauth_url(
     State(st): State<ApiState>,
     Json(draft): Json<OAuthAppDraft>,
