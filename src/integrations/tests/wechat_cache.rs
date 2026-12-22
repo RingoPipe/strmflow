@@ -295,3 +295,225 @@ async fn test_wechat_token_cache_single_flight_compare_and_evict_40001_and_bound
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn test_wechat_webhook_bot_retries_429_5xx_and_45009_mid_chunk_in_order() {
+    use axum::{
+        http::{header, StatusCode},
+        routing::post,
+        Json, Router,
+    };
+    use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let delivered_chunks = Arc::new(Mutex::new(Vec::<String>::new()));
+    let chunk_attempts = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+    let total_hits = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new().route(
+        "/cgi-bin/webhook/send",
+        post({
+            let delivered = delivered_chunks.clone();
+            let attempts = chunk_attempts.clone();
+            let hits = total_hits.clone();
+            move |Json(body): Json<serde_json::Value>| async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let content = body["text"]["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let tag = content
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let n = {
+                    let mut map = attempts.lock();
+                    let entry = map.entry(tag.clone()).or_insert(0);
+                    *entry += 1;
+                    *entry
+                };
+                if tag.starts_with("CHUNK-1") && n == 1 {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "errcode": -1, "errmsg": "too many requests" })),
+                    );
+                }
+                if tag.starts_with("CHUNK-2") && n == 1 {
+                    return (
+                        StatusCode::OK,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "errcode": 45009, "errmsg": "api freq out of limit" })),
+                    );
+                }
+                if tag.starts_with("CHUNK-2") && n == 2 {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "errcode": -1, "errmsg": "service unavailable" })),
+                    );
+                }
+                delivered.lock().push(tag);
+                (
+                    StatusCode::OK,
+                    [(header::RETRY_AFTER, "0")],
+                    Json(json!({ "errcode": 0, "errmsg": "ok" })),
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let mut wc = WeChatChannelConfig::default();
+    wc.enabled = true;
+    wc.mode = "webhook_bot".into();
+    wc.bot_webhook_key = "bot-key-retry".into();
+    wc.proxy_url = format!("http://{}", addr);
+
+    let pad = "x".repeat(1500);
+    let long_msg = format!("CHUNK-1 {}\nCHUNK-2 {}\nCHUNK-3 {}", pad, pad, pad);
+
+    let ok = dispatcher
+        .send_wechat(&wc, &long_msg)
+        .await
+        .expect("webhook_bot must recover from 429, 45009, and 503 mid-chunk");
+    assert_eq!(ok, "企业微信群机器人推送成功");
+    assert_eq!(
+        *delivered_chunks.lock(),
+        vec!["CHUNK-1", "CHUNK-2", "CHUNK-3"],
+        "all chunks must be delivered in order after mid-chunk retries"
+    );
+    assert_eq!(total_hits.load(Ordering::SeqCst), 6);
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn test_wechat_app_retries_gettoken_5xx_and_mid_chunk_45033_while_preserving_40001_eviction()
+{
+    use axum::{
+        extract::Query,
+        http::{header, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let delivered_chunks = Arc::new(Mutex::new(Vec::<String>::new()));
+    let chunk_attempts = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+
+    let app = Router::new()
+        .route(
+            "/cgi-bin/gettoken",
+            get({
+                let hits = token_hits.clone();
+                move || async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [(header::RETRY_AFTER, "0")],
+                            Json(json!({ "errcode": -1, "errmsg": "temporary error" })),
+                        );
+                    }
+                    let token_name = if n == 2 { "tok-v1" } else { "tok-v2" };
+                    (
+                        StatusCode::OK,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({
+                            "errcode": 0,
+                            "errmsg": "ok",
+                            "access_token": token_name,
+                            "expires_in": 7200
+                        })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/cgi-bin/message/send",
+            post({
+                let delivered = delivered_chunks.clone();
+                let attempts = chunk_attempts.clone();
+                move |Query(q): Query<HashMap<String, String>>,
+                      Json(body): Json<serde_json::Value>| async move {
+                    let tok = q.get("access_token").cloned().unwrap_or_default();
+                    let content = body["text"]["content"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    let tag = content
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
+                    let n = {
+                        let mut map = attempts.lock();
+                        let entry = map.entry(tag.clone()).or_insert(0);
+                        *entry += 1;
+                        *entry
+                    };
+                    if tag.starts_with("APP-2") && n == 1 {
+                        return (
+                            StatusCode::OK,
+                            [(header::RETRY_AFTER, "0")],
+                            Json(json!({ "errcode": 45033, "errmsg": "concurrent call limit" })),
+                        );
+                    }
+                    if tag.starts_with("APP-3") && tok == "tok-v1" {
+                        return (
+                            StatusCode::OK,
+                            [(header::RETRY_AFTER, "0")],
+                            Json(json!({ "errcode": 40001, "errmsg": "invalid credential" })),
+                        );
+                    }
+                    delivered.lock().push(format!("{}:{}", tag, tok));
+                    (
+                        StatusCode::OK,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "errcode": 0, "errmsg": "ok" })),
+                    )
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let mut wc = WeChatChannelConfig::default();
+    wc.enabled = true;
+    wc.mode = "app".into();
+    wc.corpid = "corp-retry".into();
+    wc.appsecret = "sec-retry".into();
+    wc.agentid = "1000002".into();
+    wc.proxy_url = format!("http://{}", addr);
+
+    let pad = "y".repeat(1500);
+    let long_msg = format!("APP-1 {}\nAPP-2 {}\nAPP-3 {}", pad, pad, pad);
+
+    let ok = dispatcher
+        .send_wechat(&wc, &long_msg)
+        .await
+        .expect("app send must recover from gettoken 503, chunk-2 45033, and chunk-3 40001");
+    assert_eq!(ok, "企业微信应用消息推送成功");
+    assert_eq!(
+        *delivered_chunks.lock(),
+        vec!["APP-1:tok-v1", "APP-2:tok-v1", "APP-3:tok-v2"]
+    );
+    assert_eq!(token_hits.load(Ordering::SeqCst), 3);
+
+    server_handle.abort();
+}

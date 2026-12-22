@@ -522,3 +522,178 @@ fn test_filter_webhook_events_batch_latency_and_equivalence() {
         baseline_elapsed
     );
 }
+
+#[tokio::test]
+async fn test_outbound_webhooks_retry_429_5xx_drain_hmac_and_dispatch_report() {
+    use axum::{
+        body::Bytes,
+        http::{header, HeaderMap, StatusCode},
+        routing::post,
+        Router,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let secret = "retry-hmac-secret";
+    let flaky_hits = Arc::new(AtomicUsize::new(0));
+    let flaky_valid_sigs = Arc::new(AtomicUsize::new(0));
+    let bad_req_hits = Arc::new(AtomicUsize::new(0));
+    let down_hits = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/flaky",
+            post({
+                let hits = flaky_hits.clone();
+                let sigs = flaky_valid_sigs.clone();
+                move |headers: HeaderMap, body: Bytes| async move {
+                    if let Some(sig_hdr) = headers
+                        .get("X-StrmFlow-Signature")
+                        .and_then(|v| v.to_str().ok())
+                    {
+                        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+                        mac.update(&body);
+                        let expected = format!(
+                            "sha256={}",
+                            mac.finalize()
+                                .into_bytes()
+                                .iter()
+                                .map(|b| format!("{:02x}", b))
+                                .collect::<String>()
+                        );
+                        if sig_hdr == expected {
+                            sigs.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                    let attempt = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    match attempt {
+                        1 => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [(header::RETRY_AFTER, "0")],
+                            "rate limited body to drain",
+                        ),
+                        2 => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [(header::RETRY_AFTER, "0")],
+                            "temporary outage body to drain",
+                        ),
+                        _ => (
+                            StatusCode::OK,
+                            [(header::RETRY_AFTER, "0")],
+                            "ok body to drain",
+                        ),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/bad-request",
+            post({
+                let hits = bad_req_hits.clone();
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::BAD_REQUEST, "invalid payload body to drain")
+                }
+            }),
+        )
+        .route(
+            "/always-down",
+            post({
+                let hits = down_hits.clone();
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, "0")],
+                        "still down",
+                    )
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let make_hook = |id: &str, name: &str, path: &str, sec: &str| OutboundWebhookConfig {
+        id: id.into(),
+        name: name.into(),
+        enabled: true,
+        url: format!("http://{}{}", addr, path),
+        format: WebhookFormat::NativeJson,
+        custom_body_template: String::new(),
+        secret: sec.into(),
+        clear_secret: false,
+        headers: HashMap::new(),
+        timeout_seconds: 10,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        regex_mappings: vec![],
+        path_mappings: vec![],
+    };
+
+    let events = vec![DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Movies/Demo/a.mkv".into(),
+        local_path: "/strm/Movies/Demo/a.strm".into(),
+        file_size: 128,
+    }];
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let hooks = vec![
+        make_hook("wh-flaky", "FlakyHook", "/flaky", secret),
+        make_hook("wh-400", "BadReqHook", "/bad-request", ""),
+        make_hook("wh-down", "DownHook", "/always-down", ""),
+    ];
+
+    let report = dispatcher
+        .notify_outbound_webhooks_preoptimized_report(&hooks, "RetryTask", "drv-1", &events)
+        .await;
+
+    handle.abort();
+
+    assert_eq!(flaky_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        flaky_valid_sigs.load(Ordering::SeqCst),
+        3,
+        "HMAC signature must be preserved on every retry attempt"
+    );
+    assert_eq!(
+        bad_req_hits.load(Ordering::SeqCst),
+        1,
+        "HTTP 400 must not be retried"
+    );
+    assert_eq!(
+        down_hits.load(Ordering::SeqCst),
+        3,
+        "persistent HTTP 503 must stop after bounded 3 attempts"
+    );
+
+    assert_eq!(report.succeeded, 1);
+    assert_eq!(report.failed.len(), 2);
+    assert!(report.has_failures());
+
+    let classified = report.into_classified_logs();
+    assert_eq!(classified.len(), 3);
+    assert!(
+        !classified[0].0
+            && classified[0].1.contains("FlakyHook")
+            && classified[0].1.contains("投递成功")
+    );
+    assert!(
+        classified[1].0
+            && classified[1].1.contains("BadReqHook")
+            && classified[1].1.contains("HTTP 400")
+    );
+    assert!(
+        classified[2].0
+            && classified[2].1.contains("DownHook")
+            && classified[2].1.contains("HTTP 503")
+    );
+}

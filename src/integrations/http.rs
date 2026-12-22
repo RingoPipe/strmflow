@@ -351,6 +351,14 @@ pub(super) fn parse_retry_after(headers: &HeaderMap, now: DateTime<Utc>) -> Opti
     None
 }
 
+pub(super) fn parse_retry_after_capped(
+    headers: &HeaderMap,
+    now: DateTime<Utc>,
+    max_retry_after: Duration,
+) -> Option<Duration> {
+    parse_retry_after(headers, now).map(|delay| delay.min(max_retry_after))
+}
+
 pub(super) fn circuit_breaker_target_key(raw_url: &str) -> String {
     if let Ok(parsed) = url::Url::parse(raw_url.trim()) {
         let scheme = parsed.scheme().to_ascii_lowercase();
@@ -381,6 +389,15 @@ impl RetryPolicy {
             base_delay: Duration::ZERO,
             max_delay: Duration::ZERO,
             max_retry_after: Duration::ZERO,
+        }
+    }
+
+    pub(super) const fn outbound_default() -> Self {
+        Self {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(200),
+            max_delay: Duration::from_secs(2),
+            max_retry_after: Duration::from_secs(5),
         }
     }
 }
@@ -736,11 +753,33 @@ pub(super) enum RetrySendError {
     Cancelled,
 }
 
-fn is_retryable_status(status: StatusCode) -> bool {
+pub(super) fn is_retryable_status(status: StatusCode) -> bool {
     status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
-fn compute_backoff_delay(policy: RetryPolicy, attempt: usize) -> Duration {
+fn is_outbound_policy_error(err: &reqwest::Error) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(source) = cur {
+        let msg = source.to_string();
+        if msg.contains("Outbound request blocked")
+            || msg.contains("Outbound URL")
+            || msg.contains("Proxy URL")
+        {
+            return true;
+        }
+        cur = source.source();
+    }
+    false
+}
+
+pub(super) fn is_retryable_reqwest_error(err: &reqwest::Error) -> bool {
+    if err.is_redirect() || is_outbound_policy_error(err) {
+        return false;
+    }
+    err.is_timeout() || err.is_connect() || err.is_request()
+}
+
+pub(super) fn compute_backoff_delay(policy: RetryPolicy, attempt: usize) -> Duration {
     if policy.base_delay.is_zero() {
         return Duration::ZERO;
     }
@@ -753,6 +792,52 @@ fn compute_backoff_delay(policy: RetryPolicy, attempt: usize) -> Duration {
     let jitter_pct: u64 = rand::thread_rng().gen_range(80..=120);
     let jittered_ms = (raw.as_millis() as u64).saturating_mul(jitter_pct) / 100;
     Duration::from_millis(jittered_ms).min(policy.max_delay)
+}
+
+pub(super) fn compute_retry_delay(
+    policy: RetryPolicy,
+    attempt: usize,
+    headers: Option<&HeaderMap>,
+) -> Duration {
+    headers
+        .and_then(|h| parse_retry_after_capped(h, Utc::now(), policy.max_retry_after))
+        .unwrap_or_else(|| compute_backoff_delay(policy, attempt))
+}
+
+pub(super) async fn send_measured_bounded_retry<F>(
+    target: IntegrationTarget,
+    policy: RetryPolicy,
+    mut build_req: F,
+) -> std::result::Result<(Response, Option<PendingMeasurement>), reqwest::Error>
+where
+    F: FnMut() -> RequestBuilder,
+{
+    let max_attempts = policy.max_attempts.max(1);
+    for attempt in 1..=max_attempts {
+        match send_measured_deferred(target, build_req()).await {
+            Ok((resp, pending)) => {
+                if !is_retryable_status(resp.status()) || attempt >= max_attempts {
+                    return Ok((resp, pending));
+                }
+                let delay = compute_retry_delay(policy, attempt, Some(resp.headers()));
+                drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+            Err(err) => {
+                if !is_retryable_reqwest_error(&err) || attempt >= max_attempts {
+                    return Err(err);
+                }
+                let delay = compute_backoff_delay(policy, attempt);
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+    }
+
+    unreachable!("max_attempts is at least 1")
 }
 
 pub(super) async fn send_measured_with_retry<F>(

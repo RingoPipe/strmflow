@@ -1550,3 +1550,176 @@ async fn test_rclone_noop_probe_is_single_shot_and_bypasses_open_breaker() {
         "POST /api/test/rclone (/rc/noop) must be single-shot with no retries"
     );
 }
+
+#[test]
+fn test_parse_retry_after_capped_seconds_and_http_date() {
+    use super::super::http::parse_retry_after_capped;
+    use chrono::{TimeZone, Utc};
+    use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+
+    let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+    let cap = Duration::from_secs(5);
+
+    let mut h_secs = HeaderMap::new();
+    h_secs.insert(RETRY_AFTER, HeaderValue::from_static("3"));
+    assert_eq!(
+        parse_retry_after_capped(&h_secs, now, cap),
+        Some(Duration::from_secs(3))
+    );
+
+    let mut h_large = HeaderMap::new();
+    h_large.insert(RETRY_AFTER, HeaderValue::from_static("120"));
+    assert_eq!(
+        parse_retry_after_capped(&h_large, now, cap),
+        Some(Duration::from_secs(5))
+    );
+
+    let mut h_date_within = HeaderMap::new();
+    h_date_within.insert(
+        RETRY_AFTER,
+        HeaderValue::from_static("Mon, 01 Jun 2026 12:00:04 GMT"),
+    );
+    assert_eq!(
+        parse_retry_after_capped(&h_date_within, now, cap),
+        Some(Duration::from_secs(4))
+    );
+
+    let mut h_date_over = HeaderMap::new();
+    h_date_over.insert(
+        RETRY_AFTER,
+        HeaderValue::from_static("Mon, 01 Jun 2026 12:05:00 GMT"),
+    );
+    assert_eq!(
+        parse_retry_after_capped(&h_date_over, now, cap),
+        Some(Duration::from_secs(5))
+    );
+
+    let mut h_date_past = HeaderMap::new();
+    h_date_past.insert(
+        RETRY_AFTER,
+        HeaderValue::from_static("Mon, 01 Jun 2026 11:59:50 GMT"),
+    );
+    assert_eq!(
+        parse_retry_after_capped(&h_date_past, now, cap),
+        Some(Duration::ZERO)
+    );
+
+    let mut h_invalid = HeaderMap::new();
+    h_invalid.insert(RETRY_AFTER, HeaderValue::from_static("not-a-date"));
+    assert_eq!(parse_retry_after_capped(&h_invalid, now, cap), None);
+}
+
+#[tokio::test]
+async fn test_alist_retries_429_5xx_and_classifies_dispatch_report() {
+    use axum::http::header;
+    use parking_lot::Mutex;
+
+    let path_hits = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+    let app = Router::new().route(
+        "/api/fs/list",
+        post({
+            let hits = path_hits.clone();
+            move |Json(body): Json<serde_json::Value>| async move {
+                let path = body["path"].as_str().unwrap_or_default().to_string();
+                let n = {
+                    let mut map = hits.lock();
+                    let entry = map.entry(path.clone()).or_insert(0);
+                    *entry += 1;
+                    *entry
+                };
+                match path.as_str() {
+                    "/RateLimited" if n == 1 => (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 429, "message": "slow down" })),
+                    ),
+                    "/Flaky5xx" if n == 1 => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 503, "message": "upstream busy" })),
+                    ),
+                    "/Forbidden403" => (
+                        StatusCode::FORBIDDEN,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 403, "message": "forbidden" })),
+                    ),
+                    "/AppErr401" => (
+                        StatusCode::OK,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 401, "message": "bad token ALIST_SECRET_TOK" })),
+                    ),
+                    _ => (
+                        StatusCode::OK,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 200, "message": "success" })),
+                    ),
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let target = AlistTarget {
+        id: "al-retry".into(),
+        name: "AlistRetry".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        token: "ALIST_SECRET_TOK".into(),
+        timeout_seconds: 10,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+
+    let paths = vec![
+        ("/RateLimited/a.mkv".into(), false),
+        ("/Flaky5xx/b.mkv".into(), false),
+        ("/Forbidden403/c.mkv".into(), false),
+        ("/AppErr401/d.mkv".into(), false),
+    ];
+
+    let report = dispatcher.notify_alist_report(&[target], &paths).await;
+
+    assert_eq!(report.succeeded, 2);
+    assert_eq!(report.failed.len(), 2);
+    assert!(report.has_failures());
+
+    {
+        let hits = path_hits.lock();
+        assert_eq!(hits.get("/RateLimited").copied(), Some(2));
+        assert_eq!(hits.get("/Flaky5xx").copied(), Some(2));
+        assert_eq!(
+            hits.get("/Forbidden403").copied(),
+            Some(1),
+            "HTTP 403 must not be retried"
+        );
+        assert_eq!(
+            hits.get("/AppErr401").copied(),
+            Some(1),
+            "HTTP 200 application error code 401 must not be retried"
+        );
+    }
+
+    let classified = report.into_classified_logs();
+    assert_eq!(classified.len(), 4);
+    for (_, msg) in &classified {
+        assert!(!msg.contains("ALIST_SECRET_TOK"));
+    }
+    assert!(classified
+        .iter()
+        .any(|(is_fail, m)| !*is_fail && m.contains("/RateLimited")));
+    assert!(classified
+        .iter()
+        .any(|(is_fail, m)| !*is_fail && m.contains("/Flaky5xx")));
+    assert!(classified
+        .iter()
+        .any(|(is_fail, m)| *is_fail && m.contains("/Forbidden403") && m.contains("HTTP 403")));
+    assert!(classified
+        .iter()
+        .any(|(is_fail, m)| *is_fail && m.contains("/AppErr401") && m.contains("code=401")));
+}
