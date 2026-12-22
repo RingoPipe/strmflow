@@ -635,7 +635,8 @@ impl SyncCoordinator {
             let token_before_1b = cur_drive_pre.start_page_token.clone();
 
             // Phase 1b: Catch up any changes that occurred during the full-tree listing window OUTSIDE `drive_locks`.
-            let window_fetch_fut = self.gdrive.fetch_incremental_changes(
+            let gdrive_drive = self.gdrive.drive();
+            let window_fetch_fut = gdrive_drive.fetch_incremental_changes(
                 &watch_acc,
                 &cur_drive_pre.drive_id,
                 cur_drive_pre.is_team_drive,

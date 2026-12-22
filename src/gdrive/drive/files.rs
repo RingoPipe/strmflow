@@ -1,4 +1,5 @@
-use super::super::{GoogleDriveHub, PoolErrorKind};
+use super::super::PoolErrorKind;
+use super::GdriveDriveClient;
 use super::{TransferRetryCtx, TransferSuccessOutcome};
 use crate::models::{AccountDriveRole, CloudNode, GoogleAccount};
 use anyhow::{anyhow, bail, Result};
@@ -115,7 +116,7 @@ pub fn classify_drive_capabilities(
     }
 }
 
-impl GoogleDriveHub {
+impl GdriveDriveClient<'_> {
     /// Uploads or overwrites a metadata file on Google Drive.
     /// Guarded by `account.read_only_lock`; never modifies video files or deletes remote files.
     pub async fn upload_metadata_file(

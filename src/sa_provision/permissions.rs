@@ -245,7 +245,9 @@ impl SaProvisionService {
                 let is_td = drv.is_team_drive;
                 join_set.spawn(async move {
                     let _p = permit;
-                    hub.probe_account_drive_role(&acc_c, &did, is_td).await
+                    hub.drive()
+                        .probe_account_drive_role(&acc_c, &did, is_td)
+                        .await
                 });
             }
         }

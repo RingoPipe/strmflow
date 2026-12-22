@@ -390,6 +390,7 @@ async fn discover_drives(
     let shared_drives = st
         .coord
         .gdrive
+        .drive()
         .list_accessible_shared_drives(&acc)
         .await
         .map_err(bad_request_err)?;

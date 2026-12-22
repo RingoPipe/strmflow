@@ -1315,6 +1315,7 @@ impl SyncCoordinator {
             None
         };
         self.gdrive
+            .drive()
             .fetch_incremental_changes_with_progress(
                 watch_acc,
                 &drive.drive_id,
@@ -1679,7 +1680,8 @@ impl SyncCoordinator {
                     break;
                 }
                 backfill_calls += 1;
-                let fetch_fut = self.gdrive.fetch_file_node_by_id(
+                let gdrive_drive = self.gdrive.drive();
+                let fetch_fut = gdrive_drive.fetch_file_node_by_id(
                     watch_acc,
                     &drive.drive_id,
                     drive.is_team_drive,

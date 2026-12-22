@@ -2,7 +2,7 @@ use super::super::http::{
     drain_and_discard_response, read_bounded_bytes, read_bounded_error_text, BoundedBodyError,
     MAX_GDRIVE_DRAIN_BYTES, MAX_GDRIVE_ERROR_BODY_BYTES, MAX_GDRIVE_JSON_RESPONSE_BYTES,
 };
-use super::super::GoogleDriveHub;
+use super::GdriveDriveClient;
 use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
 use crate::models::{CloudNode, GoogleAccount};
 use anyhow::{anyhow, bail, Context, Result};
@@ -69,7 +69,7 @@ fn parse_resumable_range_next_offset(range_header: &str) -> Option<u64> {
     end.checked_add(1)
 }
 
-impl GoogleDriveHub {
+impl GdriveDriveClient<'_> {
     async fn query_resumable_upload_offset(
         &self,
         session: &ResumableUploadSession<'_>,

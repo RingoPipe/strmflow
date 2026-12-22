@@ -2023,6 +2023,7 @@ async fn test_single_account_and_direct_streaming_download_retain_full_retries()
     // Direct download_file_to_path retains full TRANSFER_MAX_RETRIES (4) attempts on HTTP 503.
     let target_503 = tmp.path().join("direct_503.nfo");
     let bytes_503 = hub
+        .drive()
         .download_file_to_path(&acc, "f-direct-503", &target_503)
         .await
         .expect("direct download_file_to_path must succeed on 4th attempt");
@@ -2382,6 +2383,7 @@ async fn test_probe_account_drive_role_treats_drive_404_as_no_access() {
     hub.seed_test_access_token(&acc.id, "tok-probe");
 
     let role = hub
+        .drive()
         .probe_account_drive_role(&acc, "drv-removed", true)
         .await;
     assert_eq!(role.role, "no_access");

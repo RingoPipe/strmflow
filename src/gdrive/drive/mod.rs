@@ -19,7 +19,7 @@ pub(in crate::gdrive) use upload::ResumableUploadRequest;
 #[allow(unused_imports)]
 pub use upload::RESUMABLE_UPLOAD_CHUNK_SIZE;
 
-use super::{GoogleDriveHub, HubInner, PoolErrorKind};
+use super::{HubInner, PoolErrorKind};
 use crate::models::GoogleAccount;
 use anyhow::{bail, Result};
 use std::future::Future;
@@ -28,7 +28,6 @@ use std::future::Future;
 /// resumable upload APIs.
 #[derive(Clone, Copy)]
 pub struct GdriveDriveClient<'a> {
-    #[allow(dead_code)]
     pub(in crate::gdrive) inner: &'a HubInner,
 }
 
@@ -63,7 +62,7 @@ fn is_retryable_transfer_status(status: reqwest::StatusCode, err_text: &str) -> 
     false
 }
 
-impl GoogleDriveHub {
+impl GdriveDriveClient<'_> {
     fn transfer_backoff_duration(&self, attempt: u32) -> std::time::Duration {
         let jitter = rand::Rng::gen_range(&mut rand::thread_rng(), 150..650);
         let default_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;

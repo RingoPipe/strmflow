@@ -1058,6 +1058,7 @@ async fn test_transport_network_error_preserves_source_and_final_attempt_401_is_
     hub.seed_test_access_token(&acc.id, "tok");
 
     let net_err = hub
+        .drive()
         .download_file_stream_from_url(&acc, &format!("http://{}/file", closed_addr), "f-net")
         .await
         .expect_err("closed port must fail with transport error");
@@ -1092,6 +1093,7 @@ async fn test_transport_network_error_preserves_source_and_final_attempt_401_is_
     .await;
 
     let auth_err = hub
+        .drive()
         .download_file_stream_from_url(&acc, &format!("{}/files/f-401", base_url), "f-401")
         .await
         .expect_err("final-attempt 401 must fail");

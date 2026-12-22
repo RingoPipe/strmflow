@@ -326,7 +326,6 @@ impl HubInner {
         GdriveAuthClient { inner: self }
     }
 
-    #[allow(dead_code)]
     pub(in crate::gdrive) fn drive(&self) -> GdriveDriveClient<'_> {
         GdriveDriveClient { inner: self }
     }

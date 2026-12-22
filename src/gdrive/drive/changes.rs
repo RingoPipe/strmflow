@@ -1,5 +1,5 @@
 use super::super::http::RetryResponseMode;
-use super::super::GoogleDriveHub;
+use super::GdriveDriveClient;
 use crate::models::{CloudNode, GoogleAccount};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -139,7 +139,7 @@ fn parse_watch_registration(
     })
 }
 
-impl GoogleDriveHub {
+impl GdriveDriveClient<'_> {
     pub async fn list_accessible_shared_drives(
         &self,
         acc: &GoogleAccount,

@@ -348,10 +348,11 @@ async fn stop_watch_channel_interruptible(
         return Some(Ok(()));
     }
     let mut shutdown_rx = coord.shutdown_rx();
+    let gdrive_drive = coord.gdrive.drive();
     tokio::select! {
         biased;
         _ = super::wait_for_shutdown(&mut shutdown_rx) => None,
-        res = coord.gdrive.stop_watch_channel(acc, channel_id, resource_id) => Some(res),
+        res = gdrive_drive.stop_watch_channel(acc, channel_id, resource_id) => Some(res),
     }
 }
 
@@ -622,7 +623,7 @@ async fn try_renew_drive_watch_channel_inner(
             if enforce_throttle {
                 coord
                     .gdrive
-                    .register_watch_channel_for_scheduler(
+                    .drive().register_watch_channel_for_scheduler(
                         &acc,
                         &fresh_drive.drive_id,
                         fresh_drive.is_team_drive,
@@ -634,7 +635,7 @@ async fn try_renew_drive_watch_channel_inner(
             } else {
                 coord
                     .gdrive
-                    .register_watch_channel(
+                    .drive().register_watch_channel(
                         &acc,
                         &fresh_drive.drive_id,
                         fresh_drive.is_team_drive,

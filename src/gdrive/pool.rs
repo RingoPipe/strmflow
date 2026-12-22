@@ -750,7 +750,7 @@ impl GoogleDriveHub {
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
             },
-            |acc| async move { self.download_file_bytes(&acc, file_id).await },
+            |acc| async move { self.inner.drive().download_file_bytes(&acc, file_id).await },
         )
         .await
     }
@@ -777,7 +777,9 @@ impl GoogleDriveHub {
                 download_quota_file_id: Some(file_id),
             },
             |acc| async move {
-                self.download_file_to_path_with_policy(&acc, file_id, target, policy)
+                self.inner
+                    .drive()
+                    .download_file_to_path_with_policy(&acc, file_id, target, policy)
                     .await
             },
         )
@@ -829,7 +831,9 @@ impl GoogleDriveHub {
                 download_quota_file_id: Some(file_id),
             },
             |acc| async move {
-                self.download_file_stream_with_policy(&acc, file_id, range_header, policy)
+                self.inner
+                    .drive()
+                    .download_file_stream_with_policy(&acc, file_id, range_header, policy)
                     .await
             },
         )
@@ -857,7 +861,9 @@ impl GoogleDriveHub {
                 download_quota_file_id: None,
             },
             |acc| async move {
-                self.list_live_folder_children(&acc, drive_id, is_team_drive, folder_id)
+                self.inner
+                    .drive()
+                    .list_live_folder_children(&acc, drive_id, is_team_drive, folder_id)
                     .await
             },
         )
@@ -885,7 +891,9 @@ impl GoogleDriveHub {
                 download_quota_file_id: None,
             },
             |acc| async move {
-                self.has_any_live_child(&acc, drive_id, is_team_drive, folder_id)
+                self.inner
+                    .drive()
+                    .has_any_live_child(&acc, drive_id, is_team_drive, folder_id)
                     .await
             },
         )
@@ -914,7 +922,7 @@ impl GoogleDriveHub {
                 empty_pool_msg: "无可用可写账号执行回收操作",
                 download_quota_file_id: None,
             },
-            |acc| async move { self.trash_file(&acc, file_id).await },
+            |acc| async move { self.inner.drive().trash_file(&acc, file_id).await },
         )
         .await
     }
@@ -939,7 +947,12 @@ impl GoogleDriveHub {
                 empty_pool_msg: "无可用可写账号执行改名操作",
                 download_quota_file_id: None,
             },
-            |acc| async move { self.rename_file(&acc, file_id, new_name).await },
+            |acc| async move {
+                self.inner
+                    .drive()
+                    .rename_file(&acc, file_id, new_name)
+                    .await
+            },
         )
         .await
     }
@@ -966,7 +979,9 @@ impl GoogleDriveHub {
                 download_quota_file_id: None,
             },
             |acc| async move {
-                self.move_file_parent(&acc, file_id, old_parent_id, new_parent_id)
+                self.inner
+                    .drive()
+                    .move_file_parent(&acc, file_id, old_parent_id, new_parent_id)
                     .await
             },
         )
@@ -993,15 +1008,17 @@ impl GoogleDriveHub {
                 download_quota_file_id: None,
             },
             |acc| async move {
-                self.upload_metadata_file(
-                    &acc,
-                    req.drive_id,
-                    req.parent_id,
-                    req.existing_file_id,
-                    req.file_name,
-                    bytes,
-                )
-                .await
+                self.inner
+                    .drive()
+                    .upload_metadata_file(
+                        &acc,
+                        req.drive_id,
+                        req.parent_id,
+                        req.existing_file_id,
+                        req.file_name,
+                        bytes,
+                    )
+                    .await
             },
         )
         .await
@@ -1027,15 +1044,17 @@ impl GoogleDriveHub {
                 download_quota_file_id: None,
             },
             |acc| async move {
-                self.upload_file_resumable(
-                    &acc,
-                    req.drive_id,
-                    req.parent_id,
-                    req.existing_file_id,
-                    req.file_name,
-                    source_path,
-                )
-                .await
+                self.inner
+                    .drive()
+                    .upload_file_resumable(
+                        &acc,
+                        req.drive_id,
+                        req.parent_id,
+                        req.existing_file_id,
+                        req.file_name,
+                        source_path,
+                    )
+                    .await
             },
         )
         .await
@@ -1061,7 +1080,12 @@ impl GoogleDriveHub {
                 empty_pool_msg: "无可用可写账号执行目录创建操作",
                 download_quota_file_id: None,
             },
-            |acc| async move { self.create_folder(&acc, drive_id, parent_id, name).await },
+            |acc| async move {
+                self.inner
+                    .drive()
+                    .create_folder(&acc, drive_id, parent_id, name)
+                    .await
+            },
         )
         .await
     }
@@ -1087,14 +1111,16 @@ impl GoogleDriveHub {
                 download_quota_file_id: None,
             },
             |acc| async move {
-                self.copy_file(
-                    &acc,
-                    req.drive_id,
-                    req.file_id,
-                    req.dst_parent_id,
-                    req.new_name,
-                )
-                .await
+                self.inner
+                    .drive()
+                    .copy_file(
+                        &acc,
+                        req.drive_id,
+                        req.file_id,
+                        req.dst_parent_id,
+                        req.new_name,
+                    )
+                    .await
             },
         )
         .await

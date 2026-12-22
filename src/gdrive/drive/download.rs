@@ -1,4 +1,4 @@
-use super::super::GoogleDriveHub;
+use super::GdriveDriveClient;
 use super::{
     is_retryable_transfer_status, TransferRetryCtx, TransferSuccessOutcome, TRANSFER_MAX_RETRIES,
 };
@@ -111,7 +111,7 @@ impl Drop for PartFileGuard {
     }
 }
 
-impl GoogleDriveHub {
+impl GdriveDriveClient<'_> {
     pub async fn download_file_bytes(&self, acc: &GoogleAccount, file_id: &str) -> Result<Vec<u8>> {
         self.download_file_bytes_with_limit(acc, file_id, MAX_DOWNLOAD_FILE_BYTES)
             .await

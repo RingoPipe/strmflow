@@ -83,6 +83,8 @@ impl GoogleDriveHub {
             }
         }
         let start_token = self
+            .inner
+            .drive()
             .get_start_page_token(acc, drive_id, is_team_drive)
             .await?;
         let mut nodes = Vec::new();
@@ -379,6 +381,8 @@ impl GoogleDriveHub {
             let cand = &active_pool[idx];
             tried_probe_ids.insert(cand.id.clone());
             match self
+                .inner
+                .drive()
                 .get_start_page_token(cand, &config.drive_id, config.is_team_drive)
                 .await
             {
@@ -414,6 +418,8 @@ impl GoogleDriveHub {
             && !self.is_account_cooling(&primary_acc.id)
         {
             let tok = self
+                .inner
+                .drive()
                 .get_start_page_token(primary_acc, &config.drive_id, config.is_team_drive)
                 .await?;
             return Ok(Some((tok, primary_acc.clone())));

@@ -230,6 +230,7 @@ async fn update_single_drive_role(
 
     let probed = coord
         .gdrive
+        .drive()
         .probe_account_drive_role(&ctx.target_acc, &drv.drive_id, true)
         .await;
     let _ = coord.db.upsert_account_drive_role(&probed).await;
