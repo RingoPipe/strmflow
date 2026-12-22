@@ -347,8 +347,10 @@ async fn run_full_sync_body_unmetered(
     // Release `strm_dir_locks` before uploading local-only metadata.
     drop(fs_guard.take());
 
-    meta_transfer::execute_deferred_full_sync_local_meta_uploads(
-        coord, &task, &run_ctx, &snapshot, &mut state,
+    Box::pin(
+        meta_transfer::execute_deferred_full_sync_local_meta_uploads(
+            coord, &task, &run_ctx, &snapshot, &mut state,
+        ),
     )
     .await?;
 

@@ -38,7 +38,7 @@ pub(super) async fn run_deferred_mapping_meta_phase(
         // before orphan cleanup so cancelling mid-transfer skips orphan deletion and circuit breaker.
         released_fs_guard = fs_guard.take().is_some();
 
-        execute_deferred_full_sync_mapping_meta_transfers(
+        Box::pin(execute_deferred_full_sync_mapping_meta_transfers(
             coord,
             target.task,
             ctx,
@@ -46,7 +46,7 @@ pub(super) async fn run_deferred_mapping_meta_phase(
             target.task_strm_roots,
             snapshot,
             state,
-        )
+        ))
         .await?;
     }
 
