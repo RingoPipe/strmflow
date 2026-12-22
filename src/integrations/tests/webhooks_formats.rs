@@ -221,3 +221,103 @@ async fn test_notify_outbound_webhooks_all_formats_chunking_headers_and_hmac() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn test_custom_template_json_escapes_special_characters_and_keeps_scalars_unquoted() {
+    use axum::{body::Bytes, routing::post, Router};
+
+    let captured = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let app = Router::new().route(
+        "/hook",
+        post({
+            let cap = captured.clone();
+            move |body: Bytes| async move {
+                cap.lock().push(body.to_vec());
+                axum::http::StatusCode::OK
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let custom_hook = OutboundWebhookConfig {
+        id: "h-tpl-esc".into(),
+        name: "TplEscapeHook".into(),
+        enabled: true,
+        url: format!("http://{}/hook", addr),
+        format: WebhookFormat::CustomTemplate,
+        custom_body_template: r#"{"a":"{{ACTION}}","a2":"{{action}}","fp":"{{FILE_PATH}}","p":"{{path}}","lp":"{{LOCAL_PATH}}","dir":{{IS_DIR}},"sz":{{FILE_SIZE}},"task":"{{TASK_NAME}}"}"#.into(),
+        secret: String::new(),
+        clear_secret: false,
+        headers: HashMap::new(),
+        path_mappings: vec![],
+        regex_mappings: vec![],
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        timeout_seconds: 10,
+    };
+    let default_tpl_hook = OutboundWebhookConfig {
+        id: "h-tpl-default-esc".into(),
+        name: "TplDefaultEscapeHook".into(),
+        custom_body_template: String::new(),
+        ..custom_hook.clone()
+    };
+
+    let tricky_event = vec![DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: true,
+        cloud_rel_path: "/Movies/\"Quote\"\\Backslash\tTab\nLine/{{TASK_NAME}}.mkv".into(),
+        local_path: "C:\\Media\\Show \"1\"\\ep\n1.strm".into(),
+        file_size: 987654321,
+    }];
+    let tricky_task = "Task \"Alpha\"\\Beta\t\n";
+
+    let report = dispatcher
+        .notify_outbound_webhooks_preoptimized_report(
+            &[custom_hook, default_tpl_hook],
+            tricky_task,
+            "drv-esc",
+            &tricky_event,
+        )
+        .await;
+    assert_eq!(report.succeeded, 2);
+    assert!(report.failed.is_empty());
+
+    let reqs = captured.lock().clone();
+    assert_eq!(reqs.len(), 2);
+
+    let parsed_custom: serde_json::Value = serde_json::from_slice(&reqs[0])
+        .expect("custom template with special characters must produce valid JSON");
+    assert_eq!(parsed_custom["a"], "create");
+    assert_eq!(parsed_custom["a2"], "create");
+    assert_eq!(
+        parsed_custom["fp"],
+        "/Movies/\"Quote\"/Backslash\tTab\nLine/{{TASK_NAME}}.mkv"
+    );
+    assert_eq!(
+        parsed_custom["p"],
+        "/Movies/\"Quote\"/Backslash\tTab\nLine/{{TASK_NAME}}.mkv"
+    );
+    assert_eq!(parsed_custom["lp"], "C:\\Media\\Show \"1\"\\ep\n1.strm");
+    assert_eq!(parsed_custom["dir"], serde_json::Value::Bool(true));
+    assert_eq!(parsed_custom["sz"], serde_json::json!(987654321));
+    assert_eq!(parsed_custom["task"], tricky_task);
+
+    let parsed_default: serde_json::Value = serde_json::from_slice(&reqs[1])
+        .expect("default custom template with special characters must produce valid JSON");
+    assert_eq!(parsed_default["action"], "create");
+    assert_eq!(
+        parsed_default["path"],
+        "/Movies/\"Quote\"/Backslash\tTab\nLine/{{TASK_NAME}}.mkv"
+    );
+    assert_eq!(parsed_default["is_dir"], serde_json::Value::Bool(true));
+    assert_eq!(parsed_default["task"], tricky_task);
+
+    handle.abort();
+}

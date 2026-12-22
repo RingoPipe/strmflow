@@ -70,7 +70,7 @@ export const CanvasControls = React.memo(function CanvasControls({
         <span>排版</span>
       </button>
       <span className="hidden sm:inline-block h-3.5 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5" />
-      <div className="hidden sm:flex items-center gap-1" role="group" aria-label="画布平移控制">
+      <div className="flex items-center gap-1" role="group" aria-label="画布平移控制">
         <button
           type="button"
           title="向上平移画布"

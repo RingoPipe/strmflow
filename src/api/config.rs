@@ -1804,10 +1804,14 @@ async fn put_config_with_query(
 
     let restore = query.restore;
     let coord_for_db = st.coord.clone();
-    let (saved_cfg, (auth_changed, commit_seq)) = st
+    let webhook_grace = std::sync::Arc::clone(&st.webhook_grace);
+    let (saved_cfg, (auth_changed, commit_seq, webhook_changed)) = st
         .coord
         .db
         .update_config(move |live| {
+            let prev_public_url = live.server.public_url.trim().to_string();
+            let prev_webhook_path = live.server.gd_webhook_path.clone();
+            let prev_webhook_secret = live.server.gd_webhook_secret.trim().to_string();
             let auth_changed = if !restore {
                 let auth_changed =
                     merge_config_diff(live, cfg, &existing, raw_incoming, hashed_new_password);
@@ -1838,8 +1842,23 @@ async fn put_config_with_query(
                 *live = restored;
                 auth_changed
             };
+            let public_url_changed = live.server.public_url.trim() != prev_public_url;
+            let path_changed = live.server.gd_webhook_path != prev_webhook_path;
+            let secret_changed = live.server.gd_webhook_secret.trim() != prev_webhook_secret;
+            let webhook_changed = public_url_changed || path_changed || secret_changed;
+            if webhook_changed {
+                let prev_path = path_changed.then_some(prev_webhook_path);
+                let prev_secret = secret_changed
+                    .then_some(prev_webhook_secret)
+                    .filter(|s| !s.is_empty());
+                webhook_grace.lock().record_config_change(
+                    prev_path,
+                    prev_secret,
+                    super::WEBHOOK_CONFIG_GRACE_WINDOW,
+                );
+            }
             let commit_seq = coord_for_db.next_config_commit_seq();
-            Ok((auth_changed, commit_seq))
+            Ok((auth_changed, commit_seq, webhook_changed))
         })
         .await
         .map_err(internal_err)?;
@@ -1878,6 +1897,9 @@ async fn put_config_with_query(
     );
     if auth_changed {
         st.auth_sessions.lock().clear();
+    }
+    if webhook_changed && !st.is_shutting_down() {
+        let _ = crate::engine::schedule_watch_reconciliation(&st.coord);
     }
     st.coord
         .emit_log("INFO", "Config", "系统配置与插件参数已保存生效");

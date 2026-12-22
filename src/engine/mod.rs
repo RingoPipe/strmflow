@@ -35,10 +35,11 @@ pub(crate) use locks::StrmDirLockGuard;
 #[allow(unused_imports)]
 pub(crate) use overlay::{ResolvedCloudChange, StagedTreeOverlay};
 pub use watch::{
-    clear_watch_renewal_throttle, prune_watch_renewal_throttles, renew_drive_watch_channel,
-    renew_drive_watch_channel_scheduled, renew_expiring_watch_channels, should_renew_watch_channel,
-    try_renew_drive_watch_channel, try_renew_drive_watch_channel_scheduled, WatchRenewalOutcome,
-    WATCH_RENEW_WINDOW_MS,
+    clear_watch_renewal_throttle, prune_watch_renewal_throttles, reconcile_active_watch_channels,
+    renew_drive_watch_channel, renew_drive_watch_channel_scheduled, renew_expiring_watch_channels,
+    schedule_watch_reconciliation, should_renew_watch_channel, try_renew_drive_watch_channel,
+    try_renew_drive_watch_channel_scheduled, WatchReconcileReport, WatchRenewalOutcome,
+    WATCH_RECONCILE_CONCURRENCY, WATCH_RENEW_WINDOW_MS,
 };
 
 use crate::db::Database;
@@ -124,6 +125,7 @@ pub struct SyncCoordinator {
     shutdown_reason: Arc<Mutex<ShutdownReason>>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
     background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
+    watch_reconcile_state: Arc<Mutex<watch::WatchReconcileLoopState>>,
     internal_event_sink: Option<InternalEventSink>,
     pub allowed_local_roots: Vec<PathBuf>,
     #[cfg(test)]
@@ -200,6 +202,7 @@ impl SyncCoordinator {
             shutdown_reason: Arc::new(Mutex::new(ShutdownReason::Terminate)),
             shutdown_rx,
             background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            watch_reconcile_state: Arc::new(Mutex::new(watch::WatchReconcileLoopState::default())),
             internal_event_sink: None,
             allowed_local_roots: Vec::new(),
             #[cfg(test)]

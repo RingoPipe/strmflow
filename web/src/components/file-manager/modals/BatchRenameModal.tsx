@@ -51,7 +51,7 @@ export function BatchRenameModal({
       open={open}
       title={`智能批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
       widthCls="max-w-4xl"
-      heightCls="sm:h-[min(680px,84dvh)]"
+      heightCls="sm:sf-modal-h-680"
       dirty={isDirty && !executing}
       subheader={
         <UnderlineTabs

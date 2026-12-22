@@ -446,6 +446,7 @@ async fn test_gd_webhook_debouncer_drains_promptly_on_shutdown() {
         coord,
         webhook_debouncer: Arc::clone(&webhook_debouncer),
         webhook_tasks: Arc::clone(&webhook_tasks),
+        webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: Vec::new(),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -558,4 +559,90 @@ async fn test_import_sqlite_tree_respects_blocking_fs_semaphore() {
         .expect("import_existing_sqlite_tree must complete once permit is released")
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[test]
+fn test_webhook_grace_state_independent_expiry_and_rate_limited_reject_logging() {
+    let mut grace = WebhookGraceState::default();
+    let t0 = std::time::Instant::now();
+    let ttl = Duration::from_secs(300);
+
+    grace.record_config_change_at(None, Some("secret_v1".to_string()), t0, ttl);
+    assert!(grace.matches_grace_secret_at("secret_v1", t0));
+    assert!(!grace.matches_grace_secret_at("wrong_secret", t0));
+    assert!(!grace.matches_grace_secret_at("", t0));
+
+    // Changing only the path later must preserve the active secret grace entry.
+    let t1 = t0 + Duration::from_secs(60);
+    grace.record_config_change_at(Some("/hooks/v1".to_string()), None, t1, ttl);
+    assert!(grace.matches_grace_secret_at("secret_v1", t1));
+    assert!(grace.matches_grace_path_at("/hooks/v1", t1));
+    assert!(!grace.matches_grace_path_at("/hooks/other", t1));
+
+    // Secret expires at t0 + ttl while path remains valid until t1 + ttl.
+    assert!(!grace.matches_grace_secret_at("secret_v1", t0 + ttl));
+    assert!(grace.matches_grace_path_at("/hooks/v1", t0 + ttl));
+    assert!(!grace.matches_grace_path_at("/hooks/v1", t1 + ttl));
+
+    let interval = Duration::from_secs(60);
+    assert_eq!(grace.should_log_auth_reject_at(t0, interval), Some(0));
+    assert_eq!(
+        grace.should_log_auth_reject_at(t0 + Duration::from_secs(10), interval),
+        None
+    );
+    assert_eq!(
+        grace.should_log_auth_reject_at(t0 + Duration::from_secs(20), interval),
+        None
+    );
+    assert_eq!(
+        grace.should_log_auth_reject_at(t0 + interval, interval),
+        Some(2)
+    );
+}
+
+#[tokio::test]
+async fn test_gd_webhook_rate_limited_403_warning_log_never_exposes_secrets() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.server.gd_webhook_secret = "super-live-secret-999".to_string();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let coord = state.coord.clone();
+
+    let send_bad = |state: ApiState| async move {
+        call_router(
+            state,
+            Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("x-goog-channel-id", "chan-bad-1")
+                .header("x-goog-channel-token", "attempted-bad-token-777")
+                .header("x-goog-resource-state", "change")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    };
+
+    let (st1, _, _) = send_bad(state.clone()).await;
+    let (st2, _, _) = send_bad(state.clone()).await;
+    let (st3, _, _) = send_bad(state).await;
+    assert_eq!(st1, StatusCode::FORBIDDEN);
+    assert_eq!(st2, StatusCode::FORBIDDEN);
+    assert_eq!(st3, StatusCode::FORBIDDEN);
+
+    let warn_logs: Vec<String> = coord
+        .log_ring
+        .lock()
+        .iter()
+        .filter(|e| e.level == "WARN" && e.scope == "GDWebhook")
+        .map(|e| e.message.clone())
+        .collect();
+    assert_eq!(
+        warn_logs.len(),
+        1,
+        "burst of 403 token failures must be rate-limited to a single warning log"
+    );
+    assert!(warn_logs[0].contains("chan-bad-1"));
+    assert!(!warn_logs[0].contains("super-live-secret-999"));
+    assert!(!warn_logs[0].contains("attempted-bad-token-777"));
 }

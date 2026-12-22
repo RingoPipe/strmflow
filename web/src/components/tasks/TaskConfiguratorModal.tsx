@@ -93,7 +93,7 @@ export function TaskConfiguratorModal({
       open={open}
       title={editing.id ? `编辑任务 - ${editing.name}` : '新建同步任务'}
       widthCls="max-w-4xl"
-      heightCls="sm:h-[min(640px,82dvh)]"
+      heightCls="sm:sf-modal-h-640"
       subheader={
         <UnderlineTabs
           ariaLabel="任务配置分组"

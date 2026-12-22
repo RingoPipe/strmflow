@@ -63,7 +63,10 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
           placeholder="留空保持不变"
         />
       </FormRow>
-      <FormRow label="完整回调 URL">
+      <FormRow
+        label="完整回调 URL"
+        extra="修改公网域名、接收路径或校验密钥并保存后，系统会自动在后台重新注册已启用的 Watch 通道（清空或改为非 HTTPS 时自动停止），并短暂兼容旧路径与密钥以平滑过渡。"
+      >
         <div className="flex gap-1.5">
           <FieldInput
             readOnly

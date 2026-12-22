@@ -35,7 +35,10 @@ mod workflows;
 mod test_support;
 
 pub use auth::{AuthSession, LoginRateLimiter, LOGIN_VERIFY_CONCURRENCY};
-pub use drives::DriveDebounceState;
+pub use drives::{
+    DriveDebounceState, WebhookGraceState, WEBHOOK_AUTH_REJECT_LOG_INTERVAL,
+    WEBHOOK_CONFIG_GRACE_WINDOW,
+};
 pub use oauth::PendingOAuthState;
 
 #[derive(RustEmbed)]
@@ -54,6 +57,7 @@ pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     pub webhook_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
+    pub webhook_grace: Arc<Mutex<WebhookGraceState>>,
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub allowed_local_roots: Vec<PathBuf>,
     pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
@@ -224,7 +228,10 @@ async fn fallback_router(
                     .into_response();
             }
         };
-        if path == cfg.server.gd_webhook_path {
+        let is_current_webhook_path = path == cfg.server.gd_webhook_path;
+        let is_grace_webhook_path =
+            !is_current_webhook_path && st.webhook_grace.lock().matches_grace_path(path);
+        if is_current_webhook_path || is_grace_webhook_path {
             return system::record_http_metrics_for_future(
                 req.method(),
                 "/gd-webhook",
@@ -232,6 +239,7 @@ async fn fallback_router(
             )
             .await;
         }
+        return (StatusCode::NOT_FOUND, "Not Found").into_response();
     }
 
     let rel = path.trim_start_matches('/');
