@@ -57,10 +57,24 @@ pub(super) async fn mkdir_cloud(
             &name,
         )
         .await?;
-    let outcome = coord
+    let should_fallback = match coord
         .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerMkdir", 1)
-        .await?;
-    let full_p_opt = if !outcome.should_write_sqlite_fallback() {
+        .await
+    {
+        Ok(outcome) => outcome.should_write_sqlite_fallback(),
+        Err(e) => {
+            coord.emit_log(
+                "WARN",
+                "FileManager",
+                format!(
+                    "云端文件夹 '{}' ({}) 已创建，但创建后同步追平失败: {}",
+                    node.name, node.id, e
+                ),
+            );
+            false
+        }
+    };
+    let full_p_opt = if !should_fallback {
         let node_id_q = node.id.clone();
         coord
             .db
@@ -1128,6 +1142,116 @@ mod tests {
         assert_eq!(cp_out_u.succeeded, 1);
         assert!(db.get_node("copied_file_1").await.unwrap().is_some());
         assert!(rclone_hits.load(Ordering::SeqCst) > before);
+
+        srv.abort();
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_mkdir_cloud_returns_ok_when_reconcile_fails_after_drive_write() {
+        use crate::gdrive::GoogleDriveHub;
+        use crate::integrations::IntegrationDispatcher;
+        use axum::routing::{get, post};
+        use chrono::Utc;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("fm_mkdir_reconcile_err.db")).unwrap();
+
+        let app = Router::new()
+            .route(
+                "/drive/v3/files",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "id": "new_dir_reconcile_err",
+                        "name": "CreatedDir",
+                        "mimeType": "application/vnd.google-apps.folder",
+                        "parents": ["drv_mk"],
+                        "modifiedTime": "2026-01-01T00:00:00Z",
+                        "trashed": false
+                    }))
+                }),
+            )
+            .route(
+                "/drive/v3/changes",
+                get(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": { "message": "changes unavailable" } })),
+                    )
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let acc = GoogleAccount {
+            id: "acc_mk".into(),
+            name: "MkAcc".into(),
+            email: "mk@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv_mk".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "MkDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_mk_1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        })
+        .await
+        .unwrap();
+
+        let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+        gdrive.seed_test_access_token(&acc.id, "tok_mk");
+        let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+        let created = mkdir_cloud(&coord, "drv_mk", "drv_mk", "CreatedDir".into())
+            .await
+            .expect("mkdir_cloud must succeed when Drive write committed despite reconcile error");
+        assert_eq!(created.id, "new_dir_reconcile_err");
+        assert_eq!(created.path, "/MkDrive/CreatedDir");
+        assert!(
+            db.get_node("new_dir_reconcile_err")
+                .await
+                .unwrap()
+                .is_none(),
+            "tokenized gd_nodes must remain untouched when reconcile fails"
+        );
+        assert!(
+            coord
+                .log_ring
+                .lock()
+                .iter()
+                .any(|e| e.level == "WARN" && e.message.contains("同步追平失败")),
+            "expected WARN log for non-fatal reconcile error"
+        );
 
         srv.abort();
         coord.shutdown_log_writer().await;
