@@ -439,6 +439,9 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
     cfg.server.gd_webhook_secret = "INERT_GD_WEBHOOK_SECRET_MARKER".into();
     cfg.google.proxy_url = "http://proxyuser:INERT_PROXY_PASS@127.0.0.1:7890".into();
     cfg.emby_webhook.callback_secret = "INERT_EMBY_CB_SECRET_MARKER".into();
+    cfg.moviepilot.host = "http://127.0.0.1:3000".into();
+    cfg.moviepilot.api_key = "INERT_MOVIEPILOT_KEY_MARKER".into();
+    cfg.moviepilot.clear_api_key = true;
     cfg.telegram.bot_token = "INERT_TG_BOT_TOKEN_MARKER".into();
     cfg.wechat.appsecret = "INERT_WECHAT_APPSECRET_MARKER".into();
     cfg.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY_MARKER".into();
@@ -520,6 +523,8 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
     assert!(red.server.gd_webhook_secret.is_empty());
     assert_eq!(red.google.proxy_url, "http://127.0.0.1:7890");
     assert!(red.emby_webhook.callback_secret.is_empty());
+    assert!(red.moviepilot.api_key.is_empty());
+    assert!(!red.moviepilot.clear_api_key);
     assert!(red.telegram.bot_token.is_empty());
     assert!(red.wechat.appsecret.is_empty());
     assert!(red.wechat.bot_webhook_key.is_empty());
@@ -554,6 +559,7 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
         "INERT_GD_WEBHOOK_SECRET_MARKER",
         "INERT_PROXY_PASS",
         "INERT_EMBY_CB_SECRET_MARKER",
+        "INERT_MOVIEPILOT_KEY_MARKER",
         "INERT_TG_BOT_TOKEN_MARKER",
         "INERT_WECHAT_APPSECRET_MARKER",
         "INERT_WECHAT_BOT_KEY_MARKER",
@@ -586,6 +592,8 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
         merged.emby_webhook.callback_secret,
         "INERT_EMBY_CB_SECRET_MARKER"
     );
+    assert_eq!(merged.moviepilot.api_key, "INERT_MOVIEPILOT_KEY_MARKER");
+    assert!(!merged.moviepilot.clear_api_key);
     assert_eq!(merged.telegram.bot_token, "INERT_TG_BOT_TOKEN_MARKER");
     assert_eq!(merged.wechat.appsecret, "INERT_WECHAT_APPSECRET_MARKER");
     assert_eq!(merged.wechat.bot_webhook_key, "INERT_WECHAT_BOT_KEY_MARKER");
@@ -613,9 +621,28 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
     );
 
     // 3. Explicit clearing of proxy_url, optional secrets, and removing a sensitive header are respected
+    let mut rotated_mp = red.clone();
+    rotated_mp.moviepilot.api_key = "ROTATED_MOVIEPILOT_KEY".into();
+    let merged_rotated_mp = merge_preserved_config_secrets(rotated_mp, &cfg);
+    assert_eq!(
+        merged_rotated_mp.moviepilot.api_key,
+        "ROTATED_MOVIEPILOT_KEY"
+    );
+    assert!(!merged_rotated_mp.moviepilot.clear_api_key);
+
+    let mut whitespace_mp = red.clone();
+    whitespace_mp.moviepilot.api_key = "   \t  ".into();
+    let merged_whitespace_mp = merge_preserved_config_secrets(whitespace_mp, &cfg);
+    assert_eq!(
+        merged_whitespace_mp.moviepilot.api_key,
+        "INERT_MOVIEPILOT_KEY_MARKER"
+    );
+
     let mut cleared = red;
     cleared.google.proxy_url.clear();
     cleared.custom_notify.headers.remove("X-Api-Key");
+    cleared.moviepilot.api_key = "IGNORED_WHEN_CLEARING".into();
+    cleared.moviepilot.clear_api_key = true;
     cleared.emby_servers[0].api_key = "ROTATED_EMBY_KEY".into();
     cleared.rclone_targets[0].clear_password = true;
     cleared.outbound_webhooks[0].clear_secret = true;
@@ -625,6 +652,8 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
         .custom_notify
         .headers
         .contains_key("X-Api-Key"));
+    assert!(merged_cleared.moviepilot.api_key.is_empty());
+    assert!(!merged_cleared.moviepilot.clear_api_key);
     assert_eq!(merged_cleared.emby_servers[0].api_key, "ROTATED_EMBY_KEY");
     assert!(merged_cleared.rclone_targets[0].password.is_empty());
     assert!(!merged_cleared.rclone_targets[0].clear_password);
@@ -1773,6 +1802,8 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
         .custom_notify
         .headers
         .insert("X-Source".into(), "strmflow".into());
+    stored.moviepilot.host = "http://moviepilot.local:80".into();
+    stored.moviepilot.api_key = "INERT_MOVIEPILOT_KEY".into();
     stored.emby_servers.push(EmbyServerConfig {
         id: "emby-1".into(),
         name: "Emby".into(),
@@ -1835,6 +1866,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
     let mut same_origin = redact_config(stored.clone());
     same_origin.wechat.proxy_url = "https://QYAPI.WEIXIN.QQ.COM:443/".into();
     same_origin.custom_notify.url = "http://NOTIFY.LOCAL:80/v2/send".into();
+    same_origin.moviepilot.host = "http://MOVIEPILOT.LOCAL/sub/".into();
     same_origin.emby_servers[0].host = "http://emby.local/emby".into();
     same_origin.emby_servers[0].name = "Renamed Emby".into();
     same_origin.rclone_targets[0].host = "https://rclone.local".into();
@@ -1852,6 +1884,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
             .unwrap(),
         "Bearer INERT_CUSTOM_TOKEN"
     );
+    assert_eq!(merged_same.moviepilot.api_key, "INERT_MOVIEPILOT_KEY");
     assert_eq!(merged_same.emby_servers[0].api_key, "INERT_EMBY_KEY");
     assert_eq!(merged_same.rclone_targets[0].password, "INERT_RCLONE_PASS");
     assert_eq!(merged_same.alist_targets[0].token, "INERT_ALIST_TOKEN");
@@ -1868,6 +1901,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
     let mut changed_origin = redact_config(stored.clone());
     changed_origin.wechat.proxy_url = "https://attacker.example".into(); // host change
     changed_origin.custom_notify.url = "https://notify.local/v1".into(); // scheme change
+    changed_origin.moviepilot.host = "http://moviepilot.local:3000".into(); // port change
     changed_origin.emby_servers[0].host = "http://emby.local:8096".into(); // port change
     changed_origin.rclone_targets[0].host = "http://rclone.local:443/rc".into(); // scheme change
     changed_origin.alist_targets[0].host = "http://attacker.example:5244".into(); // host change
@@ -1892,6 +1926,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
             .unwrap(),
         "strmflow"
     );
+    assert!(merged_changed.moviepilot.api_key.is_empty());
     assert!(merged_changed.emby_servers[0].api_key.is_empty());
     assert!(merged_changed.rclone_targets[0].password.is_empty());
     assert!(merged_changed.alist_targets[0].token.is_empty());
@@ -1911,11 +1946,30 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
         "plain"
     );
 
+    // MoviePilot scheme and host changes must also clear the stored api_key
+    for mismatched_mp_host in [
+        "https://moviepilot.local:80",
+        "http://attacker.example:80",
+        "http://moviepilot.local:3000",
+    ] {
+        let mut mp_changed = redact_config(stored.clone());
+        mp_changed.moviepilot.host = mismatched_mp_host.into();
+        let merged_mp = merge_preserved_config_secrets(mp_changed, &stored);
+        assert!(
+            merged_mp.moviepilot.api_key.is_empty(),
+            "mismatched MoviePilot host {} must clear stored api_key",
+            mismatched_mp_host
+        );
+    }
+
     // 3. Explicit new secret supplied alongside origin change is kept
     let mut rotated = redact_config(stored.clone());
+    rotated.moviepilot.host = "https://new-mp.local:3000".into();
+    rotated.moviepilot.api_key = "NEW_MOVIEPILOT_KEY".into();
     rotated.emby_servers[0].host = "http://new-emby.local:8096".into();
     rotated.emby_servers[0].api_key = "NEW_EMBY_KEY".into();
     let merged_rotated = merge_preserved_config_secrets(rotated, &stored);
+    assert_eq!(merged_rotated.moviepilot.api_key, "NEW_MOVIEPILOT_KEY");
     assert_eq!(merged_rotated.emby_servers[0].api_key, "NEW_EMBY_KEY");
 }
 
