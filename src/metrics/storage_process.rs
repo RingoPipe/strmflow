@@ -1,0 +1,53 @@
+use metrics::{counter, gauge, histogram};
+use std::time::{Duration, Instant};
+
+pub fn record_sqlite_reader_wait(wait: Duration) {
+    histogram!("strmflow_sqlite_reader_wait_seconds").record(wait.as_secs_f64());
+}
+
+pub fn inc_sqlite_active_readers() {
+    gauge!("strmflow_sqlite_active_readers").increment(1.0);
+}
+
+pub fn dec_sqlite_active_readers() {
+    gauge!("strmflow_sqlite_active_readers").decrement(1.0);
+}
+
+pub fn record_sqlite_writer_wait(wait: Duration) {
+    histogram!("strmflow_sqlite_writer_wait_seconds").record(wait.as_secs_f64());
+}
+
+/// Increments the bounded counter for JSON deserialization failures on JSON-backed SQLite tables.
+pub fn record_db_json_deserialize_error(table: &str) {
+    let table_label: &'static str = match table {
+        "sync_tasks" => "sync_tasks",
+        "pending_approvals" => "pending_approvals",
+        "sync_history" => "sync_history",
+        "gd_accounts" => "gd_accounts",
+        "gd_account_pools" => "gd_account_pools",
+        "workflows" => "workflows",
+        "workflow_runs" => "workflow_runs",
+        _ => "other",
+    };
+    counter!(
+        "strmflow_db_json_deserialize_errors_total",
+        "table" => table_label
+    )
+    .increment(1);
+}
+
+/// Refreshes lightweight scrape-time gauges without acquiring any SQLite locks.
+pub fn refresh_scrape_gauges(started_at: Instant, wal_size_bytes: u64) {
+    gauge!("strmflow_process_uptime_seconds").set(started_at.elapsed().as_secs_f64());
+    gauge!("strmflow_sqlite_wal_size_bytes").set(wal_size_bytes as f64);
+}
+
+/// Increments the monotonic counter for dropped async disk log events.
+pub fn record_log_dropped_event() {
+    counter!("strmflow_log_dropped_events_total").increment(1);
+}
+
+/// Increments the monotonic counter for async disk log I/O errors.
+pub fn record_log_write_error() {
+    counter!("strmflow_log_write_errors_total").increment(1);
+}
