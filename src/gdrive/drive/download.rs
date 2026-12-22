@@ -1,4 +1,4 @@
-use super::super::GoogleDriveHub;
+use super::GdriveDriveClient;
 use super::{
     is_retryable_transfer_status, TransferRetryCtx, TransferSuccessOutcome, TRANSFER_MAX_RETRIES,
 };
@@ -111,7 +111,7 @@ impl Drop for PartFileGuard {
     }
 }
 
-impl GoogleDriveHub {
+impl GdriveDriveClient<'_> {
     pub async fn download_file_bytes(&self, acc: &GoogleAccount, file_id: &str) -> Result<Vec<u8>> {
         self.download_file_bytes_with_limit(acc, file_id, MAX_DOWNLOAD_FILE_BYTES)
             .await
@@ -123,8 +123,8 @@ impl GoogleDriveHub {
         file_id: &str,
         max_bytes: usize,
     ) -> Result<Vec<u8>> {
-        let client = self.get_client();
-        let file_url = self.drive_v3_url(&format!("/files/{}", file_id));
+        let client = self.inner.get_client();
+        let file_url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
         let network_prefix = format!("Download file {}", file_id);
         let ctx = TransferRetryCtx {
             method_label: "GET",
@@ -239,7 +239,7 @@ impl GoogleDriveHub {
         range_header: Option<&str>,
         policy: StreamDownloadRetryPolicy,
     ) -> Result<reqwest::Response> {
-        let url = self.drive_v3_url(&format!("/files/{}", file_id));
+        let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
         self.download_file_stream_from_url_with_raw_range(acc, &url, file_id, range_header, policy)
             .await
     }
@@ -284,13 +284,13 @@ impl GoogleDriveHub {
         range_header: Option<&str>,
         policy: StreamDownloadRetryPolicy,
     ) -> Result<reqwest::Response> {
-        let client = self.get_transfer_client();
+        let client = self.inner.get_transfer_client();
         let max_attempts = policy.max_http_attempts.max(1);
         let mut attempt = 0u32;
         let mut refreshed_auth = false;
         loop {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, false).await?;
+            self.inner.acquire_rate_slot_for(acc).await;
+            let token = self.inner.auth().get_access_token(acc, false).await?;
             let mut req = client
                 .get(url)
                 .bearer_auth(&token)
@@ -304,14 +304,14 @@ impl GoogleDriveHub {
                     if status.is_success() {
                         return Ok(resp);
                     }
-                    let retry_after = self.parse_retry_after_headers(resp.headers());
+                    let retry_after = self.inner.parse_retry_after_headers(resp.headers());
                     let txt = resp.text().await.unwrap_or_default();
                     let can_refresh_auth =
                         !refreshed_auth && (attempt == 0 || attempt + 1 < max_attempts);
                     if status == reqwest::StatusCode::UNAUTHORIZED && can_refresh_auth {
                         refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("GET", "401");
-                        self.get_access_token(acc, true).await?;
+                        self.inner.auth().get_access_token(acc, true).await?;
                         continue;
                     }
                     let is_retryable = is_retryable_transfer_status(status, &txt);
@@ -320,7 +320,7 @@ impl GoogleDriveHub {
                             || status == reqwest::StatusCode::FORBIDDEN)
                     {
                         if let Some(ra) = retry_after {
-                            self.apply_retry_after_cooldown(&acc.id, ra);
+                            self.inner.apply_retry_after_cooldown(&acc.id, ra);
                         }
                     }
                     if is_retryable && attempt + 1 < max_attempts {
@@ -334,7 +334,10 @@ impl GoogleDriveHub {
                         crate::metrics::record_gdrive_retry("GET", reason);
                         if policy.sleep_on_retry {
                             let local_dur = self.transfer_backoff_duration(attempt);
-                            let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                            let dur = super::super::http::compute_rate_limit_delay(
+                                local_dur,
+                                retry_after,
+                            );
                             tokio::time::sleep(dur).await;
                         }
                         attempt += 1;
@@ -380,7 +383,7 @@ impl GoogleDriveHub {
         target: &Path,
         policy: StreamDownloadRetryPolicy,
     ) -> Result<u64> {
-        let url = self.drive_v3_url(&format!("/files/{}", file_id));
+        let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
         self.download_file_to_path_from_url_with_policy(acc, &url, file_id, target, policy)
             .await
     }

@@ -434,41 +434,46 @@ impl SyncCoordinator {
 
         let pulled = self
             .gdrive
+            .tree()
             .pull_full_drive_tree_pooled(
                 acc,
                 &pool_accounts,
-                &pool_key,
-                pool_strategy,
-                pull_plan,
-                cooldown_base,
-                &drive.drive_id,
-                drive.is_team_drive,
-                Some(ctrl),
-                move |page, cnt, cur_workers, is_calibrating| {
-                    let phase_msg = if is_calibrating && cur_workers > 1 {
-                        format!(
-                            "已拉取 {} 页（累计 {} 条节点 · 探顶中 {} 流）",
-                            page, cnt, cur_workers
-                        )
-                    } else if cur_workers > 1 {
-                        format!(
-                            "已拉取 {} 页（累计 {} 条节点 · {} 流并发）",
-                            page, cnt, cur_workers
-                        )
-                    } else {
-                        format!("已拉取 {} 页（累计 {} 条节点）", page, cnt)
-                    };
-                    hub.update_job_progress(&jid_cb, phase_msg, cnt, prev_total);
-                    if page == 1 || page % 25 == 0 {
-                        hub.emit_log(
-                            "INFO",
-                            "TreeSync",
-                            format!("[{}] 已拉取 {} 页（累计 {} 条节点）", dname, page, cnt),
-                        );
-                    }
+                crate::gdrive::ShardedPullConfig {
+                    pool_key,
+                    drive_id: drive.drive_id.clone(),
+                    is_team_drive: drive.is_team_drive,
+                    strategy: pool_strategy,
+                    plan: pull_plan,
+                    cooldown_base_secs: cooldown_base,
+                    control: Some(ctrl),
                 },
-                move |msg| {
-                    hub_log.emit_log("INFO", "TreeSync", format!("[{}] {}", dname_log, msg));
+                crate::gdrive::ShardedPullCallbacks {
+                    on_progress: move |page, cnt, cur_workers, is_calibrating| {
+                        let phase_msg = if is_calibrating && cur_workers > 1 {
+                            format!(
+                                "已拉取 {} 页（累计 {} 条节点 · 探顶中 {} 流）",
+                                page, cnt, cur_workers
+                            )
+                        } else if cur_workers > 1 {
+                            format!(
+                                "已拉取 {} 页（累计 {} 条节点 · {} 流并发）",
+                                page, cnt, cur_workers
+                            )
+                        } else {
+                            format!("已拉取 {} 页（累计 {} 条节点）", page, cnt)
+                        };
+                        hub.update_job_progress(&jid_cb, phase_msg, cnt, prev_total);
+                        if page == 1 || page % 25 == 0 {
+                            hub.emit_log(
+                                "INFO",
+                                "TreeSync",
+                                format!("[{}] 已拉取 {} 页（累计 {} 条节点）", dname, page, cnt),
+                            );
+                        }
+                    },
+                    on_calibration_log: move |msg| {
+                        hub_log.emit_log("INFO", "TreeSync", format!("[{}] {}", dname_log, msg));
+                    },
                 },
             )
             .await?;
@@ -631,7 +636,8 @@ impl SyncCoordinator {
             let token_before_1b = cur_drive_pre.start_page_token.clone();
 
             // Phase 1b: Catch up any changes that occurred during the full-tree listing window OUTSIDE `drive_locks`.
-            let window_fetch_fut = self.gdrive.fetch_incremental_changes(
+            let gdrive_drive = self.gdrive.drive();
+            let window_fetch_fut = gdrive_drive.fetch_incremental_changes(
                 &watch_acc,
                 &cur_drive_pre.drive_id,
                 cur_drive_pre.is_team_drive,

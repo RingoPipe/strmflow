@@ -137,6 +137,7 @@ async fn apply_drive_role_change(
         if let Some(perm) = direct_perm {
             coord
                 .gdrive
+                .admin()
                 .delete_drive_permission(&ctx.admin_acc, drive_id, &perm.id)
                 .await
                 .map_err(|e| format!("移除直加权限失败: {}", e))?;
@@ -153,6 +154,7 @@ async fn apply_drive_role_change(
         } else {
             coord
                 .gdrive
+                .admin()
                 .update_drive_permission(&ctx.admin_acc, drive_id, &perm.id, ctx.norm_role)
                 .await
                 .map_err(|e| format!("更新共享盘角色失败: {}", e))?;
@@ -161,6 +163,7 @@ async fn apply_drive_role_change(
     } else {
         coord
             .gdrive
+            .admin()
             .create_drive_permission(
                 &ctx.admin_acc,
                 drive_id,
@@ -190,6 +193,7 @@ async fn update_single_drive_role(
 
     let perms = match coord
         .gdrive
+        .admin()
         .list_drive_permissions(&ctx.admin_acc, &drv.drive_id)
         .await
     {
@@ -226,6 +230,7 @@ async fn update_single_drive_role(
 
     let probed = coord
         .gdrive
+        .drive()
         .probe_account_drive_role(&ctx.target_acc, &drv.drive_id, true)
         .await;
     let _ = coord.db.upsert_account_drive_role(&probed).await;
@@ -525,9 +530,9 @@ async fn probe_single_account_audit(
     ctx: AuditAccountContext,
 ) -> AccountAuditItem {
     let started = Instant::now();
-    let guard = hub.begin_account_call(&acc.id);
+    let guard = hub.pool().begin_account_call(&acc.id);
     let is_sa = acc.is_service_account();
-    let (status, reason) = match hub.get_access_token(&acc, true).await {
+    let (status, reason) = match hub.auth().get_access_token(&acc, true).await {
         Ok(_) => {
             guard.mark_success();
             if ctx.has_shared_drives
@@ -551,9 +556,9 @@ async fn probe_single_account_audit(
         }
         Err(e) => {
             let msg = e.to_string();
-            let kind = GoogleDriveHub::classify_error(&msg);
+            let kind = crate::gdrive::classify_error(&msg);
             guard.mark_error();
-            hub.record_pool_error(&acc.id, "", kind, 60, &msg);
+            hub.pool().record_pool_error(&acc.id, "", kind, 60, &msg);
             let (st_str, friendly) = classify_audit_token_error(is_sa, &msg);
             (st_str.to_string(), friendly)
         }
@@ -801,7 +806,7 @@ pub(in crate::api) async fn import_rclone_conf_service(
                 read_only_lock: input.read_only_lock,
                 created_at: Utc::now(),
             };
-            if let Ok(email) = coord.gdrive.fetch_account_email(&acc).await {
+            if let Ok(email) = coord.gdrive.auth().fetch_account_email(&acc).await {
                 acc.email = email;
             }
             coord
@@ -985,7 +990,7 @@ pub(in crate::api) async fn upsert_account_service(
     };
     coord.gdrive.invalidate_account_cache(&acc.id);
     if !acc.is_service_account() {
-        if let Ok(email) = coord.gdrive.fetch_account_email(&acc).await {
+        if let Ok(email) = coord.gdrive.auth().fetch_account_email(&acc).await {
             acc.email = email;
         }
     }
@@ -1078,7 +1083,7 @@ async fn validate_sa_private_keys_blocking(
                 read_only_lock: item.read_only_lock,
                 created_at: Utc::now(),
             };
-            GoogleDriveHub::sign_service_account_jwt(&dry_acc, now_ts)?;
+            crate::gdrive::sign_service_account_jwt(&dry_acc, now_ts)?;
         }
         Ok(())
     })
@@ -1091,7 +1096,7 @@ pub(in crate::api) async fn import_service_accounts_service(
     coord: &SyncCoordinator,
     input: ImportServiceAccountsInput,
 ) -> Result<ImportServiceAccountsOutcome, ServiceError> {
-    let parsed = GoogleDriveHub::parse_service_account_jsons(&input.sa_json_text)
+    let parsed = crate::gdrive::parse_service_account_jsons(&input.sa_json_text)
         .map_err(bad_request_service_err)?;
     for item in &parsed {
         crate::models::validate_google_token_uri(&item.token_uri)

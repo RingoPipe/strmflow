@@ -862,7 +862,9 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
     let acc_healthy = make_acc("acc_healthy", true, false);
     for a in [&acc_primary, &acc_disabled, &acc_cooling, &acc_healthy] {
         db.upsert_account(a).await.unwrap();
-        gdrive.seed_access_token(&a.id, &format!("tok_{}", a.id));
+        gdrive
+            .auth()
+            .seed_access_token(&a.id, &format!("tok_{}", a.id));
     }
 
     // Create pool with duplicate IDs, a disabled member, and out-of-range concurrency/cooldown
@@ -918,7 +920,7 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
 
     // 2. Put acc_cooling into rate-limit cooldown -> select_from_pool and download_cloud_file_bytes
     //    must skip acc_cooling and use acc_healthy.
-    gdrive.record_pool_error(
+    gdrive.pool().record_pool_error(
         "acc_cooling",
         "drv_pool",
         PoolErrorKind::RateLimited,
@@ -926,6 +928,7 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
         "HTTP 429 rateLimitExceeded",
     );
     let picked = gdrive
+        .pool()
         .select_from_pool(
             &pool_key,
             strategy,
@@ -957,7 +960,7 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
         .await
         .expect_err("pooled download must not bypass active cooldown when all members are cooling");
     assert_eq!(
-        GoogleDriveHub::classify_error(&rl_err.to_string()),
+        strmflow::gdrive::classify_error(&rl_err.to_string()),
         PoolErrorKind::RateLimited
     );
     let seen = mock_state.seen_bearers.lock().clone();

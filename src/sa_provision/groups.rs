@@ -1,4 +1,3 @@
-use crate::gdrive::GoogleDriveHub;
 use crate::models::{DriveRecord, GcpProjectBrief, GoogleAccount, OrgGroupBrief};
 use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
@@ -20,7 +19,7 @@ impl SaProvisionService {
         if acc.is_service_account() {
             bail!("GCP 建号账号必须为人类 OAuth 账号（授权模式需含 GCP SA 自动签发权限）");
         }
-        let mut projects = self.gdrive.list_gcp_projects(&acc).await?;
+        let mut projects = self.gdrive.admin().list_gcp_projects(&acc).await?;
         let target_pid = inspect_project_id
             .map(|s| s.trim())
             .filter(|s| !s.is_empty());
@@ -36,6 +35,7 @@ impl SaProvisionService {
             }
             if let Ok(sas) = self
                 .gdrive
+                .admin()
                 .list_project_service_accounts(&acc, &p.project_id)
                 .await
             {
@@ -43,6 +43,7 @@ impl SaProvisionService {
             }
             if let Ok(enabled) = self
                 .gdrive
+                .admin()
                 .is_gcp_service_enabled(&acc, &p.project_id, "drive.googleapis.com")
                 .await
             {
@@ -69,13 +70,13 @@ impl SaProvisionService {
             .map(|(_, d)| d.trim().to_lowercase())
             .filter(|d| !d.is_empty() && d != "gmail.com" && d != "googlemail.com")
             .unwrap_or_default();
-        self.gdrive.org_list_groups(&acc, &domain).await
+        self.gdrive.admin().org_list_groups(&acc, &domain).await
     }
 
     /// Saves a free `@googlegroups.com` email into local KV history (most-recent-first, max 30).
     pub async fn record_free_group_history(&self, email: &str) -> Result<()> {
         let norm = email.trim().to_ascii_lowercase();
-        if !GoogleDriveHub::is_free_google_group_email(&norm) {
+        if !crate::gdrive::is_free_google_group_email(&norm) {
             return Ok(());
         }
         let mut items = self.list_free_group_history().await?;
@@ -94,7 +95,7 @@ impl SaProvisionService {
         Ok(list
             .into_iter()
             .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| GoogleDriveHub::is_free_google_group_email(s))
+            .filter(|s| crate::gdrive::is_free_google_group_email(s))
             .collect())
     }
 
@@ -106,6 +107,7 @@ impl SaProvisionService {
     ) {
         let Ok(perms) = self
             .gdrive
+            .admin()
             .list_drive_permissions(admin_acc, &drv.drive_id)
             .await
         else {
@@ -114,7 +116,7 @@ impl SaProvisionService {
         for p in perms {
             let em = p.email_address.trim().to_ascii_lowercase();
             if !p.perm_type.eq_ignore_ascii_case("group")
-                || !GoogleDriveHub::is_free_google_group_email(&em)
+                || !crate::gdrive::is_free_google_group_email(&em)
             {
                 continue;
             }
@@ -165,7 +167,7 @@ impl SaProvisionService {
         let mut out: Vec<serde_json::Value> = by_email
             .into_iter()
             .map(|(email, (drive_names, from_history))| {
-                let manage_url = GoogleDriveHub::free_google_group_manage_url(&email);
+                let manage_url = crate::gdrive::free_google_group_manage_url(&email);
                 let source = if !drive_names.is_empty() {
                     "drive_permissions"
                 } else if from_history {
@@ -298,6 +300,7 @@ impl SaProvisionService {
             if let Some(acc) = target.account.as_ref() {
                 if let Err(err) = self
                     .gdrive
+                    .drive()
                     .stop_watch_channel_interactive(
                         acc,
                         &target.watch.channel_id,

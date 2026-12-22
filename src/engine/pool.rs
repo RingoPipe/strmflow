@@ -223,6 +223,7 @@ impl SyncCoordinator {
         let (accts, pkey, strat, _conc, cooldown) =
             self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
+            .pool()
             .download_file_bytes_pooled(&accts, &pkey, strat, cooldown, &drive.drive_id, file_id)
             .await
     }
@@ -237,11 +238,14 @@ impl SyncCoordinator {
         let (accts, pkey, strat, _conc, cooldown) =
             self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
+            .pool()
             .download_file_to_path_pooled(
-                &accts,
-                &pkey,
-                strat,
-                cooldown,
+                PoolCallCtx {
+                    candidates: &accts,
+                    pool_key: &pkey,
+                    strategy: strat,
+                    cooldown_base_secs: cooldown,
+                },
                 &drive.drive_id,
                 file_id,
                 target,
@@ -269,11 +273,14 @@ impl SyncCoordinator {
         let (accts, pkey, strat, _conc, cooldown) =
             self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
+            .pool()
             .download_file_stream_pooled_range(
-                &accts,
-                &pkey,
-                strat,
-                cooldown,
+                PoolCallCtx {
+                    candidates: &accts,
+                    pool_key: &pkey,
+                    strategy: strat,
+                    cooldown_base_secs: cooldown,
+                },
                 &drive.drive_id,
                 file_id,
                 range_header,
@@ -290,6 +297,7 @@ impl SyncCoordinator {
         let (accts, pkey, strat, _conc, cooldown) =
             self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
+            .pool()
             .list_live_folder_children_pooled(
                 PoolCallCtx {
                     candidates: &accts,

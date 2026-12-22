@@ -3,19 +3,33 @@ mod download;
 mod files;
 mod upload;
 
-pub use changes::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
+pub(crate) use changes::check_incomplete_search;
+#[cfg(test)]
+pub(crate) use changes::should_include_change_for_drive;
+pub use changes::{
+    watch_register_http_error, DriveChangeEntry, SharedDriveBrief, WatchRegistration,
+};
 pub(in crate::gdrive) use download::StreamDownloadRetryPolicy;
 #[cfg(test)]
 pub(in crate::gdrive) use download::MAX_DOWNLOAD_FILE_BYTES;
+pub use files::classify_drive_capabilities;
+pub(in crate::gdrive) use files::parse_file_json;
 #[cfg(test)]
 pub(in crate::gdrive) use upload::ResumableUploadRequest;
 #[allow(unused_imports)]
 pub use upload::RESUMABLE_UPLOAD_CHUNK_SIZE;
 
-use super::{GoogleDriveHub, PoolErrorKind};
+use super::{HubInner, PoolErrorKind};
 use crate::models::GoogleAccount;
 use anyhow::{bail, Result};
 use std::future::Future;
+
+/// Zero-cost borrowed client for single-account Google Drive file, change, watch, download, and
+/// resumable upload APIs.
+#[derive(Clone, Copy)]
+pub struct GdriveDriveClient<'a> {
+    pub(in crate::gdrive) inner: &'a HubInner,
+}
 
 const TRANSFER_MAX_RETRIES: u32 = 4;
 
@@ -48,11 +62,11 @@ fn is_retryable_transfer_status(status: reqwest::StatusCode, err_text: &str) -> 
     false
 }
 
-impl GoogleDriveHub {
+impl GdriveDriveClient<'_> {
     fn transfer_backoff_duration(&self, attempt: u32) -> std::time::Duration {
         let jitter = rand::Rng::gen_range(&mut rand::thread_rng(), 150..650);
         let default_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-        self.compute_backoff_duration(default_ms)
+        self.inner.compute_backoff_duration(default_ms)
     }
 
     /// Shared retry loop for single-shot transfer operations (`download_file_bytes` and
@@ -75,8 +89,8 @@ impl GoogleDriveHub {
         let mut refreshed_auth = false;
 
         for attempt in 0..TRANSFER_MAX_RETRIES {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, false).await?;
+            self.inner.acquire_rate_slot_for(acc).await;
+            let token = self.inner.auth().get_access_token(acc, false).await?;
 
             let resp = match send_attempt(token).await {
                 Ok(r) => r,
@@ -108,7 +122,7 @@ impl GoogleDriveHub {
                 }
             }
 
-            let retry_after = self.parse_retry_after_headers(resp.headers());
+            let retry_after = self.inner.parse_retry_after_headers(resp.headers());
             let txt = resp.text().await.unwrap_or_default();
             if status == reqwest::StatusCode::UNAUTHORIZED
                 && !refreshed_auth
@@ -116,7 +130,7 @@ impl GoogleDriveHub {
             {
                 refreshed_auth = true;
                 crate::metrics::record_gdrive_retry(ctx.method_label, "401");
-                match self.get_access_token(acc, true).await {
+                match self.inner.auth().get_access_token(acc, true).await {
                     Ok(_) => continue,
                     Err(refresh_err) => {
                         tracing::warn!(
@@ -127,7 +141,7 @@ impl GoogleDriveHub {
                             "Token refresh failed after HTTP 401 during transfer"
                         );
                         if matches!(
-                            Self::classify_error(&format!("{:#}", refresh_err)),
+                            super::classify_error(&format!("{:#}", refresh_err)),
                             PoolErrorKind::AuthDead
                                 | PoolErrorKind::RateLimited
                                 | PoolErrorKind::Transient
@@ -144,7 +158,7 @@ impl GoogleDriveHub {
                     || status == reqwest::StatusCode::FORBIDDEN)
             {
                 if let Some(ra) = retry_after {
-                    self.apply_retry_after_cooldown(&acc.id, ra);
+                    self.inner.apply_retry_after_cooldown(&acc.id, ra);
                 }
             }
             if is_retryable && attempt + 1 < TRANSFER_MAX_RETRIES {
@@ -157,7 +171,7 @@ impl GoogleDriveHub {
                 };
                 crate::metrics::record_gdrive_retry(ctx.method_label, reason);
                 let local_dur = self.transfer_backoff_duration(attempt);
-                let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                let dur = super::http::compute_rate_limit_delay(local_dur, retry_after);
                 tokio::time::sleep(dur).await;
                 continue;
             }
@@ -169,7 +183,7 @@ impl GoogleDriveHub {
                 body_snippet = %crate::outbound::truncate_body_for_log(&txt, 512),
                 "Google Drive transfer returned non-success status"
             );
-            match Self::extract_google_api_error_summary(&txt) {
+            match super::http::extract_google_api_error_summary(&txt) {
                 Some(summary) => {
                     bail!(
                         "{} (HTTP {})：{}",

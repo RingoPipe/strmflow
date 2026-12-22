@@ -2,8 +2,8 @@ use super::super::pool::{PoolBeginOutcome, PoolSelectionOutcome, MAX_RATE_LIMIT_
 use super::super::{
     AbortReason, GoogleDriveHub, PoolErrorKind, RampDecision, RampUpCalibrator, RequestAbortCtx,
 };
-use super::shard::{ShardPullOutcome, ShardSplitCtx, TimeShard};
-use super::PooledPullResult;
+use super::shard::{ShardExecCtx, ShardPullOutcome, ShardSplitCtx, TimeShard};
+use super::{PooledPullResult, ShardedPullCallbacks, ShardedPullConfig};
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
@@ -54,22 +54,14 @@ pub(in crate::gdrive) struct ShardedPullRuntime {
 }
 
 impl ShardedPullRuntime {
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::gdrive) fn new(
         hub: GoogleDriveHub,
         pool_accounts: Vec<GoogleAccount>,
         shards: Vec<TimeShard>,
         effective_initial: usize,
-        calibrate: bool,
-        pool_key: String,
-        drive_id: String,
-        is_team_drive: bool,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
         lo_hint: i64,
-        control: Option<Arc<crate::job_control::JobControl>>,
-        progress_cb: ShardedProgressCb,
-        log_cb: CalibrationLogCb,
+        config: ShardedPullConfig,
+        callbacks: ShardedPullCallbacks<ShardedProgressCb, CalibrationLogCb>,
     ) -> Self {
         // Load newest shards first so workers hit dense recent regions immediately and
         // can work-steal/bisect while sparse older shards finish in parallel.
@@ -79,7 +71,7 @@ impl ShardedPullRuntime {
             queue: Arc::new(Mutex::new(queue)),
             active_workers: Arc::new(AtomicUsize::new(0)),
             target_workers: Arc::new(AtomicUsize::new(effective_initial)),
-            calibrating_flag: Arc::new(AtomicBool::new(calibrate)),
+            calibrating_flag: Arc::new(AtomicBool::new(config.plan.calibrate)),
             done_flag: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(tokio::sync::Notify::new()),
             done_notify: Arc::new(tokio::sync::Notify::new()),
@@ -87,18 +79,18 @@ impl ShardedPullRuntime {
             pages_counter: Arc::new(AtomicUsize::new(0)),
             nodes_counter: Arc::new(AtomicUsize::new(0)),
             rate_limit_counter: Arc::new(AtomicUsize::new(0)),
-            progress_cb,
-            log_cb,
+            progress_cb: callbacks.on_progress,
+            log_cb: callbacks.on_calibration_log,
             pool_accounts,
-            control,
+            control: config.control,
             first_err: Mutex::new(None),
             cancelled_flag: AtomicBool::new(false),
             handles: Mutex::new(Vec::new()),
-            pool_key,
-            drive_id,
-            is_team_drive,
-            strategy,
-            cooldown_base_secs,
+            pool_key: config.pool_key,
+            drive_id: config.drive_id,
+            is_team_drive: config.is_team_drive,
+            strategy: config.strategy,
+            cooldown_base_secs: config.cooldown_base_secs,
             lo_hint,
         }
     }
@@ -221,7 +213,7 @@ impl ShardedPullRuntime {
             if self.is_stopping() {
                 return false;
             }
-            let (idx, call_guard) = match self.hub.select_and_begin_from_pool(
+            let (idx, call_guard) = match self.hub.pool().select_and_begin_from_pool(
                 &self.pool_key,
                 self.strategy,
                 &self.pool_accounts,
@@ -232,7 +224,7 @@ impl ShardedPullRuntime {
                 PoolBeginOutcome::Ready(idx, call_guard) => (idx, call_guard),
                 PoolBeginOutcome::AllCooling { earliest_until } => {
                     let remaining = earliest_until.saturating_duration_since(Instant::now());
-                    if cooldown_waits == 0 && remaining <= self.hub.max_pool_cooldown_wait() {
+                    if cooldown_waits == 0 && remaining <= self.hub.inner.max_pool_cooldown_wait() {
                         cooldown_waits += 1;
                         if let Some(reason) =
                             abort_ctx.sleep_until_interruptible(earliest_until).await
@@ -245,7 +237,7 @@ impl ShardedPullRuntime {
                         continue;
                     }
                     if attempts == 0 {
-                        last_e = GoogleDriveHub::format_all_cooling_error(remaining);
+                        last_e = super::super::pool::format_all_cooling_error(remaining);
                         last_kind = Some(PoolErrorKind::RateLimited);
                     }
                     break;
@@ -255,21 +247,21 @@ impl ShardedPullRuntime {
             attempts += 1;
             let acc = &self.pool_accounts[idx];
             tried.insert(acc.id.clone());
-            let res = self
-                .hub
-                .pull_single_time_shard(
-                    acc,
-                    &self.drive_id,
-                    self.is_team_drive,
-                    shard,
+            let exec_ctx = ShardExecCtx {
+                abort_ctx: RequestAbortCtx::new(
                     self.control.as_deref(),
                     Some(self.done_flag.as_ref()),
                     Some(self.done_notify.as_ref()),
-                    &self.pages_counter,
-                    &self.nodes_counter,
-                    Some(split_ctx),
-                    shard_progress,
-                )
+                ),
+                pages_counter: &self.pages_counter,
+                nodes_counter: &self.nodes_counter,
+                split_ctx: Some(split_ctx),
+                on_progress: shard_progress,
+            };
+            let res = self
+                .hub
+                .tree()
+                .pull_single_time_shard(acc, &self.drive_id, self.is_team_drive, shard, &exec_ctx)
                 .await;
 
             match res {
@@ -289,14 +281,14 @@ impl ShardedPullRuntime {
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let kind = GoogleDriveHub::classify_drive_scoped_error(&msg);
+                    let kind = super::super::classify_drive_scoped_error(&msg);
                     last_kind = Some(kind);
                     if kind == PoolErrorKind::RateLimited {
                         self.rate_limit_counter.fetch_add(1, Ordering::Relaxed);
                         rate_limit_hits += 1;
                     }
                     call_guard.mark_error();
-                    self.hub.record_pool_error(
+                    self.hub.pool().record_pool_error(
                         &acc.id,
                         &self.drive_id,
                         kind,
@@ -345,7 +337,7 @@ impl ShardedPullRuntime {
             return None;
         }
         let empty = HashSet::new();
-        match self.hub.peek_pool_selection(
+        match self.hub.pool().peek_pool_selection(
             &self.pool_key,
             self.strategy,
             &self.pool_accounts,
@@ -355,7 +347,7 @@ impl ShardedPullRuntime {
         ) {
             PoolSelectionOutcome::AllCooling { earliest_until } => {
                 let remaining = earliest_until.saturating_duration_since(Instant::now());
-                if remaining > self.hub.max_pool_cooldown_wait() {
+                if remaining > self.hub.inner.max_pool_cooldown_wait() {
                     return None;
                 }
                 if let Some(reason) = abort_ctx.sleep_until_interruptible(earliest_until).await {
@@ -369,6 +361,7 @@ impl ShardedPullRuntime {
             PoolSelectionOutcome::Ready(_) => {
                 let backoff = self
                     .hub
+                    .inner
                     .compute_backoff_duration(500 * (u64::from(shard.retry_count) + 1));
                 if let Some(reason) = abort_ctx.sleep_interruptible(backoff).await {
                     if reason == AbortReason::UserCancelled {
@@ -424,7 +417,7 @@ impl ShardedPullRuntime {
                 if rt.done_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                let tick_interval = rt.hub.calibration_interval();
+                let tick_interval = rt.hub.tree().calibration_interval();
                 let _ = tokio::time::timeout(tick_interval, rt.done_notify.notified()).await;
                 if rt.done_flag.load(Ordering::SeqCst) {
                     break;

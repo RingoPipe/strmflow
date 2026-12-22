@@ -2,9 +2,11 @@ mod runtime;
 mod shard;
 
 pub(in crate::gdrive) use runtime::ShardedPullRuntime;
+pub use shard::{
+    build_time_shards, split_time_shard_remaining, PooledPullPlan, PooledPullResult, TimeShard,
+};
 #[cfg(test)]
-pub(in crate::gdrive) use shard::ShardPullOutcome;
-pub use shard::{PooledPullPlan, PooledPullResult, TimeShard};
+pub(in crate::gdrive) use shard::{ShardExecCtx, ShardPullOutcome};
 
 use super::pool::{PoolBeginOutcome, MAX_RATE_LIMIT_FAILOVER_HITS};
 use super::{
@@ -18,7 +20,60 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-impl GoogleDriveHub {
+/// Zero-cost borrowed client for full-drive tree pulling and sharded/calibrated tree traversal.
+#[derive(Clone, Copy)]
+pub struct GdriveTreeClient<'a> {
+    pub(in crate::gdrive) hub: &'a GoogleDriveHub,
+}
+
+/// Configuration for a sharded pooled full-tree pull.
+#[derive(Clone)]
+pub struct ShardedPullConfig {
+    pub pool_key: String,
+    pub drive_id: String,
+    pub is_team_drive: bool,
+    pub strategy: PoolScheduleStrategy,
+    pub plan: PooledPullPlan,
+    pub cooldown_base_secs: u64,
+    pub control: Option<Arc<crate::job_control::JobControl>>,
+}
+
+/// Progress and calibration log callbacks for a sharded pooled full-tree pull.
+pub struct ShardedPullCallbacks<F, L> {
+    pub on_progress: F,
+    pub on_calibration_log: L,
+}
+
+/// Returns the empirical sweet-spot stream cap for a warm drive with `known_nodes > 0`.
+/// Cold drives (`known_nodes <= 0`) return `None` so full carrier stream cap is used.
+/// Empirically calibrated from Group D end-to-end pulls across 16k / 44k / 415k drives.
+pub fn recommended_workers_for_nodes(known_nodes: i64) -> Option<usize> {
+    if known_nodes <= 0 {
+        return None;
+    }
+    let n = known_nodes as usize;
+    let cap = match n {
+        1..=19_999 => 8,
+        20_000..=99_999 => n.div_ceil(3_000).clamp(12, 32),
+        100_000..=299_999 => n.div_ceil(5_000).clamp(32, 64),
+        300_000..=599_999 => 120,
+        600_000..=1_199_999 => 160,
+        _ => 200,
+    };
+    Some(cap)
+}
+
+impl GdriveTreeClient<'_> {
+    #[doc(hidden)]
+    pub fn set_calibration_interval(&self, interval: std::time::Duration) {
+        *self.hub.inner.calibration_interval.write() =
+            interval.max(super::MIN_CALIBRATION_INTERVAL);
+    }
+
+    pub fn calibration_interval(&self) -> std::time::Duration {
+        *self.hub.inner.calibration_interval.read()
+    }
+
     /// Returns `Ok(None)` when cancelled by user (caller leaves existing SQLite tree untouched).
     pub async fn pull_full_drive_tree_controlled<F>(
         &self,
@@ -37,6 +92,9 @@ impl GoogleDriveHub {
             }
         }
         let start_token = self
+            .hub
+            .inner
+            .drive()
             .get_start_page_token(acc, drive_id, is_team_drive)
             .await?;
         let mut nodes = Vec::new();
@@ -70,8 +128,10 @@ impl GoogleDriveHub {
                 q.push(("pageToken", page_token.clone()));
             }
 
-            let files_url = self.drive_v3_url("/files");
+            let files_url = self.hub.inner.drive_v3_url("/files");
             let val = match self
+                .hub
+                .inner
                 .get_json_with_retry_controlled(
                     acc,
                     &files_url,
@@ -95,10 +155,10 @@ impl GoogleDriveHub {
                 }
             };
             page_num += 1;
-            Self::check_incomplete_search(&val, "单流全量拉树", page_num)?;
+            super::drive::check_incomplete_search(&val, "单流全量拉树", page_num)?;
             if let Some(files) = val.get("files").and_then(|v| v.as_array()) {
                 for f in files {
-                    if let Some(node) = Self::parse_file_json(f, drive_id) {
+                    if let Some(node) = super::drive::parse_file_json(f, drive_id) {
                         nodes.push(node);
                     }
                 }
@@ -113,6 +173,8 @@ impl GoogleDriveHub {
                 break;
             }
             if self
+                .hub
+                .inner
                 .sleep_list_delay(Some(RequestAbortCtx::from_control(control)))
                 .await
                 .is_some()
@@ -126,43 +188,16 @@ impl GoogleDriveHub {
         Ok(Some((start_token, nodes)))
     }
 
-    /// Returns the empirical sweet-spot stream cap for a warm drive with `known_nodes > 0`.
-    /// Cold drives (`known_nodes <= 0`) return `None` so full carrier stream cap is used.
-    /// Empirically calibrated from Group D end-to-end pulls across 16k / 44k / 415k drives.
-    pub fn recommended_workers_for_nodes(known_nodes: i64) -> Option<usize> {
-        if known_nodes <= 0 {
-            return None;
-        }
-        let n = known_nodes as usize;
-        let cap = match n {
-            1..=19_999 => 8,
-            20_000..=99_999 => n.div_ceil(3_000).clamp(12, 32),
-            100_000..=299_999 => n.div_ceil(5_000).clamp(32, 64),
-            300_000..=599_999 => 120,
-            600_000..=1_199_999 => 160,
-            _ => 200,
-        };
-        Some(cap)
-    }
-
     /// Stream-oriented concurrent time-sharded full-tree pull.
     /// Decouples stream count from carrier size: even a single-account Shared Drive carrier
     /// can execute multi-stream sharded pulls (recommended cap 16 streams, override up to 36),
     /// while multi-account pools scale cleanly up to `min(N*8, P*200, 512)` streams.
-    #[allow(clippy::too_many_arguments)]
     pub async fn pull_full_drive_tree_pooled<F, L>(
         &self,
         primary_acc: &GoogleAccount,
         pool_accounts: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        plan: PooledPullPlan,
-        cooldown_base_secs: u64,
-        drive_id: &str,
-        is_team_drive: bool,
-        control: Option<Arc<crate::job_control::JobControl>>,
-        on_progress: F,
-        on_calibration_log: L,
+        config: ShardedPullConfig,
+        callbacks: ShardedPullCallbacks<F, L>,
     ) -> Result<Option<PooledPullResult>>
     where
         F: Fn(usize, usize, usize, bool) + Send + Sync + 'static,
@@ -175,53 +210,47 @@ impl GoogleDriveHub {
             .collect();
         let n_accounts = active_pool.len();
         let n_projects = count_distinct_projects(&active_pool);
-        let stream_cap = if plan.max_streams > 0 {
-            plan.max_streams.clamp(1, hard_tree_stream_cap(n_accounts))
+        let stream_cap = if config.plan.max_streams > 0 {
+            config
+                .plan
+                .max_streams
+                .clamp(1, hard_tree_stream_cap(n_accounts))
         } else {
             recommended_tree_stream_cap(n_accounts, n_projects)
         };
-        let effective_initial = if plan.calibrate {
-            plan.fixed_workers.max(2).min(stream_cap).max(1)
+        let effective_initial = if config.plan.calibrate {
+            config.plan.fixed_workers.max(2).min(stream_cap).max(1)
         } else {
-            plan.fixed_workers.max(1).min(stream_cap)
+            config.plan.fixed_workers.max(1).min(stream_cap)
         };
 
         // Fallback to single stream only for personal My Drive, empty pool, or explicit 1-stream manual mode
         if active_pool.is_empty()
-            || (!plan.calibrate && effective_initial <= 1)
-            || !is_team_drive
-            || drive_id == "root"
+            || (!config.plan.calibrate && effective_initial <= 1)
+            || !config.is_team_drive
+            || config.drive_id == "root"
         {
             let acc = active_pool.first().unwrap_or(primary_acc);
             return self
                 .pull_single_stream_fallback(
                     acc,
-                    drive_id,
-                    is_team_drive,
-                    control.as_deref(),
-                    plan.calibrate,
-                    on_progress,
+                    &config.drive_id,
+                    config.is_team_drive,
+                    config.control.as_deref(),
+                    config.plan.calibrate,
+                    callbacks.on_progress,
                 )
                 .await;
         }
 
-        if let Some(ref ctrl) = control {
+        if let Some(ref ctrl) = config.control {
             if ctrl.wait_if_paused_or_cancelled().await {
                 return Ok(None);
             }
         }
 
         let Some((start_token, probe_acc)) = self
-            .probe_start_page_token_pooled(
-                primary_acc,
-                &active_pool,
-                pool_key,
-                strategy,
-                cooldown_base_secs,
-                drive_id,
-                is_team_drive,
-                control.as_deref(),
-            )
+            .probe_start_page_token_pooled(primary_acc, &active_pool, &config)
             .await?
         else {
             return Ok(None);
@@ -230,41 +259,38 @@ impl GoogleDriveHub {
         let Some((lo, shards)) = self
             .init_sharded_pull_shards(
                 &probe_acc,
-                drive_id,
-                is_team_drive,
-                plan.calibrate,
+                &config.drive_id,
+                config.is_team_drive,
+                config.plan.calibrate,
                 effective_initial,
-                cooldown_base_secs,
+                config.cooldown_base_secs,
             )
             .await?
         else {
             return self
                 .pull_single_stream_fallback(
                     &probe_acc,
-                    drive_id,
-                    is_team_drive,
-                    control.as_deref(),
-                    plan.calibrate,
-                    on_progress,
+                    &config.drive_id,
+                    config.is_team_drive,
+                    config.control.as_deref(),
+                    config.plan.calibrate,
+                    callbacks.on_progress,
                 )
                 .await;
         };
 
+        let calibrate = config.plan.calibrate;
         let runtime = Arc::new(ShardedPullRuntime::new(
-            self.clone(),
+            self.hub.clone(),
             active_pool,
             shards,
             effective_initial,
-            plan.calibrate,
-            pool_key.to_string(),
-            drive_id.to_string(),
-            is_team_drive,
-            strategy,
-            cooldown_base_secs,
             lo,
-            control,
-            Arc::new(on_progress),
-            Arc::new(on_calibration_log),
+            config,
+            ShardedPullCallbacks {
+                on_progress: Arc::new(callbacks.on_progress),
+                on_calibration_log: Arc::new(callbacks.on_calibration_log),
+            },
         ));
 
         let pull_started = Instant::now();
@@ -276,14 +302,14 @@ impl GoogleDriveHub {
             effective_initial,
             stream_cap,
         )));
-        let supervisor_handle = if plan.calibrate && stream_cap > effective_initial {
+        let supervisor_handle = if calibrate && stream_cap > effective_initial {
             Some(runtime.spawn_calibration_supervisor(calibrator_state.clone(), effective_initial))
         } else {
             None
         };
 
         runtime.drain_workers(supervisor_handle).await;
-        runtime.finalize_pull_result(start_token, &calibrator_state, plan.calibrate, pull_started)
+        runtime.finalize_pull_result(start_token, &calibrator_state, calibrate, pull_started)
     }
 
     async fn pull_single_stream_fallback<F>(
@@ -314,17 +340,11 @@ impl GoogleDriveHub {
 
     /// Captures `startPageToken` via a healthy carrier account, preferring the active pool with failover
     /// so an expired primary OAuth token never blocks a drive backed by healthy SA pool accounts.
-    #[allow(clippy::too_many_arguments)]
     async fn probe_start_page_token_pooled(
         &self,
         primary_acc: &GoogleAccount,
         active_pool: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
-        drive_id: &str,
-        is_team_drive: bool,
-        control: Option<&crate::job_control::JobControl>,
+        config: &ShardedPullConfig,
     ) -> Result<Option<(String, GoogleAccount)>> {
         let mut tried_probe_ids = HashSet::new();
         let mut last_probe_err: Option<anyhow::Error> = None;
@@ -333,24 +353,24 @@ impl GoogleDriveHub {
         let mut attempts = 0usize;
         let mut hit_all_cooling = false;
         let max_probe_attempts = active_pool.len().clamp(1, 8);
-        let abort_ctx = RequestAbortCtx::from_control(control);
+        let abort_ctx = RequestAbortCtx::from_control(config.control.as_deref());
 
         while attempts < max_probe_attempts {
             if abort_ctx.check_aborted().is_some() {
                 return Ok(None);
             }
-            let (idx, call_guard) = match self.select_and_begin_from_pool(
-                pool_key,
-                strategy,
+            let (idx, call_guard) = match self.hub.pool().select_and_begin_from_pool(
+                &config.pool_key,
+                config.strategy,
                 active_pool,
-                drive_id,
+                &config.drive_id,
                 &tried_probe_ids,
                 false,
             ) {
                 PoolBeginOutcome::Ready(idx, call_guard) => (idx, call_guard),
                 PoolBeginOutcome::AllCooling { earliest_until } => {
                     let remaining = earliest_until.saturating_duration_since(Instant::now());
-                    if cooldown_waits == 0 && remaining <= self.max_pool_cooldown_wait() {
+                    if cooldown_waits == 0 && remaining <= self.hub.inner.max_pool_cooldown_wait() {
                         cooldown_waits += 1;
                         if abort_ctx
                             .sleep_until_interruptible(earliest_until)
@@ -363,7 +383,7 @@ impl GoogleDriveHub {
                     }
                     hit_all_cooling = true;
                     if last_probe_err.is_none() {
-                        last_probe_err = Some(Self::format_all_cooling_error(remaining));
+                        last_probe_err = Some(super::pool::format_all_cooling_error(remaining));
                     }
                     break;
                 }
@@ -373,7 +393,10 @@ impl GoogleDriveHub {
             let cand = &active_pool[idx];
             tried_probe_ids.insert(cand.id.clone());
             match self
-                .get_start_page_token(cand, drive_id, is_team_drive)
+                .hub
+                .inner
+                .drive()
+                .get_start_page_token(cand, &config.drive_id, config.is_team_drive)
                 .await
             {
                 Ok(tok) => {
@@ -382,9 +405,15 @@ impl GoogleDriveHub {
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let kind = Self::classify_drive_scoped_error(&msg);
+                    let kind = super::classify_drive_scoped_error(&msg);
                     call_guard.mark_error();
-                    self.record_pool_error(&cand.id, drive_id, kind, cooldown_base_secs, &msg);
+                    self.hub.pool().record_pool_error(
+                        &cand.id,
+                        &config.drive_id,
+                        kind,
+                        config.cooldown_base_secs,
+                        &msg,
+                    );
                     last_probe_err = Some(e);
                     if kind == PoolErrorKind::RateLimited {
                         rate_limit_hits += 1;
@@ -399,10 +428,13 @@ impl GoogleDriveHub {
         if !hit_all_cooling
             && rate_limit_hits < MAX_RATE_LIMIT_FAILOVER_HITS
             && !tried_probe_ids.contains(&primary_acc.id)
-            && !self.is_account_cooling(&primary_acc.id)
+            && !self.hub.pool().is_account_cooling(&primary_acc.id)
         {
             let tok = self
-                .get_start_page_token(primary_acc, drive_id, is_team_drive)
+                .hub
+                .inner
+                .drive()
+                .get_start_page_token(primary_acc, &config.drive_id, config.is_team_drive)
                 .await?;
             return Ok(Some((tok, primary_acc.clone())));
         }
@@ -428,8 +460,8 @@ impl GoogleDriveHub {
             Ok(None) => return Ok(None),
             Err(e) => {
                 let msg = e.to_string();
-                if Self::classify_error(&msg) == PoolErrorKind::RateLimited {
-                    self.record_pool_error(
+                if super::classify_error(&msg) == PoolErrorKind::RateLimited {
+                    self.hub.pool().record_pool_error(
                         &probe_acc.id,
                         drive_id,
                         PoolErrorKind::RateLimited,
@@ -449,8 +481,8 @@ impl GoogleDriveHub {
             Ok(None) => return Ok(None),
             Err(e) => {
                 let msg = e.to_string();
-                if Self::classify_error(&msg) == PoolErrorKind::RateLimited {
-                    self.record_pool_error(
+                if super::classify_error(&msg) == PoolErrorKind::RateLimited {
+                    self.hub.pool().record_pool_error(
                         &probe_acc.id,
                         drive_id,
                         PoolErrorKind::RateLimited,
@@ -467,7 +499,7 @@ impl GoogleDriveHub {
         } else {
             (effective_initial * 2).clamp(2, 512)
         };
-        let shards = Self::build_time_shards(min_ts, max_ts, init_shard_count);
+        let shards = build_time_shards(min_ts, max_ts, init_shard_count);
         if shards.len() <= 1 {
             return Ok(None);
         }
