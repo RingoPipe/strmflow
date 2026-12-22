@@ -287,14 +287,18 @@ async fn save_cloud_file_content(
     let updated = coord
         .gdrive
         .upload_metadata_file_pooled(
-            &write_pool.accts,
-            &write_pool.pool_key,
-            write_pool.strategy,
-            write_pool.cooldown_secs,
-            &write_pool.drive_id,
-            &node.parent_id,
-            Some(&node.id),
-            &node.name,
+            crate::gdrive::PoolCallCtx {
+                candidates: &write_pool.accts,
+                pool_key: &write_pool.pool_key,
+                strategy: write_pool.strategy,
+                cooldown_base_secs: write_pool.cooldown_secs,
+            },
+            crate::gdrive::UploadFileRequest {
+                drive_id: &write_pool.drive_id,
+                parent_id: &node.parent_id,
+                existing_file_id: Some(&node.id),
+                file_name: &node.name,
+            },
             content.as_bytes(),
         )
         .await?;

@@ -2053,10 +2053,12 @@ async fn test_copy_cloud_folder_recursive_403_404_does_not_poison_dst_drive_pool
     let follow_up = coord
         .gdrive
         .create_folder_pooled(
-            std::slice::from_ref(&acc_w1),
-            "write:pool_no_poison",
-            PoolScheduleStrategy::Failover,
-            5,
+            crate::gdrive::PoolCallCtx {
+                candidates: std::slice::from_ref(&acc_w1),
+                pool_key: "write:pool_no_poison",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+            },
             &dst_drive.drive_id,
             "dst_parent",
             "StillWritable",

@@ -50,6 +50,22 @@ pub struct WatchRegistration {
     pub expiration_ms: i64,
 }
 
+#[derive(Clone, Copy)]
+struct WatchChannelRequest<'a> {
+    drive_id: &'a str,
+    is_team_drive: bool,
+    page_token: &'a str,
+    callback_url: &'a str,
+    channel_token: &'a str,
+}
+
+#[derive(Clone, Copy)]
+struct WatchRetryPolicy {
+    max_attempts: u32,
+    retry_transient: bool,
+    max_retry_delay: Option<Duration>,
+}
+
 impl GoogleDriveHub {
     pub async fn list_accessible_shared_drives(
         &self,
@@ -351,26 +367,19 @@ impl GoogleDriveHub {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn register_watch_channel_inner(
         &self,
         acc: &GoogleAccount,
-        drive_id: &str,
-        is_team_drive: bool,
-        page_token: &str,
-        callback_url: &str,
-        channel_token: &str,
-        max_attempts: u32,
-        retry_transient: bool,
-        max_retry_delay: Option<Duration>,
+        req: WatchChannelRequest<'_>,
+        retry: WatchRetryPolicy,
     ) -> Result<WatchRegistration> {
         let mut q = vec![
-            ("pageToken", page_token.to_string()),
+            ("pageToken", req.page_token.to_string()),
             ("supportsAllDrives", "true".to_string()),
             ("includeItemsFromAllDrives", "true".to_string()),
         ];
-        if is_team_drive && drive_id != "root" {
-            q.push(("driveId", drive_id.to_string()));
+        if req.is_team_drive && req.drive_id != "root" {
+            q.push(("driveId", req.drive_id.to_string()));
         }
 
         let watch_url = self.api_url("/drive/v3/changes/watch");
@@ -382,8 +391,8 @@ impl GoogleDriveHub {
             json!({
                 "id": channel_id,
                 "type": "web_hook",
-                "address": callback_url,
-                "token": channel_token,
+                "address": req.callback_url,
+                "token": req.channel_token,
                 "expiration": exp_ms,
             })
         };
@@ -394,9 +403,9 @@ impl GoogleDriveHub {
                 &q,
                 crate::gdrive::http::RetryJsonBody::PerAttempt(&mut build_body),
                 crate::gdrive::http::UnrestrictedPostOptions {
-                    max_attempts,
-                    retry_transient,
-                    max_retry_delay,
+                    max_attempts: retry.max_attempts,
+                    retry_transient: retry.retry_transient,
+                    max_retry_delay: retry.max_retry_delay,
                     response_mode: RetryResponseMode::StrictJsonOkNoBodyRetry,
                     exhaust_label: "Google Drive Watch",
                     abort_ctx: None,
@@ -417,14 +426,18 @@ impl GoogleDriveHub {
     ) -> Result<WatchRegistration> {
         self.register_watch_channel_inner(
             acc,
-            drive_id,
-            is_team_drive,
-            page_token,
-            callback_url,
-            channel_token,
-            4,
-            true,
-            Some(Duration::from_secs(5)),
+            WatchChannelRequest {
+                drive_id,
+                is_team_drive,
+                page_token,
+                callback_url,
+                channel_token,
+            },
+            WatchRetryPolicy {
+                max_attempts: 4,
+                retry_transient: true,
+                max_retry_delay: Some(Duration::from_secs(5)),
+            },
         )
         .await
     }
@@ -442,14 +455,18 @@ impl GoogleDriveHub {
     ) -> Result<WatchRegistration> {
         self.register_watch_channel_inner(
             acc,
-            drive_id,
-            is_team_drive,
-            page_token,
-            callback_url,
-            channel_token,
-            2,
-            false,
-            None,
+            WatchChannelRequest {
+                drive_id,
+                is_team_drive,
+                page_token,
+                callback_url,
+                channel_token,
+            },
+            WatchRetryPolicy {
+                max_attempts: 2,
+                retry_transient: false,
+                max_retry_delay: None,
+            },
         )
         .await
     }

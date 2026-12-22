@@ -1,5 +1,5 @@
 use super::helpers::*;
-use crate::gdrive::tree::{ShardPullOutcome, ShardedPullRuntime};
+use crate::gdrive::tree::{ShardExecCtx, ShardPullOutcome, ShardedPullRuntime};
 use crate::gdrive::*;
 use crate::models::{CloudNode, PoolScheduleStrategy};
 use anyhow::anyhow;
@@ -248,21 +248,16 @@ async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_fla
     let first_err: Mutex<Option<anyhow::Error>> =
         Mutex::new(Some(anyhow!("sibling shard fatal error")));
 
+    let exec_ctx = ShardExecCtx {
+        abort_ctx: RequestAbortCtx::new(Some(&ctrl), Some(&done_flag), Some(&done_notify)),
+        pages_counter: &pages_counter,
+        nodes_counter: &nodes_counter,
+        split_ctx: None,
+        on_progress: &|_, _| {},
+    };
     // Sibling shard sees done_flag=true while JobControl is NOT cancelled
     let outcome = hub
-        .pull_single_time_shard(
-            &acc,
-            "drv1",
-            true,
-            &shard,
-            Some(&ctrl),
-            Some(&done_flag),
-            Some(&done_notify),
-            &pages_counter,
-            &nodes_counter,
-            None,
-            &|_, _| {},
-        )
+        .pull_single_time_shard(&acc, "drv1", true, &shard, &exec_ctx)
         .await
         .unwrap();
 
@@ -296,19 +291,7 @@ async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_fla
     // When JobControl IS cancelled, pull_single_time_shard must return Cancelled even if done_flag is also set
     ctrl.cancel();
     let cancel_outcome = hub
-        .pull_single_time_shard(
-            &acc,
-            "drv1",
-            true,
-            &shard,
-            Some(&ctrl),
-            Some(&done_flag),
-            Some(&done_notify),
-            &pages_counter,
-            &nodes_counter,
-            None,
-            &|_, _| {},
-        )
+        .pull_single_time_shard(&acc, "drv1", true, &shard, &exec_ctx)
         .await
         .unwrap();
     assert!(matches!(cancel_outcome, ShardPullOutcome::Cancelled));
@@ -338,16 +321,24 @@ fn build_runtime() -> Arc<ShardedPullRuntime> {
         Vec::new(),
         Vec::new(),
         2,
-        false,
-        "pool-test".to_string(),
-        "drv-zero-clone".to_string(),
-        true,
-        PoolScheduleStrategy::LeastInflight,
-        30,
         0,
-        None,
-        Arc::new(|_, _, _, _| {}),
-        Arc::new(|_| {}),
+        ShardedPullConfig {
+            pool_key: "pool-test".to_string(),
+            drive_id: "drv-zero-clone".to_string(),
+            is_team_drive: true,
+            strategy: PoolScheduleStrategy::LeastInflight,
+            plan: PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 2,
+                calibrate: false,
+            },
+            cooldown_base_secs: 30,
+            control: None,
+        },
+        ShardedPullCallbacks {
+            on_progress: Arc::new(|_, _, _, _| {}),
+            on_calibration_log: Arc::new(|_| {}),
+        },
     ))
 }
 
@@ -514,19 +505,23 @@ async fn test_single_account_tree_pull_requeues_transient_shard_without_aborting
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
-            "pool-tree-requeue",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 4,
-                max_streams: 4,
-                calibrate: false,
+            ShardedPullConfig {
+                pool_key: "pool-tree-requeue".to_string(),
+                drive_id: "drv-requeue".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 4,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 5,
+                control: None,
             },
-            5,
-            "drv-requeue",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("single-account tree pull should re-queue transiently failed shard and succeed")

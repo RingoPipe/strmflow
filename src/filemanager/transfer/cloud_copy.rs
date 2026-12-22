@@ -123,10 +123,12 @@ pub(super) async fn create_cloud_folder_levels(
             let created = coord
                 .gdrive
                 .create_folder_pooled(
-                    pool.write_accts,
-                    pool.pool_key,
-                    pool.strategy,
-                    pool.cooldown_secs,
+                    crate::gdrive::PoolCallCtx {
+                        candidates: pool.write_accts,
+                        pool_key: pool.pool_key,
+                        strategy: pool.strategy,
+                        cooldown_base_secs: pool.cooldown_secs,
+                    },
                     pool.dst_drive_id,
                     &mapped_parent,
                     &d.name,
@@ -247,14 +249,18 @@ async fn copy_cloud_folder_files(
         coord
             .gdrive
             .copy_file_pooled(
-                pool.write_accts,
-                pool.pool_key,
-                pool.strategy,
-                pool.cooldown_secs,
-                pool.dst_drive_id,
-                &f.id,
-                &mapped_parent,
-                Some(&f.name),
+                crate::gdrive::PoolCallCtx {
+                    candidates: pool.write_accts,
+                    pool_key: pool.pool_key,
+                    strategy: pool.strategy,
+                    cooldown_base_secs: pool.cooldown_secs,
+                },
+                crate::gdrive::CopyFileRequest {
+                    drive_id: pool.dst_drive_id,
+                    file_id: &f.id,
+                    dst_parent_id: &mapped_parent,
+                    new_name: Some(&f.name),
+                },
             )
             .await
     };
@@ -467,10 +473,12 @@ pub(super) async fn copy_cloud_folder_recursive_with_pool(
     let new_root = coord
         .gdrive
         .create_folder_pooled(
-            dir_pool.write_accts,
-            dir_pool.pool_key,
-            dir_pool.strategy,
-            dir_pool.cooldown_secs,
+            crate::gdrive::PoolCallCtx {
+                candidates: dir_pool.write_accts,
+                pool_key: dir_pool.pool_key,
+                strategy: dir_pool.strategy,
+                cooldown_base_secs: dir_pool.cooldown_secs,
+            },
             dir_pool.dst_drive_id,
             dst_parent_id,
             &src_folder.name,
@@ -621,14 +629,18 @@ async fn copy_top_level_files_pooled(
             match coord
                 .gdrive
                 .copy_file_pooled(
-                    &accts,
-                    &ctx.dst_write_pool.pool_key,
-                    ctx.dst_write_pool.strategy,
-                    ctx.dst_write_pool.cooldown_secs,
-                    &ctx.dst_drive.drive_id,
-                    &node.id,
-                    &ctx.dst_fid,
-                    Some(&node.name),
+                    crate::gdrive::PoolCallCtx {
+                        candidates: &accts,
+                        pool_key: &ctx.dst_write_pool.pool_key,
+                        strategy: ctx.dst_write_pool.strategy,
+                        cooldown_base_secs: ctx.dst_write_pool.cooldown_secs,
+                    },
+                    crate::gdrive::CopyFileRequest {
+                        drive_id: &ctx.dst_drive.drive_id,
+                        file_id: &node.id,
+                        dst_parent_id: &ctx.dst_fid,
+                        new_name: Some(&node.name),
+                    },
                 )
                 .await
             {

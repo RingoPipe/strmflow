@@ -4,7 +4,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 pub(in crate::gdrive) enum ShardPullOutcome {
@@ -47,6 +47,14 @@ pub(in crate::gdrive) struct ShardSplitCtx {
     pub(super) active_workers: Arc<AtomicUsize>,
     pub(super) target_workers: Arc<AtomicUsize>,
     pub(super) lo_hint: i64,
+}
+
+pub(in crate::gdrive) struct ShardExecCtx<'a> {
+    pub(in crate::gdrive) abort_ctx: RequestAbortCtx<'a>,
+    pub(in crate::gdrive) pages_counter: &'a AtomicUsize,
+    pub(in crate::gdrive) nodes_counter: &'a AtomicUsize,
+    pub(in crate::gdrive) split_ctx: Option<&'a ShardSplitCtx>,
+    pub(in crate::gdrive) on_progress: &'a (dyn Fn(usize, usize) + Send + Sync),
 }
 
 #[derive(Debug, Clone)]
@@ -193,36 +201,23 @@ impl GoogleDriveHub {
         Ok(ts)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::gdrive) async fn pull_single_time_shard(
         &self,
         acc: &GoogleAccount,
         drive_id: &str,
         is_team_drive: bool,
         shard: &TimeShard,
-        control: Option<&crate::job_control::JobControl>,
-        done_flag: Option<&AtomicBool>,
-        done_notify: Option<&tokio::sync::Notify>,
-        pages_counter: &AtomicUsize,
-        nodes_counter: &AtomicUsize,
-        split_ctx: Option<&ShardSplitCtx>,
-        on_progress: &(dyn Fn(usize, usize) + Send + Sync),
+        exec_ctx: &ShardExecCtx<'_>,
     ) -> Result<ShardPullOutcome> {
-        let want_ordered_split = split_ctx.is_some();
+        let want_ordered_split = exec_ctx.split_ctx.is_some();
         match self
             .pull_single_time_shard_pass(
                 acc,
                 drive_id,
                 is_team_drive,
                 shard,
-                control,
-                done_flag,
-                done_notify,
-                pages_counter,
-                nodes_counter,
-                if want_ordered_split { split_ctx } else { None },
+                exec_ctx,
                 want_ordered_split,
-                on_progress,
             )
             .await
         {
@@ -236,14 +231,8 @@ impl GoogleDriveHub {
                     drive_id,
                     is_team_drive,
                     shard,
-                    control,
-                    done_flag,
-                    done_notify,
-                    pages_counter,
-                    nodes_counter,
-                    None,
+                    exec_ctx,
                     false,
-                    on_progress,
                 )
                 .await
             }
@@ -342,21 +331,14 @@ impl GoogleDriveHub {
         None
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn pull_single_time_shard_pass(
         &self,
         acc: &GoogleAccount,
         drive_id: &str,
         is_team_drive: bool,
         shard: &TimeShard,
-        control: Option<&crate::job_control::JobControl>,
-        done_flag: Option<&AtomicBool>,
-        done_notify: Option<&tokio::sync::Notify>,
-        pages_counter: &AtomicUsize,
-        nodes_counter: &AtomicUsize,
-        split_ctx: Option<&ShardSplitCtx>,
+        exec_ctx: &ShardExecCtx<'_>,
         use_order_by_desc: bool,
-        on_progress: &(dyn Fn(usize, usize) + Send + Sync),
     ) -> Result<ShardPullOutcome> {
         let q_expr = Self::build_shard_query_expr(shard);
         let (mut out, mut page_token, mut pages_in_shard) = (Vec::new(), String::new(), 0usize);
@@ -364,12 +346,16 @@ impl GoogleDriveHub {
             (use_order_by_desc, None, None);
 
         loop {
-            if let Some(ctrl) = control {
+            if let Some(ctrl) = exec_ctx.abort_ctx.control {
                 if ctrl.wait_if_paused_or_cancelled().await {
                     return Ok(ShardPullOutcome::Cancelled);
                 }
             }
-            if done_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+            if exec_ctx
+                .abort_ctx
+                .done_flag
+                .is_some_and(|f| f.load(Ordering::SeqCst))
+            {
                 return Ok(ShardPullOutcome::PeerAborted);
             }
             let q = Self::build_shard_page_query(
@@ -379,10 +365,9 @@ impl GoogleDriveHub {
                 use_order_by_desc,
                 &page_token,
             );
-            let abort_ctx = RequestAbortCtx::new(control, done_flag, done_notify);
             let files_url = self.drive_v3_url("/files");
             let val = match self
-                .get_json_with_retry_controlled(acc, &files_url, &q, Some(abort_ctx))
+                .get_json_with_retry_controlled(acc, &files_url, &q, Some(exec_ctx.abort_ctx))
                 .await?
             {
                 ControlledJsonOutcome::Value(v) => v,
@@ -403,9 +388,9 @@ impl GoogleDriveHub {
                 &mut prev_mtime,
                 &mut min_seen_ts,
             );
-            let p_now = pages_counter.fetch_add(1, Ordering::Relaxed) + 1;
-            let n_now = nodes_counter.fetch_add(added, Ordering::Relaxed) + added;
-            on_progress(p_now, n_now);
+            let p_now = exec_ctx.pages_counter.fetch_add(1, Ordering::Relaxed) + 1;
+            let n_now = exec_ctx.nodes_counter.fetch_add(added, Ordering::Relaxed) + added;
+            (exec_ctx.on_progress)(p_now, n_now);
 
             page_token = val
                 .get("nextPageToken")
@@ -420,12 +405,12 @@ impl GoogleDriveHub {
             // strictly fall within `[start_ts, cursor_ts + 1)`.
             if use_order_by_desc && pages_in_shard >= 3 && is_monotonic_desc {
                 if let Some(sub_shards) =
-                    Self::try_split_active_shard(shard, split_ctx, min_seen_ts)
+                    Self::try_split_active_shard(shard, exec_ctx.split_ctx, min_seen_ts)
                 {
                     return Ok(ShardPullOutcome::Completed(out, Some(sub_shards)));
                 }
             }
-            match self.sleep_list_delay(Some(abort_ctx)).await {
+            match self.sleep_list_delay(Some(exec_ctx.abort_ctx)).await {
                 Some(AbortReason::UserCancelled) => return Ok(ShardPullOutcome::Cancelled),
                 Some(AbortReason::PeerAborted) => return Ok(ShardPullOutcome::PeerAborted),
                 None => {}

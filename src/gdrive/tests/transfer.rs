@@ -1218,14 +1218,18 @@ async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
     hub.seed_test_access_token(&rw_acc.id, "stale-meta-tok");
     let node = hub
         .upload_metadata_file_pooled(
-            std::slice::from_ref(&rw_acc),
-            "pool-meta-401",
-            crate::models::PoolScheduleStrategy::Failover,
-            10,
-            "drv1",
-            "p1",
-            None,
-            "movie.nfo",
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&rw_acc),
+                pool_key: "pool-meta-401",
+                strategy: crate::models::PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+            },
+            UploadFileRequest {
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "movie.nfo",
+            },
             b"<movie/>",
         )
         .await
@@ -1557,14 +1561,18 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     hub.seed_test_access_token(&acc_up.id, "stale-tok");
     let up_err = hub
         .upload_metadata_file_pooled(
-            std::slice::from_ref(&acc_up),
-            "pool-oauth-503-up",
-            crate::models::PoolScheduleStrategy::Failover,
-            10,
-            "drv1",
-            "p1",
-            None,
-            "movie.nfo",
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&acc_up),
+                pool_key: "pool-oauth-503-up",
+                strategy: crate::models::PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+            },
+            UploadFileRequest {
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "movie.nfo",
+            },
             b"<movie/>",
         )
         .await
@@ -1620,14 +1628,18 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     hub.seed_test_access_token(&acc_net.id, "stale-tok");
     let net_err = hub
         .upload_metadata_file_pooled(
-            std::slice::from_ref(&acc_net),
-            "pool-oauth-net-up",
-            crate::models::PoolScheduleStrategy::Failover,
-            10,
-            "drv1",
-            "p1",
-            None,
-            "movie.nfo",
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&acc_net),
+                pool_key: "pool-oauth-net-up",
+                strategy: crate::models::PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+            },
+            UploadFileRequest {
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "movie.nfo",
+            },
             b"<movie/>",
         )
         .await

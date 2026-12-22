@@ -18,9 +18,14 @@ pub use calibration::{
 #[allow(unused_imports)]
 pub use drive::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
 #[allow(unused_imports)]
-pub use pool::{AccountCallGuard, PoolCallCtx, PoolErrorKind, DEFAULT_DRIVE_DENIAL_TTL};
+pub use pool::{
+    AccountCallGuard, CopyFileRequest, PoolCallCtx, PoolErrorKind, UploadFileRequest,
+    DEFAULT_DRIVE_DENIAL_TTL,
+};
 #[allow(unused_imports)]
-pub use tree::{PooledPullPlan, PooledPullResult, TimeShard};
+pub use tree::{
+    PooledPullPlan, PooledPullResult, ShardedPullCallbacks, ShardedPullConfig, TimeShard,
+};
 
 use crate::models::{AccountHealthSnapshot, GoogleAccount};
 use crate::outbound::{build_redirect_policy, OutboundPolicy, ValidatingDnsResolver};

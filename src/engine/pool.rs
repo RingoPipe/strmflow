@@ -238,10 +238,12 @@ impl SyncCoordinator {
             self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
             .download_file_to_path_pooled(
-                &accts,
-                &pkey,
-                strat,
-                cooldown,
+                PoolCallCtx {
+                    candidates: &accts,
+                    pool_key: &pkey,
+                    strategy: strat,
+                    cooldown_base_secs: cooldown,
+                },
                 &drive.drive_id,
                 file_id,
                 target,
@@ -270,10 +272,12 @@ impl SyncCoordinator {
             self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
             .download_file_stream_pooled_range(
-                &accts,
-                &pkey,
-                strat,
-                cooldown,
+                PoolCallCtx {
+                    candidates: &accts,
+                    pool_key: &pkey,
+                    strategy: strat,
+                    cooldown_base_secs: cooldown,
+                },
                 &drive.drive_id,
                 file_id,
                 range_header,

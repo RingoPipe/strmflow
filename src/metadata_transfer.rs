@@ -313,10 +313,12 @@ impl MetadataTransferPipeline {
                         .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
                     } else if stream_to_path {
                         let dl_fut = hub.download_file_to_path_pooled(
-                            &accts,
-                            &pkey,
-                            read_strat,
-                            read_cd,
+                            crate::gdrive::PoolCallCtx {
+                                candidates: &accts,
+                                pool_key: &pkey,
+                                strategy: read_strat,
+                                cooldown_base_secs: read_cd,
+                            },
                             &did,
                             &item.node.id,
                             &item.dst,
@@ -471,14 +473,18 @@ impl MetadataTransferPipeline {
                 let _permit = permit;
                 let upload_res = if use_resumable {
                     hub.upload_file_resumable_pooled(
-                        &accts,
-                        &pkey,
-                        w_strat,
-                        w_cd,
-                        &item.drive_id,
-                        &item.parent_id,
-                        item.existing_file_id.as_deref(),
-                        &item.file_name,
+                        crate::gdrive::PoolCallCtx {
+                            candidates: &accts,
+                            pool_key: &pkey,
+                            strategy: w_strat,
+                            cooldown_base_secs: w_cd,
+                        },
+                        crate::gdrive::UploadFileRequest {
+                            drive_id: &item.drive_id,
+                            parent_id: &item.parent_id,
+                            existing_file_id: item.existing_file_id.as_deref(),
+                            file_name: &item.file_name,
+                        },
                         &item.src,
                     )
                     .await
@@ -496,14 +502,18 @@ impl MetadataTransferPipeline {
                         }
                     };
                     hub.upload_metadata_file_pooled(
-                        &accts,
-                        &pkey,
-                        w_strat,
-                        w_cd,
-                        &item.drive_id,
-                        &item.parent_id,
-                        item.existing_file_id.as_deref(),
-                        &item.file_name,
+                        crate::gdrive::PoolCallCtx {
+                            candidates: &accts,
+                            pool_key: &pkey,
+                            strategy: w_strat,
+                            cooldown_base_secs: w_cd,
+                        },
+                        crate::gdrive::UploadFileRequest {
+                            drive_id: &item.drive_id,
+                            parent_id: &item.parent_id,
+                            existing_file_id: item.existing_file_id.as_deref(),
+                            file_name: &item.file_name,
+                        },
                         &bytes,
                     )
                     .await

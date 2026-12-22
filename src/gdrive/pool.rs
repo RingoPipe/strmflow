@@ -79,6 +79,24 @@ pub struct PoolCallCtx<'a> {
     pub cooldown_base_secs: u64,
 }
 
+/// Target metadata for pooled file and metadata upload operations.
+#[derive(Clone, Copy)]
+pub struct UploadFileRequest<'a> {
+    pub drive_id: &'a str,
+    pub parent_id: &'a str,
+    pub existing_file_id: Option<&'a str>,
+    pub file_name: &'a str,
+}
+
+/// Parameters for pooled Drive `files.copy` operations.
+#[derive(Clone, Copy)]
+pub struct CopyFileRequest<'a> {
+    pub drive_id: &'a str,
+    pub file_id: &'a str,
+    pub dst_parent_id: &'a str,
+    pub new_name: Option<&'a str>,
+}
+
 pub const DEFAULT_DRIVE_DENIAL_TTL: Duration = Duration::from_secs(15 * 60);
 pub(in crate::gdrive) const DEFAULT_MAX_POOL_COOLDOWN_WAIT: Duration = Duration::from_secs(15);
 pub(in crate::gdrive) const MAX_RATE_LIMIT_FAILOVER_HITS: usize = 2;
@@ -728,24 +746,20 @@ impl GoogleDriveHub {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn download_file_to_path_pooled(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
+        ctx: PoolCallCtx<'_>,
         drive_id: &str,
         file_id: &str,
         target: &Path,
     ) -> Result<u64> {
-        let policy = StreamDownloadRetryPolicy::for_pool_size(candidates.len());
+        let policy = StreamDownloadRetryPolicy::for_pool_size(ctx.candidates.len());
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: false,
@@ -771,10 +785,12 @@ impl GoogleDriveHub {
         file_id: &str,
     ) -> Result<reqwest::Response> {
         self.download_file_stream_pooled_range(
-            candidates,
-            pool_key,
-            strategy,
-            cooldown_base_secs,
+            PoolCallCtx {
+                candidates,
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+            },
             drive_id,
             file_id,
             None,
@@ -782,24 +798,20 @@ impl GoogleDriveHub {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn download_file_stream_pooled_range(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
+        ctx: PoolCallCtx<'_>,
         drive_id: &str,
         file_id: &str,
         range_header: Option<&str>,
     ) -> Result<reqwest::Response> {
-        let policy = StreamDownloadRetryPolicy::for_pool_size(candidates.len());
+        let policy = StreamDownloadRetryPolicy::for_pool_size(ctx.candidates.len());
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: false,
@@ -952,26 +964,19 @@ impl GoogleDriveHub {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn upload_metadata_file_pooled(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
-        drive_id: &str,
-        parent_id: &str,
-        existing_file_id: Option<&str>,
-        file_name: &str,
+        ctx: PoolCallCtx<'_>,
+        req: UploadFileRequest<'_>,
         bytes: &[u8],
     ) -> Result<CloudNode> {
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
-                drive_id,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
+                drive_id: req.drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
                 record_drive_denied: true,
@@ -981,10 +986,10 @@ impl GoogleDriveHub {
             |acc| async move {
                 self.upload_metadata_file(
                     &acc,
-                    drive_id,
-                    parent_id,
-                    existing_file_id,
-                    file_name,
+                    req.drive_id,
+                    req.parent_id,
+                    req.existing_file_id,
+                    req.file_name,
                     bytes,
                 )
                 .await
@@ -993,26 +998,19 @@ impl GoogleDriveHub {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn upload_file_resumable_pooled(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
-        drive_id: &str,
-        parent_id: &str,
-        existing_file_id: Option<&str>,
-        file_name: &str,
+        ctx: PoolCallCtx<'_>,
+        req: UploadFileRequest<'_>,
         source_path: &Path,
     ) -> Result<CloudNode> {
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
-                drive_id,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
+                drive_id: req.drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
                 record_drive_denied: true,
@@ -1022,10 +1020,10 @@ impl GoogleDriveHub {
             |acc| async move {
                 self.upload_file_resumable(
                     &acc,
-                    drive_id,
-                    parent_id,
-                    existing_file_id,
-                    file_name,
+                    req.drive_id,
+                    req.parent_id,
+                    req.existing_file_id,
+                    req.file_name,
                     source_path,
                 )
                 .await
@@ -1034,23 +1032,19 @@ impl GoogleDriveHub {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn create_folder_pooled(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
+        ctx: PoolCallCtx<'_>,
         drive_id: &str,
         parent_id: &str,
         name: &str,
     ) -> Result<CloudNode> {
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
@@ -1063,25 +1057,18 @@ impl GoogleDriveHub {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn copy_file_pooled(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
-        drive_id: &str,
-        file_id: &str,
-        dst_parent_id: &str,
-        new_name: Option<&str>,
+        ctx: PoolCallCtx<'_>,
+        req: CopyFileRequest<'_>,
     ) -> Result<CloudNode> {
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
-                drive_id,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
+                drive_id: req.drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
                 // Do not permanently poison dst_drive denied_drives on 403/404 from files.copy,
@@ -1091,8 +1078,14 @@ impl GoogleDriveHub {
                 download_quota_file_id: None,
             },
             |acc| async move {
-                self.copy_file(&acc, drive_id, file_id, dst_parent_id, new_name)
-                    .await
+                self.copy_file(
+                    &acc,
+                    req.drive_id,
+                    req.file_id,
+                    req.dst_parent_id,
+                    req.new_name,
+                )
+                .await
             },
         )
         .await

@@ -142,14 +142,13 @@ async fn test_pooled_wrappers_empty_pool_and_writable_guards() {
 
     let upload_err = hub
         .upload_metadata_file_pooled(
-            std::slice::from_ref(&ro),
-            "p1",
-            PoolScheduleStrategy::RoundRobin,
-            60,
-            "d1",
-            "p0",
-            None,
-            "a.nfo",
+            ro_ctx,
+            UploadFileRequest {
+                drive_id: "d1",
+                parent_id: "p0",
+                existing_file_id: None,
+                file_name: "a.nfo",
+            },
             b"hi",
         )
         .await
@@ -740,14 +739,13 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
             }
             "upload_metadata" => {
                 hub.upload_metadata_file_pooled(
-                    &pool,
-                    "p-write-403",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    None,
-                    "a.nfo",
+                    ctx,
+                    UploadFileRequest {
+                        drive_id: "d1",
+                        parent_id: "p0",
+                        existing_file_id: None,
+                        file_name: "a.nfo",
+                    },
                     b"hi",
                 )
                 .await
@@ -755,31 +753,22 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
             }
             "upload_resumable" => {
                 hub.upload_file_resumable_pooled(
-                    &pool,
-                    "p-write-403",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    None,
-                    "up.bin",
+                    ctx,
+                    UploadFileRequest {
+                        drive_id: "d1",
+                        parent_id: "p0",
+                        existing_file_id: None,
+                        file_name: "up.bin",
+                    },
                     &upload_src,
                 )
                 .await
                 .expect("resumable upload should fail over to writer");
             }
             "create_folder" => {
-                hub.create_folder_pooled(
-                    &pool,
-                    "p-write-403",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    "Sub",
-                )
-                .await
-                .expect("create_folder should fail over to writer");
+                hub.create_folder_pooled(ctx, "d1", "p0", "Sub")
+                    .await
+                    .expect("create_folder should fail over to writer");
             }
             _ => unreachable!(),
         }
@@ -877,42 +866,32 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
                 .is_err(),
             "upload_metadata" => hub
                 .upload_metadata_file_pooled(
-                    single,
-                    "p-write-404",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    None,
-                    "a.nfo",
+                    ctx,
+                    UploadFileRequest {
+                        drive_id: "d1",
+                        parent_id: "p0",
+                        existing_file_id: None,
+                        file_name: "a.nfo",
+                    },
                     b"hi",
                 )
                 .await
                 .is_err(),
             "upload_resumable" => hub
                 .upload_file_resumable_pooled(
-                    single,
-                    "p-write-404",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    None,
-                    "up.bin",
+                    ctx,
+                    UploadFileRequest {
+                        drive_id: "d1",
+                        parent_id: "p0",
+                        existing_file_id: None,
+                        file_name: "up.bin",
+                    },
                     &upload_src,
                 )
                 .await
                 .is_err(),
             "create_folder" => hub
-                .create_folder_pooled(
-                    single,
-                    "p-write-404",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    "Sub",
-                )
+                .create_folder_pooled(ctx, "d1", "p0", "Sub")
                 .await
                 .is_err(),
             _ => unreachable!(),
@@ -1160,19 +1139,23 @@ async fn test_pull_full_drive_tree_pooled_propagates_shard_init_429_without_fall
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
-            "pool-tree-429",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 4,
-                max_streams: 4,
-                calibrate: false,
+            ShardedPullConfig {
+                pool_key: "pool-tree-429".to_string(),
+                drive_id: "drv-shared-1".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 4,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 30,
+                control: None,
             },
-            30,
-            "drv-shared-1",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect_err("429 during shard init must propagate instead of falling back");
@@ -1632,16 +1615,14 @@ async fn test_pooled_streaming_download_to_path_fail_fast_on_429_and_403_rate_li
 
         let target = tmp.path().join(format!("{}.nfo", label));
         let started = Instant::now();
+        let pool_ctx = PoolCallCtx {
+            candidates: &pool,
+            pool_key: label,
+            strategy: PoolScheduleStrategy::Failover,
+            cooldown_base_secs: 60,
+        };
         let written = hub
-            .download_file_to_path_pooled(
-                &pool,
-                label,
-                PoolScheduleStrategy::Failover,
-                60,
-                "drv1",
-                "file-1",
-                &target,
-            )
+            .download_file_to_path_pooled(pool_ctx, "drv1", "file-1", &target)
             .await
             .expect("multi-account pooled streaming download must fail over to a2");
         let elapsed = started.elapsed();
@@ -1669,17 +1650,9 @@ async fn test_pooled_streaming_download_to_path_fail_fast_on_429_and_403_rate_li
 
         // Follow-up pooled call sees cooldown immediately and skips a1 without hitting it again.
         let target2 = tmp.path().join(format!("{}_next.nfo", label));
-        hub.download_file_to_path_pooled(
-            &pool,
-            label,
-            PoolScheduleStrategy::Failover,
-            60,
-            "drv1",
-            "file-2",
-            &target2,
-        )
-        .await
-        .expect("follow-up download should route directly to healthy a2");
+        hub.download_file_to_path_pooled(pool_ctx, "drv1", "file-2", &target2)
+            .await
+            .expect("follow-up download should route directly to healthy a2");
         assert_eq!(
             acc1_hits.load(Ordering::SeqCst),
             1,
@@ -1820,10 +1793,12 @@ async fn test_pooled_streaming_download_401_refresh_and_midstream_resume_cap() {
     let started = Instant::now();
     let written = hub
         .download_file_to_path_pooled(
-            &pool,
-            "pool-401",
-            PoolScheduleStrategy::Failover,
-            60,
+            PoolCallCtx {
+                candidates: &pool,
+                pool_key: "pool-401",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 60,
+            },
             "drv1",
             "auth-refresh",
             &target_401,
@@ -1854,10 +1829,12 @@ async fn test_pooled_streaming_download_401_refresh_and_midstream_resume_cap() {
     let mid_started = Instant::now();
     let mid_written = hub
         .download_file_to_path_pooled(
-            &pool,
-            "pool-mid",
-            PoolScheduleStrategy::Failover,
-            60,
+            PoolCallCtx {
+                candidates: &pool,
+                pool_key: "pool-mid",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 60,
+            },
             "drv1",
             "midstream",
             &target_mid,
@@ -1945,10 +1922,12 @@ async fn test_pooled_streaming_download_range_fail_fast_on_429() {
     let started = Instant::now();
     let resp = hub
         .download_file_stream_pooled_range(
-            &pool,
-            "pool-range",
-            PoolScheduleStrategy::Failover,
-            60,
+            PoolCallCtx {
+                candidates: &pool,
+                pool_key: "pool-range",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 60,
+            },
             "drv1",
             "file-rng",
             Some("bytes=0-15"),
@@ -2019,10 +1998,12 @@ async fn test_single_account_and_direct_streaming_download_retain_full_retries()
     let target_429 = tmp.path().join("single_429.nfo");
     let bytes_429 = hub
         .download_file_to_path_pooled(
-            std::slice::from_ref(&acc),
-            "pool-solo",
-            PoolScheduleStrategy::Failover,
-            60,
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&acc),
+                pool_key: "pool-solo",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 60,
+            },
             "drv1",
             "f-single-429",
             &target_429,
@@ -2129,14 +2110,18 @@ async fn test_pooled_single_shot_transfers_recover_from_401_without_marking_auth
     hub.seed_test_access_token(&acc.id, "expired-pool-tok-2");
     let up = hub
         .upload_metadata_file_pooled(
-            std::slice::from_ref(&acc),
-            "pool-up-401-check",
-            PoolScheduleStrategy::Failover,
-            30,
-            "drv1",
-            "p1",
-            None,
-            "a.nfo",
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&acc),
+                pool_key: "pool-up-401-check",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 30,
+            },
+            UploadFileRequest {
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "a.nfo",
+            },
             b"meta",
         )
         .await
@@ -2230,27 +2215,11 @@ async fn test_pooled_read_wrappers_missing_item_404_caps_at_two_attempts_and_doe
                 .await
                 .is_err(),
             "download_to_path" => hub
-                .download_file_to_path_pooled(
-                    &accounts,
-                    "pool-read-404",
-                    PoolScheduleStrategy::Failover,
-                    15,
-                    "drv-1",
-                    "missing-file",
-                    &target,
-                )
+                .download_file_to_path_pooled(ctx, "drv-1", "missing-file", &target)
                 .await
                 .is_err(),
             "download_stream_range" => hub
-                .download_file_stream_pooled_range(
-                    &accounts,
-                    "pool-read-404",
-                    PoolScheduleStrategy::Failover,
-                    15,
-                    "drv-1",
-                    "missing-file",
-                    Some("bytes=0-15"),
-                )
+                .download_file_stream_pooled_range(ctx, "drv-1", "missing-file", Some("bytes=0-15"))
                 .await
                 .is_err(),
             "list_live_children" => hub

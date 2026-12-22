@@ -1552,17 +1552,21 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
         .pull_full_drive_tree_pooled(
             &acc1,
             &[acc1.clone(), acc2.clone()],
-            "pool_sharded",
-            PoolScheduleStrategy::Failover,
-            plan,
-            10,
-            "drv_sharded",
-            true,
-            None,
-            move |_p, _n, _w, _cal| {
-                progress_clone.fetch_add(1, Ordering::Relaxed);
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_sharded".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan,
+                cooldown_base_secs: 10,
+                control: None,
             },
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: move |_p, _n, _w, _cal| {
+                    progress_clone.fetch_add(1, Ordering::Relaxed);
+                },
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("sharded pooled pull should succeed via failover")
@@ -1599,19 +1603,23 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
         .pull_full_drive_tree_pooled(
             &acc2,
             std::slice::from_ref(&acc2),
-            "pool_personal",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 4,
-                max_streams: 8,
-                calibrate: true,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_personal".to_string(),
+                drive_id: "root".to_string(),
+                is_team_drive: false,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 4,
+                    max_streams: 8,
+                    calibrate: true,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "root",
-            false,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("personal My Drive fallback should succeed")
@@ -1696,19 +1704,23 @@ async fn test_job_control_pause_resume_and_sharded_pull_cancellation_propagation
         hub.pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
-            "pool_cancel",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_cancel".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: Some(pull_child_c),
             },
-            10,
-            "drv_sharded",
-            true,
-            Some(pull_child_c),
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
     });
@@ -1758,19 +1770,23 @@ async fn test_sharded_incomplete_search_unordered_retry_and_hard_fail() {
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
-            "pool_inc_retry",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_inc_retry".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("unordered retry after ordered incompleteSearch should succeed")
@@ -1808,19 +1824,23 @@ async fn test_sharded_incomplete_search_unordered_retry_and_hard_fail() {
         .pull_full_drive_tree_pooled(
             &fail_acc,
             std::slice::from_ref(&fail_acc),
-            "pool_inc_fail",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_inc_fail".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect_err("second incompleteSearch=true on unordered pass must fail hard");
@@ -1884,19 +1904,23 @@ async fn test_sharded_dynamic_bisection_and_non_monotonic_suppression() {
         .pull_full_drive_tree_pooled(
             &acc_split,
             std::slice::from_ref(&acc_split),
-            "pool_split",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_split".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("dynamic bisection pull should succeed")
@@ -1937,19 +1961,23 @@ async fn test_sharded_dynamic_bisection_and_non_monotonic_suppression() {
         .pull_full_drive_tree_pooled(
             &acc_nm,
             std::slice::from_ref(&acc_nm),
-            "pool_non_mono",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_non_mono".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("non-monotonic sharded pull should succeed via normal pagination")
@@ -2015,25 +2043,29 @@ async fn test_shared_drive_live_calibration_scale_up_plateau_lock_and_scale_down
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
-            "pool_cal_plateau",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 8,
-                calibrate: true,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_cal_plateau".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 8,
+                    calibrate: true,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            move |_p, _n, target_w, calibrating| {
-                progress_cb.lock().push((target_w, calibrating));
-            },
-            move |msg| {
-                if msg.contains("吞吐已达平台甜点") {
-                    let _ = hub_for_log.reconfigure("", 500.0, false, &[]);
-                }
-                logs_cb.lock().push(msg);
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: move |_p, _n, target_w, calibrating| {
+                    progress_cb.lock().push((target_w, calibrating));
+                },
+                on_calibration_log: move |msg| {
+                    if msg.contains("吞吐已达平台甜点") {
+                        let _ = hub_for_log.reconfigure("", 500.0, false, &[]);
+                    }
+                    logs_cb.lock().push(msg);
+                },
             },
         )
         .await
@@ -2112,31 +2144,35 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
         .pull_full_drive_tree_pooled(
             &acc1,
             &[acc1.clone(), acc2.clone()],
-            "pool_cal_rl",
-            PoolScheduleStrategy::RoundRobin,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 8,
-                calibrate: true,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_cal_rl".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::RoundRobin,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 8,
+                    calibrate: true,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            move |_p, _n, target_w, calibrating| {
-                progress_cb.lock().push((target_w, calibrating));
-            },
-            move |msg| {
-                if msg.contains("实时扩容至 4 流") {
-                    state_for_log
-                        .rate_limit_tokens
-                        .lock()
-                        .insert("tok_cal_rl_1".to_string());
-                    gate_for_log.release_scale_up();
-                } else if msg.contains("触发限流") {
-                    gate_for_log.release_backoff();
-                }
-                logs_cb.lock().push(msg);
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: move |_p, _n, target_w, calibrating| {
+                    progress_cb.lock().push((target_w, calibrating));
+                },
+                on_calibration_log: move |msg| {
+                    if msg.contains("实时扩容至 4 流") {
+                        state_for_log
+                            .rate_limit_tokens
+                            .lock()
+                            .insert("tok_cal_rl_1".to_string());
+                        gate_for_log.release_scale_up();
+                    } else if msg.contains("触发限流") {
+                        gate_for_log.release_backoff();
+                    }
+                    logs_cb.lock().push(msg);
+                },
             },
         )
         .await
@@ -2224,19 +2260,23 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
         .pull_full_drive_tree_pooled(
             &p1,
             &[p1.clone(), p2.clone()],
-            "pool_probe_failover",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_probe_failover".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("startPageToken probe should fail over to healthy pool account")
@@ -2291,19 +2331,23 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
         .pull_full_drive_tree_pooled(
             &primary_acc,
             &[pool_a.clone(), pool_b.clone()],
-            "pool_probe_primary_fallback",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_probe_primary_fallback".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("startPageToken probe should fall back to primary_acc")
@@ -2357,19 +2401,23 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
         .pull_full_drive_tree_pooled(
             &t_primary,
             &[t1.clone(), t2.clone()],
-            "pool_probe_terminal",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_probe_terminal".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect_err("terminal startPageToken failure across all accounts must propagate error");
@@ -2641,10 +2689,12 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
         "acc_viewer"
     );
     hub.create_folder_pooled(
-        std::slice::from_ref(&viewer),
-        "pool_mixed",
-        PoolScheduleStrategy::Failover,
-        10,
+        strmflow::gdrive::PoolCallCtx {
+            candidates: std::slice::from_ref(&viewer),
+            pool_key: "pool_mixed",
+            strategy: PoolScheduleStrategy::Failover,
+            cooldown_base_secs: 10,
+        },
         "d1",
         "p0",
         "Recovered",

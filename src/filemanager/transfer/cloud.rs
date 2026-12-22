@@ -48,10 +48,12 @@ pub(super) async fn mkdir_cloud(
     let node = coord
         .gdrive
         .create_folder_pooled(
-            &write_pool.accts,
-            &write_pool.pool_key,
-            write_pool.strategy,
-            write_pool.cooldown_secs,
+            crate::gdrive::PoolCallCtx {
+                candidates: &write_pool.accts,
+                pool_key: &write_pool.pool_key,
+                strategy: write_pool.strategy,
+                cooldown_base_secs: write_pool.cooldown_secs,
+            },
             &write_pool.drive_id,
             &pid,
             &name,

@@ -2,8 +2,8 @@ use super::super::pool::{PoolBeginOutcome, PoolSelectionOutcome, MAX_RATE_LIMIT_
 use super::super::{
     AbortReason, GoogleDriveHub, PoolErrorKind, RampDecision, RampUpCalibrator, RequestAbortCtx,
 };
-use super::shard::{ShardPullOutcome, ShardSplitCtx, TimeShard};
-use super::PooledPullResult;
+use super::shard::{ShardExecCtx, ShardPullOutcome, ShardSplitCtx, TimeShard};
+use super::{PooledPullResult, ShardedPullCallbacks, ShardedPullConfig};
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
@@ -54,22 +54,14 @@ pub(in crate::gdrive) struct ShardedPullRuntime {
 }
 
 impl ShardedPullRuntime {
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::gdrive) fn new(
         hub: GoogleDriveHub,
         pool_accounts: Vec<GoogleAccount>,
         shards: Vec<TimeShard>,
         effective_initial: usize,
-        calibrate: bool,
-        pool_key: String,
-        drive_id: String,
-        is_team_drive: bool,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
         lo_hint: i64,
-        control: Option<Arc<crate::job_control::JobControl>>,
-        progress_cb: ShardedProgressCb,
-        log_cb: CalibrationLogCb,
+        config: ShardedPullConfig,
+        callbacks: ShardedPullCallbacks<ShardedProgressCb, CalibrationLogCb>,
     ) -> Self {
         // Load newest shards first so workers hit dense recent regions immediately and
         // can work-steal/bisect while sparse older shards finish in parallel.
@@ -79,7 +71,7 @@ impl ShardedPullRuntime {
             queue: Arc::new(Mutex::new(queue)),
             active_workers: Arc::new(AtomicUsize::new(0)),
             target_workers: Arc::new(AtomicUsize::new(effective_initial)),
-            calibrating_flag: Arc::new(AtomicBool::new(calibrate)),
+            calibrating_flag: Arc::new(AtomicBool::new(config.plan.calibrate)),
             done_flag: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(tokio::sync::Notify::new()),
             done_notify: Arc::new(tokio::sync::Notify::new()),
@@ -87,18 +79,18 @@ impl ShardedPullRuntime {
             pages_counter: Arc::new(AtomicUsize::new(0)),
             nodes_counter: Arc::new(AtomicUsize::new(0)),
             rate_limit_counter: Arc::new(AtomicUsize::new(0)),
-            progress_cb,
-            log_cb,
+            progress_cb: callbacks.on_progress,
+            log_cb: callbacks.on_calibration_log,
             pool_accounts,
-            control,
+            control: config.control,
             first_err: Mutex::new(None),
             cancelled_flag: AtomicBool::new(false),
             handles: Mutex::new(Vec::new()),
-            pool_key,
-            drive_id,
-            is_team_drive,
-            strategy,
-            cooldown_base_secs,
+            pool_key: config.pool_key,
+            drive_id: config.drive_id,
+            is_team_drive: config.is_team_drive,
+            strategy: config.strategy,
+            cooldown_base_secs: config.cooldown_base_secs,
             lo_hint,
         }
     }
@@ -255,21 +247,20 @@ impl ShardedPullRuntime {
             attempts += 1;
             let acc = &self.pool_accounts[idx];
             tried.insert(acc.id.clone());
-            let res = self
-                .hub
-                .pull_single_time_shard(
-                    acc,
-                    &self.drive_id,
-                    self.is_team_drive,
-                    shard,
+            let exec_ctx = ShardExecCtx {
+                abort_ctx: RequestAbortCtx::new(
                     self.control.as_deref(),
                     Some(self.done_flag.as_ref()),
                     Some(self.done_notify.as_ref()),
-                    &self.pages_counter,
-                    &self.nodes_counter,
-                    Some(split_ctx),
-                    shard_progress,
-                )
+                ),
+                pages_counter: &self.pages_counter,
+                nodes_counter: &self.nodes_counter,
+                split_ctx: Some(split_ctx),
+                on_progress: shard_progress,
+            };
+            let res = self
+                .hub
+                .pull_single_time_shard(acc, &self.drive_id, self.is_team_drive, shard, &exec_ctx)
                 .await;
 
             match res {
