@@ -921,7 +921,8 @@ impl IntegrationDispatcher {
     ) -> Result<String> {
         let plain = format!("{}\n{}", title, content);
         let payload = wechat::build_wechat_generic_payload(wc, "test", title, content, &plain);
-        wechat::send_wechat_payload(self, wc, &payload).await
+        wechat::send_wechat_payload_with_policy(self, wc, &payload, http::RetryPolicy::no_retry())
+            .await
     }
 
     pub async fn send_custom_notify(

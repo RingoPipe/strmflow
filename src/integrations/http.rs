@@ -351,14 +351,6 @@ pub(super) fn parse_retry_after(headers: &HeaderMap, now: DateTime<Utc>) -> Opti
     None
 }
 
-pub(super) fn parse_retry_after_capped(
-    headers: &HeaderMap,
-    now: DateTime<Utc>,
-    max_retry_after: Duration,
-) -> Option<Duration> {
-    parse_retry_after(headers, now).map(|delay| delay.min(max_retry_after))
-}
-
 pub(super) fn circuit_breaker_target_key(raw_url: &str) -> String {
     if let Ok(parsed) = url::Url::parse(raw_url.trim()) {
         let scheme = parsed.scheme().to_ascii_lowercase();
@@ -794,44 +786,66 @@ pub(super) fn compute_backoff_delay(policy: RetryPolicy, attempt: usize) -> Dura
     Duration::from_millis(jittered_ms).min(policy.max_delay)
 }
 
-pub(super) fn compute_retry_delay(
+pub(super) fn resolve_retry_delay(
     policy: RetryPolicy,
     attempt: usize,
     headers: Option<&HeaderMap>,
-) -> Duration {
-    headers
-        .and_then(|h| parse_retry_after_capped(h, Utc::now(), policy.max_retry_after))
-        .unwrap_or_else(|| compute_backoff_delay(policy, attempt))
+    now: DateTime<Utc>,
+) -> Option<Duration> {
+    if let Some(retry_after) = headers.and_then(|h| parse_retry_after(h, now)) {
+        if retry_after > policy.max_retry_after {
+            return None;
+        }
+        return Some(retry_after);
+    }
+    Some(compute_backoff_delay(policy, attempt))
 }
 
 pub(super) async fn send_measured_bounded_retry<F>(
     target: IntegrationTarget,
     policy: RetryPolicy,
+    cancel: &mut CancelSignal<'_>,
     mut build_req: F,
-) -> std::result::Result<(Response, Option<PendingMeasurement>), reqwest::Error>
+) -> std::result::Result<(Response, Option<PendingMeasurement>), RetrySendError>
 where
     F: FnMut() -> RequestBuilder,
 {
     let max_attempts = policy.max_attempts.max(1);
     for attempt in 1..=max_attempts {
-        match send_measured_deferred(target, build_req()).await {
+        if cancel.is_cancelled() {
+            return Err(RetrySendError::Cancelled);
+        }
+        let send_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(RetrySendError::Cancelled),
+            res = send_measured_deferred(target, build_req()) => res,
+        };
+        match send_res {
             Ok((resp, pending)) => {
                 if !is_retryable_status(resp.status()) || attempt >= max_attempts {
                     return Ok((resp, pending));
                 }
-                let delay = compute_retry_delay(policy, attempt, Some(resp.headers()));
-                drain_and_discard(resp, MAX_DRAIN_BYTES).await;
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
+                let Some(delay) =
+                    resolve_retry_delay(policy, attempt, Some(resp.headers()), Utc::now())
+                else {
+                    return Ok((resp, pending));
+                };
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(RetrySendError::Cancelled),
+                    _ = drain_and_discard(resp, MAX_DRAIN_BYTES) => {}
+                }
+                if !cancel.sleep_cancellable(delay).await {
+                    return Err(RetrySendError::Cancelled);
                 }
             }
             Err(err) => {
                 if !is_retryable_reqwest_error(&err) || attempt >= max_attempts {
-                    return Err(err);
+                    return Err(RetrySendError::Transport(err));
                 }
                 let delay = compute_backoff_delay(policy, attempt);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
+                if !cancel.sleep_cancellable(delay).await {
+                    return Err(RetrySendError::Cancelled);
                 }
             }
         }

@@ -2259,7 +2259,7 @@ impl SyncCoordinator {
         let alist_fut = async {
             let alist_report = self
                 .dispatcher
-                .notify_alist_report(&cfg.alist_targets, alist_refresh_paths)
+                .notify_alist_report_with_control(&cfg.alist_targets, alist_refresh_paths, ctrl)
                 .await;
             for (is_failure, msg) in alist_report.into_classified_logs() {
                 let level = if is_failure { "WARN" } else { "INFO" };

@@ -517,3 +517,185 @@ async fn test_wechat_app_retries_gettoken_5xx_and_mid_chunk_45033_while_preservi
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn test_wechat_test_probe_is_single_shot_on_http_500_for_bot_and_app() {
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let bot_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let app_send_hits = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/cgi-bin/webhook/send",
+            post({
+                let hits = Arc::clone(&bot_hits);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            }),
+        )
+        .route(
+            "/cgi-bin/gettoken",
+            get({
+                let hits = Arc::clone(&token_hits);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            }),
+        )
+        .route(
+            "/cgi-bin/message/send",
+            post({
+                let hits = Arc::clone(&app_send_hits);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    let mut bot_wc = WeChatChannelConfig::default();
+    bot_wc.enabled = true;
+    bot_wc.mode = "webhook_bot".into();
+    bot_wc.bot_webhook_key = "probe-bot-key".into();
+    bot_wc.proxy_url = base_url.clone();
+    let bot_err = dispatcher
+        .send_wechat_test(&bot_wc, "Test", "Body")
+        .await
+        .expect_err("HTTP 500 on webhook_bot test must fail");
+    assert!(bot_err.to_string().contains("500"));
+    assert_eq!(
+        bot_hits.load(Ordering::SeqCst),
+        1,
+        "send_wechat_test (webhook_bot) must be single-shot with no retries on HTTP 500"
+    );
+
+    let mut app_wc = WeChatChannelConfig::default();
+    app_wc.enabled = true;
+    app_wc.mode = "app".into();
+    app_wc.corpid = "probe-corp".into();
+    app_wc.appsecret = "probe-sec".into();
+    app_wc.agentid = "1000002".into();
+    app_wc.proxy_url = base_url.clone();
+    let tok_err = dispatcher
+        .send_wechat_test(&app_wc, "Test", "Body")
+        .await
+        .expect_err("HTTP 500 on gettoken test must fail");
+    assert!(tok_err.to_string().contains("500"));
+    assert_eq!(
+        token_hits.load(Ordering::SeqCst),
+        1,
+        "send_wechat_test (app gettoken) must be single-shot with no retries on HTTP 500"
+    );
+
+    dispatcher.wechat_token_cache.write().insert(
+        WeChatTokenKey {
+            proxy: base_url,
+            corpid: "probe-corp".into(),
+            appsecret: "probe-sec".into(),
+        },
+        CachedWeChatToken {
+            access_token: "cached-probe-tok".into(),
+            expires_at: Instant::now() + Duration::from_secs(600),
+        },
+    );
+    let send_err = dispatcher
+        .send_wechat_test(&app_wc, "Test", "Body")
+        .await
+        .expect_err("HTTP 500 on message/send test must fail");
+    assert!(send_err.to_string().contains("500"));
+    assert_eq!(
+        app_send_hits.load(Ordering::SeqCst),
+        1,
+        "send_wechat_test (app message/send) must be single-shot with no retries on HTTP 500"
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn test_wechat_retry_aborts_promptly_on_shutdown() {
+    use axum::{
+        http::{header, StatusCode},
+        routing::post,
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/cgi-bin/webhook/send",
+        post({
+            let hits = Arc::clone(&hits);
+            move || async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(header::RETRY_AFTER, "5")],
+                    Json(json!({ "errcode": -1, "errmsg": "slow down" })),
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(shutdown_rx);
+
+    let mut wc = WeChatChannelConfig::default();
+    wc.enabled = true;
+    wc.mode = "webhook_bot".into();
+    wc.bot_webhook_key = "shutdown-bot-key".into();
+    wc.proxy_url = format!("http://{}", addr);
+
+    let trigger = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = shutdown_tx.send(true);
+    });
+    let t0 = Instant::now();
+    let err = dispatcher
+        .send_wechat(&wc, "hello")
+        .await
+        .expect_err("shutdown during WeChat retry sleep must abort");
+    let _ = trigger.await;
+    let elapsed = t0.elapsed();
+
+    assert!(
+        err.to_string().contains("取消"),
+        "expected cancellation error, got: {}",
+        err
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "WeChat retry sleep must abort promptly on shutdown, took {:?}",
+        elapsed
+    );
+
+    server_handle.abort();
+}

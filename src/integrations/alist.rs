@@ -1,3 +1,4 @@
+use crate::job_control::JobControl;
 use crate::models::AlistTarget;
 use crate::outbound::truncate_body_for_log;
 use anyhow::{bail, Result};
@@ -9,8 +10,8 @@ use std::time::Duration;
 use super::http::{
     clamp_timeout_secs, classify_reqwest_error, drain_and_discard, join_url,
     outcome_for_body_error, read_bounded_json, read_bounded_text, send_measured_bounded_retry,
-    send_measured_deferred, validate_target_url, IntegrationOutcome, IntegrationTarget,
-    RetryPolicy, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
+    send_measured_deferred, validate_target_url, CancelSignal, IntegrationOutcome,
+    IntegrationTarget, RetryPolicy, RetrySendError, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
 };
 use super::mapping::{parent_dir_str, CompiledPathMappings};
 use super::{DispatchReport, IntegrationDispatcher};
@@ -100,6 +101,15 @@ pub(super) async fn notify_alist_report(
     targets: &[AlistTarget],
     cloud_full_paths: &[(String, bool)],
 ) -> DispatchReport {
+    notify_alist_report_with_control(dispatcher, targets, cloud_full_paths, None).await
+}
+
+pub(super) async fn notify_alist_report_with_control(
+    dispatcher: &IntegrationDispatcher,
+    targets: &[AlistTarget],
+    cloud_full_paths: &[(String, bool)],
+    ctrl: Option<&JobControl>,
+) -> DispatchReport {
     if cloud_full_paths.is_empty() {
         return DispatchReport::default();
     }
@@ -145,9 +155,11 @@ pub(super) async fn notify_alist_report(
                                 "per_page": 1,
                                 "refresh": true
                             });
+                            let mut cancel = CancelSignal::from_dispatcher(dispatcher, ctrl);
                             let send_res = send_measured_bounded_retry(
                                 IntegrationTarget::Alist,
                                 RetryPolicy::outbound_default(),
+                                &mut cancel,
                                 || {
                                     let mut req = client.post(&url).timeout(timeout).json(&payload);
                                     if !t_token.is_empty() {
@@ -230,9 +242,17 @@ pub(super) async fn notify_alist_report(
                                         format!("Alist [{}] HTTP {} on '{}'", t_name, status, dir),
                                     )
                                 }
-                                Err(e) => (
+                                Err(RetrySendError::Transport(e)) => (
                                     false,
                                     format!("Alist [{}] 异常: {}", t_name, e.without_url()),
+                                ),
+                                Err(RetrySendError::Cancelled) => (
+                                    false,
+                                    format!("Alist [{}] 刷新已取消 on '{}'", t_name, dir),
+                                ),
+                                Err(RetrySendError::CircuitOpen { .. }) => (
+                                    false,
+                                    format!("Alist [{}] 暂时熔断 on '{}'", t_name, dir),
                                 ),
                             }
                         }
@@ -268,6 +288,15 @@ impl IntegrationDispatcher {
         cloud_full_paths: &[(String, bool)],
     ) -> DispatchReport {
         notify_alist_report(self, targets, cloud_full_paths).await
+    }
+
+    pub async fn notify_alist_report_with_control(
+        &self,
+        targets: &[AlistTarget],
+        cloud_full_paths: &[(String, bool)],
+        ctrl: Option<&JobControl>,
+    ) -> DispatchReport {
+        notify_alist_report_with_control(self, targets, cloud_full_paths, ctrl).await
     }
 }
 

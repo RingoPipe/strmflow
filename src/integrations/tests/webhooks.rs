@@ -697,3 +697,70 @@ async fn test_outbound_webhooks_retry_429_5xx_drain_hmac_and_dispatch_report() {
             && classified[2].1.contains("HTTP 503")
     );
 }
+
+#[tokio::test]
+async fn test_outbound_webhook_test_probe_is_single_shot_on_http_500() {
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/probe",
+        post({
+            let hits = Arc::clone(&hits);
+            move || async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let hook = OutboundWebhookConfig {
+        id: "wh-probe".into(),
+        name: "ProbeHook".into(),
+        enabled: true,
+        url: format!("http://{}/probe", addr),
+        format: WebhookFormat::NativeJson,
+        custom_body_template: String::new(),
+        secret: String::new(),
+        clear_secret: false,
+        headers: HashMap::new(),
+        timeout_seconds: 10,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        regex_mappings: vec![],
+        path_mappings: vec![],
+    };
+    let ev = DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Movies/Probe/a.mkv".into(),
+        local_path: "/strm/Movies/Probe/a.strm".into(),
+        file_size: 1024,
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let logs = dispatcher
+        .test_outbound_webhooks(&[hook], "Manual-Test", "test_drive", &[ev], &[])
+        .await;
+
+    handle.abort();
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "POST /api/test/outbound-webhook must be single-shot with no retries on HTTP 500"
+    );
+    assert_eq!(logs.len(), 1);
+    assert!(logs[0].contains("HTTP 500"), "unexpected log: {}", logs[0]);
+}

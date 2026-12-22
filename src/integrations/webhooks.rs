@@ -1,7 +1,6 @@
 use crate::models::{DownstreamChangeEvent, OutboundWebhookConfig, WebhookFormat};
 use futures::stream::{self, StreamExt};
 use hmac::{Hmac, Mac};
-use reqwest::Client;
 use serde_json::json;
 use sha2::Sha256;
 use std::time::Duration;
@@ -9,7 +8,8 @@ use std::time::Duration;
 use super::events::optimize_downstream_events;
 use super::http::{
     attach_custom_headers, clamp_timeout_secs, drain_and_discard, send_measured_bounded_retry,
-    validate_target_url, IntegrationOutcome, IntegrationTarget, RetryPolicy, MAX_DRAIN_BYTES,
+    validate_target_url, CancelSignal, IntegrationOutcome, IntegrationTarget, RetryPolicy,
+    RetrySendError, MAX_DRAIN_BYTES,
 };
 use super::mapping::CompiledPathMappings;
 use super::{DispatchReport, IntegrationDispatcher};
@@ -192,9 +192,10 @@ fn sign_webhook_payload(secret: &str, body_bytes: &[u8]) -> Option<String> {
 }
 
 async fn deliver_webhook_batch(
-    client: &Client,
+    dispatcher: &IntegrationDispatcher,
     hook: &OutboundWebhookConfig,
     timeout: Duration,
+    policy: RetryPolicy,
     batch_idx: usize,
     total_batches: usize,
     body_bytes: Vec<u8>,
@@ -208,11 +209,11 @@ async fn deliver_webhook_batch(
         String::new()
     };
 
-    let send_res = send_measured_bounded_retry(
-        IntegrationTarget::Webhook,
-        RetryPolicy::outbound_default(),
-        || {
-            let req = client
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+    let send_res =
+        send_measured_bounded_retry(IntegrationTarget::Webhook, policy, &mut cancel, || {
+            let req = dispatcher
+                .lan_client
                 .post(url)
                 .timeout(timeout)
                 .header("Content-Type", "application/json")
@@ -222,9 +223,8 @@ async fn deliver_webhook_batch(
                 req = req.header("X-StrmFlow-Signature", s);
             }
             req.body(body_bytes.clone())
-        },
-    )
-    .await;
+        })
+        .await;
 
     let (succeeded, msg) = match send_res {
         Ok((r, pending)) => {
@@ -245,7 +245,7 @@ async fn deliver_webhook_batch(
                 )
             }
         }
-        Err(e) => (
+        Err(RetrySendError::Transport(e)) => (
             false,
             format!(
                 "下游管道 [{}] 异常{}: {}",
@@ -254,15 +254,24 @@ async fn deliver_webhook_batch(
                 e.without_url()
             ),
         ),
+        Err(RetrySendError::Cancelled) => (
+            false,
+            format!("下游管道 [{}] 已取消{}", hook.name, batch_suffix),
+        ),
+        Err(RetrySendError::CircuitOpen { .. }) => (
+            false,
+            format!("下游管道 [{}] 暂时熔断{}", hook.name, batch_suffix),
+        ),
     };
     (batch_idx, succeeded, msg)
 }
 
 async fn deliver_hook_job(
-    client: &Client,
+    dispatcher: &IntegrationDispatcher,
     hook_idx: usize,
     hook: OutboundWebhookConfig,
     payloads: Vec<Vec<u8>>,
+    policy: RetryPolicy,
 ) -> (usize, DispatchReport) {
     let timeout = clamp_timeout_secs(hook.timeout_seconds, 5, 300);
     let total_batches = payloads.len();
@@ -271,9 +280,10 @@ async fn deliver_hook_job(
         stream::iter(payloads.into_iter().enumerate())
             .map(|(batch_idx, body_bytes)| {
                 deliver_webhook_batch(
-                    client,
+                    dispatcher,
                     hook_ref,
                     timeout,
+                    policy,
                     batch_idx,
                     total_batches,
                     body_bytes,
@@ -292,6 +302,26 @@ async fn deliver_hook_job(
         }
     }
     (hook_idx, report)
+}
+
+pub(super) async fn notify_outbound_webhooks_with_policy(
+    dispatcher: &IntegrationDispatcher,
+    hooks: &[OutboundWebhookConfig],
+    task_name: &str,
+    drive_id: &str,
+    events: &[DownstreamChangeEvent],
+    protected_roots: &[String],
+    policy: RetryPolicy,
+) -> Vec<String> {
+    if events.is_empty() {
+        return Vec::new();
+    }
+    let optimized = optimize_downstream_events(events, protected_roots);
+    notify_outbound_webhooks_preoptimized_report_with_policy(
+        dispatcher, hooks, task_name, drive_id, &optimized, policy,
+    )
+    .await
+    .into_logs()
 }
 
 pub(super) async fn notify_outbound_webhooks(
@@ -330,6 +360,25 @@ pub(super) async fn notify_outbound_webhooks_preoptimized_report(
     drive_id: &str,
     optimized: &[DownstreamChangeEvent],
 ) -> DispatchReport {
+    notify_outbound_webhooks_preoptimized_report_with_policy(
+        dispatcher,
+        hooks,
+        task_name,
+        drive_id,
+        optimized,
+        RetryPolicy::outbound_default(),
+    )
+    .await
+}
+
+pub(super) async fn notify_outbound_webhooks_preoptimized_report_with_policy(
+    dispatcher: &IntegrationDispatcher,
+    hooks: &[OutboundWebhookConfig],
+    task_name: &str,
+    drive_id: &str,
+    optimized: &[DownstreamChangeEvent],
+    policy: RetryPolicy,
+) -> DispatchReport {
     let mut report = DispatchReport::default();
     if optimized.is_empty() {
         return report;
@@ -359,7 +408,7 @@ pub(super) async fn notify_outbound_webhooks_preoptimized_report(
     let mut per_hook_reports: Vec<(usize, DispatchReport)> =
         stream::iter(hook_jobs.into_iter().enumerate())
             .map(|(hook_idx, (hook, payloads))| {
-                deliver_hook_job(&dispatcher.lan_client, hook_idx, hook, payloads)
+                deliver_hook_job(dispatcher, hook_idx, hook, payloads, policy)
             })
             .buffer_unordered(MAX_CONCURRENT_WEBHOOK_TARGETS)
             .collect()
@@ -382,5 +431,25 @@ impl IntegrationDispatcher {
     ) -> DispatchReport {
         notify_outbound_webhooks_preoptimized_report(self, hooks, task_name, drive_id, optimized)
             .await
+    }
+
+    pub async fn test_outbound_webhooks(
+        &self,
+        hooks: &[OutboundWebhookConfig],
+        task_name: &str,
+        drive_id: &str,
+        events: &[DownstreamChangeEvent],
+        protected_roots: &[String],
+    ) -> Vec<String> {
+        notify_outbound_webhooks_with_policy(
+            self,
+            hooks,
+            task_name,
+            drive_id,
+            events,
+            protected_roots,
+            RetryPolicy::no_retry(),
+        )
+        .await
     }
 }

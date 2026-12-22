@@ -1369,7 +1369,7 @@ async fn test_outbound_webhook(
     let logs = st
         .coord
         .dispatcher
-        .notify_outbound_webhooks(&[hook], "Manual-Test", "test_drive", &[ev], &[])
+        .test_outbound_webhooks(&[hook], "Manual-Test", "test_drive", &[ev], &[])
         .await;
     for l in &logs {
         st.coord.emit_log("INFO", "WebhookTest", l.clone());

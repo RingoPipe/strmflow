@@ -1,7 +1,7 @@
 use crate::models::{DownstreamChangeEvent, SyncExecutionStats, WeChatChannelConfig};
 use crate::outbound::truncate_body_for_log;
 use anyhow::{anyhow, bail, Result};
-use chrono::Local;
+use chrono::{Local, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::http::{
-    classify_reqwest_error, compute_backoff_delay, compute_retry_delay, drain_and_discard,
-    is_retryable_reqwest_error, is_retryable_status, join_url, normalize_base_url,
-    read_bounded_text, send_measured_deferred, validate_target_url, IntegrationOutcome,
+    classify_reqwest_error, compute_backoff_delay, drain_and_discard, is_retryable_reqwest_error,
+    is_retryable_status, join_url, normalize_base_url, read_bounded_text, resolve_retry_delay,
+    send_measured_deferred, validate_target_url, CancelSignal, IntegrationOutcome,
     IntegrationTarget, RetryPolicy, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
 };
 use super::notifications::{
@@ -197,6 +197,8 @@ async fn get_wechat_access_token(
     corpid: &str,
     appsecret: &str,
     failed_token: Option<&str>,
+    policy: RetryPolicy,
+    cancel: &mut CancelSignal<'_>,
 ) -> Result<String> {
     let key = WeChatTokenKey {
         proxy: proxy.to_string(),
@@ -209,48 +211,68 @@ async fn get_wechat_access_token(
     if let Some(token) = read_cached_wechat_token(dispatcher, &key, failed_token) {
         return Ok(token);
     }
+    if cancel.is_cancelled() {
+        bail!("企微推送已取消");
+    }
     let key_lock = get_wechat_token_lock(dispatcher, &key);
-    let _flight_guard = key_lock.lock().await;
+    let _flight_guard = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("企微推送已取消"),
+        guard = key_lock.lock() => guard,
+    };
     if let Some(token) = read_cached_wechat_token(dispatcher, &key, failed_token) {
         return Ok(token);
     }
 
-    let policy = RetryPolicy::outbound_default();
     let max_attempts = policy.max_attempts.max(1);
     let mut access_token = None;
     let mut tok_val = Value::Null;
 
     for attempt in 1..=max_attempts {
+        if cancel.is_cancelled() {
+            bail!("企微推送已取消");
+        }
         let tok_req = dispatcher
             .lan_client
             .get(&tok_url)
             .timeout(WECHAT_TOKEN_TIMEOUT)
             .query(&[("corpid", corpid), ("corpsecret", appsecret)]);
-        let (tok_resp, mut pending_metric) =
-            match send_measured_deferred(IntegrationTarget::Wechat, tok_req).await {
-                Ok(res) => res,
-                Err(e) => {
-                    if attempt < max_attempts && is_retryable_reqwest_error(&e) {
-                        let delay = compute_backoff_delay(policy, attempt);
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
-                        continue;
+        let send_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("企微推送已取消"),
+            res = send_measured_deferred(IntegrationTarget::Wechat, tok_req) => res,
+        };
+        let (tok_resp, mut pending_metric) = match send_res {
+            Ok(res) => res,
+            Err(e) => {
+                if attempt < max_attempts && is_retryable_reqwest_error(&e) {
+                    let delay = compute_backoff_delay(policy, attempt);
+                    if !cancel.sleep_cancellable(delay).await {
+                        bail!("企微推送已取消");
                     }
-                    return Err(anyhow!(
-                        "获取企微 access_token 请求失败: {}",
-                        e.without_url()
-                    ));
+                    continue;
                 }
-            };
+                return Err(anyhow!(
+                    "获取企微 access_token 请求失败: {}",
+                    e.without_url()
+                ));
+            }
+        };
         let tok_status = tok_resp.status();
         if is_retryable_status(tok_status) && attempt < max_attempts {
-            let delay = compute_retry_delay(policy, attempt, Some(tok_resp.headers()));
-            drain_and_discard(tok_resp, MAX_DRAIN_BYTES).await;
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
+            if let Some(delay) =
+                resolve_retry_delay(policy, attempt, Some(tok_resp.headers()), Utc::now())
+            {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => bail!("企微推送已取消"),
+                    _ = drain_and_discard(tok_resp, MAX_DRAIN_BYTES) => {}
+                }
+                if !cancel.sleep_cancellable(delay).await {
+                    bail!("企微推送已取消");
+                }
+                continue;
             }
-            continue;
         }
         let tok_body = match read_bounded_text(tok_resp, MAX_CONTROL_RESPONSE_BYTES).await {
             Ok(text) => text,
@@ -303,8 +325,8 @@ async fn get_wechat_access_token(
                 }
                 if tok_errcode.is_some_and(is_wechat_rate_limit_errcode) && attempt < max_attempts {
                     let delay = compute_backoff_delay(policy, attempt);
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
+                    if !cancel.sleep_cancellable(delay).await {
+                        bail!("企微推送已取消");
                     }
                     continue;
                 }
@@ -464,6 +486,16 @@ pub(super) async fn send_wechat_payload(
     wc: &WeChatChannelConfig,
     payload: &WeChatPayload,
 ) -> Result<String> {
+    send_wechat_payload_with_policy(dispatcher, wc, payload, RetryPolicy::outbound_default()).await
+}
+
+pub(super) async fn send_wechat_payload_with_policy(
+    dispatcher: &IntegrationDispatcher,
+    wc: &WeChatChannelConfig,
+    payload: &WeChatPayload,
+    policy: RetryPolicy,
+) -> Result<String> {
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
     let proxy = if wc.proxy_url.trim().is_empty() {
         "https://qyapi.weixin.qq.com"
     } else {
@@ -483,45 +515,58 @@ pub(super) async fn send_wechat_payload(
             return Err(e);
         }
         let bodies = build_wechat_body_chunks(payload, true, "", 0);
-        let policy = RetryPolicy::outbound_default();
         let max_attempts = policy.max_attempts.max(1);
         for body_json in bodies {
             let mut delivered = false;
             for attempt in 1..=max_attempts {
+                if cancel.is_cancelled() {
+                    bail!("企微推送已取消");
+                }
                 let req = dispatcher
                     .lan_client
                     .post(&url)
                     .timeout(WECHAT_SEND_TIMEOUT)
                     .query(&[("key", wc.bot_webhook_key.trim())])
                     .json(&body_json);
-                let (r, mut pending_metric) =
-                    match send_measured_deferred(IntegrationTarget::Wechat, req).await {
-                        Ok(res) => res,
-                        Err(e) => {
-                            if attempt < max_attempts && is_retryable_reqwest_error(&e) {
-                                let delay = compute_backoff_delay(policy, attempt);
-                                if !delay.is_zero() {
-                                    tokio::time::sleep(delay).await;
-                                }
-                                continue;
+                let send_res = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => bail!("企微推送已取消"),
+                    res = send_measured_deferred(IntegrationTarget::Wechat, req) => res,
+                };
+                let (r, mut pending_metric) = match send_res {
+                    Ok(res) => res,
+                    Err(e) => {
+                        if attempt < max_attempts && is_retryable_reqwest_error(&e) {
+                            let delay = compute_backoff_delay(policy, attempt);
+                            if !cancel.sleep_cancellable(delay).await {
+                                bail!("企微推送已取消");
                             }
-                            let safe_err = e.without_url();
-                            tracing::warn!(
-                                mode = "webhook_bot",
-                                error = %safe_err,
-                                "WeChat webhook_bot request failed"
-                            );
-                            return Err(anyhow!("企微机器人请求失败: {}", safe_err));
+                            continue;
                         }
-                    };
+                        let safe_err = e.without_url();
+                        tracing::warn!(
+                            mode = "webhook_bot",
+                            error = %safe_err,
+                            "WeChat webhook_bot request failed"
+                        );
+                        return Err(anyhow!("企微机器人请求失败: {}", safe_err));
+                    }
+                };
                 let status = r.status();
                 if is_retryable_status(status) && attempt < max_attempts {
-                    let delay = compute_retry_delay(policy, attempt, Some(r.headers()));
-                    drain_and_discard(r, MAX_DRAIN_BYTES).await;
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
+                    if let Some(delay) =
+                        resolve_retry_delay(policy, attempt, Some(r.headers()), Utc::now())
+                    {
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => bail!("企微推送已取消"),
+                            _ = drain_and_discard(r, MAX_DRAIN_BYTES) => {}
+                        }
+                        if !cancel.sleep_cancellable(delay).await {
+                            bail!("企微推送已取消");
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 let body = match read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES).await {
                     Ok(text) => text,
@@ -577,8 +622,8 @@ pub(super) async fn send_wechat_payload(
                 }
                 if is_wechat_rate_limit_errcode(errcode) && attempt < max_attempts {
                     let delay = compute_backoff_delay(policy, attempt);
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
+                    if !cancel.sleep_cancellable(delay).await {
+                        bail!("企微推送已取消");
                     }
                     continue;
                 }
@@ -624,53 +669,76 @@ pub(super) async fn send_wechat_payload(
     }
 
     let bodies = build_wechat_body_chunks(payload, false, touser, agent_id);
-    let policy = RetryPolicy::outbound_default();
     let max_attempts = policy.max_attempts.max(1);
     for body_json in bodies {
-        let mut access_token =
-            get_wechat_access_token(dispatcher, proxy, corpid, appsecret, None).await?;
+        let mut access_token = get_wechat_access_token(
+            dispatcher,
+            proxy,
+            corpid,
+            appsecret,
+            None,
+            policy,
+            &mut cancel,
+        )
+        .await?;
         let mut token_refreshed = false;
         let mut transient_attempt = 0usize;
         loop {
+            if cancel.is_cancelled() {
+                bail!("企微推送已取消");
+            }
             let send_req = dispatcher
                 .lan_client
                 .post(&send_url)
                 .timeout(WECHAT_SEND_TIMEOUT)
                 .query(&[("access_token", access_token.as_str())])
                 .json(&body_json);
-            let (send_resp, mut pending_metric) =
-                match send_measured_deferred(IntegrationTarget::Wechat, send_req).await {
-                    Ok(res) => res,
-                    Err(e) => {
-                        transient_attempt += 1;
-                        if transient_attempt < max_attempts && is_retryable_reqwest_error(&e) {
-                            let delay = compute_backoff_delay(policy, transient_attempt);
-                            if !delay.is_zero() {
-                                tokio::time::sleep(delay).await;
-                            }
-                            continue;
+            let send_res = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => bail!("企微推送已取消"),
+                res = send_measured_deferred(IntegrationTarget::Wechat, send_req) => res,
+            };
+            let (send_resp, mut pending_metric) = match send_res {
+                Ok(res) => res,
+                Err(e) => {
+                    transient_attempt += 1;
+                    if transient_attempt < max_attempts && is_retryable_reqwest_error(&e) {
+                        let delay = compute_backoff_delay(policy, transient_attempt);
+                        if !cancel.sleep_cancellable(delay).await {
+                            bail!("企微推送已取消");
                         }
-                        let safe_err = e.without_url();
-                        tracing::warn!(
-                            mode = "app",
-                            attempt = transient_attempt,
-                            error = %safe_err,
-                            "WeChat app message request failed"
-                        );
-                        return Err(anyhow!("企微消息请求失败: {}", safe_err));
+                        continue;
                     }
-                };
+                    let safe_err = e.without_url();
+                    tracing::warn!(
+                        mode = "app",
+                        attempt = transient_attempt,
+                        error = %safe_err,
+                        "WeChat app message request failed"
+                    );
+                    return Err(anyhow!("企微消息请求失败: {}", safe_err));
+                }
+            };
             let send_status = send_resp.status();
             if is_retryable_status(send_status) {
                 transient_attempt += 1;
                 if transient_attempt < max_attempts {
-                    let delay =
-                        compute_retry_delay(policy, transient_attempt, Some(send_resp.headers()));
-                    drain_and_discard(send_resp, MAX_DRAIN_BYTES).await;
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
+                    if let Some(delay) = resolve_retry_delay(
+                        policy,
+                        transient_attempt,
+                        Some(send_resp.headers()),
+                        Utc::now(),
+                    ) {
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => bail!("企微推送已取消"),
+                            _ = drain_and_discard(send_resp, MAX_DRAIN_BYTES) => {}
+                        }
+                        if !cancel.sleep_cancellable(delay).await {
+                            bail!("企微推送已取消");
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
             let send_body = match read_bounded_text(send_resp, MAX_CONTROL_RESPONSE_BYTES).await {
@@ -740,6 +808,8 @@ pub(super) async fn send_wechat_payload(
                         corpid,
                         appsecret,
                         Some(&access_token),
+                        policy,
+                        &mut cancel,
                     )
                     .await?;
                     continue;
@@ -748,8 +818,8 @@ pub(super) async fn send_wechat_payload(
                 transient_attempt += 1;
                 if transient_attempt < max_attempts {
                     let delay = compute_backoff_delay(policy, transient_attempt);
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
+                    if !cancel.sleep_cancellable(delay).await {
+                        bail!("企微推送已取消");
                     }
                     continue;
                 }
