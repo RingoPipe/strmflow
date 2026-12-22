@@ -519,12 +519,20 @@ impl GoogleDriveHub {
                     };
                     if status == StatusCode::UNAUTHORIZED && attempt < 2 {
                         crate::metrics::record_gdrive_retry(method_label, "401");
-                        self.get_access_token(acc, true).await.with_context(|| {
-                            format!(
-                                "{} OAuth token refresh failed after HTTP 401 for {}",
+                        if let Err(refresh_err) = self.get_access_token(acc, true).await {
+                            tracing::warn!(
+                                account_id = %acc.id,
+                                method = method_label,
+                                url = %spec.url,
+                                error = %refresh_err,
+                                "Token refresh failed after HTTP 401 during {}",
+                                spec.exhaust_label
+                            );
+                            return Err(refresh_err.context(format!(
+                                "{} OAuth token refresh failed for {}",
                                 spec.exhaust_label, spec.url
-                            )
-                        })?;
+                            )));
+                        }
                         continue;
                     }
                     if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)

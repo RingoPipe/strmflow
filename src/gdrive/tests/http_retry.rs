@@ -1705,8 +1705,10 @@ async fn test_http_retry_401_propagates_oauth_refresh_failure_without_stale_retr
         .expect_err("failing OAuth refresh on 401 must propagate immediately");
     let msg = format!("{:#}", err);
     assert!(
-        msg.contains("OAuth token refresh failed after HTTP 401") && msg.contains("HTTP 400"),
-        "expected refresh error cause to be preserved, got: {}",
+        msg.contains("OAuth token refresh failed")
+            && !msg.to_ascii_lowercase().contains("http 401")
+            && msg.contains("HTTP 400"),
+        "expected refresh error cause without HTTP 401 poisoning, got: {}",
         msg
     );
     assert_eq!(
@@ -1719,4 +1721,70 @@ async fn test_http_retry_401_propagates_oauth_refresh_failure_without_stale_retr
         1,
         "must not retry API call with stale token after OAuth refresh fails"
     );
+}
+
+#[tokio::test]
+async fn test_http_retry_401_token_refresh_error_classification_preserves_transient_and_rate_limit()
+{
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::{get, post};
+
+    let router = axum::Router::new()
+        .route(
+            "/token-503",
+            post(|| async { (AxumStatus::SERVICE_UNAVAILABLE, "oauth backend unavailable") }),
+        )
+        .route(
+            "/token-429",
+            post(|| async { (AxumStatus::TOO_MANY_REQUESTS, "rate limit exceeded") }),
+        )
+        .route(
+            "/token-400",
+            post(|| async {
+                (
+                    AxumStatus::BAD_REQUEST,
+                    r#"{"error":"invalid_grant","error_description":"Token has been revoked"}"#,
+                )
+            }),
+        )
+        .route(
+            "/api/resource",
+            get(|| async { (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#) }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+
+    for (token_path, expected_kind) in [
+        ("/token-503", PoolErrorKind::Transient),
+        ("/token-429", PoolErrorKind::RateLimited),
+        ("/token-400", PoolErrorKind::AuthDead),
+    ] {
+        let hub = GoogleDriveHub::new("", 100.0).unwrap();
+        hub.set_test_token_uri_override(format!("{}{}", base_url, token_path));
+        let acc = make_sa_account_with_token_uri(
+            &format!("sa-401-cls-{}", token_path.trim_start_matches('/')),
+            false,
+            String::new(),
+        );
+        hub.seed_test_access_token(&acc.id, "stale_tok");
+
+        let err = hub
+            .get_json_with_retry(&acc, &format!("{}/api/resource", base_url), &[])
+            .await
+            .expect_err("failed token refresh after 401 must return error");
+        let msg = format!("{:#}", err);
+        assert!(
+            !msg.to_ascii_lowercase().contains("http 401"),
+            "refresh error chain for {} must not embed 'http 401': {}",
+            token_path,
+            msg
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(&msg),
+            expected_kind,
+            "unexpected classification for {}: {}",
+            token_path,
+            msg
+        );
+    }
 }

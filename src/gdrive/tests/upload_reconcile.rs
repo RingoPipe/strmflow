@@ -453,3 +453,123 @@ async fn test_resumable_empty_file_body_disconnect_and_truncated_json_retries() 
     assert_eq!(node.id, "empty-recovered");
     assert_eq!(put_hits.load(Ordering::SeqCst), 3);
 }
+
+#[tokio::test]
+async fn test_resumable_truncated_completion_json_exhaustion_classifies_transient() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 4096];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or("");
+                let is_status_query = req_str
+                    .to_ascii_lowercase()
+                    .contains("content-range: bytes */");
+
+                if first_line.starts_with("POST /init-chunk ") {
+                    let resp = "HTTP/1.1 200 OK\r\nLocation: /session/trunc-chunk\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                } else if first_line.starts_with("POST /init-empty ") {
+                    let resp = "HTTP/1.1 200 OK\r\nLocation: /session/trunc-empty\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                } else if first_line.starts_with("PUT /session/trunc-chunk ") {
+                    if is_status_query {
+                        let resp = "HTTP/1.1 308 Resume Incomplete\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    } else {
+                        let body = "{\"id\":\"chunk-eof";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    }
+                } else if first_line.starts_with("PUT /session/trunc-empty ") {
+                    let body = "{\"id\":\"empty-eof";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let hub = GoogleDriveHub::new("", 500.0).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    let mut acc = make_acc("up-trunc-eof-cls", false);
+    acc.qps_limit = Some(500.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_path = tmp.path().join("data.bin");
+    std::fs::write(&data_path, b"0123456789abcdef").unwrap();
+    let empty_path = tmp.path().join("empty.txt");
+    std::fs::write(&empty_path, b"").unwrap();
+
+    let chunk_err = hub
+        .upload_file_resumable_to_url(
+            &acc,
+            ResumableUploadRequest {
+                init_url: &format!("http://{}/init-chunk", addr),
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "data.bin",
+                source_path: &data_path,
+                chunk_size: 16,
+            },
+        )
+        .await
+        .expect_err("persistent truncated chunk completion JSON should fail after retries");
+    let chunk_msg = format!("{:#}", chunk_err);
+    assert!(
+        chunk_msg.contains("truncated completion JSON (unexpected EOF)"),
+        "unexpected chunk error: {}",
+        chunk_msg
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error_for_op(&chunk_msg, true),
+        PoolErrorKind::Transient
+    );
+
+    let empty_err = hub
+        .upload_file_resumable_to_url(
+            &acc,
+            ResumableUploadRequest {
+                init_url: &format!("http://{}/init-empty", addr),
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "empty.txt",
+                source_path: &empty_path,
+                chunk_size: 16,
+            },
+        )
+        .await
+        .expect_err("persistent truncated empty-file completion JSON should fail after retries");
+    let empty_msg = format!("{:#}", empty_err);
+    assert!(
+        empty_msg.contains("truncated completion JSON (unexpected EOF)"),
+        "unexpected empty-file error: {}",
+        empty_msg
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error_for_op(&empty_msg, true),
+        PoolErrorKind::Transient
+    );
+}

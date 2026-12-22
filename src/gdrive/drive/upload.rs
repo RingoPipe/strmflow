@@ -444,9 +444,12 @@ impl GoogleDriveHub {
                                         .await;
                                     continue;
                                 }
-                                return Err(anyhow::Error::new(e).context(
-                                    "Resumable empty file upload invalid completion JSON",
-                                ));
+                                let ctx = if e.is_eof() {
+                                    "Resumable empty file upload truncated completion JSON (unexpected EOF)"
+                                } else {
+                                    "Resumable empty file upload invalid completion JSON"
+                                };
+                                return Err(anyhow::Error::new(e).context(ctx));
                             }
                         }
                     }
@@ -638,10 +641,20 @@ impl GoogleDriveHub {
                                             })?;
                                         return Ok(ChunkSendOutcome::Completed(Box::new(node)));
                                     }
-                                    Err(e) => anyhow::Error::new(e).context(format!(
-                                        "Resumable upload chunk ({}) invalid completion JSON",
-                                        content_range
-                                    )),
+                                    Err(e) => {
+                                        let ctx = if e.is_eof() {
+                                            format!(
+                                                "Resumable upload chunk ({}) truncated completion JSON (unexpected EOF)",
+                                                content_range
+                                            )
+                                        } else {
+                                            format!(
+                                                "Resumable upload chunk ({}) invalid completion JSON",
+                                                content_range
+                                            )
+                                        };
+                                        anyhow::Error::new(e).context(ctx)
+                                    }
                                 }
                             }
                             Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
