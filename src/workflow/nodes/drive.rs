@@ -339,8 +339,11 @@ pub(crate) async fn exec_task_sync(
         _ => SyncTriggerMode::FullTree,
     };
     if mode == SyncTriggerMode::IncrementalApi {
-        exec_task_sync_incremental(coord, task_id, dry_run, ctrl).await
+        Box::pin(exec_task_sync_incremental(coord, task_id, dry_run, ctrl)).await
     } else {
-        exec_task_sync_full(coord, task_id, mode, dry_run, cfg, ctrl).await
+        Box::pin(exec_task_sync_full(
+            coord, task_id, mode, dry_run, cfg, ctrl,
+        ))
+        .await
     }
 }

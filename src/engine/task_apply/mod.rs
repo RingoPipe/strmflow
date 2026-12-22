@@ -171,7 +171,7 @@ impl SyncCoordinator {
         mode_label: &str,
         dry_run: bool,
     ) -> Result<TaskLocalApplyOutput> {
-        commit::plan_task_local_changes_snapshot(
+        Box::pin(commit::plan_task_local_changes_snapshot(
             self,
             task,
             drive,
@@ -179,7 +179,7 @@ impl SyncCoordinator {
             apply_snapshot,
             mode_label,
             dry_run,
-        )
+        ))
         .await
     }
 
@@ -196,7 +196,13 @@ impl SyncCoordinator {
         Vec<PendingApprovalBatch>,
         Vec<CloudNode>,
     )> {
-        transfers::run_task_pre_commit_transfers(self, ctx, local_out, cached_read_pool).await
+        Box::pin(transfers::run_task_pre_commit_transfers(
+            self,
+            ctx,
+            local_out,
+            cached_read_pool,
+        ))
+        .await
     }
 
     pub(super) fn emit_deferred_approval_telemetry(&self, items: &[DeferredApprovalTelemetry]) {
@@ -222,7 +228,7 @@ impl SyncCoordinator {
         usize,
         Option<DeferredApprovalTelemetry>,
     )> {
-        commit::apply_committed_task_local_changes(
+        Box::pin(commit::apply_committed_task_local_changes(
             self,
             task,
             drive,
@@ -230,7 +236,7 @@ impl SyncCoordinator {
             dry_run,
             skip_local_deletes,
             local_out,
-        )
+        ))
         .await
     }
 

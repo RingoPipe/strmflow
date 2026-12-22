@@ -111,10 +111,10 @@ async fn dispatch_node(
         "condition" => control::exec_condition(cfg, ctx),
         "delay" => control::exec_delay(cfg, ctx, ctrl).await,
         "merge" => control::exec_merge(ctx),
-        "drive_pull_tree" => drive::exec_drive_pull_tree(coord, cfg, ctrl).await,
-        "drive_incremental" => drive::exec_drive_incremental(coord, cfg, ctrl).await,
-        "drive_dedupe" => drive::exec_drive_dedupe(coord, cfg, ctrl).await,
-        "task_sync" => drive::exec_task_sync(coord, cfg, ctrl).await,
+        "drive_pull_tree" => Box::pin(drive::exec_drive_pull_tree(coord, cfg, ctrl)).await,
+        "drive_incremental" => Box::pin(drive::exec_drive_incremental(coord, cfg, ctrl)).await,
+        "drive_dedupe" => Box::pin(drive::exec_drive_dedupe(coord, cfg, ctrl)).await,
+        "task_sync" => Box::pin(drive::exec_task_sync(coord, cfg, ctrl)).await,
         "rclone_refresh" => integrations::exec_rclone_refresh(coord, cfg).await,
         "emby_refresh" => integrations::exec_emby_refresh(coord, cfg).await,
         "notify_message" => {
@@ -193,9 +193,14 @@ pub(crate) async fn execute_single_node(
         let node_ctrl = Arc::new(JobControl::new());
         ctrl.link_child(&node_ctrl);
 
-        let dispatch_fut =
-            dispatch_node(&coord, &wf_name, &trigger_source, &node, &ctx, &node_ctrl);
-        tokio::pin!(dispatch_fut);
+        let mut dispatch_fut = Box::pin(dispatch_node(
+            &coord,
+            &wf_name,
+            &trigger_source,
+            &node,
+            &ctx,
+            &node_ctrl,
+        ));
 
         let mut timed_out: Option<Duration> = None;
         let completed = if let Some(limit) = timeout_dur {
@@ -226,7 +231,7 @@ pub(crate) async fn execute_single_node(
             _ = ctrl.cancelled() => NodeOutcome::Cancelled,
             res = tokio::time::timeout(
                 limit,
-                dispatch_node(&coord, &wf_name, &trigger_source, &node, &ctx, &ctrl),
+                Box::pin(dispatch_node(&coord, &wf_name, &trigger_source, &node, &ctx, &ctrl)),
             ) => match res {
                 Ok(inner) => {
                     if ctrl.is_cancelled() {
@@ -242,7 +247,7 @@ pub(crate) async fn execute_single_node(
         tokio::select! {
             biased;
             _ = ctrl.cancelled() => NodeOutcome::Cancelled,
-            inner = dispatch_node(&coord, &wf_name, &trigger_source, &node, &ctx, &ctrl) => {
+            inner = Box::pin(dispatch_node(&coord, &wf_name, &trigger_source, &node, &ctx, &ctrl)) => {
                 if ctrl.is_cancelled() {
                     NodeOutcome::Cancelled
                 } else {
