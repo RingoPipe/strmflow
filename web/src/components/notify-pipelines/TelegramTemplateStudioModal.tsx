@@ -130,7 +130,7 @@ export function TelegramTemplateStudioModal(props: UseTelegramTemplateStudioPara
             onToggleSyntaxHelp={() => studio.setShowSyntaxHelp((v) => !v)}
           />
 
-          <CollapsiblePanel open={studio.showSyntaxHelp} id={syntaxHelpId}>
+          <CollapsiblePanel open={studio.showSyntaxHelp} id={syntaxHelpId} className="shrink-0">
             <TemplateSyntaxHelp />
           </CollapsiblePanel>
 

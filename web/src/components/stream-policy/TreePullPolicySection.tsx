@@ -133,16 +133,18 @@ export function TreePullPolicySection({
           />
         )}
 
-        <CollapsiblePanel open={capOpen} id={capPanelId}>
-          <CustomStreamCapSection
-            checkboxLabel="自定义流上限"
-            inputAriaLabel="自定义拉取流上限"
-            hasCustomCap={hasCustomCap}
-            streamCap={streamCap}
-            recCap={recCap}
-            hardCap={hardCap}
-            onStreamCapChange={onStreamCapChange}
-          />
+        <CollapsiblePanel open={capOpen} id={capPanelId} className="!mt-0">
+          <div className="pt-2">
+            <CustomStreamCapSection
+              checkboxLabel="自定义流上限"
+              inputAriaLabel="自定义拉取流上限"
+              hasCustomCap={hasCustomCap}
+              streamCap={streamCap}
+              recCap={recCap}
+              hardCap={hardCap}
+              onStreamCapChange={onStreamCapChange}
+            />
+          </div>
         </CollapsiblePanel>
 
         <StreamPolicyWarning text={warningText} />

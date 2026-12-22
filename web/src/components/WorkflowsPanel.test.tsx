@@ -655,6 +655,65 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
     expect(rightSidebar).not.toHaveAttribute('inert');
   });
 
+  it('re-applies inert to a collapsed right sidebar after draft unmounts and remounts', async () => {
+    const user = userEvent.setup();
+    const wf1 = makeWorkflow({ id: 'wf-1', name: 'First Flow' });
+    const wf2 = makeWorkflow({ id: 'wf-2', name: 'Second Flow' });
+    let currentWorkflows = [wf1];
+
+    installFetchRouter({
+      'GET /api/workflows': () => currentWorkflows,
+      'GET /api/workflows/wf-1/runs': () => [],
+      'GET /api/workflows/wf-2/runs': () => [],
+      'DELETE /api/workflows/wf-1': () => {
+        currentWorkflows = [];
+        return { ok: true };
+      },
+      'POST /api/workflows': () => {
+        currentWorkflows = [wf2];
+        return wf2;
+      },
+    });
+
+    render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await screen.findByDisplayValue('First Flow');
+
+    await user.click(screen.getByRole('button', { name: '折叠右侧配置栏' }));
+    const initialRight = screen.getByTestId('workflow-right-sidebar');
+    expect(initialRight).toHaveAttribute('data-state', 'closed');
+    expect(initialRight).toHaveAttribute('aria-hidden', 'true');
+    expect(initialRight).toHaveAttribute('inert');
+    expect(initialRight.inert).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: '删除此工作流' }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+
+    const createBlankBtn = await screen.findByRole('button', { name: /新建空白画布/ });
+    expect(screen.queryByTestId('workflow-right-sidebar')).not.toBeInTheDocument();
+
+    await user.click(createBlankBtn);
+    await screen.findByDisplayValue('Second Flow');
+
+    const remountedRight = screen.getByTestId('workflow-right-sidebar');
+    expect(remountedRight).not.toBe(initialRight);
+    expect(remountedRight).toHaveAttribute('data-state', 'closed');
+    expect(remountedRight).toHaveAttribute('aria-hidden', 'true');
+    expect(remountedRight).toHaveAttribute('inert');
+    expect(remountedRight.inert).toBe(true);
+    expect(remountedRight).toHaveClass('xl:w-0', 'opacity-0', 'pointer-events-none');
+  });
+
   it('renders sidebar and workspace skeletons while listWorkflows is pending and shows empty state after empty resolution', async () => {
     let resolveWorkflows!: (value: ReturnType<typeof makeWorkflow>[]) => void;
     installFetchRouter({

@@ -69,8 +69,8 @@ export function DedupeWritePolicySection({
           />
         )}
 
-        <CollapsiblePanel open={capOpen} id={capPanelId}>
-          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-slate-600 dark:text-zinc-300">
+        <CollapsiblePanel open={capOpen} id={capPanelId} className="!mt-0">
+          <div className="flex flex-wrap items-center gap-2 pt-2.5 text-xs text-slate-600 dark:text-zinc-300">
             <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"

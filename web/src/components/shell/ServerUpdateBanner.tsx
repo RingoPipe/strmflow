@@ -16,7 +16,6 @@ export const ServerUpdateBanner = memo(function ServerUpdateBanner({
 }: ServerUpdateBannerProps) {
   const hasUpdate = Boolean(pendingServerBuild);
   const { mounted, state, onAnimationEnd } = useAnimatedPresence(hasUpdate);
-  const sectionRef = useRef<HTMLElement | null>(null);
   const message = hasUnsavedChanges
     ? '服务端已更新至新版本，当前存在未保存的修改；请先保存或放弃修改后再刷新页面。'
     : '服务端已更新至新版本，点击立即刷新以加载最新界面。';
@@ -26,7 +25,7 @@ export const ServerUpdateBanner = memo(function ServerUpdateBanner({
   }
 
   const isClosing = state === 'closed';
-  useInert(sectionRef, mounted && isClosing);
+  const sectionRef = useInert(mounted && isClosing);
 
   if (!mounted) {
     return null;

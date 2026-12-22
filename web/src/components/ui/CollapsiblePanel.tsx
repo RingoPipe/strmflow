@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useInert } from '../../hooks/useInert';
 
@@ -47,10 +47,8 @@ export function CollapsiblePanel({
   innerClassName = '',
   children,
 }: CollapsiblePanelProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const containerRef = useInert(!open);
   const [allowOverflow, setAllowOverflow] = useState(open);
-
-  useInert(containerRef, !open);
 
   useEffect(() => {
     if (!open) {

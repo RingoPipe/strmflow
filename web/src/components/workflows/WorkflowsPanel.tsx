@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useInert } from '../../hooks/useInert';
 import { copyToClipboard } from '../../utils/clipboard';
 import { PageHeader, Skeleton, SkeletonListRows } from '../UiPrimitives';
@@ -129,11 +129,8 @@ export function WorkflowsPanel({
   const [rightMode, setRightMode] = useState<WorkflowRightMode>('inspector');
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
-  const leftSidebarRef = useRef<HTMLDivElement | null>(null);
-  const rightSidebarRef = useRef<HTMLDivElement | null>(null);
-
-  useInert(leftSidebarRef, leftCollapsed);
-  useInert(rightSidebarRef, rightCollapsed);
+  const leftSidebarRef = useInert(leftCollapsed);
+  const rightSidebarRef = useInert(rightCollapsed);
 
   const handleResetSelection = useCallback(() => {
     setSelectedNodeId(null);

@@ -72,14 +72,16 @@ export function SaProvisionToolbar({
         }
       />
 
-      <CollapsiblePanel open={showCard} id={apiLinksPanelId}>
-        <GcpApiEnableCard
-          mode="proactive"
-          defaultExpanded
-          clientId={clientId}
-          highlightOrgGroup={highlightOrgGroup}
-          onDismiss={onDismissHostApiLinks}
-        />
+      <CollapsiblePanel open={showCard} id={apiLinksPanelId} className="!mt-0">
+        <div className="pt-4">
+          <GcpApiEnableCard
+            mode="proactive"
+            defaultExpanded
+            clientId={clientId}
+            highlightOrgGroup={highlightOrgGroup}
+            onDismiss={onDismissHostApiLinks}
+          />
+        </div>
       </CollapsiblePanel>
     </>
   );
