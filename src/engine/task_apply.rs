@@ -1805,6 +1805,8 @@ impl SyncCoordinator {
         let mut pending_meta_ups: Vec<MetaUploadItem> = Vec::new();
         let mut pending_oversized_meta: Vec<PendingOversizedMetaItem> = Vec::new();
         let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
+        let mut upload_preload_budget =
+            crate::metadata_transfer::UploadPreloadBudget::default_caps();
         let planned_delete_files: Vec<PathBuf> = plan
             .pending_meta_deletes
             .iter()
@@ -1855,6 +1857,7 @@ impl SyncCoordinator {
                     &mut staged_meta_dsts,
                     &mut pending_meta_ups,
                     &mut pending_oversized_meta,
+                    &mut upload_preload_budget,
                 )
                 .await
                 {

@@ -14,7 +14,7 @@ use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::metadata_transfer::{
     CancelOnDrop, MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem,
-    MetadataTransferPipeline,
+    MetadataTransferPipeline, UploadPreloadBudget,
 };
 use crate::models::*;
 use crate::strm::*;
@@ -464,6 +464,7 @@ impl Drop for StageDirGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StagedMoveOutcome {
     Moved,
     SkippedDeletedParent,
@@ -494,6 +495,16 @@ fn move_staged_file(
     match std::fs::rename(io_src.as_ref(), io_dst.as_ref()) {
         Ok(()) => Ok(StagedMoveOutcome::Moved),
         Err(_) => {
+            // Re-check before falling back to `atomic_copy_file` (which creates missing parents)
+            // so a parent directory deleted concurrently between the initial check and rename is
+            // never recreated.
+            if require_existing_parent
+                && dst
+                    .parent()
+                    .is_some_and(|p| !crate::path_utils::to_windows_io_path(p).is_dir())
+            {
+                return Ok(StagedMoveOutcome::SkippedDeletedParent);
+            }
             crate::metadata_transfer::atomic_copy_file(src, dst, ctrl)?;
             let _ = std::fs::remove_file(io_src.as_ref());
             Ok(StagedMoveOutcome::Moved)
@@ -2459,6 +2470,7 @@ impl SyncCoordinator {
         staged_meta_dsts: &mut HashSet<PathBuf>,
         pending_meta_ups: &mut Vec<MetaUploadItem>,
         pending_oversized_meta: &mut Vec<PendingOversizedMetaItem>,
+        upload_preload_budget: &mut UploadPreloadBudget,
     ) -> Option<usize> {
         let task = req.task;
         let node = req.node;
@@ -2478,8 +2490,9 @@ impl SyncCoordinator {
         let planned_delete_files = req.planned_delete_files.to_vec();
         let planned_delete_folders = req.planned_delete_folders.to_vec();
         let planned_delete_strms = req.planned_delete_strms.to_vec();
-        let (dst, dec, preloaded_upload_bytes) = match tokio::task::spawn_blocking(
-            move || -> Result<(PathBuf, AliveMetaDecision, Option<Vec<u8>>)> {
+        let mut preload_budget = *upload_preload_budget;
+        let (dst, dec, preloaded_upload_bytes, updated_budget) = match tokio::task::spawn_blocking(
+            move || -> Result<(PathBuf, AliveMetaDecision, Option<Vec<u8>>, UploadPreloadBudget)> {
                 let dst = Self::join_rel(&strm_root_owned, &rel_path_owned)?;
                 let doomed = planned_delete_files
                     .iter()
@@ -2520,16 +2533,16 @@ impl SyncCoordinator {
                 };
                 let preloaded_bytes =
                     if !dry_run && dec == AliveMetaDecision::UploadOverwriteToCloud {
-                        std::fs::read(crate::path_utils::to_windows_io_path(&dst)).ok()
+                        preload_budget.try_preload_file(&dst)
                     } else {
                         None
                     };
-                Ok((dst, dec, preloaded_bytes))
+                Ok((dst, dec, preloaded_bytes, preload_budget))
             },
         )
         .await
         {
-            Ok(Ok(pair)) => pair,
+            Ok(Ok(quad)) => quad,
             Ok(Err(e)) => {
                 tracing::warn!(
                     rel = %rel_path,
@@ -2544,6 +2557,7 @@ impl SyncCoordinator {
                 return None;
             }
         };
+        *upload_preload_budget = updated_budget;
 
         match dec {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
@@ -3603,6 +3617,28 @@ mod startup_cleanup_tests {
         assert!(hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     }
 
+    #[test]
+    fn test_move_staged_file_skips_deleted_parent_without_recreating() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage_dir = tmp.path().join(".strmflow_stage_test");
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        let staged_src = stage_dir.join("000000.stage");
+        std::fs::write(&staged_src, b"<nfo/>").unwrap();
+
+        let missing_parent = tmp.path().join("DeletedShow");
+        let final_dst = missing_parent.join("show.nfo");
+
+        let outcome = move_staged_file(&staged_src, &final_dst, true, None).unwrap();
+        assert_eq!(outcome, StagedMoveOutcome::SkippedDeletedParent);
+        assert!(!missing_parent.exists());
+        assert!(!final_dst.exists());
+
+        // When `require_existing_parent == false`, missing parents are created and the file moves.
+        let outcome = move_staged_file(&staged_src, &final_dst, false, None).unwrap();
+        assert_eq!(outcome, StagedMoveOutcome::Moved);
+        assert_eq!(std::fs::read(&final_dst).unwrap(), b"<nfo/>");
+    }
+
     #[cfg(windows)]
     #[test]
     fn test_windows_long_path_move_staged_file() {
@@ -3623,7 +3659,7 @@ mod startup_cleanup_tests {
         )
         .unwrap();
 
-        move_staged_file(&staged_src, &final_dst, None).unwrap();
+        move_staged_file(&staged_src, &final_dst, false, None).unwrap();
         assert_eq!(
             std::fs::read(crate::path_utils::to_windows_io_path(&final_dst)).unwrap(),
             b"<nfo/>"
