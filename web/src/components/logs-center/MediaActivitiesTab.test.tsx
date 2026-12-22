@@ -141,4 +141,19 @@ describe('MediaActivitiesTab', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('reveals long CJK activity path via PathDisplay disclosure', async () => {
+    const user = userEvent.setup();
+    const longRelPath =
+      '番剧/2025春季新番/[Sakurato] 葬送的芙莉莲 Sousou no Frieren/[Sakurato] 葬送的芙莉莲 - S01E27 [CHS_JPN].strm';
+
+    renderTab({
+      activities: [makeRecord({ id: 9, media_title: '葬送的芙莉莲', rel_path: longRelPath })],
+    });
+
+    const pathBtn = screen.getByRole('button', { name: longRelPath });
+    expect(pathBtn.querySelector('[data-path-tail]')?.textContent).toContain('S01E27');
+    await user.click(pathBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longRelPath);
+  });
 });

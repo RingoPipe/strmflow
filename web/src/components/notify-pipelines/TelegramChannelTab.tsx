@@ -379,7 +379,7 @@ export function TelegramChannelTab({
 
   return (
     <div className="space-y-4">
-      <Panel>
+      <Panel title="Telegram 基础配置">
         <div className="max-w-2xl space-y-1">
           <FormRow label="启用">
             <div className="pt-1">
@@ -453,7 +453,7 @@ export function TelegramChannelTab({
         </div>
       </Panel>
 
-      <Panel>
+      <Panel title="消息模板与预览">
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle/80 pb-3">
             <div className="space-y-0.5 min-w-0">
@@ -795,7 +795,7 @@ export function TelegramChannelTab({
         </div>
       </Panel>
 
-      <Panel>
+      <Panel decorative>
         <DisclosureButton
           expanded={showAdvanced}
           controlsId={advancedPanelId}

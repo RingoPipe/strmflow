@@ -180,6 +180,60 @@ mod tests {
     }
 
     #[test]
+    fn test_sync_task_legacy_empty_defaults_and_rejects_unknown_enums() {
+        let task: SyncTask =
+            serde_json::from_str("{}").expect("empty SyncTask JSON should deserialize");
+        assert!(task.enabled);
+        assert_eq!(task.strm_mode, StrmMode::Cloud);
+        assert_eq!(task.cloud_link_type, CloudLinkType::Cd2);
+        assert_eq!(task.meta_download_source, MetaDownloadSource::DriveApi);
+        assert_eq!(task.conflict_policy, MetaConflictPolicy::KeepLocal);
+        assert_eq!(task.local_only_policy, MetaLocalOnlyPolicy::KeepLocal);
+        assert_eq!(task.max_delete_count, 200);
+        assert!((task.max_delete_ratio - 0.15).abs() < f64::EPSILON);
+
+        for bad_payload in [
+            r#"{"strm_mode":"future_mode"}"#,
+            r#"{"cloud_link_type":"future_link"}"#,
+            r#"{"meta_download_source":"future_source"}"#,
+            r#"{"conflict_policy":"future_conflict"}"#,
+            r#"{"local_only_policy":"future_local_policy"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<SyncTask>(bad_payload).is_err(),
+                "unknown enum variant in {bad_payload} must be rejected instead of coerced"
+            );
+        }
+
+        assert!(
+            serde_json::from_str::<PendingApprovalBatch>(r#"{"kind":"unknown_kind"}"#).is_err(),
+            "unknown ApprovalBatchKind variant must be rejected instead of coerced"
+        );
+    }
+
+    #[test]
+    fn test_sync_execution_stats_and_pending_approval_partial_json_defaults() {
+        let stats: SyncExecutionStats = serde_json::from_str(r#"{"task_id":"t1"}"#)
+            .expect("partial SyncExecutionStats should deserialize");
+        assert_eq!(stats.task_id, "t1");
+        assert!(stats.task_name.is_empty());
+        assert!(!stats.dry_run);
+        assert_eq!(stats.strm_created, 0);
+        assert!(stats.sample_actions.is_empty());
+        assert!(stats.errors.is_empty());
+
+        let batch: PendingApprovalBatch =
+            serde_json::from_str(r#"{"id":"appr-legacy","task_id":"t1"}"#)
+                .expect("partial PendingApprovalBatch should deserialize");
+        assert_eq!(batch.id, "appr-legacy");
+        assert_eq!(batch.task_id, "t1");
+        assert!(batch.task_name.is_empty());
+        assert!(batch.reason.is_empty());
+        assert!(batch.delete_strm_paths.is_empty());
+        assert!(batch.delete_folder_paths.is_empty());
+    }
+
+    #[test]
     fn test_drive_dedupe_options_partial_json_defaults() {
         let opts: DriveDedupeOptions =
             serde_json::from_str("{}").expect("empty DriveDedupeOptions should deserialize");

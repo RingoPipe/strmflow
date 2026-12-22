@@ -6,6 +6,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 
+pub use local::{recover_local_batch_rename_journals, RenameJournalRecoveryReport};
 pub(super) use rules::VIDEO_EXTS;
 pub use rules::{classify_media_kind, compute_batch_rename_preview};
 

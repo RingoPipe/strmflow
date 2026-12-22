@@ -76,7 +76,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
         }
       />
 
-      <Panel noPad>
+      <Panel noPad title="网盘目录树" count={treeItems.length}>
         <CloudDirTree
           variant="table"
           hideBreadcrumbs

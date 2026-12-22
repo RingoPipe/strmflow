@@ -20,18 +20,22 @@ use super::telegram_client::{
     TelegramPhotoPayload, TelegramRichDocumentPayload,
 };
 use super::telegram_fmt::{
-    build_emby_event_inline_keyboard, build_generic_event_inline_keyboard,
-    build_sync_event_inline_keyboard, build_telegram_studio_samples,
+    build_emby_event_inline_keyboard, build_emby_event_inline_keyboard_with_mp,
+    build_generic_event_inline_keyboard, build_sync_event_inline_keyboard,
+    build_sync_event_inline_keyboard_with_mp, build_telegram_studio_samples,
     downgrade_rich_html_to_legacy_html, format_tree_summary_plain, is_structured_telegram_category,
-    render_emby_telegram_html, render_emby_telegram_markdown_v2, render_emby_telegram_rich_html,
-    render_emby_telegram_rich_markdown, render_generic_telegram_html,
-    render_generic_telegram_markdown_v2, render_generic_telegram_rich_html,
-    render_generic_telegram_rich_markdown, render_sync_telegram_html,
-    render_sync_telegram_markdown_v2, render_sync_telegram_rich_html,
-    render_sync_telegram_rich_markdown, render_test_telegram_message, TelegramFormatMode,
+    render_emby_telegram_html, render_emby_telegram_html_with_mp, render_emby_telegram_markdown_v2,
+    render_emby_telegram_markdown_v2_with_mp, render_emby_telegram_rich_html,
+    render_emby_telegram_rich_html_with_mp, render_emby_telegram_rich_markdown,
+    render_generic_telegram_html, render_generic_telegram_markdown_v2,
+    render_generic_telegram_rich_html, render_generic_telegram_rich_markdown,
+    render_sync_telegram_html, render_sync_telegram_html_with_mp, render_sync_telegram_markdown_v2,
+    render_sync_telegram_markdown_v2_with_mp, render_sync_telegram_rich_html,
+    render_sync_telegram_rich_html_with_mp, render_sync_telegram_rich_markdown_with_mp,
+    render_test_telegram_message, MpNamingTemplates, TelegramFormatMode,
 };
 use super::wechat::{
-    build_wechat_emby_payload, build_wechat_generic_payload, build_wechat_sync_payload,
+    build_wechat_emby_payload_with_mp, build_wechat_generic_payload, build_wechat_sync_payload,
     send_wechat_payload,
 };
 use super::{DispatchReport, IntegrationDispatcher};
@@ -66,6 +70,7 @@ pub struct EmbyMediaNotifyCard {
     pub audio_codec: String,
     pub release_group: String,
     pub language: String,
+    pub suppress_path_spec_fallback: bool,
     pub poster_bytes: Option<Vec<u8>>,
     pub poster_content_type: Option<&'static str>,
 }
@@ -540,12 +545,14 @@ pub(super) async fn broadcast_sync_notification(
             &dispatcher.lan_client
         };
         let mode = telegram_format_mode(tg);
-        let reply_markup = build_sync_event_inline_keyboard(tg, category, stats, events);
+        let mp = MpNamingTemplates::from_config(&cfg.moviepilot);
+        let reply_markup =
+            build_sync_event_inline_keyboard_with_mp(tg, category, stats, events, mp);
         if mode.is_rich() {
             let rich_body = if mode == TelegramFormatMode::RichMarkdown {
-                render_sync_telegram_rich_markdown(tg, category, stats, events)
+                render_sync_telegram_rich_markdown_with_mp(tg, category, stats, events, mp)
             } else {
-                render_sync_telegram_rich_html(tg, category, stats, events)
+                render_sync_telegram_rich_html_with_mp(tg, category, stats, events, mp)
             };
             let doc = TelegramRichDocumentPayload {
                 is_markdown: mode == TelegramFormatMode::RichMarkdown,
@@ -592,12 +599,12 @@ pub(super) async fn broadcast_sync_notification(
         }
         let (payload_text, parse_mode) = match mode {
             TelegramFormatMode::MarkdownV2 => (
-                render_sync_telegram_markdown_v2(tg, category, stats, events),
+                render_sync_telegram_markdown_v2_with_mp(tg, category, stats, events, mp),
                 Some("MarkdownV2"),
             ),
             TelegramFormatMode::Plain => (plain_full.clone(), None),
             _ => (
-                render_sync_telegram_html(tg, category, stats, events),
+                render_sync_telegram_html_with_mp(tg, category, stats, events, mp),
                 Some("HTML"),
             ),
         };
@@ -656,16 +663,20 @@ pub(super) async fn broadcast_emby_media_notification(
     let plain_content = format_emby_plain_content(card);
     let plain_full = format!("{}\n{}", title, plain_content);
     let tg = &cfg.telegram;
+    let mp = MpNamingTemplates::from_config(&cfg.moviepilot);
     let mode = telegram_format_mode(tg);
     let (tg_caption, tg_parse_mode) = match mode {
         TelegramFormatMode::MarkdownV2 => (
-            render_emby_telegram_markdown_v2(tg, card),
+            render_emby_telegram_markdown_v2_with_mp(tg, card, mp),
             Some("MarkdownV2"),
         ),
         TelegramFormatMode::Plain => (plain_full.clone(), None),
-        _ => (render_emby_telegram_html(tg, card), Some("HTML")),
+        _ => (
+            render_emby_telegram_html_with_mp(tg, card, mp),
+            Some("HTML"),
+        ),
     };
-    let reply_markup = build_emby_event_inline_keyboard(tg, card);
+    let reply_markup = build_emby_event_inline_keyboard_with_mp(tg, card, mp);
 
     let tg_eligible = should_dispatch_category(
         "emby_event",
@@ -712,7 +723,7 @@ pub(super) async fn broadcast_emby_media_notification(
             let rich_body = if mode == TelegramFormatMode::RichMarkdown {
                 render_emby_telegram_rich_markdown(tg, card, inline_photo.is_some())
             } else {
-                render_emby_telegram_rich_html(tg, card, inline_photo.is_some())
+                render_emby_telegram_rich_html_with_mp(tg, card, inline_photo.is_some(), mp)
             };
             let doc = TelegramRichDocumentPayload {
                 is_markdown: mode == TelegramFormatMode::RichMarkdown,
@@ -796,7 +807,8 @@ pub(super) async fn broadcast_emby_media_notification(
         if !wc_eligible {
             return None;
         }
-        let payload = build_wechat_emby_payload(wc, card, &plain_full);
+        let payload =
+            build_wechat_emby_payload_with_mp(wc, card, &plain_full, Some(&cfg.moviepilot));
         Some(match send_wechat_payload(dispatcher, wc, &payload).await {
             Ok(m) => m,
             Err(e) => format!("企业微信发送失败: {}", e),

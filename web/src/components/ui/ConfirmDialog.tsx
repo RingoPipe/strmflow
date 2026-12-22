@@ -6,6 +6,7 @@ import { registerSessionResetHandler } from '../../stores/sessionResetRegistry';
 
 export interface ConfirmOptions {
   title?: string;
+  headingLevel?: 'h2' | 'h3' | 'h4';
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
@@ -15,6 +16,7 @@ export interface ConfirmOptions {
 export function ConfirmDialog({
   open,
   title = '确认操作',
+  headingLevel = 'h2',
   message,
   confirmLabel = '确认',
   cancelLabel = '取消',
@@ -25,6 +27,7 @@ export function ConfirmDialog({
 }: {
   open: boolean;
   title?: string;
+  headingLevel?: 'h2' | 'h3' | 'h4';
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
@@ -33,6 +36,7 @@ export function ConfirmDialog({
   onCancel: () => void;
   onCloseAutoFocus?: (event: Event) => void;
 }) {
+  const HeadingTag = headingLevel;
   return (
     <Dialog.Root
       open={open}
@@ -68,9 +72,9 @@ export function ConfirmDialog({
                   <AlertTriangle className="h-4 w-4" />
                 </span>
                 <Dialog.Title asChild>
-                  <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
+                  <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
                     {title}
-                  </h3>
+                  </HeadingTag>
                 </Dialog.Title>
               </div>
               <Dialog.Close asChild>
@@ -176,6 +180,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
       <ConfirmDialog
         open={Boolean(state?.open)}
         title={state?.title}
+        headingLevel={state?.headingLevel}
         message={state?.message ?? ''}
         confirmLabel={state?.confirmLabel}
         cancelLabel={state?.cancelLabel}

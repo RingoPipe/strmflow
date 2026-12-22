@@ -230,11 +230,12 @@ async fn save_local_file_content(
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let coord_c = coord.clone();
     let item_id_owned = item_id.to_string();
-    let p = run_blocking_fs(
+    let content_owned = content.to_string();
+    run_blocking_fs(
         coord,
         BlockingFsTier::Interactive,
         "本地写入路径校验",
-        move || -> Result<PathBuf> {
+        move || -> Result<()> {
             let p = resolve_allowed_target_path_with_roots(
                 &coord_c,
                 item_id_owned.trim(),
@@ -249,11 +250,11 @@ async fn save_local_file_content(
             {
                 bail!("目标路径 '{}' 是目录，无法写入内容", item_id_owned);
             }
-            Ok(p)
+            crate::path_utils::atomic_write_file_synced(&p, content_owned.as_bytes())?;
+            Ok(())
         },
     )
     .await?;
-    tokio::fs::write(&p, content.as_bytes()).await?;
     Ok(())
 }
 

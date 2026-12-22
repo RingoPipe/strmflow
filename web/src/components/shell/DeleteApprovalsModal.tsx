@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { PendingApprovalBatch } from '../../types';
+import type { CircuitBreakerMeta, PendingApprovalBatch } from '../../types';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
 import { getActiveJobsSessionEpoch, trackStartedJob } from '../../stores/activeJobsStore';
@@ -25,6 +25,69 @@ function formatByteSize(bytes: number): string {
   }
   const kb = safe / 1024;
   return kb >= 1 ? `${kb.toFixed(0)} KB` : `${safe} B`;
+}
+
+function formatBreakerDisplay(meta: CircuitBreakerMeta): {
+  badge: string;
+  metrics: string[];
+} {
+  const effective = meta.current_net_deletes + meta.recent_net_deletes;
+  const hasWindow = meta.recent_net_deletes > 0 && meta.window_minutes > 0;
+  const badge =
+    meta.rule === 'wipeout'
+      ? '清空保护'
+      : meta.rule === 'ratio'
+        ? hasWindow
+          ? `${meta.window_minutes}m 比例超限`
+          : '比例超限'
+        : hasWindow
+          ? `${meta.window_minutes}m 窗口超限`
+          : '数量超限';
+
+  if (meta.rule === 'wipeout') {
+    const metrics = [
+      hasWindow
+        ? `${meta.window_minutes}m 累计 ${effective} / ${meta.total_existing_strms}`
+        : `拟清空 ${effective} / ${meta.total_existing_strms}`,
+    ];
+    if (hasWindow) {
+      metrics.push(`本次待删 ${meta.current_net_deletes}`, `前序已删 ${meta.recent_net_deletes}`);
+    }
+    return { badge, metrics };
+  }
+
+  if (meta.rule === 'ratio') {
+    const pct =
+      meta.total_existing_strms > 0
+        ? ((effective / meta.total_existing_strms) * 100).toFixed(1)
+        : '0.0';
+    const limitPct = Math.round(meta.threshold_ratio * 100);
+    const primary = hasWindow
+      ? `${meta.window_minutes}m 累计 ${effective} / ${meta.total_existing_strms} (${pct}% > ${limitPct}%)`
+      : `净删 ${effective} / ${meta.total_existing_strms} (${pct}% > ${limitPct}%)`;
+    const metrics = hasWindow
+      ? [primary, `本次待删 ${meta.current_net_deletes}`, `前序已删 ${meta.recent_net_deletes}`]
+      : [primary];
+    return { badge, metrics };
+  }
+
+  const primary = hasWindow
+    ? `${meta.window_minutes}m 累计 ${effective} / ${meta.threshold_count}`
+    : `净删 ${effective} / ${meta.threshold_count}`;
+  const metrics = hasWindow
+    ? [primary, `本次待删 ${meta.current_net_deletes}`, `前序已删 ${meta.recent_net_deletes}`]
+    : [primary];
+  return { badge, metrics };
+}
+
+function formatPendingPathsSummary(folderCount: number, fileCount: number): string {
+  if (folderCount > 0 && fileCount > 0) {
+    return `本次待删路径 (${folderCount} 目录 · ${fileCount} 文件)`;
+  }
+  if (folderCount > 0) {
+    return `本次待删路径 (${folderCount} 目录)`;
+  }
+  return `本次待删路径 (${fileCount})`;
 }
 
 export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
@@ -319,18 +382,21 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
               );
             }
 
+            const folderCount = b.delete_folder_paths.length;
+            const fileCount = b.delete_strm_paths.length + (b.delete_meta_paths?.length ?? 0);
             const allPaths = [
               ...b.delete_folder_paths.map((p) => `[目录] ${p}`),
               ...b.delete_strm_paths.map((p) => `[STRM] ${p}`),
               ...(b.delete_meta_paths ?? []).map((p) => `[元数据] ${p}`),
             ];
+            const breakerDisplay = b.breaker_meta ? formatBreakerDisplay(b.breaker_meta) : null;
             return (
               <div
                 key={b.id}
                 className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-2"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {hasOversized && (
                         <span className="inline-flex items-center rounded border border-border-danger bg-surface-danger px-1.5 py-0.5 text-[10px] font-medium text-ink-danger">
@@ -340,10 +406,30 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
                         {b.task_name}
                       </span>
+                      {breakerDisplay && (
+                        <span className="inline-flex items-center rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
+                          {breakerDisplay.badge}
+                        </span>
+                      )}
                     </div>
-                    <div className="mt-0.5 text-xs text-amber-700 dark:text-amber-300">
-                      {b.reason}
-                    </div>
+                    {breakerDisplay ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs tabular-nums text-amber-700 dark:text-amber-300">
+                        {breakerDisplay.metrics.map((seg, idx) => (
+                          <span key={seg} className="inline-flex items-center gap-2">
+                            {idx > 0 && (
+                              <span aria-hidden="true" className="text-ink-subtle">
+                                ·
+                              </span>
+                            )}
+                            <span>{seg}</span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="mt-0.5 text-xs text-amber-700 dark:text-amber-300">
+                        {b.reason}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
@@ -395,7 +481,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                 {allPaths.length > 0 && (
                   <details className="text-[11px] text-ink-muted">
                     <summary className="cursor-pointer hover:text-ink-primary">
-                      查看拟删除路径明细 ({allPaths.length} 项)
+                      {formatPendingPathsSummary(folderCount, fileCount)}
                     </summary>
                     <div className="mt-1.5 max-h-36 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800 bg-white dark:bg-surface-canvas p-2 font-mono text-[11px] space-y-0.5">
                       {allPaths.slice(0, 100).map((p, idx) => (

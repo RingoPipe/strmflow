@@ -36,10 +36,13 @@ export const authApi = {
       method: 'PUT',
       body: JSON.stringify(cfg),
     }),
-  getDashboardMedia: (opts?: ApiRequestOptions & { includeEmby?: boolean; force?: boolean }) => {
+  getDashboardMedia: (
+    opts?: ApiRequestOptions & { includeEmby?: boolean; force?: boolean; limit?: number }
+  ) => {
     const params = new URLSearchParams();
     if (opts?.includeEmby === false) params.set('include_emby', 'false');
     if (opts?.force) params.set('force', 'true');
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
     const qs = params.toString();
     return req<DashboardMediaResp>(qs ? `/api/dashboard/media?${qs}` : '/api/dashboard/media', {
       signal: opts?.signal,

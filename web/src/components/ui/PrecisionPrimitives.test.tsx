@@ -191,13 +191,14 @@ describe('PrecisionPrimitives', () => {
     expect(dock.parentElement?.className).toContain('flex');
     expect(dock.parentElement?.className).toContain('justify-center');
     expect(dock.parentElement?.className).toContain('pointer-events-none');
+    expect(dock.parentElement?.parentElement).toBe(document.body);
   });
 
   it('animates FloatingActionDock exit with cached content, blocks clicks while closing, and unmounts on animationEnd or fallback timer', () => {
     vi.useFakeTimers();
     const onAction = vi.fn();
 
-    const { container, rerender } = render(
+    const { rerender } = render(
       <FloatingActionDock visible label="批量操作">
         <span>已选 3 项</span>
         <button type="button" onClick={onAction}>
@@ -218,7 +219,7 @@ describe('PrecisionPrimitives', () => {
       </FloatingActionDock>
     );
 
-    const closingDock = container.querySelector('[data-state="closed"]') as HTMLElement | null;
+    const closingDock = document.body.querySelector('[data-state="closed"]') as HTMLElement | null;
     expect(closingDock).not.toBeNull();
     expect(closingDock).toHaveTextContent('已选 3 项');
     expect(closingDock?.className).toContain('pointer-events-none');
@@ -228,7 +229,7 @@ describe('PrecisionPrimitives', () => {
     expect(onAction).not.toHaveBeenCalled();
 
     fireEvent.animationEnd(closingDock!);
-    expect(container).toBeEmptyDOMElement();
+    expect(document.body.querySelector('[role="region"][aria-label="批量操作"]')).toBeNull();
 
     rerender(
       <FloatingActionDock visible label="批量操作">
@@ -240,16 +241,16 @@ describe('PrecisionPrimitives', () => {
         <span>已选 0 项</span>
       </FloatingActionDock>
     );
-    expect(container.querySelector('[data-state="closed"]')).toHaveTextContent('已选 1 项');
+    expect(document.body.querySelector('[data-state="closed"]')).toHaveTextContent('已选 1 项');
 
     act(() => {
       vi.advanceTimersByTime(MODAL_EXIT_DURATION_MS);
     });
-    expect(container).toBeEmptyDOMElement();
+    expect(document.body.querySelector('[role="region"][aria-label="批量操作"]')).toBeNull();
   });
 
   it('sets inert, blurs focused descendants, and has zero axe violations while FloatingActionDock is closing', async () => {
-    const { container, rerender } = render(
+    const { rerender } = render(
       <FloatingActionDock visible label="批量操作">
         <span>已选 2 项</span>
         <button type="button">清空选择</button>
@@ -272,7 +273,7 @@ describe('PrecisionPrimitives', () => {
       </FloatingActionDock>
     );
 
-    const closingDock = container.querySelector('[data-state="closed"]') as HTMLElement | null;
+    const closingDock = document.body.querySelector('[data-state="closed"]') as HTMLElement | null;
     expect(closingDock).not.toBeNull();
     const closingWrapper = closingDock!.parentElement as HTMLElement;
     expect(closingWrapper).toHaveAttribute('aria-hidden', 'true');
@@ -280,7 +281,7 @@ describe('PrecisionPrimitives', () => {
     expect(closingWrapper).toHaveAttribute('inert');
     expect(closingWrapper.contains(document.activeElement)).toBe(false);
 
-    const results = await axe.run(container, {
+    const results = await axe.run(closingWrapper, {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
@@ -311,7 +312,7 @@ describe('PrecisionPrimitives', () => {
     });
 
     try {
-      const { container, rerender } = render(
+      const { rerender } = render(
         <FloatingActionDock visible label="批量操作">
           <span>已选 2 项</span>
         </FloatingActionDock>
@@ -323,7 +324,7 @@ describe('PrecisionPrimitives', () => {
           <span>已选 0 项</span>
         </FloatingActionDock>
       );
-      expect(container).toBeEmptyDOMElement();
+      expect(document.body.querySelector('[role="region"][aria-label="批量操作"]')).toBeNull();
     } finally {
       window.matchMedia = originalMatchMedia;
     }

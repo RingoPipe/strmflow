@@ -5,6 +5,7 @@ import { clearSseLogs, syncSseConnection } from '../stores/sseLogStore';
 import { resetActiveJobsStore } from '../stores/activeJobsStore';
 import { resetOverviewStore } from '../stores/overviewStore';
 import { resetToastStore } from '../stores/toastStore';
+import { resetServerBuildTrackerForTest } from '../api/client';
 
 export class MemoryStorage implements Storage {
   private store = new Map<string, string>();
@@ -84,6 +85,7 @@ export class MockEventSource {
 }
 
 const memoryLocalStorage = new MemoryStorage();
+const memorySessionStorage = new MemoryStorage();
 
 Object.defineProperty(globalThis, 'localStorage', {
   value: memoryLocalStorage,
@@ -93,6 +95,18 @@ Object.defineProperty(globalThis, 'localStorage', {
 
 Object.defineProperty(window, 'localStorage', {
   value: memoryLocalStorage,
+  configurable: true,
+  writable: true,
+});
+
+Object.defineProperty(globalThis, 'sessionStorage', {
+  value: memorySessionStorage,
+  configurable: true,
+  writable: true,
+});
+
+Object.defineProperty(window, 'sessionStorage', {
+  value: memorySessionStorage,
   configurable: true,
   writable: true,
 });
@@ -169,6 +183,8 @@ Object.defineProperty(navigator, 'clipboard', {
 
 beforeEach(() => {
   memoryLocalStorage.clear();
+  memorySessionStorage.clear();
+  resetServerBuildTrackerForTest();
   MockEventSource.instances = [];
   confirmMock.mockReset().mockReturnValue(true);
   openMock.mockReset().mockReturnValue(null);
@@ -192,5 +208,7 @@ afterEach(() => {
   resetToastStore();
   resetOverviewStore();
   resetActiveJobsStore();
+  resetServerBuildTrackerForTest();
   memoryLocalStorage.clear();
+  memorySessionStorage.clear();
 });
