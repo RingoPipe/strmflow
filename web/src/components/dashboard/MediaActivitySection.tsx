@@ -107,7 +107,7 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
           )}
         </div>
         <div
-          className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-muted min-w-0 overflow-hidden tabular-nums"
+          className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-muted min-w-0 tabular-nums"
           title={fullPathLabel}
         >
           {secondaryLabel &&
@@ -116,12 +116,12 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => setExpanded((v) => !v)}
-                className="truncate text-left hover:text-ink-secondary transition-colors cursor-pointer rounded-sm focus-visible:underline"
+                className="min-w-0 truncate text-left hover:text-ink-secondary transition-colors cursor-pointer rounded-sm focus-visible:underline"
               >
                 {secondaryLabel}
               </button>
             ) : (
-              <span className="truncate">{secondaryLabel}</span>
+              <span className="min-w-0 truncate">{secondaryLabel}</span>
             ))}
           {rec.task_name && (
             <>

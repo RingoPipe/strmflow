@@ -188,7 +188,8 @@ describe('MediaActivitySection', () => {
 
     const metaRow = summaryBtn.parentElement;
     expect(metaRow).not.toBeNull();
-    expect(metaRow).toHaveClass('overflow-hidden', 'min-w-0');
+    expect(metaRow).toHaveClass('min-w-0');
+    expect(metaRow).not.toHaveClass('overflow-hidden');
 
     const taskNameEl = screen.getByText('Anime Sync');
     expect(taskNameEl).toHaveClass('min-w-0', 'truncate');
