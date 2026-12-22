@@ -1,0 +1,360 @@
+use super::{
+    gd_drives_columns, read_user_version, sqlite_object_exists, LEGACY_GD_NODES_TABLE_SQL,
+};
+use crate::db::schema::*;
+use crate::db::*;
+use tempfile::TempDir;
+
+#[test]
+fn test_redundant_drive_parent_name_index_dropped_on_fresh_and_upgraded_dbs() {
+    let tmp = TempDir::new().unwrap();
+
+    let has_index = |db: &BlockingWriteDb, name: &str| -> bool {
+        let conn = db.inner.writer.lock();
+        sqlite_object_exists(&conn, "index", name)
+    };
+
+    // Fresh database must omit idx_nodes_drive_parent_name and create idx_self_uploads_uploaded_at.
+    let fresh_db = Database::open(&tmp.path().join("fresh_indexes.db"))
+        .unwrap()
+        .blocking();
+    assert!(
+        !has_index(&fresh_db, "idx_nodes_drive_parent_name"),
+        "fresh database must not create redundant idx_nodes_drive_parent_name"
+    );
+    assert!(
+        has_index(&fresh_db, "idx_nodes_drive_active_parent_name_dir"),
+        "active partial index must remain present"
+    );
+    assert!(
+        has_index(&fresh_db, "idx_self_uploads_uploaded_at"),
+        "self_uploads uploaded_at index must be created"
+    );
+
+    // Upgraded database that previously had idx_nodes_drive_parent_name must drop it on open.
+    let upgraded_path = tmp.path().join("upgraded_indexes.db");
+    {
+        let raw = Connection::open(&upgraded_path).unwrap();
+        raw.execute_batch(LEGACY_GD_NODES_TABLE_SQL).unwrap();
+        raw.execute_batch(
+            "CREATE INDEX idx_nodes_drive_parent_name ON gd_nodes(drive_id, parent_id, name);",
+        )
+        .unwrap();
+    }
+
+    let upgraded_db = Database::open(&upgraded_path).unwrap().blocking();
+    assert!(
+        !has_index(&upgraded_db, "idx_nodes_drive_parent_name"),
+        "startup migration must drop legacy idx_nodes_drive_parent_name"
+    );
+    assert!(
+        has_index(&upgraded_db, "idx_self_uploads_uploaded_at"),
+        "startup migration must ensure idx_self_uploads_uploaded_at exists"
+    );
+}
+
+#[test]
+fn test_fresh_and_legacy_databases_converge_to_schema_version_and_backfill_full_history() {
+    let tmp = TempDir::new().unwrap();
+
+    let expected_tables = [
+        "app_kv",
+        "gd_accounts",
+        "gd_account_pools",
+        "gd_drives",
+        "gd_nodes",
+        "sync_tasks",
+        "self_uploads",
+        "pending_approvals",
+        "sync_history",
+        "media_activity",
+        "workflows",
+        "workflow_runs",
+        "gd_account_drive_roles",
+        "task_delete_events",
+    ];
+    let expected_drive_cols = [
+        "remark",
+        "pool_id",
+        "pull_concurrency_mode",
+        "pull_concurrency",
+        "pull_calibrated_at",
+        "watch_account_id",
+        "pull_stream_cap",
+    ];
+
+    // Fresh database must converge to SCHEMA_VERSION with all expected tables and columns.
+    let fresh_path = tmp.path().join("fresh_versioned.db");
+    let fresh_db = Database::open(&fresh_path).unwrap().blocking();
+    {
+        let conn = fresh_db.inner.writer.lock();
+        assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+        let cols = gd_drives_columns(&conn);
+        for col in expected_drive_cols {
+            assert!(cols.contains(col), "fresh gd_drives missing column {}", col);
+        }
+        for table in expected_tables {
+            assert!(
+                sqlite_object_exists(&conn, "table", table),
+                "fresh database missing table {}",
+                table
+            );
+        }
+    }
+
+    // Pre-migration unversioned database with legacy gd_drives schema, >200 sync_history rows,
+    // and empty media_activity must upgrade cleanly and backfill beyond the old 200-row cap.
+    let legacy_path = tmp.path().join("legacy_unversioned.db");
+    {
+        let raw = Connection::open(&legacy_path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE gd_drives (
+                drive_id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                drive_name TEXT NOT NULL,
+                is_team_drive INTEGER NOT NULL DEFAULT 1,
+                start_page_token TEXT NOT NULL DEFAULT '',
+                watch_channel_id TEXT NOT NULL DEFAULT '',
+                watch_resource_id TEXT NOT NULL DEFAULT '',
+                watch_expiration INTEGER,
+                total_nodes INTEGER NOT NULL DEFAULT 0,
+                last_full_sync_at TEXT,
+                last_inc_sync_at TEXT
+            );
+            INSERT INTO gd_drives (drive_id, account_id, drive_name)
+                VALUES ('legacy_drv', 'acc1', 'LegacyDrive');
+            CREATE TABLE sync_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE TABLE media_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                task_name TEXT NOT NULL,
+                action TEXT NOT NULL,
+                media_title TEXT NOT NULL,
+                episode_label TEXT NOT NULL DEFAULT '',
+                file_name TEXT NOT NULL DEFAULT '',
+                rel_path TEXT NOT NULL DEFAULT '',
+                file_size INTEGER NOT NULL DEFAULT 0,
+                meta_gc_count INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+
+        let mut stmt = raw
+            .prepare("INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for idx in 1..=225usize {
+            let stats = SyncExecutionStats {
+                task_id: format!("task_{}", idx),
+                task_name: "BackfillTask".to_string(),
+                mode: "incremental".to_string(),
+                sample_actions: vec![format!("[+STRM] /Shows/Series{:03}/S01E01.mkv", idx)],
+                ..Default::default()
+            };
+            stmt.execute(rusqlite::params![
+                "2026-06-01T00:00:00Z",
+                stats.task_id,
+                serde_json::to_string(&stats).unwrap()
+            ])
+            .unwrap();
+        }
+        assert_eq!(read_user_version(&raw), 0);
+    }
+
+    let upgraded = Database::open(&legacy_path).unwrap().blocking();
+    {
+        let conn = upgraded.inner.writer.lock();
+        assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+        let cols = gd_drives_columns(&conn);
+        for col in expected_drive_cols {
+            assert!(
+                cols.contains(col),
+                "upgraded gd_drives missing column {}",
+                col
+            );
+        }
+        let ma_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            ma_count, 225,
+            "all 225 sync_history rows beyond the old 200-row cap must be backfilled into empty media_activity"
+        );
+        let tail_exists: i64 = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM media_activity WHERE task_id = 'task_225')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tail_exists, 1);
+    }
+    let preserved = upgraded.get_drive("legacy_drv").unwrap().unwrap();
+    assert_eq!(preserved.drive_name, "LegacyDrive");
+
+    // Reopening at SCHEMA_VERSION must not re-run media_activity backfill.
+    drop(upgraded);
+    let reopened = Database::open(&legacy_path).unwrap().blocking();
+    {
+        let conn = reopened.inner.writer.lock();
+        assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+        let ma_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ma_count, 225);
+    }
+
+    // Existing unversioned databases that already have live media_activity rows must skip
+    // backfill so older zero-size sync_history rows do not duplicate or evict recent rows.
+    let populated_path = tmp.path().join("legacy_populated_media_activity.db");
+    {
+        let raw = Connection::open(&populated_path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE sync_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE TABLE media_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                task_name TEXT NOT NULL,
+                action TEXT NOT NULL,
+                media_title TEXT NOT NULL,
+                episode_label TEXT NOT NULL DEFAULT '',
+                file_name TEXT NOT NULL DEFAULT '',
+                rel_path TEXT NOT NULL DEFAULT '',
+                file_size INTEGER NOT NULL DEFAULT 0,
+                meta_gc_count INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO media_activity (created_at, task_id, task_name, action, media_title, file_size)
+                VALUES ('2026-07-01T00:00:00Z', 'live', 'LiveTask', 'added', 'ExistingShow', 4096);",
+        )
+        .unwrap();
+        let stats = SyncExecutionStats {
+            task_id: "older_hist".to_string(),
+            task_name: "BackfillTask".to_string(),
+            mode: "incremental".to_string(),
+            sample_actions: vec!["[+STRM] /Shows/OlderShow/S01E01.mkv".to_string()],
+            ..Default::default()
+        };
+        raw.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                "2026-06-01T00:00:00Z",
+                stats.task_id,
+                serde_json::to_string(&stats).unwrap()
+            ],
+        )
+        .unwrap();
+    }
+    let populated = Database::open(&populated_path).unwrap().blocking();
+    {
+        let conn = populated.inner.writer.lock();
+        assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+        let ma_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            ma_count, 1,
+            "populated media_activity table must skip historical backfill during migration"
+        );
+    }
+}
+
+#[test]
+fn test_v3_database_upgrades_to_v4_with_task_delete_events_table_and_index() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("upgrade_v3_to_v4.db");
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS task_delete_events;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        assert_eq!(read_user_version(&conn), 3);
+    }
+
+    let upgraded = Database::open(&db_path).unwrap().blocking();
+    let conn = upgraded.inner.writer.lock();
+    assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+    assert!(sqlite_object_exists(&conn, "table", "task_delete_events"));
+    assert!(sqlite_object_exists(
+        &conn,
+        "index",
+        "idx_task_delete_events_task_recorded"
+    ));
+}
+
+#[test]
+fn test_v4_database_upgrades_to_v5_with_ignored_oversized_meta_table() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("upgrade_v4_to_v5.db");
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS ignored_oversized_meta;
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        assert_eq!(read_user_version(&conn), 4);
+    }
+
+    let upgraded = Database::open(&db_path).unwrap().blocking();
+    {
+        let conn = upgraded.inner.writer.lock();
+        assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+        assert!(sqlite_object_exists(
+            &conn,
+            "table",
+            "ignored_oversized_meta"
+        ));
+    }
+
+    upgraded
+        .record_ignored_oversized_meta("task-v4", &[("poster.jpg".to_string(), 256 * 1024 * 1024)])
+        .unwrap();
+    let ignored = upgraded.list_ignored_oversized_meta("task-v4").unwrap();
+    assert_eq!(ignored.get("poster.jpg"), Some(&(256 * 1024 * 1024)));
+}
+
+#[test]
+fn test_run_migrations_rejects_newer_schema_version_without_mutation() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("future_schema.db");
+
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+        assert_eq!(read_user_version(&conn), 99);
+    }
+
+    let err = match Database::open(&db_path) {
+        Ok(_) => panic!("opening a database with user_version=99 must fail"),
+        Err(err) => err,
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains("99") && msg.contains(&SCHEMA_VERSION.to_string()),
+        "error message must include both database and supported schema versions: {}",
+        msg
+    );
+
+    let conn = Connection::open(&db_path).unwrap();
+    assert_eq!(
+        read_user_version(&conn),
+        99,
+        "rejected database user_version must remain untouched"
+    );
+}
