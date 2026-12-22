@@ -26,6 +26,8 @@ pub use roots::{
 pub use scoped_root::{join_rel_path, safe_join_under_root, ScopedRootValidator};
 
 #[cfg(test)]
-pub(crate) use guard::is_in_data_dir_lexical;
+pub(crate) use guard::{
+    is_ancestor_of_data_dir_path, is_in_data_dir_lexical, overlaps_data_dir_path,
+};
 #[cfg(test)]
 mod tests;
