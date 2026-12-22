@@ -27,7 +27,7 @@ test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
 
     // Sidebar and top header remain mounted and interactive
     await expect(sidebar).toBeVisible();
-    await expect(page.getByRole('heading', { level: 1, name: '挂载与缓存' })).toBeVisible();
+    await expect(page.locator('header [aria-current="page"]')).toHaveText('挂载与缓存');
 
     // Switching to another tab clears the panel error boundary automatically
     await sidebar.locator('button', { hasText: '仪表盘' }).first().click();

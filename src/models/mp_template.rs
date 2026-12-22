@@ -297,9 +297,13 @@ fn pattern_for_var(canon: &str, last_char: Option<char>) -> &'static str {
         "effect" => {
             r"(?i:dolby[\s._-]*vision|dovi|dv|hdr10\+?|hlg|hdr|ma10p|hi10p|10bit|12bit|8bit|sdr)(?:[\s._-]*(?i:hdr10\+?|hdr|dv|dovi|10bit|12bit))?"
         }
-        "language" => {
-            r"(?:(?:内封|内嵌|外挂)(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|双语|中字)|(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|中字)(?:双语|双字|多语|内封|内嵌|外挂|软字幕|硬字幕|字幕){0,2})|(?i:chs&cht|chs_cht|jpsc|jptc|chs|cht|sc|tc|jpn)"
-        }
+        "language" => concat!(
+            r"(?:",
+            r"(?:内封|内嵌|外挂)(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|双语|中字)(?:双语|双字|多语|特效|官字|软字幕|硬字幕|字幕){0,2}",
+            r"|",
+            r"(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|中字)(?:双语|双字|多语|特效|官字|内封|内嵌|外挂|软字幕|硬字幕|字幕){0,3}",
+            r")|(?i:chs&cht|chs_cht|jpsc|jptc|chs|cht|sc|tc|jpn)"
+        ),
         "release_group" => {
             if preceded_by_dot_or_hyphen {
                 r"[^./\\\[\]()\s]{2,48}"
@@ -855,6 +859,17 @@ mod tests {
         assert_eq!(
             build_activity_release_summary(&rec_mp, P_SERVER_MOVIE_TPL, P_SERVER_TV_TPL).as_deref(),
             Some("简繁内封 · 桜都字幕组")
+        );
+
+        let rec_eff = make_rec(
+            "added",
+            "S01E11 · 1080p",
+            "被流放的开挂魔术师讴歌随心所欲第二人生 S01E11 1080p.简繁特效.Crunchyroll@Nest.mkv",
+        );
+        assert_eq!(
+            build_activity_release_summary(&rec_eff, P_SERVER_MOVIE_TPL, P_SERVER_TV_TPL)
+                .as_deref(),
+            Some("简繁特效 · Crunchyroll@Nest")
         );
 
         // 2. Unconfigured MP templates: falls back to built-in regex parser

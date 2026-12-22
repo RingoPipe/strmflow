@@ -62,45 +62,50 @@ pub struct CloudNode {
     pub trashed: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrmMode {
     Local,
+    #[default]
     Cloud,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudLinkType {
-    Cd2,
     Alist,
     FastembyRedia,
     Custom,
+    #[default]
+    Cd2,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetaDownloadSource {
-    DriveApi,
     LocalMount,
+    #[default]
+    DriveApi,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetaConflictPolicy {
     CloudOverwrite,
-    KeepLocal,
     LocalUpload,
     NewerWins,
+    #[default]
+    KeepLocal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetaLocalOnlyPolicy {
     DeleteLocal,
-    KeepLocal,
     KeepUnlessCloudDeleted,
     UploadToCloud,
+    #[default]
+    KeepLocal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,17 +130,16 @@ fn default_threads() -> usize {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TaskFolderMapping {
     pub cloud_path: String,
-    #[serde(default)]
     pub cloud_folder_id: String,
-    #[serde(default)]
     pub strm_sub_dir: String,
-    #[serde(default)]
     pub local_mount_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SyncTask {
     pub id: String,
     pub name: String,
@@ -224,6 +228,57 @@ pub struct SyncTask {
     pub last_status: String,
 }
 
+impl Default for SyncTask {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: super::default_true(),
+            drive_id: String::new(),
+            cloud_monitor_path: String::new(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: String::new(),
+            strm_output_dir: String::new(),
+            folder_mappings: Vec::new(),
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: default_threads(),
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::default(),
+            cloud_link_type: CloudLinkType::default(),
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: super::default_strm_exts(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: super::default_true(),
+            force_overwrite_strm: false,
+            download_missing_meta: super::default_true(),
+            meta_download_source: MetaDownloadSource::default(),
+            meta_exts: super::default_meta_exts(),
+            max_meta_size_mb: super::default_max_meta_size_mb(),
+            oversized_meta_approval_enabled: super::default_true(),
+            conflict_policy: MetaConflictPolicy::default(),
+            local_only_policy: MetaLocalOnlyPolicy::default(),
+            upload_meta_whitelist: super::default_upload_whitelist(),
+            enable_paired_orphan_gc: super::default_true(),
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: super::default_true(),
+            direct_folder_delete_fastpath: super::default_true(),
+            circuit_breaker_enabled: super::default_true(),
+            max_delete_count: default_max_delete_count(),
+            max_delete_ratio: default_max_delete_ratio(),
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    }
+}
+
 impl SyncTask {
     /// Returns explicit multi-folder mappings if configured, or falls back to the single-folder fields.
     pub fn effective_mappings(&self) -> Vec<TaskFolderMapping> {
@@ -257,7 +312,8 @@ pub enum DuplicateStrmPolicy {
     ForceGenerate,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DuplicateStrmConflict {
     pub rel_path: String,
     /// "duplicate_dir" | "duplicate_file"
@@ -267,7 +323,8 @@ pub struct DuplicateStrmConflict {
     pub skipped: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct OversizedMetaSummary {
     pub rel_path: String,
     pub file_size: i64,
@@ -275,6 +332,7 @@ pub struct OversizedMetaSummary {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SyncExecutionStats {
     pub task_id: String,
     pub task_name: String,
@@ -319,12 +377,13 @@ pub struct DownstreamChangeEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalBatchKind {
+    OversizedMeta,
     #[default]
     DeleteCircuitBreaker,
-    OversizedMeta,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct PendingOversizedMetaItem {
     pub item_key: String,
     #[serde(default)]
@@ -356,7 +415,8 @@ pub fn format_oversized_meta_reason(count: usize, total_bytes: i64, limit_mb: u6
     )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct CircuitBreakerMeta {
     /// "count" | "ratio" | "wipeout"
     pub rule: String,
@@ -374,7 +434,8 @@ pub struct CircuitBreakerMeta {
     pub total_existing_strms: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PendingApprovalBatch {
     pub id: String,
     #[serde(default)]

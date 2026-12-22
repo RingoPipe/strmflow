@@ -21,11 +21,12 @@ fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
 impl BlockingReadDb {
     pub fn list_tasks(&self) -> Result<Vec<SyncTask>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare("SELECT json FROM sync_tasks ORDER BY rowid ASC")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut stmt = conn.prepare("SELECT id, json FROM sync_tasks ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(t) = serde_json::from_str::<SyncTask>(&r?) {
+            let (id, raw) = r?;
+            if let Some(t) = super::deserialize_json_row::<SyncTask>("sync_tasks", &id, &raw) {
                 out.push(t);
             }
         }
@@ -41,7 +42,7 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(raw.and_then(|s| super::deserialize_json_row("sync_tasks", id, &s)))
     }
 }
 
@@ -73,7 +74,8 @@ impl BlockingWriteDb {
             let Some(raw_json) = raw else {
                 return Ok(false);
             };
-            let mut live_task: SyncTask = serde_json::from_str(&raw_json)?;
+            let mut live_task: SyncTask =
+                super::deserialize_json_row_strict("sync_tasks", task_id, &raw_json)?;
             live_task.last_run_at = last_run_at;
             live_task.last_status = last_status.to_string();
             let updated_json = serde_json::to_string(&live_task)?;
@@ -86,16 +88,26 @@ impl BlockingWriteDb {
     }
 
     pub fn delete_task(&self, id: &str) -> Result<()> {
-        let conn = self.lock_writer();
-        conn.execute("DELETE FROM sync_tasks WHERE id = ?1", params![id])?;
-        let _ = conn.execute(
-            "DELETE FROM ignored_oversized_meta WHERE task_id = ?1",
-            params![id],
-        );
-        let _ = conn.execute(
-            "DELETE FROM task_delete_events WHERE task_id = ?1",
-            params![id],
-        );
+        let pending_count: i64 = self.with_immediate_tx(|tx| {
+            tx.execute("DELETE FROM sync_tasks WHERE id = ?1", params![id])?;
+            tx.execute(
+                "DELETE FROM ignored_oversized_meta WHERE task_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM task_delete_events WHERE task_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM pending_approvals
+                 WHERE json_valid(json) AND json_extract(json, '$.task_id') = ?1",
+                params![id],
+            )?;
+            let count: i64 =
+                tx.query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))?;
+            Ok(count)
+        })?;
+        crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
         Ok(())
     }
 
@@ -165,8 +177,13 @@ impl BlockingWriteDb {
             let mut stmt = tx.prepare("SELECT id, json FROM pending_approvals")?;
             let rows =
                 stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for row in rows.flatten() {
-                if let Ok(existing) = serde_json::from_str::<PendingApprovalBatch>(&row.1) {
+            for row in rows {
+                let (row_id, raw) = row?;
+                if let Some(existing) = super::deserialize_json_row::<PendingApprovalBatch>(
+                    "pending_approvals",
+                    &row_id,
+                    &raw,
+                ) {
                     if existing.task_id == to_save.task_id && existing.kind == to_save.kind {
                         match to_save.kind {
                             ApprovalBatchKind::DeleteCircuitBreaker => {
@@ -180,14 +197,14 @@ impl BlockingWriteDb {
                                     && ex_dirs == norm_dirs
                                     && ex_metas == norm_metas
                                 {
-                                    duplicate_ids.push(row.0);
+                                    duplicate_ids.push(row_id);
                                 }
                             }
                             ApprovalBatchKind::OversizedMeta => {
                                 for item in existing.oversized_meta_items {
                                     merged_oversized.insert(item.item_key.clone(), item);
                                 }
-                                duplicate_ids.push(row.0);
+                                duplicate_ids.push(row_id);
                             }
                         }
                     }
@@ -249,8 +266,13 @@ impl BlockingWriteDb {
                 tx.prepare("SELECT id, json FROM pending_approvals ORDER BY rowid DESC")?;
             let rows =
                 stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for row in rows.flatten() {
-                if let Ok(existing) = serde_json::from_str::<PendingApprovalBatch>(&row.1) {
+            for row in rows {
+                let (row_id, raw) = row?;
+                if let Some(existing) = super::deserialize_json_row::<PendingApprovalBatch>(
+                    "pending_approvals",
+                    &row_id,
+                    &raw,
+                ) {
                     if existing.task_id == batch.task_id
                         && existing.kind == ApprovalBatchKind::DeleteCircuitBreaker
                         && existing
@@ -275,7 +297,7 @@ impl BlockingWriteDb {
                         if primary_existing.is_none() {
                             primary_existing = Some(existing);
                         } else {
-                            duplicate_ids.push(row.0);
+                            duplicate_ids.push(row_id);
                         }
                     }
                 }
@@ -373,11 +395,15 @@ impl BlockingWriteDb {
 impl BlockingReadDb {
     pub fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare("SELECT json FROM pending_approvals ORDER BY rowid DESC")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut stmt =
+            conn.prepare("SELECT id, json FROM pending_approvals ORDER BY rowid DESC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(b) = serde_json::from_str::<PendingApprovalBatch>(&r?) {
+            let (id, raw) = r?;
+            if let Some(b) =
+                super::deserialize_json_row::<PendingApprovalBatch>("pending_approvals", &id, &raw)
+            {
                 out.push(b);
             }
         }
@@ -392,7 +418,7 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(raw.and_then(|s| super::deserialize_json_row("pending_approvals", id, &s)))
     }
 
     pub fn list_ignored_oversized_meta(&self, task_id: &str) -> Result<HashMap<String, i64>> {
@@ -413,22 +439,29 @@ impl BlockingReadDb {
 
 impl BlockingWriteDb {
     pub fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
-        let conn = self.lock_writer();
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT json FROM pending_approvals WHERE id = ?1",
-                params![id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if raw.is_some() {
-            conn.execute("DELETE FROM pending_approvals WHERE id = ?1", params![id])?;
-            let pending_count: i64 = conn
+        let (batch, remaining_count) = self.with_immediate_tx(|tx| {
+            let raw: Option<String> = tx
+                .query_row(
+                    "SELECT json FROM pending_approvals WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(raw) = raw else {
+                return Ok((None, None));
+            };
+            let batch: PendingApprovalBatch =
+                super::deserialize_json_row_strict("pending_approvals", id, &raw)?;
+            tx.execute("DELETE FROM pending_approvals WHERE id = ?1", params![id])?;
+            let pending_count: i64 = tx
                 .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
                 .unwrap_or(0);
-            crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+            Ok((Some(batch), Some(pending_count.max(0) as usize)))
+        })?;
+        if let Some(count) = remaining_count {
+            crate::metrics::set_pending_approval_batches(count);
         }
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(batch)
     }
 
     pub fn append_history(&self, stats: &SyncExecutionStats) -> Result<()> {
@@ -546,15 +579,22 @@ impl BlockingReadDb {
 
     pub fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
         let conn = self.read_conn();
-        let mut stmt =
-            conn.prepare("SELECT created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1")?;
+        let mut stmt = conn
+            .prepare("SELECT id, created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1")?;
         let rows = stmt.query_map(params![limit as i64], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         let mut out = Vec::new();
         for r in rows {
-            let (ts, js) = r?;
-            if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
+            let (id, ts, js) = r?;
+            let id_str = id.to_string();
+            if let Some(st) =
+                super::deserialize_json_row::<SyncExecutionStats>("sync_history", &id_str, &js)
+            {
                 out.push((ts, st));
             }
         }
@@ -1286,5 +1326,131 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn test_delete_task_atomically_removes_matching_pending_approvals_and_updates_count() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("delete_task_approvals.db")).unwrap();
+        let bdb = db.blocking();
+
+        let make_task = |id: &str| SyncTask {
+            id: id.into(),
+            name: format!("Task {}", id),
+            enabled: true,
+            drive_id: "drv-1".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "root-1".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: "/tmp/strm".into(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        bdb.upsert_task(&make_task("task-del")).unwrap();
+        bdb.upsert_task(&make_task("task-keep")).unwrap();
+
+        bdb.save_pending_approval(&PendingApprovalBatch {
+            id: "batch-del-1".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: "task-del".into(),
+            task_name: "Task task-del".into(),
+            created_at: Utc::now(),
+            reason: "delete breaker".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec!["/tmp/strm/a.strm".into()],
+            delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
+            oversized_meta_items: Vec::new(),
+        })
+        .unwrap();
+        bdb.save_pending_approval(&PendingApprovalBatch {
+            id: "batch-del-2".into(),
+            kind: ApprovalBatchKind::OversizedMeta,
+            task_id: "task-del".into(),
+            task_name: "Task task-del".into(),
+            created_at: Utc::now(),
+            reason: "oversized meta".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec![],
+            delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
+            oversized_meta_items: vec![PendingOversizedMetaItem {
+                item_key: "f1".into(),
+                drive_id: "drv-1".into(),
+                file_id: "f1".into(),
+                rel_path: "big.nfo".into(),
+                full_cloud_path: "/Movies/big.nfo".into(),
+                dst_path: "/tmp/strm/big.nfo".into(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: 200 * 1024 * 1024,
+                limit_mb: 100,
+            }],
+        })
+        .unwrap();
+        bdb.save_pending_approval(&PendingApprovalBatch {
+            id: "batch-keep-1".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: "task-keep".into(),
+            task_name: "Task task-keep".into(),
+            created_at: Utc::now(),
+            reason: "other task".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec!["/tmp/strm/b.strm".into()],
+            delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
+            oversized_meta_items: Vec::new(),
+        })
+        .unwrap();
+
+        assert_eq!(bdb.get_overview_counts().unwrap().pending_approvals, 3);
+        assert_eq!(bdb.list_pending_approvals().unwrap().len(), 3);
+
+        bdb.delete_task("task-del").unwrap();
+
+        assert!(bdb.get_task("task-del").unwrap().is_none());
+        assert!(bdb.get_task("task-keep").unwrap().is_some());
+        assert!(bdb.get_pending_approval("batch-del-1").unwrap().is_none());
+        assert!(bdb.get_pending_approval("batch-del-2").unwrap().is_none());
+        assert!(bdb.get_pending_approval("batch-keep-1").unwrap().is_some());
+        assert_eq!(bdb.get_overview_counts().unwrap().pending_approvals, 1);
+        let remaining = bdb.list_pending_approvals().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "batch-keep-1");
     }
 }

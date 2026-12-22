@@ -817,10 +817,7 @@ pub fn write_strm_if_changed(
         }
     }
     if !dry_run {
-        if let Some(parent) = strm_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(strm_path, content.as_bytes())?;
+        crate::path_utils::atomic_write_file(strm_path, content.as_bytes())?;
     }
     Ok(if existed {
         StrmWriteOutcome::Updated

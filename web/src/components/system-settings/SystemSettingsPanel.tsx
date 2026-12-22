@@ -144,7 +144,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
         </nav>
 
         <Panel
-          title={SETTINGS_SECTIONS.find((s) => s.key === sec)?.label}
+          title={SETTINGS_SECTIONS.find((s) => s.key === sec)?.label ?? '系统设置'}
           right={
             sec !== 'backup' ? (
               <button

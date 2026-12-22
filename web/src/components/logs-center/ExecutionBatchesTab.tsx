@@ -109,6 +109,8 @@ export function ExecutionBatchesTab({
   return (
     <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
       <Toolbar
+        title="执行批次记录"
+        count={filteredHistory.length}
         left={
           <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 w-full sm:w-auto">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">

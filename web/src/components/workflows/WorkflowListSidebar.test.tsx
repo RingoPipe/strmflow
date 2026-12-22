@@ -38,7 +38,11 @@ describe('WorkflowListSidebar', () => {
       />
     );
 
-    expect(screen.getByText('工作流列表 (2)')).toBeInTheDocument();
+    const heading = screen.getByRole('heading', { level: 2, name: '工作流列表 (2)' });
+    expect(heading).toBeInTheDocument();
+    const sidebarRegion = screen.getByRole('region', { name: '工作流列表 (2)' });
+    expect(sidebarRegion.tagName).toBe('SECTION');
+    expect(sidebarRegion).toHaveAttribute('aria-labelledby', heading.id);
 
     const wf1Btn = screen.getByRole('button', { name: /Nightly Sync/ });
     const wf2Btn = screen.getByRole('button', { name: /Manual Cleanup/ });
