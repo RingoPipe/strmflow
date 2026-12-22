@@ -212,6 +212,12 @@ impl SyncCoordinator {
         coord
     }
 
+    #[cfg(any(test, debug_assertions))]
+    pub fn with_updater(mut self, updater: crate::updater::UpdateManager) -> Self {
+        self.updater = Arc::new(updater);
+        self
+    }
+
     pub fn next_config_commit_seq(&self) -> u64 {
         self.config_commit_seq
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
