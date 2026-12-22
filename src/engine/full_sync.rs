@@ -2497,6 +2497,7 @@ impl SyncCoordinator {
 
         let (action_label, initial_phase) = match batch.kind {
             ApprovalBatchKind::OversizedMeta => {
+                validate_oversized_meta_selected_keys(selected_keys.as_deref())?;
                 self.db
                     .get_task(&batch.task_id)
                     .await?
@@ -2883,6 +2884,7 @@ impl SyncCoordinator {
         t0: Instant,
         job_guard: ActiveJobGuard,
     ) -> Result<SyncExecutionStats> {
+        validate_oversized_meta_selected_keys(selected_keys.as_deref())?;
         let task = self
             .db
             .get_task(&batch.task_id)
@@ -2891,9 +2893,8 @@ impl SyncCoordinator {
         let job_id = job_guard.id().to_string();
         let job_ctrl = job_guard.control();
 
-        let selected_set: Option<HashSet<String>> = selected_keys
-            .filter(|keys| !keys.is_empty())
-            .map(|keys| keys.into_iter().collect());
+        let selected_set: Option<HashSet<String>> =
+            selected_keys.map(|keys| keys.into_iter().collect());
 
         let mut to_download: Vec<PendingOversizedMetaItem> = Vec::new();
         let mut to_ignore: Vec<(String, i64)> = Vec::new();
@@ -2919,7 +2920,9 @@ impl SyncCoordinator {
         let task_strm_roots = Self::collect_task_strm_roots(&task);
         let base_strm_root = PathBuf::from(&task.strm_output_dir);
         let mut pending_dls: Vec<PendingMetaDl> = Vec::with_capacity(to_download.len());
-        for item in &to_download {
+        let mut dl_items: Vec<PendingOversizedMetaItem> = Vec::with_capacity(to_download.len());
+        let mut failed_items: Vec<PendingOversizedMetaItem> = Vec::new();
+        for item in to_download {
             let dst_path = PathBuf::from(&item.dst_path);
             let within_root = task_strm_roots
                 .iter()
@@ -2931,6 +2934,7 @@ impl SyncCoordinator {
                     "{}: 目标路径超出任务输出目录，已拒绝下载",
                     item.rel_path
                 ));
+                failed_items.push(item);
                 continue;
             }
             let file_name = Path::new(&item.rel_path)
@@ -2963,6 +2967,7 @@ impl SyncCoordinator {
                 use_local_mount: item.use_local_mount,
                 is_overwrite: false,
             });
+            dl_items.push(item);
         }
 
         if !pending_dls.is_empty() {
@@ -3018,10 +3023,17 @@ impl SyncCoordinator {
             }
             stats.meta_downloaded = dl_outcome.downloaded;
             stats.errors.extend(dl_outcome.errors);
-            for item in to_download.iter().take(40) {
-                stats
-                    .sample_actions
-                    .push(format!("[放行超大元数据] {}", item.rel_path));
+            for (idx, item) in dl_items.into_iter().enumerate() {
+                let succeeded = dl_outcome.events.get(idx).is_some_and(|ev| ev.is_some());
+                if succeeded {
+                    if stats.sample_actions.len() < 40 {
+                        stats
+                            .sample_actions
+                            .push(format!("[放行超大元数据] {}", item.rel_path));
+                    }
+                } else {
+                    failed_items.push(item);
+                }
             }
         }
 
@@ -3031,8 +3043,28 @@ impl SyncCoordinator {
                 .await?;
             stats.meta_oversize_skipped = to_ignore.len();
         }
-        if stats.errors.is_empty() {
+        if failed_items.is_empty() {
             let _ = self.db.take_pending_approval(&batch.id).await?;
+        } else {
+            let total_bytes: i64 = failed_items.iter().map(|i| i.file_size.max(0)).sum();
+            let limit_mb = failed_items
+                .first()
+                .map(|i| i.limit_mb)
+                .unwrap_or(task.max_meta_size_mb);
+            let pruned_batch = PendingApprovalBatch {
+                id: batch.id.clone(),
+                kind: batch.kind,
+                task_id: batch.task_id.clone(),
+                task_name: batch.task_name.clone(),
+                created_at: batch.created_at,
+                reason: format_oversized_meta_reason(failed_items.len(), total_bytes, limit_mb),
+                breaker_meta: batch.breaker_meta,
+                delete_strm_paths: batch.delete_strm_paths,
+                delete_folder_paths: batch.delete_folder_paths,
+                delete_meta_paths: batch.delete_meta_paths,
+                oversized_meta_items: failed_items,
+            };
+            self.db.replace_pending_approval(&pruned_batch).await?;
         }
         stats.duration_ms = t0.elapsed().as_millis();
         self.db.append_history(&stats).await?;
@@ -3070,11 +3102,12 @@ impl SyncCoordinator {
         let _claim_guard = self
             .try_claim_pending_approval(batch_id)
             .ok_or_else(|| ApprovalBatchInFlightError::new(batch_id))?;
-        let Some(batch) = self.db.take_pending_approval(batch_id).await? else {
+        let Some(batch) = self.db.get_pending_approval(batch_id).await? else {
             return Ok(());
         };
         match batch.kind {
             ApprovalBatchKind::DeleteCircuitBreaker => {
+                let _ = self.db.take_pending_approval(batch_id).await?;
                 self.emit_log("INFO", "CircuitBreaker", "已丢弃挂起的批量删除批次");
             }
             ApprovalBatchKind::OversizedMeta => {
@@ -3092,6 +3125,9 @@ impl SyncCoordinator {
                         task.oversized_meta_approval_enabled = false;
                         self.db.upsert_task(&task).await?;
                     }
+                }
+                let _ = self.db.take_pending_approval(batch_id).await?;
+                if mute_task_reminder {
                     crate::metrics::record_oversized_meta_action("muted");
                     tracing::info!(
                         task_id = %batch.task_id,
@@ -3128,6 +3164,15 @@ impl SyncCoordinator {
         }
         Ok(())
     }
+}
+
+fn validate_oversized_meta_selected_keys(selected_keys: Option<&[String]>) -> Result<()> {
+    if let Some(keys) = selected_keys {
+        if keys.is_empty() {
+            bail!("请至少选择 1 个要放行的超大元数据文件");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

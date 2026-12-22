@@ -1162,7 +1162,10 @@ impl SyncCoordinator {
                         && pending_oversized_meta.len() < 200
                     {
                         pending_oversized_meta.push(PendingOversizedMetaItem {
-                            item_key: rel_path.to_string(),
+                            item_key: build_full_local_oversized_meta_item_key(
+                                &ctx.scoped_task.local_mount_root,
+                                rel_path,
+                            ),
                             drive_id: ctx.scoped_task.drive_id.clone(),
                             file_id: String::new(),
                             rel_path: rel_path.to_string(),
@@ -2395,6 +2398,24 @@ impl SyncCoordinator {
     }
 }
 
+pub(super) fn build_full_local_oversized_meta_item_key(
+    mapping_root: &str,
+    rel_path: &str,
+) -> String {
+    let mut norm_root = mapping_root.trim().replace('\\', "/");
+    if let Some(stripped) = norm_root.strip_prefix("//?/") {
+        norm_root = stripped.to_string();
+    }
+    let norm_root = norm_root.trim_end_matches('/');
+    let norm_rel = rel_path.trim().replace('\\', "/");
+    let norm_rel = norm_rel.trim_start_matches('/');
+    if norm_root.is_empty() {
+        norm_rel.to_string()
+    } else {
+        format!("{}/{}", norm_root, norm_rel)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2655,9 +2676,15 @@ mod tests {
         assert_eq!(batch.kind, ApprovalBatchKind::OversizedMeta);
         assert_eq!(batch.oversized_meta_items.len(), 2);
 
-        // Select only big1.nfo to pull; big2.nfo should be remembered as ignored
+        let big1_key = batch
+            .oversized_meta_items
+            .iter()
+            .find(|i| i.rel_path == "big1.nfo")
+            .expect("big1.nfo item should exist")
+            .item_key
+            .clone();
         let approved = coord
-            .approve_pending_batch_with_selection(&batch.id, Some(vec!["big1.nfo".into()]))
+            .approve_pending_batch_with_selection(&batch.id, Some(vec![big1_key]))
             .await
             .unwrap();
         assert_eq!(approved.meta_downloaded, 1);
@@ -2686,7 +2713,10 @@ mod tests {
         let approvals3 = db.list_pending_approvals().await.unwrap();
         assert_eq!(approvals3.len(), 1);
         assert_eq!(approvals3[0].oversized_meta_items.len(), 1);
-        assert_eq!(approvals3[0].oversized_meta_items[0].item_key, "big3.nfo");
+        assert_eq!(
+            approvals3[0].oversized_meta_items[0].item_key,
+            build_full_local_oversized_meta_item_key(&mount_root.to_string_lossy(), "big3.nfo")
+        );
 
         coord
             .reject_pending_batch(&approvals3[0].id, true)
@@ -2836,5 +2866,102 @@ mod tests {
                 .unwrap()
                 .oversized_meta_approval_enabled
         );
+    }
+
+    #[test]
+    fn test_build_full_local_oversized_meta_item_key_disambiguates_linux_and_windows_mappings() {
+        let linux_a = build_full_local_oversized_meta_item_key("/mnt/drive/Movies/", "poster.jpg");
+        let linux_b = build_full_local_oversized_meta_item_key("/mnt/drive/TV", "/poster.jpg");
+        assert_eq!(linux_a, "/mnt/drive/Movies/poster.jpg");
+        assert_eq!(linux_b, "/mnt/drive/TV/poster.jpg");
+        assert_ne!(linux_a, linux_b);
+
+        let win_a =
+            build_full_local_oversized_meta_item_key(r"\\?\D:\Mount\Movies\", r"Show\poster.jpg");
+        let win_b = build_full_local_oversized_meta_item_key(r"D:\Mount\TV", r"\Show\poster.jpg");
+        assert_eq!(win_a, "D:/Mount/Movies/Show/poster.jpg");
+        assert_eq!(win_b, "D:/Mount/TV/Show/poster.jpg");
+        assert_ne!(win_a, win_b);
+    }
+
+    #[tokio::test]
+    async fn test_full_local_multi_mapping_oversized_meta_produces_distinct_item_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mount_a = tmp.path().join("mount_movies");
+        let mount_b = tmp.path().join("mount_tv");
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&mount_a).unwrap();
+        std::fs::create_dir_all(&mount_b).unwrap();
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        let oversized_payload = vec![b'x'; 2 * 1024 * 1024];
+        std::fs::write(mount_a.join("poster.jpg"), &oversized_payload).unwrap();
+        std::fs::write(mount_b.join("poster.jpg"), &oversized_payload).unwrap();
+
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = crate::db::Database::open(&data_dir.join("test.db")).unwrap();
+        let mut task = make_orphan_test_task(&strm_root);
+        task.download_missing_meta = true;
+        task.meta_download_source = MetaDownloadSource::LocalMount;
+        task.meta_exts = ".jpg".into();
+        task.max_meta_size_mb = 1;
+        task.oversized_meta_approval_enabled = true;
+        task.folder_mappings = vec![
+            TaskFolderMapping {
+                cloud_path: "/Movies".into(),
+                strm_sub_dir: "Movies".into(),
+                local_mount_path: mount_a.to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            TaskFolderMapping {
+                cloud_path: "/TV".into(),
+                strm_sub_dir: "TV".into(),
+                local_mount_path: mount_b.to_string_lossy().to_string(),
+                ..Default::default()
+            },
+        ];
+        db.upsert_task(&task).await.unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![
+            mount_a.clone(),
+            mount_b.clone(),
+            strm_root.clone(),
+        ]);
+        let stats = coord
+            .run_task_full_sync_core(
+                &task.id,
+                SyncTriggerMode::FullLocal,
+                false,
+                false,
+                DuplicateStrmPolicy::default(),
+                None,
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats.meta_oversize_skipped, 2);
+
+        let batches = db.list_pending_approvals().await.unwrap();
+        assert_eq!(batches.len(), 1);
+        let items = &batches[0].oversized_meta_items;
+        assert_eq!(items.len(), 2);
+        let keys: HashSet<&str> = items.iter().map(|i| i.item_key.as_str()).collect();
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains(
+            build_full_local_oversized_meta_item_key(&mount_a.to_string_lossy(), "poster.jpg")
+                .as_str()
+        ));
+        assert!(keys.contains(
+            build_full_local_oversized_meta_item_key(&mount_b.to_string_lossy(), "poster.jpg")
+                .as_str()
+        ));
+        coord.shutdown_log_writer().await;
     }
 }

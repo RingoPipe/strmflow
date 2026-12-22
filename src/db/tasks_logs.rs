@@ -431,6 +431,20 @@ impl BlockingReadDb {
 }
 
 impl BlockingWriteDb {
+    pub fn replace_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
+        let s = serde_json::to_string(batch)?;
+        let counts = self.with_immediate_tx(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO pending_approvals (id, json) VALUES (?1, ?2)",
+                params![batch.id, s],
+            )?;
+            Ok(count_pending_approvals_by_kind_on_conn(tx))
+        })?;
+        crate::metrics::set_pending_approval_batches(counts.0);
+        crate::metrics::set_pending_oversized_meta_batches(counts.1);
+        Ok(())
+    }
+
     pub fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
         let (batch, remaining_counts) = self.with_immediate_tx(|tx| {
             let raw: Option<String> = tx
@@ -789,6 +803,12 @@ impl Database {
     pub async fn get_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
         let id = id.to_string();
         self.run_blocking(move |db| db.get_pending_approval(&id))
+            .await
+    }
+
+    pub async fn replace_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
+        let batch = batch.clone();
+        self.run_blocking_write(move |db| db.replace_pending_approval(&batch))
             .await
     }
 
