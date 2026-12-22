@@ -686,7 +686,6 @@ describe('useEmbyPluginState', () => {
   it('aborts stale and post-unmount testMpConnection and testMpParse requests', async () => {
     const config = makeConfig();
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
-    const notify = vi.fn();
 
     const connSignals: Array<AbortSignal | undefined> = [];
     const connResolvers: Array<(res: MoviePilotTestResult) => void> = [];
@@ -727,10 +726,9 @@ describe('useEmbyPluginState', () => {
       },
     });
 
-    const { result, unmount } = renderHook(
-      () => useEmbyPluginState({ config, onSaveConfig, notify }),
-      { wrapper }
-    );
+    const { result, unmount } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
+      wrapper,
+    });
 
     // Overlapping testMpConnection aborts the first call and suppresses its late error.
     let conn1!: Promise<void>;
@@ -752,7 +750,7 @@ describe('useEmbyPluginState', () => {
       await conn1;
     });
     expect(result.current.testingMp).toBe(true);
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toEqual([]);
 
     await act(async () => {
       connResolvers[1]({
@@ -764,7 +762,9 @@ describe('useEmbyPluginState', () => {
       await conn2;
     });
     expect(result.current.testingMp).toBe(false);
-    expect(notify).toHaveBeenCalledWith('success', 'MoviePilot 连接成功');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'MoviePilot 连接成功' })
+    );
 
     // Overlapping testMpParse aborts the first call and ignores its stale parseResult.
     let parse1!: Promise<void>;
@@ -796,7 +796,7 @@ describe('useEmbyPluginState', () => {
     expect(result.current.parseResult?.title).toBe('Fresh Show');
 
     // Unmounting aborts in-flight connection and parse requests without post-unmount toasts.
-    notify.mockClear();
+    resetToastStore();
     let conn3!: Promise<void>;
     let parse3!: Promise<void>;
     act(() => {
@@ -820,6 +820,6 @@ describe('useEmbyPluginState', () => {
       parseResolvers[2](makeParseResult('Stale after unmount'));
       await Promise.all([conn3, parse3]);
     });
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toEqual([]);
   });
 });
