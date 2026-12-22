@@ -162,8 +162,12 @@ function readRememberedDarkVariant(fallback: DarkThemeId = 'soft-graphite'): Dar
 
 function readThemePreference(): ThemePreference {
   const fixedTheme = readStoredTheme();
-  const lightTheme = readRememberedLightVariant();
-  const darkTheme = readRememberedDarkVariant();
+  const lightTheme = readRememberedLightVariant(
+    fixedTheme !== null && !isDarkTheme(fixedTheme) ? fixedTheme : 'fog-light'
+  );
+  const darkTheme = readRememberedDarkVariant(
+    fixedTheme !== null && isDarkTheme(fixedTheme) ? fixedTheme : 'soft-graphite'
+  );
   return {
     mode: fixedTheme !== null ? 'fixed' : 'system',
     fixedTheme,
@@ -289,6 +293,7 @@ export function useTheme() {
   const systemDarkRef = useRef<boolean>(systemDark);
   systemDarkRef.current = systemDark;
 
+  const systemTheme: ThemeId = systemDark ? pref.darkTheme : pref.lightTheme;
   const theme = resolveTheme(pref, systemDark);
   const dark = isDarkTheme(theme);
 
@@ -350,7 +355,7 @@ export function useTheme() {
       return;
     }
 
-    if (!mediaQuery || typeof mediaQuery.addEventListener !== 'function') {
+    if (!mediaQuery) {
       return;
     }
 
@@ -373,10 +378,21 @@ export function useTheme() {
       }
     };
 
-    mediaQuery.addEventListener('change', handleChange);
-    return () => {
-      mediaQuery.removeEventListener('change', handleChange);
-    };
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', handleChange);
+      return () => {
+        mediaQuery.removeEventListener('change', handleChange);
+      };
+    }
+
+    if (typeof mediaQuery.addListener === 'function') {
+      mediaQuery.addListener(handleChange);
+      return () => {
+        if (typeof mediaQuery.removeListener === 'function') {
+          mediaQuery.removeListener(handleChange);
+        }
+      };
+    }
   }, []);
 
   const commitFixedTheme = useCallback((nextTheme: ThemeId) => {
@@ -494,6 +510,7 @@ export function useTheme() {
     theme,
     mode: pref.mode,
     systemDark,
+    systemTheme,
     lightTheme: pref.lightTheme,
     darkTheme: pref.darkTheme,
     setTheme,

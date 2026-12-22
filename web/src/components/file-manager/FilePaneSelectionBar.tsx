@@ -21,6 +21,8 @@ import type { FilePaneController } from './hooks/useFilePaneState';
 
 export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
   const {
+    paneLabel,
+    isActivePane,
     compact,
     peerLocation,
     anchorIdxRef,
@@ -43,10 +45,11 @@ export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
 
   const canDirectDownload =
     selectedItems.length > 0 && selectedItems.length <= 5 && selectedItems.every((i) => !i.is_dir);
+  const dockLabel = paneLabel ? `${paneLabel}已选文件批量操作` : '已选文件批量操作';
 
   return (
     <>
-      <FloatingActionDock visible={selectedItems.length > 0} label="已选文件批量操作">
+      <FloatingActionDock visible={isActivePane && selectedItems.length > 0} label={dockLabel}>
         <div className="flex items-center gap-2 text-xs font-medium text-ink-primary tabular-nums">
           <span>已选 {selectedItems.length} 项</span>
           <button

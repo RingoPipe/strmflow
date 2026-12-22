@@ -36,6 +36,7 @@ const defaultListing: FmListResp = {
 
 function createMockController(overrides: Partial<FilePaneController> = {}): FilePaneController {
   const base = {
+    isActivePane: true,
     compact: false,
     peerLocation,
     anchorIdxRef: { current: 1 as number | null },

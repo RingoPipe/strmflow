@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
@@ -8,6 +9,7 @@ import { ToastViewport } from './shell/ToastViewport';
 import {
   Checkbox,
   CopyButton,
+  FloatingActionDock,
   FormRow,
   Panel,
   SearchField,
@@ -562,6 +564,22 @@ describe('CopyButton and SecretInput HTTP-safe clipboard and timer cleanup', () 
       globalThis.ResizeObserver = origResizeObserver;
       if (origWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origWidth);
       if (origLeft) Object.defineProperty(HTMLElement.prototype, 'offsetLeft', origLeft);
+    }
+  });
+
+  it('returns null without throwing when FloatingActionDock renders with document undefined', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('document', undefined);
+    try {
+      const html = renderToStaticMarkup(
+        <FloatingActionDock visible label="已选文件批量操作">
+          <span>已选 2 项</span>
+        </FloatingActionDock>
+      );
+      expect(html).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+      consoleErrorSpy.mockRestore();
     }
   });
 });
