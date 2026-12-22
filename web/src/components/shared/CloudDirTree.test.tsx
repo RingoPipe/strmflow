@@ -35,6 +35,8 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
     const activeBtn = within(nav).getByRole('button', { name: 'Movies' });
     expect(rootBtn).not.toHaveAttribute('aria-current');
     expect(activeBtn).toHaveAttribute('aria-current', 'location');
+    expect(rootBtn).toHaveClass('inline-flex', 'items-center', 'min-h-6', 'min-w-6', 'px-1');
+    expect(activeBtn).toHaveClass('inline-flex', 'items-center', 'min-h-6', 'min-w-6', 'px-1');
 
     await user.click(rootBtn);
     expect(onNavigate).toHaveBeenCalledWith(BREADCRUMBS[0]);

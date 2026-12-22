@@ -20,6 +20,7 @@ import {
   Tooltip,
   TooltipProvider,
   UnderlineTabs,
+  compactTargetCls,
 } from './UiPrimitives';
 
 function ControlledTabsHarness() {
@@ -350,6 +351,13 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('exports compactTargetCls with 24px minimum target sizing classes (WCAG SC 2.5.8)', () => {
+    expect(compactTargetCls).toContain('min-h-6');
+    expect(compactTargetCls).toContain('min-w-6');
+    expect(compactTargetCls).toContain('inline-flex');
+    expect(compactTargetCls).toContain('items-center');
   });
 });
 

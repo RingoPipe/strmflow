@@ -1,4 +1,4 @@
-import { ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
+import { Checkbox, ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
 import { stickyHeaderScrollCls } from '../../ui/styles';
 import {
   auditStatusBadge,
@@ -29,7 +29,7 @@ export function AuditResultsTable({
     >
       <thead className="sticky top-0 z-10 bg-surface-subtle shadow-xs">
         <tr>
-          <th scope="col" className={`${tableThCls} w-9`}>
+          <th scope="col" className={`${tableThCls} w-11 lg:w-9`}>
             选
           </th>
           <th scope="col" className={tableThCls}>
@@ -64,8 +64,7 @@ export function AuditResultsTable({
             return (
               <tr key={it.account_id} className="hover:bg-surface-subtle/60">
                 <td className={tableTdCls}>
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     aria-label={`选择账号 ${it.name}`}
                     disabled={lockedPrimary}
                     checked={checked && !lockedPrimary}
@@ -73,7 +72,7 @@ export function AuditResultsTable({
                       lockedPrimary ? '该账号正在充当网盘主账号，受保护禁止批量删除' : '勾选清理'
                     }
                     onChange={(e) => onToggleAccount(it.account_id, e.target.checked)}
-                    className="rounded border-control-border text-red-600 focus:ring-red-500 disabled:opacity-40"
+                    className="accent-red-600 dark:accent-red-400 text-ink-danger focus:ring-red-500 disabled:opacity-40"
                   />
                 </td>
                 <td className={`${tableTdCls} whitespace-nowrap`}>

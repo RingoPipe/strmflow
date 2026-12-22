@@ -14,6 +14,7 @@ import {
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
+  compactTargetCls,
   inputCls,
   selectCls,
   textareaCls,
@@ -182,7 +183,7 @@ export function OutboundWebhookModal({
                       custom_body_template: appendTemplateVar(editing.item.custom_body_template, v),
                     })
                   }
-                  className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] hover:bg-surface-badge"
+                  className={`${compactTargetCls} justify-center rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] hover:bg-surface-badge`}
                 >
                   {v}
                 </button>

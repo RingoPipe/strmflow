@@ -1,5 +1,6 @@
 import type { DragEventHandler } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { compactTargetCls } from './styles';
 
 export interface BreadcrumbNavItem {
   key: string;
@@ -28,7 +29,7 @@ export function BreadcrumbNav({
   className,
   listClassName = 'flex flex-wrap items-center gap-1 list-none m-0 p-0',
   itemClassName = 'inline-flex items-center gap-1',
-  buttonClassName = 'text-ink-info hover:underline font-medium',
+  buttonClassName = `${compactTargetCls} px-1 text-ink-info hover:underline font-medium`,
   separatorClassName = 'h-3.5 w-3.5 text-ink-muted shrink-0',
 }: BreadcrumbNavProps) {
   return (
