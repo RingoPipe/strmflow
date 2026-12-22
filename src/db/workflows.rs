@@ -6,11 +6,14 @@ use rusqlite::{params, OptionalExtension};
 impl BlockingReadDb {
     pub fn list_workflows(&self) -> Result<Vec<WorkflowDefinition>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare("SELECT json FROM workflows ORDER BY rowid ASC")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut stmt = conn.prepare("SELECT id, json FROM workflows ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(wf) = serde_json::from_str::<WorkflowDefinition>(&r?) {
+            let (id, raw) = r?;
+            if let Some(wf) =
+                super::deserialize_json_row::<WorkflowDefinition>("workflows", &id, &raw)
+            {
                 out.push(wf);
             }
         }
@@ -26,7 +29,7 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(raw.and_then(|s| super::deserialize_json_row("workflows", id, &s)))
     }
 }
 
@@ -79,14 +82,17 @@ impl BlockingReadDb {
     ) -> Result<Vec<WorkflowRunRecord>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
-            "SELECT json FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+            "SELECT id, json FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![workflow_id, limit as i64], |r| {
-            r.get::<_, String>(0)
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(rec) = serde_json::from_str::<WorkflowRunRecord>(&r?) {
+            let (id, raw) = r?;
+            if let Some(rec) =
+                super::deserialize_json_row::<WorkflowRunRecord>("workflow_runs", &id, &raw)
+            {
                 out.push(rec);
             }
         }
