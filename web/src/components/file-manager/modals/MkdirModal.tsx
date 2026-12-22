@@ -45,23 +45,17 @@ export function MkdirModal({
       open={open}
       title="新建文件夹"
       widthCls="max-w-sm"
+      dirty={name.trim().length > 0}
+      busy={busy}
       error={error}
       onClose={() => {
         if (busy) return;
         clearAll();
         onClose();
       }}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <button
-            type="button"
-            onClick={() => {
-              clearAll();
-              onClose();
-            }}
-            disabled={busy}
-            className={btnSecondaryCls}
-          >
+          <button type="button" onClick={requestClose} disabled={busy} className={btnSecondaryCls}>
             取消
           </button>
           <button
@@ -74,7 +68,7 @@ export function MkdirModal({
             创建
           </button>
         </>
-      }
+      )}
     >
       <form ref={formRef} noValidate onSubmit={handleSubmit}>
         <FormField

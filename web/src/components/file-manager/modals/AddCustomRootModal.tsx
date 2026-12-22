@@ -54,11 +54,18 @@ export function AddCustomRootModal({
       open={open}
       title="添加本地常用目录"
       widthCls="max-w-md"
+      dirty={name !== '' || path !== '/Media'}
+      busy={saving}
       error={submitError}
       onClose={() => !saving && onClose()}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
+          <button
+            type="button"
+            onClick={requestClose}
+            disabled={saving}
+            className={btnSecondaryCls}
+          >
             取消
           </button>
           <button
@@ -75,7 +82,7 @@ export function AddCustomRootModal({
             添加
           </button>
         </>
-      }
+      )}
     >
       <form ref={formRef} noValidate onSubmit={(e) => void handleAdd(e)} className="space-y-3.5">
         <FormField label="显示名称（选填）">
