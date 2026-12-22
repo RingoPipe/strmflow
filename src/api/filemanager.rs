@@ -666,5 +666,5 @@ async fn fm_local_organize(
 
 #[cfg(test)]
 #[allow(clippy::too_many_lines)]
-#[path = "tests/filemanager.rs"]
+#[path = "tests/filemanager/mod.rs"]
 mod tests;

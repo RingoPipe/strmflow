@@ -1556,5 +1556,5 @@ mod moviepilot_parse_tests {
 
 #[cfg(test)]
 #[allow(clippy::too_many_lines)]
-#[path = "tests/integrations.rs"]
+#[path = "tests/integrations/mod.rs"]
 mod tests;
