@@ -33,7 +33,8 @@ import {
   useAppConfig,
   useAppDomainCounts,
 } from './stores/appDomainsStore';
-import { UnsavedChangesProvider, useUnsavedChanges } from './hooks/useUnsavedChangesGuard';
+import { UnsavedChangesProvider } from './hooks/UnsavedChangesProvider';
+import { useUnsavedChanges } from './hooks/useUnsavedChangesGuard';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { useTheme } from './hooks/useTheme';
 import { useVisibilityPolling } from './hooks/useVisibilityPolling';

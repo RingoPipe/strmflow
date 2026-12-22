@@ -5,7 +5,7 @@ import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { runSessionResetHandlers } from '../../stores/sessionResetRegistry';
 import { ConfirmDialog as ConfirmModal, ConfirmProvider } from '../ui/ConfirmDialog';
-import { useConfirm } from './ConfirmDialog';
+import { useConfirm } from './confirmContext';
 
 function ConfirmHarness({ options }: { options: Parameters<ReturnType<typeof useConfirm>>[0] }) {
   const confirm = useConfirm();

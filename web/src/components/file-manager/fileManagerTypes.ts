@@ -1,12 +1,3 @@
-import {
-  File,
-  FileCode2,
-  FileText,
-  Film,
-  Folder,
-  Image as ImageIcon,
-  Subtitles,
-} from 'lucide-react';
 import type { FmEntry, FmStorageMedium } from '../../types';
 
 export interface PaneLocation {
@@ -37,26 +28,6 @@ export interface ContextMenuState {
 export type SortKey = 'name' | 'size' | 'modified_time';
 
 export { formatUnixTime } from '../../utils/format';
-
-export function EntryIcon({ kind, isDir }: { kind: string; isDir: boolean }) {
-  if (isDir || kind === 'dir') {
-    return <Folder className="h-4 w-4 text-amber-500 shrink-0" />;
-  }
-  switch (kind) {
-    case 'video':
-      return <Film className="h-4 w-4 text-ink-secondary shrink-0" />;
-    case 'strm':
-      return <FileCode2 className="h-4 w-4 text-emerald-500 shrink-0" />;
-    case 'subtitle':
-      return <Subtitles className="h-4 w-4 text-ink-muted shrink-0" />;
-    case 'image':
-      return <ImageIcon className="h-4 w-4 text-ink-muted shrink-0" />;
-    case 'text':
-      return <FileText className="h-4 w-4 text-ink-muted shrink-0" />;
-    default:
-      return <File className="h-4 w-4 text-ink-muted shrink-0" />;
-  }
-}
 
 export { resolveDropAction } from '../../utils/fileManagerHelpers';
 

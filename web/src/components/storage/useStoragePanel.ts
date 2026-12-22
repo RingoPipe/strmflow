@@ -5,7 +5,7 @@ import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { notify } from '../../stores/toastStore';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
 import {

@@ -7,7 +7,7 @@ import { getErrorMessage } from '../../../utils/error';
 import { MicroSparkline } from '../../ui/MicroSparkline';
 import { StatusDotLabel } from '../../ui/PrecisionPrimitives';
 import { tableTdCls } from '../../ui/styles';
-import { useConfirm } from '../../ui/ConfirmDialog';
+import { useConfirm } from '../../ui/confirmContext';
 
 const FAILURE_RE = /失败|错误|异常|fail|error/i;
 

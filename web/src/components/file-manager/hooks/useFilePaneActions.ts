@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi, type FmArchiveFormat } from '../../../api/filemanager';
 import { notify } from '../../../stores/toastStore';
-import { useConfirm } from '../../ui/ConfirmDialog';
+import { useConfirm } from '../../ui/confirmContext';
 import { getErrorMessage } from '../../../utils/error';
 import { copyToClipboard } from '../../../utils/clipboard';
 

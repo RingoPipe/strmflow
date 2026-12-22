@@ -4,7 +4,7 @@ import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import { notify } from '../../../stores/toastStore';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
-import { useConfirm } from '../../ui/ConfirmDialog';
+import { useConfirm } from '../../ui/confirmContext';
 import {
   buildCleanupConfirmMessage,
   buildCleanupSuccessMessage,

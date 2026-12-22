@@ -8,7 +8,7 @@ import { triggerJobPoll } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { useWorkflowHistory } from './useWorkflowHistory';
 import { buildBlankWorkflowPayload } from './workflowEditorHelpers';
 

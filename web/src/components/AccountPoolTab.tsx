@@ -29,17 +29,6 @@ const invalidAccountAuditModalLoader = createRetryableLazy(() =>
   }))
 );
 
-export {
-  DriveRoleBadge,
-  HealthBadge,
-  POOL_SCALE_PRESETS,
-  driveRoleMeta,
-  formatNodeScale,
-  recommendPoolSizing,
-  strategyLabel,
-} from './account-pool/poolScalePresets';
-export type { PoolScalePreset } from './account-pool/poolScalePresets';
-
 export function AccountPoolTab({
   accounts,
   pools,

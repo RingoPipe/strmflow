@@ -20,7 +20,7 @@ import {
 } from '../../stores/sseLogStore';
 import { notify } from '../../stores/toastStore';
 import { ScrollableRegion } from '../ui/ScrollableRegion';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { LiveLogsToolbar } from './LiveLogsToolbar';
 import {
   buildLogExportFilename,

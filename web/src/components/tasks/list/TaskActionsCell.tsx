@@ -7,7 +7,7 @@ import { runMutation } from '../../../utils/runMutation';
 import { hasLocalMountTarget } from '../../../utils/taskHelpers';
 import { RowActionMenu, type RowActionItem } from '../../ui/PrecisionPrimitives';
 import { btnGhostCls, stickyActionTdCls } from '../../ui/styles';
-import { useConfirm } from '../../ui/ConfirmDialog';
+import { useConfirm } from '../../ui/confirmContext';
 import { useTasksListContext } from './tasksListContext';
 
 export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTaskBusy: boolean }) {

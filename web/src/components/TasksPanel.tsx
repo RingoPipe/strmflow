@@ -29,8 +29,6 @@ const taskDirPickerModalLoader = createRetryableLazy(() =>
   import('./tasks/TaskDirPickerModal').then((m) => ({ default: m.TaskDirPickerModal }))
 );
 
-export { createEmptyTask } from '../utils/taskHelpers';
-
 interface TasksPanelProps {
   activeJobs?: ActiveJob[];
   presetDraft: SyncTask | null;

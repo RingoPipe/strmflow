@@ -3,7 +3,7 @@ import type { ActiveJob } from '../../types';
 import { authApi } from '../../api/auth';
 import { triggerJobPoll } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 
 export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {

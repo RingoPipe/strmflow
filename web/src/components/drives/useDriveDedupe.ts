@@ -9,7 +9,7 @@ import { isAbortError } from '../../api/client';
 import { drivesApi } from '../../api/drives';
 import { refreshDrivesDomain, triggerJobPoll } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { DEFAULT_DEDUPE_OPTS } from './driveHelpers';
 import { getErrorMessage } from '../../utils/error';
 
