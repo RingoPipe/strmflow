@@ -7,6 +7,7 @@ import {
   formatRunButtonLabel,
   getProjectSaRiskLevel,
   getProjectedProjectSaCount,
+  getSaProvisionFieldErrors,
   validateSaProvisionInput,
   type SaProvisionRequestInput,
   type SaProvisionValidationInput,
@@ -137,6 +138,54 @@ describe('saProvisionHelpers', () => {
           selectedDriveIds: ['drv-1'],
         })
       ).toBeNull();
+    });
+  });
+
+  describe('getSaProvisionFieldErrors', () => {
+    it('returns field-level errors for invalid generate, existing_pool, org_group, and direct_sa inputs', () => {
+      expect(
+        getSaProvisionFieldErrors(
+          makeValidGenerateInput({
+            gcpAccountId: '',
+            createNewProject: false,
+            projectId: '  ',
+            saCount: 0,
+            authMode: 'org_group',
+            orgGroupAccountId: '',
+            groupEmail: '  ',
+          })
+        )
+      ).toEqual({
+        gcpAccountId: '请选择用于创建 SA 的 GCP OAuth 账号',
+        projectId: '请先读取并选择一个 GCP 项目，或勾选「新建 GCP 项目」',
+        saCount: '签发数量需在 1～100 之间',
+        existingPoolId: undefined,
+        orgGroupAccountId: '域名组织群组模式请选择域名群组管理员 OAuth 账号',
+        groupEmail: '请填写目标域名群组邮箱（例如 sa-pool@your-domain.com）',
+        driveAdminAccountId: undefined,
+        selectedDriveIds: undefined,
+      });
+
+      expect(
+        getSaProvisionFieldErrors(
+          makeValidGenerateInput({
+            sourceMode: 'existing_pool',
+            existingPoolId: '',
+            authMode: 'direct_sa',
+            driveAdminAccountId: '',
+            selectedDriveIds: [],
+          })
+        )
+      ).toEqual({
+        gcpAccountId: undefined,
+        projectId: undefined,
+        saCount: undefined,
+        existingPoolId: '请选择一个已有 SA 号池',
+        orgGroupAccountId: undefined,
+        groupEmail: undefined,
+        driveAdminAccountId: '管理员直加 SA 模式必须选择共享盘管理员 OAuth 账号',
+        selectedDriveIds: '请至少勾选 1 个目标共享盘',
+      });
     });
   });
 
