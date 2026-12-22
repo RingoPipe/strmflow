@@ -64,6 +64,8 @@ export type { ProgressBarProps, ProgressBarTone } from './ui/ProgressBar';
 export { Tooltip, TooltipProvider } from './ui/Tooltip';
 export { PathDisplay } from './ui/PathDisplay';
 export type { PathDisplayProps } from './ui/PathDisplay';
+export { BreadcrumbNav } from './ui/BreadcrumbNav';
+export type { BreadcrumbNavProps, BreadcrumbNavItem } from './ui/BreadcrumbNav';
 
 export {
   PopoverMenu,
