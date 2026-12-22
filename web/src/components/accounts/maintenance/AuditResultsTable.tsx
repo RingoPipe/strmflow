@@ -46,7 +46,7 @@ export function AuditResultsTable({
           </th>
         </tr>
       </thead>
-      <tbody>
+      <tbody className="sf-tbody">
         {items.length === 0 ? (
           <tr>
             <td colSpan={5} className="py-10 text-center text-ink-muted">
@@ -62,10 +62,7 @@ export function AuditResultsTable({
             const isSa = it.auth_type === 'service_account';
             const lockedPrimary = cleanupMode === 'delete_accounts' && it.is_drive_primary;
             return (
-              <tr
-                key={it.account_id}
-                className="border-t border-slate-100 dark:border-zinc-800/80 hover:bg-slate-50/70 dark:hover:bg-zinc-800/40"
-              >
+              <tr key={it.account_id} className="hover:bg-surface-subtle/60">
                 <td className={tableTdCls}>
                   <input
                     type="checkbox"

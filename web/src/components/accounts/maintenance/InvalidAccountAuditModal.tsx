@@ -1,5 +1,10 @@
-import { Loader2 } from 'lucide-react';
-import { Modal } from '../../UiPrimitives';
+import {
+  Modal,
+  ScrollableTable,
+  SkeletonKpiCard,
+  SkeletonTableRows,
+  tableThCls,
+} from '../../UiPrimitives';
 import { AuditModalFooter } from './AuditModalFooter';
 import { AuditResultsTable } from './AuditResultsTable';
 import { AuditSummaryCards } from './AuditSummaryCards';
@@ -59,9 +64,46 @@ export function InvalidAccountAuditModal({
     >
       <div className="space-y-3 text-xs">
         {loading && !audit ? (
-          <div className="flex flex-col items-center justify-center gap-2 py-12 text-ink-muted">
-            <Loader2 className="h-6 w-6 animate-spin text-ink-success" />
-            <div>正在并发实测每个账号的 Google 令牌签发状态（12 并发，通常 2–4 秒完成）...</div>
+          <div className="space-y-3">
+            <div className="text-ink-muted">
+              正在并发实测每个账号的 Google 令牌签发状态（12 并发，通常 2–4 秒完成）...
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {Array.from({ length: 5 }, (_, idx) => (
+                <SkeletonKpiCard
+                  key={idx}
+                  label="正在加载巡检汇总..."
+                  className="rounded-lg px-3 py-2 space-y-2"
+                />
+              ))}
+            </div>
+            <ScrollableTable
+              label="账号凭证体检结果加载中"
+              className="max-h-[44vh] overflow-y-auto rounded-lg border border-border-default"
+            >
+              <thead className="bg-surface-subtle">
+                <tr>
+                  <th scope="col" className={`${tableThCls} w-9`}>
+                    选
+                  </th>
+                  <th scope="col" className={tableThCls}>
+                    账号
+                  </th>
+                  <th scope="col" className={tableThCls}>
+                    状态 / 延迟
+                  </th>
+                  <th scope="col" className={tableThCls}>
+                    号池与网盘绑定
+                  </th>
+                  <th scope="col" className={tableThCls}>
+                    检测详情
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="sf-tbody">
+                <SkeletonTableRows cols={5} rows={6} label="正在并发实测账号凭证..." />
+              </tbody>
+            </ScrollableTable>
           </div>
         ) : audit ? (
           <>

@@ -54,10 +54,12 @@ export function WorkflowRunsPanel({
                 )}
                 {r.trigger_source}
               </span>
-              <span className="font-mono text-[10px] text-ink-muted">{r.duration_ms}ms</span>
+              <span className="font-mono tabular-nums text-[10px] text-ink-muted">
+                {r.duration_ms}ms
+              </span>
             </div>
             <div className="mt-0.5 text-[11px] text-ink-muted">{r.summary}</div>
-            <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
+            <div className="mt-0.5 font-mono tabular-nums text-[10px] text-ink-muted">
               {new Date(r.started_at).toLocaleString()}
             </div>
           </button>
@@ -77,7 +79,7 @@ export function WorkflowRunsPanel({
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-800 dark:text-zinc-100">{nr.label}</span>
                 <span
-                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                  className={`rounded px-1.5 py-0.5 font-mono tabular-nums text-[10px] ${
                     nr.status === 'success'
                       ? 'bg-surface-success text-ink-success'
                       : nr.status === 'failed'

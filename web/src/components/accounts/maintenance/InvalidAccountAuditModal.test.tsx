@@ -359,4 +359,43 @@ describe('InvalidAccountAuditModal', () => {
       expect(notify).toHaveBeenCalledWith('error', 'audit service down');
     });
   });
+
+  it('renders 5 KPI skeletons and 6x5 table skeleton rows while initial audit is loading', async () => {
+    let resolveAudit!: (resp: AccountAuditResp) => void;
+    vi.spyOn(accountsApi, 'auditAccounts').mockImplementation(
+      () =>
+        new Promise<AccountAuditResp>((resolve) => {
+          resolveAudit = resolve;
+        })
+    );
+
+    render(
+      <ConfirmProvider>
+        <InvalidAccountAuditModal
+          onClose={vi.fn()}
+          onCleaned={vi.fn().mockResolvedValue(undefined)}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(
+      await screen.findByText(/正在并发实测每个账号的 Google 令牌签发状态/)
+    ).toBeInTheDocument();
+    const kpiStatuses = screen.getAllByText('正在加载巡检汇总...');
+    expect(kpiStatuses).toHaveLength(5);
+    expect(screen.getByText('正在并发实测账号凭证...')).toBeInTheDocument();
+
+    const table = screen.getByRole('table');
+    const tbody = table.querySelector('tbody');
+    expect(tbody).toHaveClass('sf-tbody');
+    const skeletonRows = tbody?.querySelectorAll('tr[aria-hidden="true"]') ?? [];
+    expect(skeletonRows).toHaveLength(6);
+    expect(skeletonRows[0]?.querySelectorAll('td')).toHaveLength(5);
+
+    resolveAudit(makeAuditResp({ total: 0 }));
+    await waitFor(() => {
+      expect(screen.queryByText('正在并发实测账号凭证...')).not.toBeInTheDocument();
+    });
+  });
 });

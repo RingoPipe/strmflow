@@ -159,7 +159,7 @@ export function SyncCloudAdvancedSection({
               {state.result.dry_run ? '预演结果（未写入磁盘）' : '同步执行完成'} · 目标：
               {state.result.output_dir}
             </span>
-            <span className="inline-flex items-center gap-1 font-mono">
+            <span className="inline-flex items-center gap-1 font-mono tabular-nums">
               <span>
                 STRM +{state.result.strm_created}/~{state.result.strm_updated} · 元数据
               </span>

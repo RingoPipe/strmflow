@@ -147,10 +147,10 @@ export function TaskDirsTab({
                   </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="sf-tbody">
                 {mappings.map((m, idx) => (
                   <tr key={idx}>
-                    <td className="p-2 border-b border-border-subtle">
+                    <td className="p-2">
                       <input
                         aria-label={`第 ${idx + 1} 条网盘源目录路径`}
                         aria-invalid={idx === 0 && fieldErrors.folder_mappings ? true : undefined}
@@ -168,7 +168,7 @@ export function TaskDirsTab({
                         className={`${inputCls} font-mono text-xs`}
                       />
                     </td>
-                    <td className="p-2 border-b border-border-subtle">
+                    <td className="p-2">
                       <input
                         aria-label={`第 ${idx + 1} 条输出子目录`}
                         value={m.strm_sub_dir}
@@ -181,7 +181,7 @@ export function TaskDirsTab({
                         className={`${inputCls} font-mono text-xs`}
                       />
                     </td>
-                    <td className="p-2 border-b border-border-subtle">
+                    <td className="p-2">
                       <div className="relative flex items-center">
                         <input
                           aria-label={`第 ${idx + 1} 条独立挂载路径`}
@@ -211,7 +211,7 @@ export function TaskDirsTab({
                         )}
                       </div>
                     </td>
-                    <td className="p-2 border-b border-border-subtle text-right">
+                    <td className="p-2 text-right">
                       <button
                         type="button"
                         disabled={mappings.length <= 1}
