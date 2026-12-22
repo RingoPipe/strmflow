@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { OAuthStudioPanel } from './OAuthStudioPanel';
 import { AccountPoolTab } from './AccountPoolTab';
 import { SaAutoProvisionTab } from './SaAutoProvisionTab';
@@ -9,7 +9,11 @@ import { openMock } from '../test/setup';
 import { installFetchRouter, makeAccount, makeConfig, makeDrive, makePool } from '../test/fixtures';
 
 describe('OAuthStudioPanel authorization & rclone import flows', () => {
-  it('generates OAuth URL, exchanges callback code, and imports rclone.conf', async () => {
+  beforeAll(async () => {
+    await import('./accounts/modals/AddAccountModal');
+  }, 30_000);
+
+  it('generates OAuth URL and exchanges callback code', async () => {
     const user = userEvent.setup();
     const notify = vi.fn();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
@@ -22,7 +26,6 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       }),
       'POST /api/oauth/exchange': () =>
         makeAccount({ id: 'acc-new', name: 'New OAuth', email: 'new@example.com' }),
-      'POST /api/accounts/import-rclone': () => ({ accounts_added: 2, drives_added: 3 }),
     });
 
     render(
@@ -45,11 +48,12 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
 
     // Generate OAuth URL -> opens Google auth page in new window
-    await user.type(
-      await screen.findByPlaceholderText('xxx.apps.googleusercontent.com'),
-      'client-id-flow'
-    );
-    await user.type(screen.getByLabelText(/Client Secret/), 'client-secret-flow');
+    fireEvent.change(await screen.findByPlaceholderText('xxx.apps.googleusercontent.com'), {
+      target: { value: 'client-id-flow' },
+    });
+    fireEvent.change(screen.getByLabelText(/Client Secret/), {
+      target: { value: 'client-secret-flow' },
+    });
     await user.click(screen.getByRole('button', { name: /打开 Google 授权页/ }));
     await waitFor(() => {
       const urlCall = calls.find((c) => c.url === '/api/oauth/url');
@@ -69,7 +73,9 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
 
     // Exchange callback URL / code
     const codeInput = screen.getByPlaceholderText(/粘贴回调 URL/);
-    await user.type(codeInput, 'http://localhost:8686/api/oauth/callback?code=4/testcode');
+    fireEvent.change(codeInput, {
+      target: { value: 'http://localhost:8686/api/oauth/callback?code=4/testcode' },
+    });
     await user.click(screen.getByRole('button', { name: '换取 Token' }));
 
     await waitFor(() => {
@@ -80,8 +86,35 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       expect(exCall?.body.state).toBe('abc');
     });
     expect(onRefreshAll).toHaveBeenCalledTimes(2);
+  });
 
-    // Reopen Add Account modal and switch to Rclone import tab
+  it('imports accounts from rclone.conf', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const onRefreshConfig = vi.fn().mockResolvedValue(undefined);
+
+    const calls = installFetchRouter({
+      'POST /api/accounts/import-rclone': () => ({ accounts_added: 2, drives_added: 3 }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <OAuthStudioPanel
+          config={makeConfig()}
+          accounts={[makeAccount()]}
+          pools={[]}
+          accountHealth={[]}
+          accountDriveRoles={[]}
+          drives={[makeDrive()]}
+          onRefreshConfig={onRefreshConfig}
+          onRefreshAll={onRefreshAll}
+          notify={notify}
+        />
+      </ConfirmProvider>
+    );
+
+    // Open Add Account modal and switch to Rclone import tab
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
     await user.click(await screen.findByRole('tab', { name: /导入 rclone\.conf/ }));
     const confArea = screen.getByPlaceholderText(/\[gd\]/);
@@ -96,7 +129,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       expect(rcCall?.body.read_only_lock).toBe(true);
       expect(rcCall?.body.auto_add_team_drives).toBe(true);
     });
-    expect(onRefreshAll).toHaveBeenCalledTimes(3);
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
   });
 
   it('lazy-loads secondary OAuth tabs and maintenance modals on demand', async () => {
