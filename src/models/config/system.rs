@@ -1,0 +1,93 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateConfig {
+    /// "auto" (follow active deployment channel) | "stable" | "dev"
+    #[serde(default = "default_update_channel")]
+    pub channel: String,
+    #[serde(default = "crate::models::default_true")]
+    pub auto_check_enabled: bool,
+    #[serde(default = "default_update_check_interval_hours")]
+    pub check_interval_hours: u64,
+    #[serde(default)]
+    pub auto_update_enabled: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_on_new_version: bool,
+    #[serde(default)]
+    pub watchtower_url: String,
+    #[serde(default)]
+    pub watchtower_token: String,
+    #[serde(default)]
+    pub clear_watchtower_token: bool,
+}
+
+fn default_update_channel() -> String {
+    "auto".to_string()
+}
+
+fn default_update_check_interval_hours() -> u64 {
+    6
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            channel: default_update_channel(),
+            auto_check_enabled: true,
+            check_interval_hours: default_update_check_interval_hours(),
+            auto_update_enabled: false,
+            notify_on_new_version: true,
+            watchtower_url: String::new(),
+            watchtower_token: String::new(),
+            clear_watchtower_token: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoggingConfig {
+    #[serde(default = "default_log_level")]
+    pub log_level: String, // "quiet" | "info" | "debug"
+    #[serde(default = "crate::models::default_true")]
+    pub log_save_enabled: bool,
+    #[serde(default = "default_log_dir")]
+    pub log_dir: String,
+    #[serde(default = "default_log_max_size_mb")]
+    pub log_max_size_mb: u64,
+    #[serde(default = "crate::models::default_true")]
+    pub cleanup_enabled: bool,
+    #[serde(default = "default_log_retention_days")]
+    pub retention_days: u64,
+    #[serde(default = "default_log_cleanup_cron")]
+    pub cleanup_cron: String,
+}
+
+fn default_log_level() -> String {
+    "info".to_string()
+}
+fn default_log_dir() -> String {
+    "./logs".to_string()
+}
+fn default_log_max_size_mb() -> u64 {
+    10
+}
+fn default_log_retention_days() -> u64 {
+    7
+}
+fn default_log_cleanup_cron() -> String {
+    "0 3 * * *".to_string()
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            log_level: default_log_level(),
+            log_save_enabled: true,
+            log_dir: default_log_dir(),
+            log_max_size_mb: default_log_max_size_mb(),
+            cleanup_enabled: true,
+            retention_days: default_log_retention_days(),
+            cleanup_cron: default_log_cleanup_cron(),
+        }
+    }
+}
