@@ -3657,3 +3657,131 @@ async fn test_put_config_rejects_deleting_referenced_mount_check_and_allows_rest
     assert_eq!(restore_resp.status(), StatusCode::OK);
     assert!(db.load_config().unwrap().mount_checks.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_put_config_rechecks_live_tasks_under_writer_sem_for_mount_check_races() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_tmp = tempfile::tempdir().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_mount_race");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+    init_cfg.mount_checks = vec![CloudStatusRule {
+        id: "mc-1".into(),
+        name: "主挂载".into(),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: String::new(),
+    }];
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    // Pause PUT /api/config in blocking FS validation while a task concurrently binds to mc-1.
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    let mut delete_mc1_cfg = redact_config(init_cfg.clone());
+    delete_mc1_cfg.mount_checks.clear();
+    let state_del = state.clone();
+    let del_handle =
+        tokio::spawn(async move { put_config(State(state_del), Json(delete_mc1_cfg)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!del_handle.is_finished());
+
+    let mut task_t1 = sample_valid_sync_task(&strm_dir);
+    task_t1.id = "task-race-1".into();
+    task_t1.name = "并发绑定任务T1".into();
+    task_t1.mount_check_group_id = "mc-1".into();
+    state.coord.db.upsert_task(&task_t1).await.unwrap();
+
+    drop(held_permits);
+    let del_err = del_handle.await.unwrap().unwrap_err();
+    assert_eq!(del_err.0, StatusCode::CONFLICT);
+    let del_msg = del_err.1 .0["error"].as_str().unwrap_or_default();
+    assert!(
+        del_msg.contains("并发绑定任务T1"),
+        "expected bound task name in 409 error, got: {}",
+        del_msg
+    );
+    assert!(
+        state
+            .coord
+            .db
+            .load_config()
+            .unwrap()
+            .mount_checks
+            .iter()
+            .any(|r| r.id == "mc-1"),
+        "mc-1 must remain persisted after concurrent bind conflict"
+    );
+
+    // Pause PUT /api/config editing mc-1 while a concurrent commit adds mc-2 and binds T2.
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    let mut edit_mc1_cfg = redact_config(state.coord.db.load_config().unwrap());
+    edit_mc1_cfg.mount_checks[0].name = "主挂载已改名".into();
+    let state_edit = state.clone();
+    let edit_handle =
+        tokio::spawn(async move { put_config(State(state_edit), Json(edit_mc1_cfg)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!edit_handle.is_finished());
+
+    state
+        .coord
+        .db
+        .update_config(|live| {
+            live.mount_checks.push(CloudStatusRule {
+                id: "mc-2".into(),
+                name: "新增挂载".into(),
+                enabled: true,
+                sign_file: String::new(),
+                sign_file_url: String::new(),
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut task_t2 = sample_valid_sync_task(&strm_dir);
+    task_t2.id = "task-race-2".into();
+    task_t2.name = "并发新增绑定任务T2".into();
+    task_t2.mount_check_group_id = "mc-2".into();
+    state.coord.db.upsert_task(&task_t2).await.unwrap();
+
+    drop(held_permits);
+    let edit_err = edit_handle.await.unwrap().unwrap_err();
+    assert_eq!(edit_err.0, StatusCode::CONFLICT);
+    let edit_msg = edit_err.1 .0["error"].as_str().unwrap_or_default();
+    assert!(
+        edit_msg.contains("并发新增绑定任务T2"),
+        "expected concurrently bound task T2 in 409 error, got: {}",
+        edit_msg
+    );
+    assert!(
+        state
+            .coord
+            .db
+            .load_config()
+            .unwrap()
+            .mount_checks
+            .iter()
+            .any(|r| r.id == "mc-2"),
+        "mc-2 must not be dropped by merge_config_diff when bound to T2"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}

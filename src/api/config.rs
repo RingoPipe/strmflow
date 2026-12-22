@@ -1686,16 +1686,12 @@ async fn put_config_with_query(
     cfg.server.brand_icon = normalize_brand_icon(&cfg.server.brand_icon);
     validate_app_config(&cfg).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
 
-    let persisted_tasks_for_mount_check = if !query.restore
-        && cfg.mount_checks != existing.mount_checks
-    {
+    let mount_checks_changed = cfg.mount_checks != existing.mount_checks;
+    if !query.restore && mount_checks_changed {
         let tasks = st.coord.db.list_tasks().await.map_err(internal_err)?;
         check_removed_mount_checks_bound_tasks(&existing.mount_checks, &cfg.mount_checks, &tasks)
             .map_err(|msg| err_resp(StatusCode::CONFLICT, msg))?;
-        Some(tasks)
-    } else {
-        None
-    };
+    }
 
     let mut hashed_new_password: Option<String> = None;
     if let Some(raw_password) = prepared.pending_plaintext_password {
@@ -1874,40 +1870,45 @@ async fn put_config_with_query(
     let (saved_cfg, commit_outcome) = st
         .coord
         .db
-        .update_config_if_changed(move |live| {
-            let prev_public_url = live.server.public_url.trim().to_string();
-            let prev_webhook_path = live.server.gd_webhook_path.clone();
-            let prev_webhook_secret = live.server.gd_webhook_secret.trim().to_string();
-            let (candidate, auth_changed) = if !restore {
-                let mut candidate = live.clone();
-                let auth_changed = merge_config_diff(
-                    &mut candidate,
-                    cfg,
-                    &existing,
-                    raw_incoming,
-                    hashed_new_password,
-                );
-                (candidate, auth_changed)
+        .run_blocking_write(move |db| {
+            let live_tasks = if !restore && mount_checks_changed {
+                Some(db.list_tasks()?)
             } else {
-                let mut restored =
-                    prepare_preserved_config_secrets(raw_incoming, live, false).config;
-                restored.server.brand_icon = normalize_brand_icon(&restored.server.brand_icon);
-                if let Some(hashed) = hashed_new_password {
-                    restored.auth.password = hashed;
-                } else if restored.auth.password.is_empty() {
-                    restored.auth.password = cfg.auth.password;
-                }
-                let auth_changed = restored.auth.api_token != live.auth.api_token
-                    || restored.auth.password != live.auth.password
-                    || restored.auth.username != live.auth.username
-                    || (!live.auth.enabled && restored.auth.enabled);
-                (restored, auth_changed)
+                None
             };
-            if let Err(msg) = validate_app_config(&candidate) {
-                return Ok((false, Err((StatusCode::BAD_REQUEST, msg))));
-            }
-            if !restore {
-                if let Some(tasks) = persisted_tasks_for_mount_check.as_deref() {
+            db.update_config_if_changed(move |live| {
+                let prev_public_url = live.server.public_url.trim().to_string();
+                let prev_webhook_path = live.server.gd_webhook_path.clone();
+                let prev_webhook_secret = live.server.gd_webhook_secret.trim().to_string();
+                let (candidate, auth_changed) = if !restore {
+                    let mut candidate = live.clone();
+                    let auth_changed = merge_config_diff(
+                        &mut candidate,
+                        cfg,
+                        &existing,
+                        raw_incoming,
+                        hashed_new_password,
+                    );
+                    (candidate, auth_changed)
+                } else {
+                    let mut restored =
+                        prepare_preserved_config_secrets(raw_incoming, live, false).config;
+                    restored.server.brand_icon = normalize_brand_icon(&restored.server.brand_icon);
+                    if let Some(hashed) = hashed_new_password {
+                        restored.auth.password = hashed;
+                    } else if restored.auth.password.is_empty() {
+                        restored.auth.password = cfg.auth.password;
+                    }
+                    let auth_changed = restored.auth.api_token != live.auth.api_token
+                        || restored.auth.password != live.auth.password
+                        || restored.auth.username != live.auth.username
+                        || (!live.auth.enabled && restored.auth.enabled);
+                    (restored, auth_changed)
+                };
+                if let Err(msg) = validate_app_config(&candidate) {
+                    return Ok((false, Err((StatusCode::BAD_REQUEST, msg))));
+                }
+                if let Some(tasks) = live_tasks.as_deref() {
                     if let Err(msg) = check_removed_mount_checks_bound_tasks(
                         &live.mount_checks,
                         &candidate.mount_checks,
@@ -1916,25 +1917,25 @@ async fn put_config_with_query(
                         return Ok((false, Err((StatusCode::CONFLICT, msg))));
                     }
                 }
-            }
-            *live = candidate;
-            let public_url_changed = live.server.public_url.trim() != prev_public_url;
-            let path_changed = live.server.gd_webhook_path != prev_webhook_path;
-            let secret_changed = live.server.gd_webhook_secret.trim() != prev_webhook_secret;
-            let webhook_changed = public_url_changed || path_changed || secret_changed;
-            if webhook_changed {
-                let prev_path = path_changed.then_some(prev_webhook_path);
-                let prev_secret = secret_changed
-                    .then_some(prev_webhook_secret)
-                    .filter(|s| !s.is_empty());
-                webhook_grace.lock().record_config_change(
-                    prev_path,
-                    prev_secret,
-                    super::WEBHOOK_CONFIG_GRACE_WINDOW,
-                );
-            }
-            let commit_seq = coord_for_db.next_config_commit_seq();
-            Ok((true, Ok((auth_changed, commit_seq, webhook_changed))))
+                *live = candidate;
+                let public_url_changed = live.server.public_url.trim() != prev_public_url;
+                let path_changed = live.server.gd_webhook_path != prev_webhook_path;
+                let secret_changed = live.server.gd_webhook_secret.trim() != prev_webhook_secret;
+                let webhook_changed = public_url_changed || path_changed || secret_changed;
+                if webhook_changed {
+                    let prev_path = path_changed.then_some(prev_webhook_path);
+                    let prev_secret = secret_changed
+                        .then_some(prev_webhook_secret)
+                        .filter(|s| !s.is_empty());
+                    webhook_grace.lock().record_config_change(
+                        prev_path,
+                        prev_secret,
+                        super::WEBHOOK_CONFIG_GRACE_WINDOW,
+                    );
+                }
+                let commit_seq = coord_for_db.next_config_commit_seq();
+                Ok((true, Ok((auth_changed, commit_seq, webhook_changed))))
+            })
         })
         .await
         .map_err(internal_err)?;
