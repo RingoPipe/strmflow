@@ -1666,7 +1666,7 @@ async fn test_internal_event_dispatch_filters_and_payload_forwarding() {
                 h.db.list_workflow_runs("wf_ev_task_match", 10)
                     .await
                     .unwrap();
-            if !list.is_empty() {
+            if list.iter().any(|r| r.status != "running") {
                 return list;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

@@ -955,7 +955,7 @@ async fn test_coordinator_workflow_semaphore_caps_event_and_cron_fanout() {
                 if db
                     .list_workflow_runs(&format!("wf_ev_cap_{}", i), 5)
                     .await
-                    .map(|r| !r.is_empty())
+                    .map(|r| r.iter().any(|run| run.status != "running"))
                     .unwrap_or(false)
                 {
                     done += 1;
