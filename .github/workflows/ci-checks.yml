@@ -61,6 +61,9 @@ jobs:
       - name: Typecheck frontend tests
         run: pnpm run typecheck:test
 
+      - name: Typecheck frontend E2E and config files
+        run: pnpm run typecheck:e2e
+
       - name: Run frontend tests with coverage
         run: pnpm run test:coverage
 
