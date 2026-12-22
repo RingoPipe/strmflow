@@ -6,17 +6,21 @@ on:
       - opened
       - reopened
       - synchronize
+  push:
+    branches:
+      - main
+      - dev
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
 
 jobs:
   comment-style:
-    name: Check PR Comment Style
+    name: Check Comment Style
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -29,7 +33,14 @@ jobs:
         run: sh scripts/check-comment-style.sh --self-test
 
       - name: Check added lines in PR diff
+        if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: sh scripts/check-comment-style.sh --range "${BASE_SHA}...${HEAD_SHA}"
+
+      - name: Check all production source files (0 violations)
+        run: sh scripts/check-comment-style.sh --prod
+
+      - name: Check full-repository baseline ratchet
+        run: sh scripts/check-comment-style.sh --all --max-violations 686

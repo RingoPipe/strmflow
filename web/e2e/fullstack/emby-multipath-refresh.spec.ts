@@ -86,9 +86,7 @@ test.describe('Full-stack multi-path Emby force refresh', () => {
     const submitRefresh = async (targetPath: string) => {
       await pathInput.fill(targetPath);
       const refreshRespPromise = page.waitForResponse(
-        (res) =>
-          res.url().includes('/api/emby/force-refresh') &&
-          res.request().method() === 'POST'
+        (res) => res.url().includes('/api/emby/force-refresh') && res.request().method() === 'POST'
       );
       await refreshBtn.click();
       const resp = await refreshRespPromise;

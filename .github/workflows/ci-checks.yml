@@ -61,6 +61,9 @@ jobs:
       - name: Typecheck frontend tests
         run: pnpm run typecheck:test
 
+      - name: Typecheck frontend E2E and config files
+        run: pnpm run typecheck:e2e
+
       - name: Run frontend tests with coverage
         run: pnpm run test:coverage
 
@@ -146,7 +149,9 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Check documentation and deployment parity
-        run: sh scripts/check-docs-drift.sh
+        run: |
+          sh scripts/check-docs-drift.sh --self-test
+          sh scripts/check-docs-drift.sh
 
       - name: Validate docker-compose.yml
         run: docker compose -f docker-compose.yml config -q

@@ -32,8 +32,8 @@ test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
     // Switching to another tab clears the panel error boundary automatically
     await sidebar.locator('button', { hasText: '仪表盘' }).first().click();
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
-    await expect(
-      page.getByRole('heading', { level: 2, name: '挂载与缓存 加载失败' })
-    ).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 2, name: '挂载与缓存 加载失败' })).toHaveCount(
+      0
+    );
   });
 });

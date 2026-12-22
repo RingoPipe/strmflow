@@ -106,8 +106,10 @@ In **Settings → Branches → Branch protection rules** (or **Rulesets**) for `
 2. Add the required checks (note that GitHub prefixes reusable workflow checks from `.github/workflows/ci.yml` with the caller job name `CI Checks`):
    - `Validate PR Title`
    - `CI Checks / frontend`
+   - `CI Checks / frontend-e2e`
    - `CI Checks / docs-drift`
    - `CI Checks / rust-fmt`
    - `CI Checks / rust-check`
+   - `CI Checks / fullstack-e2e`
    - `CI Checks / rust-check-windows`
 3. If the repository uses **Squash and merge**, keep `Validate PR Title` as the strict required check; `Validate PR Commits` is optional because the squash commit header on `main` is taken from the PR title.

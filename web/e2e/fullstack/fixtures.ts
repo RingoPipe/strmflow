@@ -17,7 +17,9 @@ export async function loginViaUi(page: Page, baseUrl: string, password: string):
   await page.goto(baseUrl);
   const passwordInput = page.locator('input[type="password"]');
   await expect(passwordInput).toBeVisible({ timeout: 15_000 });
-  const usernameInput = page.locator('input[autocomplete="username"], input[name="username"]').first();
+  const usernameInput = page
+    .locator('input[autocomplete="username"], input[name="username"]')
+    .first();
   if (await usernameInput.isVisible()) {
     await usernameInput.fill('admin');
   }
@@ -27,6 +29,7 @@ export async function loginViaUi(page: Page, baseUrl: string, password: string):
 }
 
 export const test = base.extend<FullstackFixtures>({
+  // eslint-disable-next-line no-empty-pattern -- Playwright requires object destructuring for fixture parameters.
   liveEnv: async ({}, use) => {
     const env = await startLiveFullstackEnv();
     try {

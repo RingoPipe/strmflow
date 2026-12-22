@@ -82,7 +82,7 @@ fn insert_oauth_state(
     );
 }
 
-// ---------------- OAuth Online Authorization Studio ----------------
+// OAuth Online Authorization Studio
 async fn generate_oauth_url(
     State(st): State<ApiState>,
     Json(draft): Json<OAuthAppDraft>,
@@ -639,5 +639,6 @@ async fn finish_oauth_exchange(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/oauth.rs"]
 mod tests;
