@@ -268,6 +268,7 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
       </FormRow>
       <FormRow label="管理员账号">
         <FieldInput
+          required
           value={draft.auth.username}
           onChange={(e) =>
             onChange({ ...draft, auth: { ...draft.auth, username: e.target.value } })

@@ -81,6 +81,10 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
   };
 
   const handleSave = async () => {
+    if (!draft.auth.username.trim()) {
+      notify('error', '管理员账号不能为空');
+      return;
+    }
     setSaving(true);
     try {
       await runSave(() => onSaveConfig(draft));
