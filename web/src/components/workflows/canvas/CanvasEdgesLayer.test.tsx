@@ -91,14 +91,24 @@ describe('CanvasEdgesLayer', () => {
     expect(trueEdge).toHaveAttribute('aria-pressed', 'true');
     expect(falseEdge).toHaveAttribute('aria-pressed', 'false');
 
-    // Out edge uses slate stroke, selected true edge uses opaque high-contrast focus stroke, false edge uses amber
-    expect(outEdge.querySelector('path[marker-end="url(#wf-arrow-slate)"]')).toBeInTheDocument();
-    expect(trueEdge.querySelector('path[marker-end="url(#wf-arrow-blue)"]')).toBeInTheDocument();
+    // Out edge uses slate stroke, selected true edge uses opaque high-contrast focus stroke, false edge uses amber + dash pattern
+    const outPath = outEdge.querySelector('path[marker-end="url(#wf-arrow-slate)"]');
+    expect(outPath).toBeInTheDocument();
+    expect(outPath).not.toHaveAttribute('stroke-dasharray');
+
+    const truePath = trueEdge.querySelector('path[marker-end="url(#wf-arrow-blue)"]');
+    expect(truePath).toBeInTheDocument();
+    expect(truePath).not.toHaveAttribute('stroke-dasharray');
+
     const highlightPath = trueEdge.querySelector('path[stroke-width="4.5"]');
     expect(highlightPath).toBeInTheDocument();
     expect(highlightPath).toHaveAttribute('stroke', 'var(--focus-ring-color)');
     expect(highlightPath).not.toHaveAttribute('stroke-opacity');
-    expect(falseEdge.querySelector('path[marker-end="url(#wf-arrow-amber)"]')).toBeInTheDocument();
+
+    const falsePath = falseEdge.querySelector('path[marker-end="url(#wf-arrow-amber)"]');
+    expect(falsePath).toBeInTheDocument();
+    expect(falsePath).toHaveAttribute('stroke', 'var(--edge-false)');
+    expect(falsePath).toHaveAttribute('stroke-dasharray', '5 3');
 
     // Verify SVG defs markers exist
     expect(container.querySelector('#wf-arrow-green')).toBeInTheDocument();
