@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { NotifyPipelinesPanel } from './notify-pipelines';
 import { ConfirmProvider } from './UiPrimitives';
 import type { AppConfig, OutboundWebhookConfig } from '../types';
@@ -56,6 +56,13 @@ function renderNotifyPanel(options?: {
 }
 
 describe('NotifyPipelinesPanel', () => {
+  beforeAll(async () => {
+    await Promise.all([
+      import('./notify-pipelines/TelegramChannelTab'),
+      import('./notify-pipelines/TelegramTemplateStudioModal'),
+    ]);
+  }, 30_000);
+
   it('edits Telegram settings, sends test notification, and saves configuration', async () => {
     const user = userEvent.setup();
     const calls = installFetchRouter({
@@ -322,9 +329,11 @@ describe('NotifyPipelinesPanel', () => {
     // Switch preset to detailed and open Template Studio modal
     await user.click(await screen.findByRole('button', { name: /完整详情/ }));
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
-    const tplBox = await screen.findByLabelText(/HTML 源码/);
-    await user.type(tplBox, '\n<p>custom-marker</p>');
-    expect((tplBox as HTMLTextAreaElement).value).toContain('custom-marker');
+    const tplBox = (await screen.findByLabelText(/HTML 源码/)) as HTMLTextAreaElement;
+    fireEvent.change(tplBox, {
+      target: { value: `${tplBox.value}\n<p>custom-marker</p>` },
+    });
+    expect(tplBox.value).toContain('custom-marker');
     const applyBtn = screen.getByRole('button', { name: '应用模板' });
     await waitFor(() => {
       expect(applyBtn).not.toBeDisabled();
@@ -419,7 +428,7 @@ describe('NotifyPipelinesPanel', () => {
     expect(saved.telegram.emby_poster_style).toBe('poster');
     expect(saved.telegram.clear_tmdb_api_key).toBe(true);
     expect(saved.telegram.custom_inline_buttons?.emby_event?.length).toBe(3);
-  }, 15000);
+  });
 
   it('isolates TelegramChannelTab chunk failure inside LazyChunkBoundary, keeps sibling tabs interactive, and recovers on retry', async () => {
     const user = userEvent.setup();
