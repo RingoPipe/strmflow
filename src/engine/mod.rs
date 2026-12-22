@@ -250,7 +250,7 @@ impl SyncCoordinator {
         if self.is_shutting_down() {
             return false;
         }
-        while tasks.try_join_next().is_some() {}
+        crate::metrics::reap_join_set_finished(&mut tasks, "background", Some(self));
         tasks.spawn(fut);
         true
     }

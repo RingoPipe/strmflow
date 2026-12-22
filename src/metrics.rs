@@ -484,16 +484,13 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
-/// Inspects a completed `JoinSet` task result, logging and counting panics while ignoring
-/// cooperative aborts/cancellations. Returns `true` if a panic was recorded.
-pub fn record_join_result(
+/// Inspects a `JoinError` from a `JoinSet` or `JoinHandle`, logging and counting panics while
+/// ignoring cooperative aborts/cancellations. Returns `true` if a panic was recorded.
+pub fn record_join_error(
     pool: &'static str,
-    res: std::result::Result<(), tokio::task::JoinError>,
+    join_err: tokio::task::JoinError,
     coord: Option<&crate::engine::SyncCoordinator>,
 ) -> bool {
-    let Err(join_err) = res else {
-        return false;
-    };
     if !join_err.is_panic() {
         return false;
     }
@@ -514,6 +511,19 @@ pub fn record_join_result(
         );
     }
     true
+}
+
+/// Inspects a completed `JoinSet` task result, logging and counting panics while ignoring
+/// cooperative aborts/cancellations. Returns `true` if a panic was recorded.
+pub fn record_join_result(
+    pool: &'static str,
+    res: std::result::Result<(), tokio::task::JoinError>,
+    coord: Option<&crate::engine::SyncCoordinator>,
+) -> bool {
+    match res {
+        Ok(()) => false,
+        Err(join_err) => record_join_error(pool, join_err, coord),
+    }
 }
 
 /// Reaps all already-finished tasks from a `JoinSet`, logging and counting any task panics.
