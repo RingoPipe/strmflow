@@ -421,5 +421,5 @@ async fn put_config_with_query(
 
 #[cfg(test)]
 #[allow(clippy::too_many_lines)]
-#[path = "tests/config.rs"]
+#[path = "tests/config/mod.rs"]
 mod tests;
