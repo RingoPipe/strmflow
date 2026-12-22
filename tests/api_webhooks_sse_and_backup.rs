@@ -967,7 +967,10 @@ async fn test_workflow_webhook_async_and_http_request_header_redaction() {
             .json()
             .await
             .unwrap();
-        if runs.len() >= 2 && captured_headers.lock().len() >= 2 {
+        if runs.len() >= 2
+            && runs.iter().all(|r| r.status != "running")
+            && captured_headers.lock().len() >= 2
+        {
             assert!(runs.iter().all(|r| r.status == "success"));
             break;
         }
