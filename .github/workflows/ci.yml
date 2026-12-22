@@ -48,9 +48,13 @@ jobs:
           CHANGED="$(
             git diff --name-only "${BASE_SHA}...${HEAD_SHA}" -- \
               src \
+              tests \
               Cargo.toml \
               Cargo.lock \
               build.rs \
+              clippy.toml \
+              rust-toolchain.toml \
+              .cargo \
               vendor \
               .github/workflows/ci.yml \
               .github/workflows/ci-checks.yml
