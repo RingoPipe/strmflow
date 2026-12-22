@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::Database;
-use crate::engine::emby_delete::EMBY_DEFAULT_ROOT_TASK_ID;
+use crate::engine::emby_delete::{BoundedWait, EmbyBreakerScope, EMBY_DEFAULT_ROOT_TASK_ID};
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
 use std::time::Duration;
@@ -333,6 +333,518 @@ async fn test_emby_default_root_circuit_breaker_coalesces_and_approves_with_subt
     );
     assert!(outside_strm.exists());
     assert!(db.get_pending_approval(&batch_id).await.unwrap().is_none());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[cfg(unix)]
+struct RestoreDirModeGuard {
+    path: std::path::PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Drop for RestoreDirModeGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_emby_delete_returns_io_error_on_remove_file_permission_denied() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_remove_io_err.db")).unwrap();
+
+    let strm_root = tmp.path().join("task_strm");
+    let movie_dir = strm_root.join("Movie");
+    std::fs::create_dir_all(&movie_dir).unwrap();
+    let target_strm = movie_dir.join("ReadOnly.strm");
+    std::fs::write(&target_strm, "/mnt/Movie/ReadOnly.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let mut task = make_test_meta_task("drv_io_err", &strm_root, tmp.path());
+    task.id = "task_io_err".into();
+    db.upsert_task(&task).await.unwrap();
+
+    let coord = make_emby_test_coord(db.clone());
+    // Make the parent directory read+execute only so metadata checks pass while remove_file fails.
+    std::fs::set_permissions(&movie_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = RestoreDirModeGuard {
+        path: movie_dir.clone(),
+        mode: 0o755,
+    };
+
+    let outcome = coord
+        .handle_emby_strm_delete(&cfg, &target_strm, &coord.blocking_fs_semaphore())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            EmbyDeleteOutcome::IoError {
+                operation: "remove_file",
+                ..
+            }
+        ),
+        "remove_file permission error must return IoError instead of NotFound, got: {:?}",
+        outcome
+    );
+    assert!(target_strm.exists());
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 0);
+    let has_warn_log = coord
+        .log_ring
+        .lock()
+        .iter()
+        .any(|entry| entry.level == "WARN" && entry.scope == "DeleteGuard");
+    assert!(
+        has_warn_log,
+        "remove_file I/O error must emit a WARN DeleteGuard log"
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_emby_delete_returns_io_error_on_symlink_metadata_permission_denied() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_meta_io_err.db")).unwrap();
+
+    let strm_root = tmp.path().join("task_strm");
+    let blocked_dir = strm_root.join("Locked");
+    std::fs::create_dir_all(&blocked_dir).unwrap();
+    let target_strm = blocked_dir.join("Secret.strm");
+    std::fs::write(&target_strm, "/mnt/Locked/Secret.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let mut task = make_test_meta_task("drv_meta_io_err", &strm_root, tmp.path());
+    task.id = "task_meta_io_err".into();
+    db.upsert_task(&task).await.unwrap();
+
+    let coord = make_emby_test_coord(db.clone());
+    std::fs::set_permissions(&blocked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = RestoreDirModeGuard {
+        path: blocked_dir.clone(),
+        mode: 0o755,
+    };
+
+    let outcome = coord
+        .handle_emby_strm_delete(&cfg, &target_strm, &coord.blocking_fs_semaphore())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            EmbyDeleteOutcome::IoError {
+                operation: "symlink_metadata",
+                ..
+            }
+        ),
+        "symlink_metadata permission error must return IoError instead of Rejected, got: {:?}",
+        outcome
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_emby_delete_logs_gc_after_strm_deleted_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_gc_err.db")).unwrap();
+
+    let strm_root = tmp.path().join("task_strm");
+    let show_dir = strm_root.join("Show");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    let target_strm = show_dir.join("Ep01.strm");
+    let paired_nfo = show_dir.join("Ep01.nfo");
+    std::fs::write(&target_strm, "/mnt/Show/Ep01.mkv").unwrap();
+    std::fs::write(&paired_nfo, "<episodedetails/>").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let mut task = make_test_meta_task("drv_gc_err", &strm_root, tmp.path());
+    task.id = "task_gc_err".into();
+    task.enable_paired_orphan_gc = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let coord = make_emby_test_coord(db.clone());
+    // Write+execute without read allows remove_file to succeed while gc_after_strm_deleted read_dir fails.
+    std::fs::set_permissions(&show_dir, std::fs::Permissions::from_mode(0o311)).unwrap();
+    let _restore = RestoreDirModeGuard {
+        path: show_dir.clone(),
+        mode: 0o755,
+    };
+
+    let outcome = coord
+        .handle_emby_strm_delete(&cfg, &target_strm, &coord.blocking_fs_semaphore())
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, EmbyDeleteOutcome::Deleted(_)),
+        "successful remove_file with failed GC must still return Deleted, got: {:?}",
+        outcome
+    );
+    let has_gc_warn = coord.log_ring.lock().iter().any(|entry| {
+        entry.level == "WARN"
+            && entry.scope == "EmbyDeleteSync"
+            && entry.message.contains("关联元数据失败")
+    });
+    assert!(
+        has_gc_warn,
+        "gc_after_strm_deleted error must be captured and logged"
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_emby_delete_times_out_when_strm_dir_lock_or_semaphore_stalls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_timeout.db")).unwrap();
+
+    let strm_root = tmp.path().join("task_strm");
+    std::fs::create_dir_all(&strm_root).unwrap();
+    let target_strm = strm_root.join("Stalled.strm");
+    std::fs::write(&target_strm, "/mnt/Stalled.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let mut task = make_test_meta_task("drv_timeout", &strm_root, tmp.path());
+    task.id = "task_timeout".into();
+    db.upsert_task(&task).await.unwrap();
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+    let coord = make_emby_test_coord(db.clone())
+        .with_blocking_fs_semaphore(Arc::clone(&sem))
+        .with_blocking_fs_timeouts(Duration::from_millis(60), Duration::from_millis(120));
+
+    let held_lock = coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_root), None)
+        .await
+        .unwrap();
+    let lock_outcome = tokio::time::timeout(
+        Duration::from_secs(2),
+        coord.handle_emby_strm_delete(&cfg, &target_strm, &sem),
+    )
+    .await
+    .expect("directory lock timeout must complete promptly")
+    .unwrap();
+    assert_eq!(
+        lock_outcome,
+        EmbyDeleteOutcome::TimedOut {
+            stage: "strm_dir_lock"
+        }
+    );
+    assert!(target_strm.exists());
+    drop(held_lock);
+
+    let held_permit = Arc::clone(&sem).acquire_owned().await.unwrap();
+    let sem_outcome = tokio::time::timeout(
+        Duration::from_secs(2),
+        coord.handle_emby_strm_delete(&cfg, &target_strm, &sem),
+    )
+    .await
+    .expect("semaphore saturation timeout must complete promptly")
+    .unwrap();
+    assert_eq!(
+        sem_outcome,
+        EmbyDeleteOutcome::TimedOut {
+            stage: "resolve_target_permit"
+        }
+    );
+    assert!(target_strm.exists());
+    drop(held_permit);
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_emby_delete_cancels_promptly_on_shutdown_while_waiting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_shutdown.db")).unwrap();
+
+    let strm_root = tmp.path().join("task_strm");
+    std::fs::create_dir_all(&strm_root).unwrap();
+    let target_strm = strm_root.join("Shutdown.strm");
+    std::fs::write(&target_strm, "/mnt/Shutdown.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let mut task = make_test_meta_task("drv_shutdown", &strm_root, tmp.path());
+    task.id = "task_shutdown".into();
+    db.upsert_task(&task).await.unwrap();
+
+    // Shutdown cancellation while waiting on strm_dir_locks.
+    let (shutdown_tx_lock, shutdown_rx_lock) = tokio::sync::watch::channel(false);
+    let coord_lock = make_emby_test_coord(db.clone()).with_shutdown_rx(shutdown_rx_lock);
+    let held_lock = coord_lock
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_root), None)
+        .await
+        .unwrap();
+    let coord_bg = coord_lock.clone();
+    let cfg_bg = cfg.clone();
+    let target_bg = target_strm.clone();
+    let sem_bg = coord_lock.blocking_fs_semaphore();
+    let lock_task = tokio::spawn(async move {
+        coord_bg
+            .handle_emby_strm_delete(&cfg_bg, &target_bg, &sem_bg)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    shutdown_tx_lock.send(true).unwrap();
+    let lock_outcome = tokio::time::timeout(Duration::from_secs(1), lock_task)
+        .await
+        .expect("shutdown must cancel strm_dir_locks wait promptly")
+        .unwrap()
+        .unwrap();
+    assert_eq!(lock_outcome, EmbyDeleteOutcome::ShuttingDown);
+    assert!(target_strm.exists());
+    drop(held_lock);
+    coord_lock.shutdown_log_writer().await;
+
+    // Shutdown cancellation while waiting on blocking_fs_semaphore.
+    let (shutdown_tx_sem, shutdown_rx_sem) = tokio::sync::watch::channel(false);
+    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+    let coord_sem = make_emby_test_coord(db.clone())
+        .with_blocking_fs_semaphore(Arc::clone(&sem))
+        .with_shutdown_rx(shutdown_rx_sem);
+    let held_permit = Arc::clone(&sem).acquire_owned().await.unwrap();
+    let coord_sem_bg = coord_sem.clone();
+    let cfg_sem_bg = cfg.clone();
+    let target_sem_bg = target_strm.clone();
+    let sem_wait_bg = Arc::clone(&sem);
+    let sem_task = tokio::spawn(async move {
+        coord_sem_bg
+            .handle_emby_strm_delete(&cfg_sem_bg, &target_sem_bg, &sem_wait_bg)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    shutdown_tx_sem.send(true).unwrap();
+    let sem_outcome = tokio::time::timeout(Duration::from_secs(1), sem_task)
+        .await
+        .expect("shutdown must cancel blocking_fs_semaphore wait promptly")
+        .unwrap()
+        .unwrap();
+    assert_eq!(sem_outcome, EmbyDeleteOutcome::ShuttingDown);
+    assert!(target_strm.exists());
+    drop(held_permit);
+    coord_sem.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_emby_blocking_retains_permit_and_dir_lock_until_detached_worker_exits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_permit_lock_retain.db")).unwrap();
+    let strm_root = tmp.path().join("task_strm");
+    std::fs::create_dir_all(&strm_root).unwrap();
+
+    // Verify timeout path keeps both semaphore permit and StrmDirLockGuard held until worker exits.
+    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+    let coord = make_emby_test_coord(db.clone()).with_blocking_fs_semaphore(Arc::clone(&sem));
+    let fs_guard = Arc::new(
+        coord
+            .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_root), None)
+            .await
+            .unwrap(),
+    );
+    let worker_guard = Arc::clone(&fs_guard);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+    let res = coord
+        .run_emby_blocking_with_timeout(
+            &sem,
+            Duration::from_millis(60),
+            "delete_strm_permit",
+            "delete_strm",
+            "test blocking timeout",
+            move || {
+                let _held_guard = worker_guard;
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        res,
+        BoundedWait::Outcome(EmbyDeleteOutcome::TimedOut {
+            stage: "delete_strm"
+        })
+    ));
+    let _ = started_rx.await;
+    drop(fs_guard);
+
+    assert_eq!(
+        sem.available_permits(),
+        0,
+        "semaphore permit must remain held while detached blocking worker is still running"
+    );
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(80),
+            coord.lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_root), None),
+        )
+        .await
+        .is_err(),
+        "strm_dir_locks must remain held while detached delete_strm worker is still running"
+    );
+
+    release_tx.send(()).unwrap();
+    let reacquired_permit =
+        tokio::time::timeout(Duration::from_secs(2), Arc::clone(&sem).acquire_owned())
+            .await
+            .expect("semaphore permit must be released once blocking worker exits")
+            .unwrap();
+    drop(reacquired_permit);
+    let reacquired_lock = tokio::time::timeout(
+        Duration::from_secs(2),
+        coord.lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_root), None),
+    )
+    .await
+    .expect("strm_dir_locks must be released once blocking worker exits")
+    .unwrap();
+    drop(reacquired_lock);
+    coord.shutdown_log_writer().await;
+
+    // Verify shutdown path also retains permit and dir lock until detached worker exits.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let sem2 = Arc::new(tokio::sync::Semaphore::new(1));
+    let coord2 = make_emby_test_coord(db.clone())
+        .with_blocking_fs_semaphore(Arc::clone(&sem2))
+        .with_shutdown_rx(shutdown_rx);
+    let fs_guard2 = Arc::new(
+        coord2
+            .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_root), None)
+            .await
+            .unwrap(),
+    );
+    let worker_guard2 = Arc::clone(&fs_guard2);
+    let (started_tx2, started_rx2) = tokio::sync::oneshot::channel();
+    let (release_tx2, release_rx2) = std::sync::mpsc::channel::<()>();
+
+    let coord2_bg = coord2.clone();
+    let sem2_bg = Arc::clone(&sem2);
+    let handle = tokio::spawn(async move {
+        coord2_bg
+            .run_emby_blocking_with_timeout(
+                &sem2_bg,
+                Duration::from_secs(5),
+                "circuit_breaker_scan_permit",
+                "circuit_breaker_scan",
+                "test blocking shutdown",
+                move || {
+                    let _held_guard = worker_guard2;
+                    let _ = started_tx2.send(());
+                    let _ = release_rx2.recv();
+                },
+            )
+            .await
+            .unwrap()
+    });
+    started_rx2.await.unwrap();
+    shutdown_tx.send(true).unwrap();
+    let res2 = tokio::time::timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("shutdown must cancel awaiting blocking task promptly")
+        .unwrap();
+    assert!(matches!(
+        res2,
+        BoundedWait::Outcome(EmbyDeleteOutcome::ShuttingDown)
+    ));
+    drop(fs_guard2);
+
+    assert_eq!(
+        sem2.available_permits(),
+        0,
+        "semaphore permit must remain held after shutdown until detached worker exits"
+    );
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(80),
+            coord2.lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_root), None),
+        )
+        .await
+        .is_err(),
+        "strm_dir_locks must remain held after shutdown until detached worker exits"
+    );
+
+    release_tx2.send(()).unwrap();
+    let reacquired_permit2 =
+        tokio::time::timeout(Duration::from_secs(2), Arc::clone(&sem2).acquire_owned())
+            .await
+            .expect("semaphore permit must be released once blocking worker exits")
+            .unwrap();
+    drop(reacquired_permit2);
+    coord2.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_emby_circuit_breaker_scan_uses_bulk_timeout_instead_of_interactive_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_bulk_timeout.db")).unwrap();
+
+    let strm_root = tmp.path().join("task_strm");
+    std::fs::create_dir_all(&strm_root).unwrap();
+    for i in 1..=5 {
+        let p = strm_root.join(format!("Ep{:02}.strm", i));
+        std::fs::write(&p, format!("/mnt/Ep{:02}.mkv", i)).unwrap();
+    }
+    let target_strm = strm_root.join("Ep01.strm");
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+    // Interactive timeout is shorter than the permit hold duration, while bulk timeout is longer.
+    let coord = make_emby_test_coord(db.clone())
+        .with_blocking_fs_semaphore(Arc::clone(&sem))
+        .with_blocking_fs_timeouts(Duration::from_millis(50), Duration::from_millis(600));
+
+    let held_permit = Arc::clone(&sem).acquire_owned().await.unwrap();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        drop(held_permit);
+    });
+
+    let scope = EmbyBreakerScope {
+        task_id: "task_bulk_timeout".to_string(),
+        task_name: "BulkTimeoutTask".to_string(),
+        circuit_breaker_enabled: true,
+        max_delete_count: 10,
+        max_delete_ratio: 0.5,
+        strm_roots: vec![strm_root.clone()],
+    };
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(2),
+        coord.check_emby_circuit_breaker(&scope, &target_strm, &sem),
+    )
+    .await
+    .expect("circuit breaker scan should complete within bulk timeout")
+    .unwrap();
+    assert_eq!(
+        outcome, None,
+        "circuit_breaker_scan must use bulk timeout (600ms) instead of interactive timeout (50ms)"
+    );
 
     coord.shutdown_log_writer().await;
 }

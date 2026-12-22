@@ -2340,6 +2340,218 @@ async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
     state.coord.shutdown_log_writer().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_emby_delete_webhook_fails_closed_on_sqlite_timeout_and_shutdown_faults() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let strm_root = tmp.path().join("strm_faults");
+    std::fs::create_dir_all(strm_root.join("Movie")).unwrap();
+
+    let target_strm = strm_root.join("Movie").join("FaultCase.strm");
+    std::fs::write(&target_strm, "/mnt/Movie/FaultCase.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.strm_defaults.default_strm_output_root = strm_root.to_string_lossy().to_string();
+    cfg.emby_webhook.callback_secret = "fault-secret".into();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-fault".into(),
+        name: "FaultEmby".into(),
+        enabled: true,
+        host: "http://127.0.0.1:8096".into(),
+        public_host: String::new(),
+        api_key: String::new(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![PathRule {
+            from_prefix: strm_root.to_string_lossy().to_string(),
+            to_prefix: "/emby_fault".into(),
+        }],
+    });
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+    state.blocking_fs_semaphore = Arc::clone(&sem);
+    state.coord = state
+        .coord
+        .with_blocking_fs_semaphore(Arc::clone(&sem))
+        .with_blocking_fs_timeouts(Duration::from_millis(60), Duration::from_millis(120))
+        .with_shutdown_rx(shutdown_rx);
+
+    let task = sample_sync_task("t_emby_fault", &strm_root.to_string_lossy());
+    state.coord.db.upsert_task(&task).await.unwrap();
+
+    // Genuine missing file preserves HTTP 200.
+    let status_missing = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=fault-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Missing", "Path": "/emby_fault/Movie/DoesNotExist.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status_missing, StatusCode::OK);
+
+    // Holding strm_dir_locks beyond the interactive timeout returns HTTP 503.
+    let held_lock = state
+        .coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_root), None)
+        .await
+        .unwrap();
+    let status_lock_timeout = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=fault-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "FaultCase", "Path": "/emby_fault/Movie/FaultCase.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status_lock_timeout, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(target_strm.exists());
+    drop(held_lock);
+
+    // Saturating blocking_fs_semaphore beyond the timeout returns HTTP 503.
+    let held_permit = Arc::clone(&sem).acquire_owned().await.unwrap();
+    let status_sem_timeout = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=fault-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "FaultCase", "Path": "/emby_fault/Movie/FaultCase.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status_sem_timeout, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(target_strm.exists());
+    drop(held_permit);
+
+    // Dropping sync_tasks forces a SQLite error in list_tasks and must return HTTP 503.
+    {
+        let raw_conn = rusqlite::Connection::open(tmp.path().join("test.db")).unwrap();
+        raw_conn.execute_batch("DROP TABLE sync_tasks;").unwrap();
+    }
+    let status_db_err = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=fault-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "FaultCase", "Path": "/emby_fault/Movie/FaultCase.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status_db_err, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        target_strm.exists(),
+        "SQLite list_tasks error must fail closed without falling back to default_strm_output_root"
+    );
+    let has_db_err_log = state
+        .coord
+        .log_ring
+        .lock()
+        .iter()
+        .any(|l| l.level == "ERROR" && l.scope == "EmbyDeleteSync");
+    assert!(
+        has_db_err_log,
+        "SQLite error on Emby delete webhook must emit an ERROR EmbyDeleteSync log"
+    );
+
+    // Signaling shutdown cancels the webhook and returns HTTP 503.
+    shutdown_tx.send(true).unwrap();
+    let status_shutdown = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=fault-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "FaultCase", "Path": "/emby_fault/Movie/FaultCase.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status_shutdown, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(target_strm.exists());
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_emby_delete_webhook_returns_500_on_non_notfound_filesystem_io_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode {
+        path: PathBuf,
+    }
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let strm_root = tmp.path().join("strm_io_fault");
+    let movie_dir = strm_root.join("Movie");
+    std::fs::create_dir_all(&movie_dir).unwrap();
+    let target_strm = movie_dir.join("Protected.strm");
+    std::fs::write(&target_strm, "/mnt/Movie/Protected.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.emby_webhook.callback_secret = "io-secret".into();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-io".into(),
+        name: "IoEmby".into(),
+        enabled: true,
+        host: "http://127.0.0.1:8096".into(),
+        public_host: String::new(),
+        api_key: String::new(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![PathRule {
+            from_prefix: strm_root.to_string_lossy().to_string(),
+            to_prefix: "/emby_io".into(),
+        }],
+    });
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let task = sample_sync_task("t_emby_io", &strm_root.to_string_lossy());
+    state.coord.db.upsert_task(&task).await.unwrap();
+
+    std::fs::set_permissions(&movie_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = RestoreMode {
+        path: movie_dir.clone(),
+    };
+
+    let status = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=io-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Protected", "Path": "/emby_io/Movie/Protected.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(target_strm.exists());
+    let has_io_err_log = state.coord.log_ring.lock().iter().any(|l| {
+        l.level == "ERROR" && l.scope == "EmbyDeleteSync" && l.message.contains("文件系统 I/O 错误")
+    });
+    assert!(
+        has_io_err_log,
+        "non-NotFound filesystem I/O error must emit an ERROR EmbyDeleteSync log"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
 #[tokio::test]
 async fn test_emby_debounced_season_drop_defers_enrichment_and_runs_single_pass_on_flush() {
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1009,13 +1009,55 @@ async fn handle_emby_inbound_webhook(
                         );
                     }
                     Ok(crate::engine::EmbyDeleteOutcome::SemaphoreClosed) => {
+                        st.coord.emit_log(
+                            "WARN",
+                            "EmbyDeleteSync",
+                            format!(
+                                "文件系统并发队列已关闭，无法处理 Emby 删除事件：{}",
+                                local_p
+                            ),
+                        );
                         return StatusCode::SERVICE_UNAVAILABLE;
+                    }
+                    Ok(crate::engine::EmbyDeleteOutcome::TimedOut { stage }) => {
+                        st.coord.emit_log(
+                            "WARN",
+                            "EmbyDeleteSync",
+                            format!("处理 Emby 删除事件超时（阶段 {}）：{}", stage, local_p),
+                        );
+                        return StatusCode::SERVICE_UNAVAILABLE;
+                    }
+                    Ok(crate::engine::EmbyDeleteOutcome::ShuttingDown) => {
+                        st.coord.emit_log(
+                            "WARN",
+                            "EmbyDeleteSync",
+                            format!("服务正在关闭，已中止 Emby 删除事件：{}", local_p),
+                        );
+                        return StatusCode::SERVICE_UNAVAILABLE;
+                    }
+                    Ok(crate::engine::EmbyDeleteOutcome::IoError { operation, message }) => {
+                        st.coord.emit_log(
+                            "ERROR",
+                            "EmbyDeleteSync",
+                            format!(
+                                "处理 Emby 删除事件时发生文件系统 I/O 错误（{}，{}）：{}",
+                                operation, local_p, message
+                            ),
+                        );
+                        return StatusCode::INTERNAL_SERVER_ERROR;
                     }
                     Ok(
                         crate::engine::EmbyDeleteOutcome::CircuitBreakerTriggered { .. }
                         | crate::engine::EmbyDeleteOutcome::NotFound,
-                    )
-                    | Err(_) => {}
+                    ) => {}
+                    Err(err) => {
+                        st.coord.emit_log(
+                            "ERROR",
+                            "EmbyDeleteSync",
+                            format!("处理 Emby 删除事件失败（{}）：{}", local_p, err),
+                        );
+                        return StatusCode::SERVICE_UNAVAILABLE;
+                    }
                 }
             }
         }
