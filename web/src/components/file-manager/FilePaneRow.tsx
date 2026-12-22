@@ -7,7 +7,7 @@ import { PathDisplay } from '../ui/PathDisplay';
 import { EntryIcon } from './EntryIcon';
 import { formatUnixTime } from './fileManagerTypes';
 
-interface FilePaneRowViewFlags {
+export interface FilePaneRowViewFlags {
   compact: boolean;
   readOnly: boolean;
   isGdrive: boolean;
@@ -15,7 +15,7 @@ interface FilePaneRowViewFlags {
   showGlobalPath: boolean;
 }
 
-interface FilePaneRowHandlers {
+export interface FilePaneRowHandlers {
   measureElement: (node: HTMLElement | null) => void;
   onRowSelect: (
     idx: number,

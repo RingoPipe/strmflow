@@ -314,6 +314,175 @@ describe('FilePaneTable', () => {
     );
     expect(screen.getByText('没有匹配的文件或文件夹')).toBeInTheDocument();
   });
+
+  it('renders drop highlight banner for allowed and forbidden states and handles desktop keyboard context menu and cross-pane drop', () => {
+    const openBlankContextMenuFromElement = vi.fn();
+    const handleDragOverTarget = vi.fn();
+    const clearDropHighlightForKey = vi.fn();
+    const handleDropOnTarget = vi.fn();
+    const externalPayload = {
+      srcPaneId: 'right',
+      srcMedium: 'local' as const,
+      srcDriveId: '',
+      srcPath: '/other',
+      srcReadOnly: false,
+      items: [{ id: 'x1', name: 'Demo.mkv', path: '/other/Demo.mkv', is_dir: false }],
+    };
+
+    const { rerender } = render(
+      <FilePaneProvider
+        ctrl={makeController({
+          dropHighlight: {
+            targetKey: '__pane__',
+            label: '移动到 /data/strm',
+            action: 'move',
+            sameStore: true,
+            forbidden: false,
+          },
+          dragPayload: externalPayload,
+          openBlankContextMenuFromElement,
+          handleDragOverTarget,
+          clearDropHighlightForKey,
+          handleDropOnTarget,
+        })}
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
+    );
+
+    expect(screen.getByText('移动到 /data/strm')).toBeInTheDocument();
+
+    const tableRegion = screen.getByRole('region', { name: '文件列表' });
+    fireEvent.keyDown(tableRegion, { key: 'F10', shiftKey: true });
+    fireEvent.keyDown(tableRegion, { key: 'ContextMenu' });
+    expect(openBlankContextMenuFromElement).toHaveBeenCalledTimes(2);
+
+    fireEvent.dragOver(tableRegion);
+    expect(handleDragOverTarget).toHaveBeenCalledWith(
+      expect.anything(),
+      '__pane__',
+      '/data/strm',
+      '/data/strm'
+    );
+    fireEvent.dragLeave(tableRegion, { relatedTarget: document.body });
+    expect(clearDropHighlightForKey).toHaveBeenCalledWith('__pane__');
+    fireEvent.drop(tableRegion);
+    expect(handleDropOnTarget).toHaveBeenCalledWith(expect.anything(), '/data/strm', '/data/strm');
+
+    rerender(
+      <FilePaneProvider
+        ctrl={makeController({
+          dropHighlight: {
+            targetKey: '__pane__',
+            label: '目标为只读目录',
+            action: 'move',
+            sameStore: true,
+            forbidden: true,
+          },
+        })}
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
+    );
+    expect(screen.getByText('目标为只读目录')).toBeInTheDocument();
+  });
+
+  it('renders mobile loading, missing-root, error retry, and empty states', async () => {
+    const user = userEvent.setup();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const handleInitMissingRoot = vi.fn().mockResolvedValue(undefined);
+      const onOpenAddRoot = vi.fn();
+      const refreshCurrent = vi.fn().mockResolvedValue(undefined);
+
+      const { rerender, container } = render(
+        <FilePaneProvider ctrl={makeController({ loading: true, displayedEntries: [] })}>
+          <FilePaneTable />
+        </FilePaneProvider>
+      );
+      expect(container.querySelectorAll('.h-12.w-full.rounded-lg')).toHaveLength(4);
+
+      rerender(
+        <FilePaneProvider
+          ctrl={makeController({
+            isMissingRoot: true,
+            initializingRoot: false,
+            handleInitMissingRoot,
+            onOpenAddRoot,
+          })}
+        >
+          <FilePaneTable />
+        </FilePaneProvider>
+      );
+      expect(screen.getByText('本地目录尚未创建')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '初始化并创建目录' }));
+      expect(handleInitMissingRoot).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole('button', { name: '选择其他本地目录' }));
+      expect(onOpenAddRoot).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <FilePaneProvider
+          ctrl={makeController({
+            isMissingRoot: true,
+            initializingRoot: true,
+            handleInitMissingRoot,
+          })}
+        >
+          <FilePaneTable />
+        </FilePaneProvider>
+      );
+      expect(screen.getByRole('button', { name: '正在创建...' })).toBeDisabled();
+
+      rerender(
+        <FilePaneProvider
+          ctrl={makeController({
+            error: 'disk offline',
+            displayedEntries: [],
+            refreshCurrent,
+          })}
+        >
+          <FilePaneTable />
+        </FilePaneProvider>
+      );
+      expect(screen.getByText('目录列表加载失败，请重试。')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '重新加载' }));
+      expect(refreshCurrent).toHaveBeenCalledWith(false);
+
+      rerender(
+        <FilePaneProvider ctrl={makeController({ displayedEntries: [], searchInput: '' })}>
+          <FilePaneTable />
+        </FilePaneProvider>
+      );
+      expect(screen.getByText('当前目录为空')).toBeInTheDocument();
+
+      rerender(
+        <FilePaneProvider
+          ctrl={makeController({
+            displayedEntries: [],
+            searchInput: 'missing',
+            sortKey: 'size',
+            sortAsc: false,
+          })}
+        >
+          <FilePaneTable />
+        </FilePaneProvider>
+      );
+      expect(screen.getByText('没有匹配的文件或文件夹')).toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });
 
 describe('FilePaneTable virtualization and memoized counts', () => {
