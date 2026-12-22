@@ -5,13 +5,15 @@ use crate::models::*;
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
 use rand::Rng;
-use std::collections::{HashMap, VecDeque};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 pub const WATCH_RENEW_WINDOW_MS: i64 = 24 * 3600 * 1000;
 const WATCH_RENEWAL_BACKOFF_BASE_SECS: u64 = 30;
 const WATCH_RENEWAL_BACKOFF_MAX_SECS: u64 = 3600;
+const WATCH_RENEWAL_SUPPRESSION_TTL_SECS: u64 = 6 * 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchRenewalOutcome {
@@ -41,14 +43,28 @@ struct WatchDriveFingerprint {
     watch_channel_id: String,
     watch_account_id: String,
     start_page_token: String,
+    public_url: String,
+    gd_webhook_path: String,
+    gd_webhook_secret_hash: [u8; 32],
 }
 
 impl WatchDriveFingerprint {
-    fn from_drive(drive: &DriveRecord) -> Self {
+    fn from_state(
+        drive: &DriveRecord,
+        public_url: &str,
+        gd_webhook_path: &str,
+        gd_webhook_secret: &str,
+    ) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(gd_webhook_secret.as_bytes());
+        let gd_webhook_secret_hash: [u8; 32] = hasher.finalize().into();
         Self {
             watch_channel_id: drive.watch_channel_id.clone(),
             watch_account_id: drive.effective_watch_account_id().to_string(),
             start_page_token: drive.start_page_token.clone(),
+            public_url: public_url.to_string(),
+            gd_webhook_path: gd_webhook_path.to_string(),
+            gd_webhook_secret_hash,
         }
     }
 }
@@ -59,7 +75,9 @@ enum WatchThrottleKind {
         failures: u32,
         next_attempt_at: Instant,
     },
-    Suppressed,
+    Suppressed {
+        retry_at: Instant,
+    },
 }
 
 struct WatchThrottleEntry {
@@ -134,7 +152,14 @@ fn check_or_reset_throttle(
         return false;
     }
     match entry.kind {
-        WatchThrottleKind::Suppressed => true,
+        WatchThrottleKind::Suppressed { retry_at } => {
+            if now < retry_at {
+                true
+            } else {
+                reg.remove(&key);
+                false
+            }
+        }
         WatchThrottleKind::Transient {
             next_attempt_at, ..
         } => now < next_attempt_at,
@@ -178,7 +203,9 @@ fn record_terminal_suppression(
     coord: &SyncCoordinator,
     drive_id: &str,
     fingerprint: WatchDriveFingerprint,
-) {
+    now: Instant,
+) -> Duration {
+    let ttl = Duration::from_secs(WATCH_RENEWAL_SUPPRESSION_TTL_SECS);
     let key = WatchThrottleKey::new(coord, drive_id);
     let mut reg = watch_throttle_registry().lock();
     prune_stale_throttle_entries(&mut reg);
@@ -187,9 +214,12 @@ fn record_terminal_suppression(
         WatchThrottleEntry {
             owner: Arc::downgrade(&coord.log_ring),
             fingerprint: Some(fingerprint),
-            kind: WatchThrottleKind::Suppressed,
+            kind: WatchThrottleKind::Suppressed {
+                retry_at: now + ttl,
+            },
         },
     );
+    ttl
 }
 
 fn clear_throttle(coord: &SyncCoordinator, drive_id: &str) {
@@ -198,15 +228,35 @@ fn clear_throttle(coord: &SyncCoordinator, drive_id: &str) {
     reg.remove(&key);
 }
 
-#[cfg(test)]
-pub(crate) fn clear_watch_renewal_throttle(coord: &SyncCoordinator, drive_id: &str) {
+pub fn clear_watch_renewal_throttle(coord: &SyncCoordinator, drive_id: &str) {
     clear_throttle(coord, drive_id);
+}
+
+pub fn prune_watch_renewal_throttles<'a>(
+    coord: &SyncCoordinator,
+    active_drive_ids: impl IntoIterator<Item = &'a str>,
+) {
+    let active: HashSet<&str> = active_drive_ids.into_iter().collect();
+    let coord_ptr = Arc::as_ptr(&coord.log_ring) as usize;
+    let coord_started_at = coord.started_at;
+    let mut reg = watch_throttle_registry().lock();
+    reg.retain(|key, entry| {
+        if entry.owner.strong_count() == 0 {
+            return false;
+        }
+        if key.coord_ptr == coord_ptr && key.coord_started_at == coord_started_at {
+            return active.contains(key.drive_id.as_str());
+        }
+        true
+    });
 }
 
 fn classify_register_watch_error(err: &anyhow::Error) -> WatchErrorClass {
     match GoogleDriveHub::watch_register_http_error(err) {
-        Some((400 | 401 | 403 | 404, _)) => WatchErrorClass::Terminal,
-        Some((429 | 503, retry_after)) => WatchErrorClass::Transient { retry_after },
+        Some((401, _, retry_after)) => WatchErrorClass::Transient { retry_after },
+        Some((403, true, retry_after)) => WatchErrorClass::Transient { retry_after },
+        Some((429 | 503, _, retry_after)) => WatchErrorClass::Transient { retry_after },
+        Some((400 | 403 | 404, false, _)) => WatchErrorClass::Terminal,
         _ => WatchErrorClass::Transient { retry_after: None },
     }
 }
@@ -233,31 +283,46 @@ fn record_register_watch_failure(
     fresh_drive: &DriveRecord,
     fingerprint: WatchDriveFingerprint,
     err: &anyhow::Error,
+    enforce_throttle: bool,
 ) {
-    match classify_register_watch_error(err) {
-        WatchErrorClass::Terminal => {
-            record_terminal_suppression(coord, &fresh_drive.drive_id, fingerprint);
-            tracing::error!(
-                drive_id = %fresh_drive.drive_id,
-                error = %err,
-                "Failed to register renewed Google Drive watch channel; suppressing retries until drive config changes"
-            );
+    if enforce_throttle {
+        match classify_register_watch_error(err) {
+            WatchErrorClass::Terminal => {
+                let ttl = record_terminal_suppression(
+                    coord,
+                    &fresh_drive.drive_id,
+                    fingerprint,
+                    Instant::now(),
+                );
+                tracing::error!(
+                    drive_id = %fresh_drive.drive_id,
+                    retry_after_secs = ttl.as_secs(),
+                    error = %err,
+                    "Failed to register renewed Google Drive watch channel; suppressing retries until config changes or ceiling expires"
+                );
+            }
+            WatchErrorClass::Transient { retry_after } => {
+                let delay = record_transient_failure(
+                    coord,
+                    &fresh_drive.drive_id,
+                    Some(fingerprint),
+                    retry_after,
+                    Instant::now(),
+                );
+                tracing::error!(
+                    drive_id = %fresh_drive.drive_id,
+                    retry_after_secs = delay.as_secs(),
+                    error = %err,
+                    "Failed to register renewed Google Drive watch channel; backing off before retry"
+                );
+            }
         }
-        WatchErrorClass::Transient { retry_after } => {
-            let delay = record_transient_failure(
-                coord,
-                &fresh_drive.drive_id,
-                Some(fingerprint),
-                retry_after,
-                Instant::now(),
-            );
-            tracing::error!(
-                drive_id = %fresh_drive.drive_id,
-                retry_after_secs = delay.as_secs(),
-                error = %err,
-                "Failed to register renewed Google Drive watch channel; backing off before retry"
-            );
-        }
+    } else {
+        tracing::error!(
+            drive_id = %fresh_drive.drive_id,
+            error = %err,
+            "Failed to register renewed Google Drive watch channel"
+        );
     }
     crate::metrics::record_watch_renewal("error");
     coord.emit_log(
@@ -286,17 +351,17 @@ pub fn should_renew_watch_channel(drive: &DriveRecord, now_epoch_ms: i64) -> boo
             .is_some_and(|exp_ms| exp_ms.saturating_sub(now_epoch_ms) < WATCH_RENEW_WINDOW_MS)
 }
 
-/// Attempts to renew a single drive's Google Drive Watch channel if it is within the 24-hour
-/// renewal window, returning a structured `Result<WatchRenewalOutcome>` while logging all
-/// failure causes and updating `strmflow_watch_renewals_total`.
-pub async fn try_renew_drive_watch_channel(
+async fn try_renew_drive_watch_channel_inner(
     coord: &SyncCoordinator,
     drive_id: &str,
     public_url: &str,
     gd_webhook_path: &str,
     gd_webhook_secret: &str,
+    enforce_throttle: bool,
 ) -> Result<WatchRenewalOutcome> {
-    if coord.is_shutting_down() || is_pre_db_throttled(coord, drive_id, Instant::now()) {
+    if coord.is_shutting_down()
+        || (enforce_throttle && is_pre_db_throttled(coord, drive_id, Instant::now()))
+    {
         return Ok(WatchRenewalOutcome::Skipped);
     }
 
@@ -323,13 +388,21 @@ pub async fn try_renew_drive_watch_channel(
     {
         Ok(target) => target,
         Err(err) => {
-            let delay = record_transient_failure(coord, drive_id, None, None, Instant::now());
-            tracing::error!(
-                drive_id = %drive_id,
-                retry_after_secs = delay.as_secs(),
-                error = %err,
-                "Failed to load drive/account state for watch channel renewal"
-            );
+            if enforce_throttle {
+                let delay = record_transient_failure(coord, drive_id, None, None, Instant::now());
+                tracing::error!(
+                    drive_id = %drive_id,
+                    retry_after_secs = delay.as_secs(),
+                    error = %err,
+                    "Failed to load drive/account state for watch channel renewal"
+                );
+            } else {
+                tracing::error!(
+                    drive_id = %drive_id,
+                    error = %err,
+                    "Failed to load drive/account state for watch channel renewal"
+                );
+            }
             crate::metrics::record_watch_renewal("error");
             coord.emit_log(
                 "ERROR",
@@ -362,16 +435,32 @@ pub async fn try_renew_drive_watch_channel(
                 clear_throttle(coord, drive_id);
                 return Ok(WatchRenewalOutcome::Skipped);
             }
-            let fingerprint = WatchDriveFingerprint::from_drive(&drive);
-            if check_or_reset_throttle(coord, drive_id, &fingerprint, Instant::now()) {
+            let fingerprint = WatchDriveFingerprint::from_state(
+                &drive,
+                public_url,
+                gd_webhook_path,
+                gd_webhook_secret,
+            );
+            if enforce_throttle
+                && check_or_reset_throttle(coord, drive_id, &fingerprint, Instant::now())
+            {
                 return Ok(WatchRenewalOutcome::Skipped);
             }
-            record_terminal_suppression(coord, drive_id, fingerprint);
-            tracing::warn!(
-                drive_id = %drive_id,
-                account_id = %account_id,
-                "Watch channel renewal aborted: watch account record not found; suppressing retries until drive config changes"
-            );
+            if enforce_throttle {
+                let ttl = record_terminal_suppression(coord, drive_id, fingerprint, Instant::now());
+                tracing::warn!(
+                    drive_id = %drive_id,
+                    account_id = %account_id,
+                    retry_after_secs = ttl.as_secs(),
+                    "Watch channel renewal aborted: watch account record not found; suppressing retries until config changes or ceiling expires"
+                );
+            } else {
+                tracing::warn!(
+                    drive_id = %drive_id,
+                    account_id = %account_id,
+                    "Watch channel renewal aborted: watch account record not found"
+                );
+            }
             crate::metrics::record_watch_renewal("error");
             coord.emit_log(
                 "ERROR",
@@ -393,16 +482,29 @@ pub async fn try_renew_drive_watch_channel(
         clear_throttle(coord, drive_id);
         return Ok(WatchRenewalOutcome::Skipped);
     }
-    let fingerprint = WatchDriveFingerprint::from_drive(&fresh_drive);
-    if check_or_reset_throttle(coord, drive_id, &fingerprint, Instant::now()) {
+    let fingerprint = WatchDriveFingerprint::from_state(
+        &fresh_drive,
+        public_url,
+        gd_webhook_path,
+        gd_webhook_secret,
+    );
+    if enforce_throttle && check_or_reset_throttle(coord, drive_id, &fingerprint, Instant::now()) {
         return Ok(WatchRenewalOutcome::Skipped);
     }
     if fresh_drive.start_page_token.trim().is_empty() {
-        record_terminal_suppression(coord, drive_id, fingerprint);
-        tracing::warn!(
-            drive_id = %fresh_drive.drive_id,
-            "Watch channel renewal aborted: start_page_token is empty; suppressing retries until drive config changes"
-        );
+        if enforce_throttle {
+            let ttl = record_terminal_suppression(coord, drive_id, fingerprint, Instant::now());
+            tracing::warn!(
+                drive_id = %fresh_drive.drive_id,
+                retry_after_secs = ttl.as_secs(),
+                "Watch channel renewal aborted: start_page_token is empty; suppressing retries until config changes or ceiling expires"
+            );
+        } else {
+            tracing::warn!(
+                drive_id = %fresh_drive.drive_id,
+                "Watch channel renewal aborted: start_page_token is empty"
+            );
+        }
         crate::metrics::record_watch_renewal("error");
         coord.emit_log(
             "ERROR",
@@ -448,7 +550,13 @@ pub async fn try_renew_drive_watch_channel(
         ) => match res {
             Ok(reg) => reg,
             Err(err) => {
-                record_register_watch_failure(coord, &fresh_drive, fingerprint, &err);
+                record_register_watch_failure(
+                    coord,
+                    &fresh_drive,
+                    fingerprint,
+                    &err,
+                    enforce_throttle,
+                );
                 return Err(err);
             }
         }
@@ -499,16 +607,31 @@ pub async fn try_renew_drive_watch_channel(
             return Ok(WatchRenewalOutcome::Skipped);
         }
         Err(err) => {
-            let delay =
-                record_transient_failure(coord, drive_id, Some(fingerprint), None, Instant::now());
-            tracing::warn!(
-                drive_id = %fresh_drive.drive_id,
-                retry_after_secs = delay.as_secs(),
-                error = %err,
-                "Failed to persist renewed watch channel for drive {}: {}",
-                fresh_drive.drive_id,
-                err
-            );
+            if enforce_throttle {
+                let delay = record_transient_failure(
+                    coord,
+                    drive_id,
+                    Some(fingerprint),
+                    None,
+                    Instant::now(),
+                );
+                tracing::warn!(
+                    drive_id = %fresh_drive.drive_id,
+                    retry_after_secs = delay.as_secs(),
+                    error = %err,
+                    "Failed to persist renewed watch channel for drive {}: {}",
+                    fresh_drive.drive_id,
+                    err
+                );
+            } else {
+                tracing::warn!(
+                    drive_id = %fresh_drive.drive_id,
+                    error = %err,
+                    "Failed to persist renewed watch channel for drive {}: {}",
+                    fresh_drive.drive_id,
+                    err
+                );
+            }
             crate::metrics::record_watch_renewal("error");
             coord.emit_log(
                 "ERROR",
@@ -572,10 +695,51 @@ pub async fn try_renew_drive_watch_channel(
     Ok(WatchRenewalOutcome::Renewed)
 }
 
-/// Renews a single drive's Google Drive Watch channel if it is within the 24-hour renewal window.
-/// Registers and persists the replacement channel BEFORE stopping the old one so transient
-/// network/API errors never leave the drive without an active Push channel.
-/// Returns `true` if the channel was renewed, `false` if skipped or failed.
+/// Attempts a direct, unthrottled renewal of a single drive's Google Drive Watch channel if it is
+/// within the 24-hour renewal window, returning a structured `Result<WatchRenewalOutcome>` while
+/// logging all failure causes and updating `strmflow_watch_renewals_total`.
+pub async fn try_renew_drive_watch_channel(
+    coord: &SyncCoordinator,
+    drive_id: &str,
+    public_url: &str,
+    gd_webhook_path: &str,
+    gd_webhook_secret: &str,
+) -> Result<WatchRenewalOutcome> {
+    try_renew_drive_watch_channel_inner(
+        coord,
+        drive_id,
+        public_url,
+        gd_webhook_path,
+        gd_webhook_secret,
+        false,
+    )
+    .await
+}
+
+/// Attempts a scheduled renewal of a single drive's Google Drive Watch channel with per-drive
+/// exponential backoff on transient faults and bounded suppression on terminal faults.
+pub async fn try_renew_drive_watch_channel_scheduled(
+    coord: &SyncCoordinator,
+    drive_id: &str,
+    public_url: &str,
+    gd_webhook_path: &str,
+    gd_webhook_secret: &str,
+) -> Result<WatchRenewalOutcome> {
+    try_renew_drive_watch_channel_inner(
+        coord,
+        drive_id,
+        public_url,
+        gd_webhook_path,
+        gd_webhook_secret,
+        true,
+    )
+    .await
+}
+
+/// Renews a single drive's Google Drive Watch channel directly (without scheduled backoff) if it
+/// is within the 24-hour renewal window. Registers and persists the replacement channel BEFORE
+/// stopping the old one so transient network/API errors never leave the drive without an active
+/// Push channel. Returns `true` if the channel was renewed, `false` if skipped or failed.
 pub async fn renew_drive_watch_channel(
     coord: &SyncCoordinator,
     drive_id: &str,
@@ -585,6 +749,28 @@ pub async fn renew_drive_watch_channel(
 ) -> bool {
     matches!(
         try_renew_drive_watch_channel(
+            coord,
+            drive_id,
+            public_url,
+            gd_webhook_path,
+            gd_webhook_secret
+        )
+        .await,
+        Ok(WatchRenewalOutcome::Renewed)
+    )
+}
+
+/// Renews a single drive's Google Drive Watch channel for scheduled background ticks, applying
+/// per-drive backoff and bounded terminal fault suppression.
+pub async fn renew_drive_watch_channel_scheduled(
+    coord: &SyncCoordinator,
+    drive_id: &str,
+    public_url: &str,
+    gd_webhook_path: &str,
+    gd_webhook_secret: &str,
+) -> bool {
+    matches!(
+        try_renew_drive_watch_channel_scheduled(
             coord,
             drive_id,
             public_url,
@@ -641,6 +827,13 @@ pub async fn renew_expiring_watch_channels(coord: &SyncCoordinator) -> usize {
             return 0;
         }
     };
+    prune_watch_renewal_throttles(
+        coord,
+        drives
+            .iter()
+            .filter(|d| !d.watch_channel_id.is_empty())
+            .map(|d| d.drive_id.as_str()),
+    );
     let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
     let mut renewed = 0usize;
     for d in drives {
@@ -648,7 +841,7 @@ pub async fn renew_expiring_watch_channels(coord: &SyncCoordinator) -> usize {
             break;
         }
         if should_renew_watch_channel(&d, now_epoch_ms)
-            && renew_drive_watch_channel(
+            && renew_drive_watch_channel_scheduled(
                 coord,
                 &d.drive_id,
                 &cfg.server.public_url,
@@ -661,4 +854,126 @@ pub async fn renew_expiring_watch_channels(coord: &SyncCoordinator) -> usize {
         }
     }
     renewed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::integrations::IntegrationDispatcher;
+    use tempfile::TempDir;
+
+    fn make_test_coord() -> (TempDir, SyncCoordinator) {
+        let dir = TempDir::new().expect("create temp dir");
+        let db = Database::open(&dir.path().join("watch_unit.db")).expect("open db");
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).expect("create hub"),
+            IntegrationDispatcher::new().expect("create dispatcher"),
+        )
+        .with_disk_logging_disabled();
+        (dir, coord)
+    }
+
+    fn sample_drive(drive_id: &str) -> DriveRecord {
+        DriveRecord {
+            drive_id: drive_id.to_string(),
+            account_id: "acc1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            drive_name: "TestDrive".to_string(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".to_string(),
+            total_nodes: 10,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: "ch_1".to_string(),
+            watch_resource_id: "res_1".to_string(),
+            watch_expiration: None,
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+        }
+    }
+
+    #[test]
+    fn test_fingerprint_includes_callback_settings_and_bounded_suppression_ttl_expires() {
+        let (_dir, coord) = make_test_coord();
+        let drv = sample_drive("drv_ttl");
+        let fp_base = WatchDriveFingerprint::from_state(
+            &drv,
+            "https://a.example.com",
+            "/gd-webhook",
+            "secret_a",
+        );
+        let fp_url = WatchDriveFingerprint::from_state(
+            &drv,
+            "https://b.example.com",
+            "/gd-webhook",
+            "secret_a",
+        );
+        let fp_path = WatchDriveFingerprint::from_state(
+            &drv,
+            "https://a.example.com",
+            "/gd-webhook-v2",
+            "secret_a",
+        );
+        let fp_secret = WatchDriveFingerprint::from_state(
+            &drv,
+            "https://a.example.com",
+            "/gd-webhook",
+            "secret_b",
+        );
+        assert_ne!(fp_base, fp_url);
+        assert_ne!(fp_base, fp_path);
+        assert_ne!(fp_base, fp_secret);
+
+        let t0 = Instant::now();
+        let ttl = record_terminal_suppression(&coord, "drv_ttl", fp_base.clone(), t0);
+        assert_eq!(ttl, Duration::from_secs(WATCH_RENEWAL_SUPPRESSION_TTL_SECS));
+
+        assert!(check_or_reset_throttle(
+            &coord,
+            "drv_ttl",
+            &fp_base,
+            t0 + ttl - Duration::from_secs(1)
+        ));
+        assert!(!check_or_reset_throttle(
+            &coord,
+            "drv_ttl",
+            &fp_base,
+            t0 + ttl
+        ));
+    }
+
+    #[test]
+    fn test_prune_watch_renewal_throttles_removes_missing_drives_for_target_coordinator_only() {
+        let (_dir1, coord1) = make_test_coord();
+        let (_dir2, coord2) = make_test_coord();
+        let t0 = Instant::now();
+
+        let fp1 = WatchDriveFingerprint::from_state(
+            &sample_drive("drv_keep"),
+            "https://a.example.com",
+            "/gd-webhook",
+            "sec",
+        );
+        let fp2 = WatchDriveFingerprint::from_state(
+            &sample_drive("drv_drop"),
+            "https://a.example.com",
+            "/gd-webhook",
+            "sec",
+        );
+        record_terminal_suppression(&coord1, "drv_keep", fp1.clone(), t0);
+        record_terminal_suppression(&coord1, "drv_drop", fp2.clone(), t0);
+        record_terminal_suppression(&coord2, "drv_drop", fp2.clone(), t0);
+
+        prune_watch_renewal_throttles(&coord1, ["drv_keep"]);
+
+        assert!(check_or_reset_throttle(&coord1, "drv_keep", &fp1, t0));
+        assert!(!check_or_reset_throttle(&coord1, "drv_drop", &fp2, t0));
+        assert!(check_or_reset_throttle(&coord2, "drv_drop", &fp2, t0));
+    }
 }

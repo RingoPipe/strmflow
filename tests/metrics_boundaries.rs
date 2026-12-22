@@ -192,12 +192,9 @@ async fn verify_watch_renewal_metrics(handle: &PrometheusHandle) {
         "resourceId": "res_new",
         "expiration": future_exp.to_string(),
     })));
-    // Use a fresh coordinator so the intentional HTTP 500 backoff window does not
-    // suppress the immediate recovery renewal check.
-    let recovery_coord = h.fresh_coordinator();
     let ok_0 = parse_counter(&handle.render(), ok_key);
     let outcome = try_renew_drive_watch_channel(
-        &recovery_coord,
+        &h.coord,
         "drv_w",
         "https://public.example.com",
         "/gd-webhook",
@@ -210,7 +207,7 @@ async fn verify_watch_renewal_metrics(handle: &PrometheusHandle) {
 
     // Calling again outside the renewal window skips without incrementing either counter.
     let skipped = try_renew_drive_watch_channel(
-        &recovery_coord,
+        &h.coord,
         "drv_w",
         "https://public.example.com",
         "/gd-webhook",

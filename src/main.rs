@@ -12,7 +12,8 @@ use strmflow::api::{build_router, ApiState};
 use strmflow::cli::CliArgs;
 use strmflow::db::{Database, DEFAULT_SELF_UPLOAD_TTL_SECS};
 use strmflow::engine::{
-    renew_drive_watch_channel, should_renew_watch_channel, ShutdownReason, SyncCoordinator,
+    prune_watch_renewal_throttles, renew_drive_watch_channel_scheduled, should_renew_watch_channel,
+    ShutdownReason, SyncCoordinator,
 };
 use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
@@ -1115,6 +1116,13 @@ fn spawn_background_schedulers(
             // Fallback poll for webhook-watched drives and 6-day channel renewal
             let fallback_secs = cfg.server.fallback_poll_minutes.saturating_mul(60);
             let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
+            prune_watch_renewal_throttles(
+                &coord,
+                drives
+                    .iter()
+                    .filter(|d| !d.watch_channel_id.is_empty())
+                    .map(|d| d.drive_id.as_str()),
+            );
 
             for d in drives {
                 if !d.watch_channel_id.is_empty() {
@@ -1179,7 +1187,7 @@ fn spawn_background_schedulers(
                         let gd_webhook_secret = cfg.server.gd_webhook_secret.clone();
                         let key = format!("watch_renew:{}", drive_id);
                         in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
-                            let _ = renew_drive_watch_channel(
+                            let _ = renew_drive_watch_channel_scheduled(
                                 &coord_bg,
                                 &drive_id,
                                 &public_url,

@@ -1235,17 +1235,6 @@ impl TestHarness {
         }
     }
 
-    pub fn fresh_coordinator(&self) -> SyncCoordinator {
-        let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
-        let mut coord = SyncCoordinator::new(self.db.clone(), self.gdrive.clone(), dispatcher)
-            .with_disk_logging_disabled()
-            .with_internal_event_sink(strmflow::workflow_internal_event_sink());
-        if !self.coord.allowed_local_roots.is_empty() {
-            coord = coord.with_allowed_local_roots(self.coord.allowed_local_roots.clone());
-        }
-        coord
-    }
-
     pub fn allow_local_root(&mut self, root: PathBuf) {
         let mut roots = self.coord.allowed_local_roots.clone();
         roots.push(root);

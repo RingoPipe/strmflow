@@ -1233,3 +1233,184 @@ async fn test_watch_renewal_cancels_promptly_on_shutdown_without_recording_failu
     // Release the mock gate so the background axum handler finishes cleanly.
     proceed.notify_one();
 }
+
+#[tokio::test]
+async fn test_watch_renewal_treats_403_rate_limit_and_401_as_transient_with_token_refresh() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+    configure_watch_server_settings(&h).await;
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+
+    // HTTP 403 rateLimitExceeded with Retry-After must be treated as transient and recover.
+    let mut drv_403 = h.seed_drive("drv_403_rl", "acc1", "tok_403").await;
+    drv_403.watch_channel_id = "ch_403".to_string();
+    drv_403.watch_resource_id = "res_403".to_string();
+    drv_403.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv_403).await.unwrap();
+
+    h.mock.push_watch(
+        MockResponse::err(
+            axum::http::StatusCode::FORBIDDEN,
+            json!({
+                "error": {
+                    "code": 403,
+                    "message": "User Rate Limit Exceeded",
+                    "errors": [{ "reason": "userRateLimitExceeded" }]
+                }
+            }),
+        )
+        .with_header("retry-after", "1"),
+    );
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_403_recovered",
+        "expiration": new_exp_ms.to_string()
+    })));
+
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/changes/watch"),
+        1,
+        "immediate tick during 403 rate-limit Retry-After window must back off"
+    );
+
+    tokio::time::sleep(Duration::from_millis(1150)).await;
+    assert_eq!(
+        renew_expiring_watch_channels(&h.coord).await,
+        1,
+        "403 rateLimitExceeded must resume after Retry-After expires instead of suppressing"
+    );
+    assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 2);
+    let updated_403 = h.db.get_drive("drv_403_rl").await.unwrap().unwrap();
+    assert_eq!(updated_403.watch_resource_id, "res_403_recovered");
+
+    // HTTP 401 must trigger a single force-refresh via /token and succeed on the retry.
+    h.mock.clear_requests();
+    let mut drv_401 = h.seed_drive("drv_401_refresh", "acc1", "tok_401").await;
+    drv_401.watch_channel_id = "ch_401".to_string();
+    drv_401.watch_resource_id = "res_401".to_string();
+    drv_401.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv_401).await.unwrap();
+
+    h.mock.push_watch(MockResponse::err(
+        axum::http::StatusCode::UNAUTHORIZED,
+        json!({ "error": { "code": 401, "message": "Invalid Credentials" } }),
+    ));
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_401_refreshed",
+        "expiration": new_exp_ms.to_string()
+    })));
+
+    assert_eq!(
+        renew_expiring_watch_channels(&h.coord).await,
+        1,
+        "initial 401 should force-refresh access token and succeed on immediate retry"
+    );
+    assert_eq!(h.mock.count_requests("/token"), 1);
+    assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 2);
+    let updated_401 = h.db.get_drive("drv_401_refresh").await.unwrap().unwrap();
+    assert_eq!(updated_401.watch_resource_id, "res_401_refreshed");
+}
+
+#[tokio::test]
+async fn test_watch_renewal_clears_suppression_when_callback_settings_change() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+    configure_watch_server_settings(&h).await;
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+
+    let mut drv = h.seed_drive("drv_cb_cfg", "acc1", "tok_cb").await;
+    drv.watch_channel_id = "ch_cb".to_string();
+    drv.watch_resource_id = "res_cb".to_string();
+    drv.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    h.mock.push_watch(MockResponse::err(
+        axum::http::StatusCode::BAD_REQUEST,
+        json!({ "error": { "code": 400, "message": "invalid webhook address" } }),
+    ));
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/changes/watch"),
+        1,
+        "HTTP 400 must suppress retries while callback config is unchanged"
+    );
+
+    // Operator fixes public_url in Global Settings -> suppression clears immediately.
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.server.public_url = "https://fixed.example.com".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_cb_fixed",
+        "expiration": new_exp_ms.to_string()
+    })));
+    assert_eq!(
+        renew_expiring_watch_channels(&h.coord).await,
+        1,
+        "updating public_url must invalidate suppression fingerprint and allow immediate renewal"
+    );
+    assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 2);
+    let updated = h.db.get_drive("drv_cb_cfg").await.unwrap().unwrap();
+    assert_eq!(updated.watch_resource_id, "res_cb_fixed");
+}
+
+#[tokio::test]
+async fn test_api_watch_stop_and_drive_delete_clear_watch_renewal_throttle() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+    configure_watch_server_settings(&h).await;
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let mut drv = h.seed_drive("drv_api_clear", "acc1", "tok_api").await;
+    drv.watch_channel_id = "ch_api".to_string();
+    drv.watch_resource_id = "res_api".to_string();
+    drv.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    h.mock.push_watch(MockResponse::err(
+        axum::http::StatusCode::BAD_REQUEST,
+        json!({ "error": { "code": 400, "message": "bad webhook" } }),
+    ));
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 1);
+
+    let (base_url, api_token, _shutdown_tx, srv) = spawn_test_api_server(&h).await;
+    let client = reqwest::Client::new();
+    let stop_resp = client
+        .delete(format!("{}/api/drives/drv_api_clear/watch", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stop_resp.status(), reqwest::StatusCode::OK);
+
+    // Re-seeding the exact same watch fields after API stop must not be suppressed.
+    h.db.upsert_drive(&drv).await.unwrap();
+    let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_after_api_stop",
+        "expiration": new_exp_ms.to_string()
+    })));
+    assert_eq!(
+        renew_expiring_watch_channels(&h.coord).await,
+        1,
+        "manual watch stop must clear cached suppression entry"
+    );
+
+    let del_resp = client
+        .delete(format!("{}/api/drives/drv_api_clear", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), reqwest::StatusCode::OK);
+
+    srv.abort();
+}
