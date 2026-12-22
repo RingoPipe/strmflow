@@ -176,6 +176,11 @@ fn register_metric_descriptions() {
         Unit::Bytes,
         "Current size of the SQLite write-ahead log (WAL) file in bytes"
     );
+    describe_counter!(
+        "strmflow_db_json_deserialize_errors_total",
+        Unit::Count,
+        "Total JSON deserialization errors encountered when reading JSON-backed SQLite tables grouped by table"
+    );
     describe_gauge!(
         "strmflow_process_uptime_seconds",
         Unit::Seconds,
@@ -425,6 +430,25 @@ pub fn dec_sqlite_active_readers() {
 
 pub fn record_sqlite_writer_wait(wait: Duration) {
     histogram!("strmflow_sqlite_writer_wait_seconds").record(wait.as_secs_f64());
+}
+
+/// Increments the bounded counter for JSON deserialization failures on JSON-backed SQLite tables.
+pub fn record_db_json_deserialize_error(table: &str) {
+    let table_label: &'static str = match table {
+        "sync_tasks" => "sync_tasks",
+        "pending_approvals" => "pending_approvals",
+        "sync_history" => "sync_history",
+        "gd_accounts" => "gd_accounts",
+        "gd_account_pools" => "gd_account_pools",
+        "workflows" => "workflows",
+        "workflow_runs" => "workflow_runs",
+        _ => "other",
+    };
+    counter!(
+        "strmflow_db_json_deserialize_errors_total",
+        "table" => table_label
+    )
+    .increment(1);
 }
 
 /// Refreshes lightweight scrape-time gauges without acquiring any SQLite locks.

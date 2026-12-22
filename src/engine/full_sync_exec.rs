@@ -888,7 +888,7 @@ impl SyncCoordinator {
             cur_scanned: state.scanned_entries_total,
             cur_last_report: state.last_progress_report,
             base_strm_created: state.stats.strm_created,
-            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+            sample_room: super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len()),
         };
 
         let scan_res =
@@ -1027,7 +1027,12 @@ impl SyncCoordinator {
                             file_size: fsize,
                         });
                     }
-                    StrmWriteOutcome::Updated => local_strm_updated += 1,
+                    StrmWriteOutcome::Updated => {
+                        local_strm_updated += 1;
+                        if local_sample_actions.len() < ctx.sample_room {
+                            local_sample_actions.push(format!("[~STRM] {}", rel_path));
+                        }
+                    }
                     StrmWriteOutcome::Unchanged => {}
                 }
             } else if ctx.rules.meta_exts.contains(&ext) {
@@ -1280,7 +1285,7 @@ impl SyncCoordinator {
             dry_run: ctx.dry_run,
             duplicate_policy: ctx.duplicate_policy,
             base_strm_created: state.stats.strm_created,
-            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+            sample_room: super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len()),
             conflict_room: 200usize.saturating_sub(state.stats.duplicate_conflicts.len()),
         };
         let exp_strms_bg = std::mem::take(&mut state.expected_strm_paths);
@@ -1440,7 +1445,12 @@ impl SyncCoordinator {
                             file_size: node.size,
                         });
                     }
-                    StrmWriteOutcome::Updated => out.strm_updated += 1,
+                    StrmWriteOutcome::Updated => {
+                        out.strm_updated += 1;
+                        if out.sample_actions.len() < ctx.sample_room {
+                            out.sample_actions.push(format!("[~STRM] {}", rel_path));
+                        }
+                    }
                     StrmWriteOutcome::Unchanged => {}
                 }
             } else if ctx.rules.meta_exts.contains(&ext) {
@@ -1682,7 +1692,7 @@ impl SyncCoordinator {
         let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
         for (rel_s, up_node) in up_outcome.uploaded_items {
             stats.meta_uploaded += 1;
-            if cfg.record_sample_actions && stats.sample_actions.len() < 40 {
+            if cfg.record_sample_actions && stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                 stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
             }
             uploaded_nodes.push(up_node);
@@ -1851,15 +1861,15 @@ impl SyncCoordinator {
             None
         } else {
             let recent_net_deletes = self.recent_task_delete_count(&task.id).await?;
-            let effective_net_deletes = current_net_deletes.saturating_add(recent_net_deletes);
             let total_existing =
                 (expected_strm_count + stale_strms.len()).saturating_add(recent_net_deletes);
-            Self::should_trigger_circuit_breaker(
+            Self::evaluate_circuit_breaker_with_window(
                 task.circuit_breaker_enabled,
                 task.max_delete_count,
                 task.max_delete_ratio,
-                effective_net_deletes,
-                0,
+                current_net_deletes,
+                recent_net_deletes,
+                super::INCREMENTAL_DELETE_WINDOW_MINS,
                 total_existing,
             )
         };
@@ -1872,6 +1882,7 @@ impl SyncCoordinator {
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
                 reason: trigger.message,
+                breaker_meta: Some(trigger.meta),
                 delete_strm_paths: stale_strms
                     .iter()
                     .map(|(p, _)| p.to_string_lossy().to_string())
@@ -1892,7 +1903,8 @@ impl SyncCoordinator {
         let enable_gc = task.enable_paired_orphan_gc;
         let protect_subs = task.protect_subtitles_on_delete;
         let clean_empty = task.clean_empty_folders;
-        let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
+        let sample_room =
+            super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
         let (deleted_cnt, gc_cnt, sample_actions, del_events) =
             tokio::task::spawn_blocking(move || {
                 let mut del_cnt = 0usize;
@@ -2092,7 +2104,7 @@ impl SyncCoordinator {
                     };
                     if ctx.dry_run {
                         state.stats.meta_uploaded += 1;
-                        if state.stats.sample_actions.len() < 40 {
+                        if state.stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                             state
                                 .stats
                                 .sample_actions
@@ -2127,7 +2139,8 @@ impl SyncCoordinator {
                     );
                 }
             } else {
-                let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
+                let sample_room =
+                    super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
                 let dry_run = ctx.dry_run;
                 let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
                     let mut cnt = 0usize;
@@ -2711,6 +2724,7 @@ mod tests {
             task_name: task.name.clone(),
             created_at: Utc::now(),
             reason: "oversized meta awaiting approval".into(),
+            breaker_meta: None,
             delete_strm_paths: Vec::new(),
             delete_folder_paths: Vec::new(),
             delete_meta_paths: Vec::new(),
@@ -2736,6 +2750,7 @@ mod tests {
             task_name: task.name.clone(),
             created_at: Utc::now(),
             reason: "delete circuit breaker awaiting approval".into(),
+            breaker_meta: None,
             delete_strm_paths: vec![strm_root.join("movie.strm").to_string_lossy().to_string()],
             delete_folder_paths: Vec::new(),
             delete_meta_paths: Vec::new(),

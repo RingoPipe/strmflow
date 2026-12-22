@@ -247,7 +247,7 @@ describe('AccountsListTab', () => {
 
     await user.click(screen.getByRole('button', { name: '更多操作：Primary OAuth' }));
     await user.click(await screen.findByRole('menuitem', { name: '移除个人盘' }));
-    expect(screen.getByText('移除个人盘', { selector: 'h3' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: '移除个人盘' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '确认移除' }));
     await waitFor(() => {
       expect(deleteDriveSpy).toHaveBeenCalledWith('root');

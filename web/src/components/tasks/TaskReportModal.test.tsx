@@ -238,4 +238,58 @@ describe('TaskReportModal', () => {
     expect(screen.getByText('[-STRM] Movie/Old.strm')).toHaveClass('text-rose-700');
     expect(screen.getByText('[跳过超大元数据] Anime/ep1.mka')).toHaveClass('text-amber-700');
   });
+
+  it('uses PathDisplay disclosures for long CJK conflict targets, conflict items, and oversized metadata', async () => {
+    const user = userEvent.setup();
+    const conflictTarget =
+      '/番剧/2025春季新番/[Sakurato] 葬送的芙莉莲 Sousou no Frieren [BDrip 1080p]';
+    const conflictItem =
+      '番剧/2025春季新番/[Sakurato] 葬送的芙莉莲/[Sakurato] 葬送的芙莉莲 - S01E27 [CHS_JPN].strm';
+    const oversizedItem =
+      '番剧/2025春季新番/[Sakurato] 葬送的芙莉莲/[Sakurato] 葬送的芙莉莲 - S01E27.zh-Hans.ass';
+
+    render(
+      <ConfirmProvider>
+        <TaskReportModal
+          report={makeReport({
+            duplicate_conflicts_skipped: 1,
+            duplicate_conflicts: [
+              {
+                rel_path: conflictItem,
+                conflict_kind: 'duplicate_dir',
+                conflict_target: conflictTarget,
+                duplicate_count: 2,
+                skipped: true,
+              },
+            ],
+            meta_oversize_skipped: 1,
+            oversized_meta_items: [
+              {
+                rel_path: oversizedItem,
+                file_size: 150 * 1024 * 1024,
+                limit_mb: 100,
+              },
+            ],
+          })}
+          taskForReport={makeTask()}
+          onClose={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+          onRunTask={vi.fn().mockResolvedValue(undefined)}
+        />
+      </ConfirmProvider>
+    );
+
+    const targetBtn = screen.getByRole('button', { name: conflictTarget });
+    expect(targetBtn).not.toHaveAttribute('title');
+    await user.click(targetBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(conflictTarget);
+
+    const itemBtn = screen.getByRole('button', { name: conflictItem });
+    expect(itemBtn.querySelector('[data-path-tail]')?.textContent).toContain('S01E27');
+
+    const oversizedBtn = screen.getByRole('button', { name: oversizedItem });
+    expect(oversizedBtn.querySelector('[data-path-tail]')?.textContent).toContain('.zh-Hans.ass');
+    await user.click(oversizedBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(oversizedItem);
+  });
 });

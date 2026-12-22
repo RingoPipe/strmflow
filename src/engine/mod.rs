@@ -21,6 +21,9 @@ pub use crate::job_control::JobControl;
 #[cfg(test)]
 pub(crate) use crate::metadata_transfer::AdaptiveSlotLimiter;
 pub use emby_delete::EmbyDeleteOutcome;
+pub use full_sync::{
+    cleanup_orphaned_strm_artifacts, collect_task_strm_roots, StrmArtifactCleanupReport,
+};
 pub use helpers::CircuitBreakerScanRequirement;
 #[allow(unused_imports)]
 pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
@@ -54,6 +57,8 @@ use tokio::sync::{broadcast, Semaphore};
 
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
 pub(super) const INCREMENTAL_DELETE_WINDOW: Duration = Duration::from_secs(15 * 60);
+pub(super) const INCREMENTAL_DELETE_WINDOW_MINS: u16 = 15;
+pub(super) const MAX_SAMPLE_ACTIONS: usize = 100;
 pub(super) const MAX_CONSECUTIVE_TOKEN_DEFERRALS: usize = 3;
 type RecentTaskDeletesMap = HashMap<String, VecDeque<(Instant, usize)>>;
 

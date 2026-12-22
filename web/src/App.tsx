@@ -90,7 +90,8 @@ export function App() {
 
 function AppShell() {
   const { hasUnsavedChanges, confirmLeave } = useUnsavedChanges();
-  const { dark, theme, setTheme, toggleDark: handleToggleDark } = useTheme();
+  const { dark, theme, mode, setTheme, setMode, toggleDark: handleToggleDark } = useTheme();
+  const handleSelectSystemTheme = useCallback(() => setMode('system'), [setMode]);
 
   const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
   const [authRequired, setAuthRequired] = useState(false);
@@ -611,7 +612,9 @@ function AppShell() {
           taskCount={tasks.length}
           dark={dark}
           theme={theme}
+          themeMode={mode}
           onSelectTheme={setTheme}
+          onSelectSystemTheme={handleSelectSystemTheme}
           onToggleDark={handleToggleDark}
           onOpenCommandPalette={handleOpenCommandPalette}
           commandPaletteBtnRef={commandPaletteBtnRef}
@@ -702,9 +705,11 @@ function AppShell() {
                 onOpenChange={setCommandPaletteOpen}
                 activeTab={activeTab}
                 theme={theme}
+                themeMode={mode}
                 approvalCount={approvals.length}
                 onNavigate={navigateTab}
                 onSelectTheme={setTheme}
+                onSelectSystemTheme={handleSelectSystemTheme}
                 onOpenApprovalsModal={handleOpenApprovalsModal}
                 returnFocusRef={commandPaletteBtnRef}
               />

@@ -2264,6 +2264,7 @@ async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
         task_name: task.name.clone(),
         created_at: chrono::Utc::now(),
         reason: "全量同步触发防炸库熔断".into(),
+        breaker_meta: None,
         delete_strm_paths: vec!["/other/sync_item.strm".into()],
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),

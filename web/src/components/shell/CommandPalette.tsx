@@ -1,8 +1,8 @@
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Palette, Search, ShieldAlert } from 'lucide-react';
+import { Monitor, Palette, Search, ShieldAlert } from 'lucide-react';
 import type { ModuleTabKey } from '../../types';
-import { THEME_PRESETS, type ThemeId } from '../../hooks/useTheme';
+import { THEME_PRESETS, type ThemeId, type ThemeMode } from '../../hooks/useTheme';
 import { MetaTag } from '../ui/PrecisionPrimitives';
 import { buildNavGroups } from './navConfig';
 
@@ -20,9 +20,11 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   activeTab: ModuleTabKey;
   theme: ThemeId;
+  themeMode?: ThemeMode;
   approvalCount: number;
   onNavigate: (tab: ModuleTabKey) => void;
   onSelectTheme: (theme: ThemeId) => void;
+  onSelectSystemTheme?: () => void;
   onOpenApprovalsModal: () => void;
   returnFocusRef?: RefObject<HTMLButtonElement>;
 }
@@ -32,9 +34,11 @@ export function CommandPalette({
   onOpenChange,
   activeTab,
   theme,
+  themeMode,
   approvalCount,
   onNavigate,
   onSelectTheme,
+  onSelectSystemTheme,
   onOpenApprovalsModal,
   returnFocusRef,
 }: CommandPaletteProps) {
@@ -69,15 +73,31 @@ export function CommandPalette({
       }))
     );
 
-    const themeCommands: CommandItem[] = THEME_PRESETS.map((preset) => ({
-      id: `theme:${preset.id}`,
-      group: '主题配色',
-      label: `切换主题：${preset.name}`,
-      keywords:
-        `主题 theme ${preset.name} ${preset.id} ${preset.isDark ? '暗色 dark' : '浅色 light'}`.toLowerCase(),
-      badge: preset.id === theme ? '使用中' : undefined,
-      run: () => onSelectTheme(preset.id),
-    }));
+    const systemThemeCommands: CommandItem[] = onSelectSystemTheme
+      ? [
+          {
+            id: 'theme:system',
+            group: '主题配色',
+            label: '切换主题：跟随系统（自动日间/夜间）',
+            keywords: '主题 theme 跟随系统 自动 system auto 日间 夜间',
+            badge: themeMode === 'system' ? '使用中' : undefined,
+            run: onSelectSystemTheme,
+          },
+        ]
+      : [];
+
+    const themeCommands: CommandItem[] = [
+      ...systemThemeCommands,
+      ...THEME_PRESETS.map((preset) => ({
+        id: `theme:${preset.id}`,
+        group: '主题配色',
+        label: `切换主题：${preset.name}`,
+        keywords:
+          `主题 theme ${preset.name} ${preset.id} ${preset.isDark ? '暗色 dark' : '浅色 light'}`.toLowerCase(),
+        badge: themeMode !== 'system' && preset.id === theme ? '使用中' : undefined,
+        run: () => onSelectTheme(preset.id),
+      })),
+    ];
 
     const quickCommands: CommandItem[] =
       approvalCount > 0
@@ -93,7 +113,16 @@ export function CommandPalette({
         : [];
 
     return [...navCommands, ...quickCommands, ...themeCommands];
-  }, [activeTab, approvalCount, onNavigate, onOpenApprovalsModal, onSelectTheme, theme]);
+  }, [
+    activeTab,
+    approvalCount,
+    onNavigate,
+    onOpenApprovalsModal,
+    onSelectSystemTheme,
+    onSelectTheme,
+    theme,
+    themeMode,
+  ]);
 
   const filtered = useMemo(() => {
     const kw = query.trim().toLowerCase();
@@ -228,7 +257,12 @@ export function CommandPalette({
                         }`}
                       >
                         <span className="flex items-center gap-2 min-w-0">
-                          {item.id.startsWith('theme:') ? (
+                          {item.id === 'theme:system' ? (
+                            <Monitor
+                              className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+                              aria-hidden="true"
+                            />
+                          ) : item.id.startsWith('theme:') ? (
                             <Palette
                               className="h-3.5 w-3.5 shrink-0 text-ink-muted"
                               aria-hidden="true"

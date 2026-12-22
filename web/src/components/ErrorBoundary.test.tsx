@@ -133,6 +133,10 @@ describe('ErrorBoundary', () => {
         </ErrorBoundary>
       );
 
+      // Chunk load errors trigger one automatic reload when outside the cooldown window
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      reloadSpy.mockClear();
+
       await user.click(screen.getByRole('button', { name: '刷新页面' }));
       expect(reloadSpy).toHaveBeenCalledTimes(1);
     } finally {
