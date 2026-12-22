@@ -1,5 +1,3 @@
-use crate::gdrive::PoolErrorKind;
-use crate::updater::UpdateCapability;
 use anyhow::{anyhow, Result};
 use metrics::{
     counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram, Unit,
@@ -387,24 +385,10 @@ pub fn record_gdrive_retry(method: &'static str, reason: &'static str) {
     .increment(1);
 }
 
-pub fn pool_error_kind_label(kind: PoolErrorKind) -> &'static str {
-    match kind {
-        PoolErrorKind::RateLimited => "rate_limited",
-        PoolErrorKind::DailyQuota => "daily_quota",
-        PoolErrorKind::DownloadQuota => "download_quota",
-        PoolErrorKind::AuthDead => "auth_dead",
-        PoolErrorKind::DriveDenied => "drive_denied",
-        PoolErrorKind::WriteDenied => "write_denied",
-        PoolErrorKind::NotFound => "not_found",
-        PoolErrorKind::Transient => "transient",
-        PoolErrorKind::Fatal => "fatal",
-    }
-}
-
-pub fn record_gdrive_pool_error(kind: PoolErrorKind) {
+pub fn record_gdrive_pool_error(kind: &'static str) {
     counter!(
         "strmflow_gdrive_pool_errors_total",
-        "kind" => pool_error_kind_label(kind)
+        "kind" => kind
     )
     .increment(1);
 }
@@ -541,12 +525,18 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
+/// Sink for forwarding background task panic alerts to a live log stream without
+/// coupling `metrics` to `engine::SyncCoordinator`.
+pub trait BackgroundPanicLogSink: Sync {
+    fn emit_background_panic_log(&self, pool: &'static str, message: &str);
+}
+
 /// Inspects a `JoinError` from a `JoinSet` or `JoinHandle`, logging and counting panics while
 /// ignoring cooperative aborts/cancellations. Returns `true` if a panic was recorded.
 pub fn record_join_error(
     pool: &'static str,
     join_err: tokio::task::JoinError,
-    coord: Option<&crate::engine::SyncCoordinator>,
+    log_sink: Option<&dyn BackgroundPanicLogSink>,
 ) -> bool {
     if !join_err.is_panic() {
         return false;
@@ -560,12 +550,8 @@ pub fn record_join_error(
         msg
     );
     record_background_task_panic(pool);
-    if let Some(coord) = coord {
-        coord.emit_log(
-            "ERROR",
-            "BackgroundTask",
-            format!("后台任务池 '{}' 发生 panic: {}", pool, msg),
-        );
+    if let Some(sink) = log_sink {
+        sink.emit_background_panic_log(pool, &msg);
     }
     true
 }
@@ -575,11 +561,11 @@ pub fn record_join_error(
 pub fn record_join_result(
     pool: &'static str,
     res: std::result::Result<(), tokio::task::JoinError>,
-    coord: Option<&crate::engine::SyncCoordinator>,
+    log_sink: Option<&dyn BackgroundPanicLogSink>,
 ) -> bool {
     match res {
         Ok(()) => false,
-        Err(join_err) => record_join_error(pool, join_err, coord),
+        Err(join_err) => record_join_error(pool, join_err, log_sink),
     }
 }
 
@@ -588,11 +574,11 @@ pub fn record_join_result(
 pub fn reap_join_set_finished(
     tasks: &mut tokio::task::JoinSet<()>,
     pool: &'static str,
-    coord: Option<&crate::engine::SyncCoordinator>,
+    log_sink: Option<&dyn BackgroundPanicLogSink>,
 ) -> usize {
     let mut panics = 0usize;
     while let Some(res) = tasks.try_join_next() {
-        if record_join_result(pool, res, coord) {
+        if record_join_result(pool, res, log_sink) {
             panics += 1;
         }
     }
@@ -605,14 +591,14 @@ pub async fn drain_join_set(
     tasks: &mut tokio::task::JoinSet<()>,
     timeout: Duration,
     pool: &'static str,
-    coord: Option<&crate::engine::SyncCoordinator>,
+    log_sink: Option<&dyn BackgroundPanicLogSink>,
 ) -> bool {
     if tasks.is_empty() {
         return true;
     }
     let drained = tokio::time::timeout(timeout, async {
         while let Some(res) = tasks.join_next().await {
-            record_join_result(pool, res, coord);
+            record_join_result(pool, res, log_sink);
         }
     })
     .await
@@ -626,7 +612,7 @@ pub async fn drain_join_set(
         );
         tasks.abort_all();
         while let Some(res) = tasks.join_next().await {
-            record_join_result(pool, res, coord);
+            record_join_result(pool, res, log_sink);
         }
     }
     drained
@@ -706,16 +692,6 @@ pub fn updater_channel_label(channel: &str) -> &'static str {
     }
 }
 
-/// Maps `UpdateCapability` to a strictly bounded Prometheus label.
-pub fn updater_capability_label(capability: UpdateCapability) -> &'static str {
-    match capability {
-        UpdateCapability::DockerSocket => "docker_socket",
-        UpdateCapability::WatchtowerApi => "watchtower_api",
-        UpdateCapability::DockerManual => "docker_manual",
-        UpdateCapability::NativeBinary => "native_binary",
-    }
-}
-
 pub fn record_updater_check(channel: &str, outcome: &'static str, duration: Duration) {
     let channel_label = updater_channel_label(channel);
     counter!(
@@ -732,21 +708,16 @@ pub fn record_updater_check(channel: &str, outcome: &'static str, duration: Dura
     .record(duration.as_secs_f64());
 }
 
-pub fn record_updater_apply(
-    capability: UpdateCapability,
-    outcome: &'static str,
-    duration: Duration,
-) {
-    let capability_label = updater_capability_label(capability);
+pub fn record_updater_apply(capability: &'static str, outcome: &'static str, duration: Duration) {
     counter!(
         "strmflow_updater_applies_total",
-        "capability" => capability_label,
+        "capability" => capability,
         "outcome" => outcome
     )
     .increment(1);
     histogram!(
         "strmflow_updater_apply_duration_seconds",
-        "capability" => capability_label,
+        "capability" => capability,
         "outcome" => outcome
     )
     .record(duration.as_secs_f64());

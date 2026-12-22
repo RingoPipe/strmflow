@@ -321,14 +321,16 @@ async fn test_full_sync_and_incremental_share_sqlite_delete_ledger_budget() {
         .collect();
     let (inc_stats, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &inc_changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &inc_changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &StagedTreeOverlay::default(),
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();

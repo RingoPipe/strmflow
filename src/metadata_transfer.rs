@@ -4,7 +4,7 @@ use crate::gdrive::{
 };
 use crate::job_control::JobControl;
 use crate::models::{CloudNode, DownstreamChangeEvent, GoogleAccount, PoolScheduleStrategy};
-use crate::path_utils::join_rel_path;
+use crate::path_confinement::join_rel_path;
 use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

@@ -466,7 +466,7 @@ pub(in crate::integrations) fn spawn_deferred_subtitle_recheck(
     dispatcher.spawn_deferred_subtitle_task(async move {
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
-            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+            _ = crate::job_control::wait_for_shutdown(&mut shutdown_rx) => {
                 return;
             }
         }

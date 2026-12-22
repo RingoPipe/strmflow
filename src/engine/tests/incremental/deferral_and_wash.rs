@@ -546,7 +546,18 @@ async fn test_incremental_same_path_meta_and_folder_replace_survive_post_commit_
 
     let cfg = AppConfig::default();
     let (stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
 
@@ -700,7 +711,18 @@ async fn test_incremental_extension_wash_with_paired_orphan_gc_preserves_updated
 
     let cfg = AppConfig::default();
     let (stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
 

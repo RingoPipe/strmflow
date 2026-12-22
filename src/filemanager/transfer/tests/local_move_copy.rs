@@ -165,11 +165,14 @@ async fn test_local_to_cloud_move_reports_unlink_failure_and_preserves_uploaded_
     std::fs::write(&local_file, b"sample-data").unwrap();
 
     #[cfg(windows)]
-    {
-        let mut perms = std::fs::metadata(&local_file).unwrap().permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(&local_file, perms).unwrap();
-    }
+    let _delete_blocker = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&local_file)
+            .unwrap()
+    };
 
     let db = Database::open(&data_dir.join("local_move_unlink_err.db")).unwrap();
     let mut cfg = db.load_config().unwrap();
@@ -257,14 +260,7 @@ async fn test_local_to_cloud_move_reports_unlink_failure_and_preserves_uploaded_
     srv.abort();
 
     #[cfg(windows)]
-    {
-        if local_file.exists() {
-            let mut perms = std::fs::metadata(&local_file).unwrap().permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(&local_file, perms);
-        }
-    }
+    drop(_delete_blocker);
 
     assert_eq!(res.succeeded, 0);
     assert_eq!(res.failed, 1);

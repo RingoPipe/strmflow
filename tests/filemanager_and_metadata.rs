@@ -33,9 +33,8 @@ use strmflow::models::{
     CloudLinkType, CloudNode, FileManagerRoot, MetaConflictPolicy, MetaDownloadSource,
     MetaLocalOnlyPolicy, PoolScheduleStrategy, StrmMode, SyncTask,
 };
-use strmflow::path_utils::{
-    is_strict_descendant_path, join_rel_path, norm_slash_path, parent_slash_path,
-};
+use strmflow::path_confinement::join_rel_path;
+use strmflow::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
 use strmflow::strm::{
     is_bdmv_or_dvd_fragment, is_excluded_by_keywords, parse_ext_set, parse_keywords,
 };

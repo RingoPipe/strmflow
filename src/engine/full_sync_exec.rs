@@ -1149,7 +1149,8 @@ impl SyncCoordinator {
 
     fn scan_full_local_blocking(mut ctx: LocalScanCtx) -> Result<FullLocalScanOutcome> {
         let mount_root_str = ctx.scoped_task.local_mount_root.trim();
-        crate::filemanager::validate_configured_local_root(&ctx.coord, mount_root_str, true)?;
+        let policy = crate::path_confinement::LocalConfinementPolicy::from_coordinator(&ctx.coord);
+        crate::path_confinement::validate_local_root_with_policy(&policy, mount_root_str, true)?;
         let mut strm_validator = ScopedRootValidator::new(&ctx.m_strm_root)?;
         let mut local_cancelled = false;
         let mut local_strm_created = 0usize;
