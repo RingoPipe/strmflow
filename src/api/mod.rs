@@ -47,6 +47,7 @@ pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
 pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize =
     crate::engine::DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY;
 pub const BLOCKING_FS_CONCURRENCY: usize = crate::engine::DEFAULT_BLOCKING_FS_CONCURRENCY;
+pub const ARCHIVE_DOWNLOAD_CONCURRENCY: usize = 4;
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -64,6 +65,7 @@ pub struct ApiState {
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
     pub blocking_fs_semaphore: Arc<tokio::sync::Semaphore>,
+    pub archive_download_semaphore: Arc<tokio::sync::Semaphore>,
     pub shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 

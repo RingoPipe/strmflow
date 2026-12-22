@@ -53,6 +53,9 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
             strmflow::api::BLOCKING_FS_CONCURRENCY,
         )),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
 
@@ -597,6 +600,9 @@ async fn spawn_test_api_server(
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
             strmflow::api::BLOCKING_FS_CONCURRENCY,
+        )),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::ARCHIVE_DOWNLOAD_CONCURRENCY,
         )),
         shutdown_rx,
     };

@@ -11,6 +11,13 @@ export interface EmbyPluginPanelProps {
   notify: EmbyNotifyFn;
 }
 
+export interface EmbyServerWebhookUrl {
+  serverId: string;
+  serverName: string;
+  enabled: boolean;
+  inboundUrl: string;
+}
+
 export interface EmbyWebhookUrlInfo {
   baseUrl: string;
   inboundUrl: string;

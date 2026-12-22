@@ -3,6 +3,7 @@ import type { EmbyServerConfig } from '../../types';
 import { makeTask } from '../../test/fixtures';
 import {
   HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER,
+  buildEmbyServerWebhookUrls,
   buildEmbyWebhookUrl,
   buildTaskPathMapping,
   createDefaultEmbyServer,
@@ -124,6 +125,65 @@ describe('embyPluginHelpers', () => {
       inboundUrl: 'http://localhost:8080/api/webhook/emby?token=abc%2B123',
       hasVisibleSecret: true,
     });
+
+    const withServerId = buildEmbyWebhookUrl(
+      'https://strm.example.com',
+      'http://localhost:8080',
+      'secret-1',
+      'emby/node 2'
+    );
+    expect(withServerId).toEqual({
+      baseUrl: 'https://strm.example.com/api/webhook/emby',
+      inboundUrl:
+        'https://strm.example.com/api/webhook/emby?token=secret-1&server_id=emby%2Fnode%202',
+      hasVisibleSecret: true,
+    });
+
+    const hiddenWithServerId = buildEmbyWebhookUrl(
+      'https://strm.example.com',
+      'http://localhost:8080',
+      '',
+      'emby-2'
+    );
+    expect(hiddenWithServerId).toEqual({
+      baseUrl: 'https://strm.example.com/api/webhook/emby',
+      inboundUrl: `https://strm.example.com/api/webhook/emby?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}&server_id=emby-2`,
+      hasVisibleSecret: false,
+    });
+  });
+
+  it('builds per-server webhook URLs only when two or more Emby servers exist', () => {
+    const primary = makeServer({ id: 'emby-1', name: '主 Emby', enabled: true });
+    const secondary = makeServer({ id: 'emby-2', name: 'Emby 从节点', enabled: false });
+
+    expect(
+      buildEmbyServerWebhookUrls('https://strm.example.com', 'http://localhost:8080', 'tok', [])
+    ).toEqual([]);
+    expect(
+      buildEmbyServerWebhookUrls('https://strm.example.com', 'http://localhost:8080', 'tok', [
+        primary,
+      ])
+    ).toEqual([]);
+
+    expect(
+      buildEmbyServerWebhookUrls('https://strm.example.com', 'http://localhost:8080', 'tok', [
+        primary,
+        secondary,
+      ])
+    ).toEqual([
+      {
+        serverId: 'emby-1',
+        serverName: '主 Emby',
+        enabled: true,
+        inboundUrl: 'https://strm.example.com/api/webhook/emby?token=tok&server_id=emby-1',
+      },
+      {
+        serverId: 'emby-2',
+        serverName: 'Emby 从节点',
+        enabled: false,
+        inboundUrl: 'https://strm.example.com/api/webhook/emby?token=tok&server_id=emby-2',
+      },
+    ]);
   });
 
   it('builds path mapping rules from selected task with fallback to first task', () => {

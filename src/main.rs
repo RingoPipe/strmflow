@@ -570,6 +570,9 @@ async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<Ser
         )),
         workflow_webhook_semaphore: coord.workflow_semaphore(),
         blocking_fs_semaphore: coord.blocking_fs_semaphore(),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx: shutdown_rx.clone(),
     };
 

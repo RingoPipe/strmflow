@@ -20,6 +20,7 @@ pub struct TimeShard {
     pub start_iso: Option<String>,
     pub end_iso: Option<String>,
     pub depth: u8,
+    pub retry_count: u8,
 }
 
 impl TimeShard {
@@ -36,6 +37,7 @@ impl TimeShard {
             start_iso: start_ts.map(Self::fmt_ts),
             end_iso: end_ts.map(Self::fmt_ts),
             depth,
+            retry_count: 0,
         }
     }
 }

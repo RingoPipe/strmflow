@@ -100,4 +100,93 @@ describe('EmbyWebhookTab', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('renders per-server callback URLs with copy buttons when multiple servers exist and hides copy buttons when secret is masked', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const serverUrlsVisible = [
+      {
+        serverId: 'emby-1',
+        serverName: '主 Emby',
+        enabled: true,
+        inboundUrl: 'https://strm.example.com/api/webhook/emby?token=abcdef123456&server_id=emby-1',
+      },
+      {
+        serverId: 'emby-2',
+        serverName: 'Emby 从节点',
+        enabled: false,
+        inboundUrl: 'https://strm.example.com/api/webhook/emby?token=abcdef123456&server_id=emby-2',
+      },
+    ];
+
+    const { container, rerender } = render(
+      <EmbyWebhookTab
+        webhookCfg={makeWebhookCfg({ callback_secret: 'abcdef123456' })}
+        webhookUrlInfo={makeUrlInfo({
+          inboundUrl: 'https://strm.example.com/api/webhook/emby?token=abcdef123456',
+          hasVisibleSecret: true,
+        })}
+        serverWebhookUrls={serverUrlsVisible}
+        onChangeWebhookCfg={vi.fn()}
+        onResetSecret={vi.fn()}
+      />
+    );
+
+    const perServerGroup = screen.getByRole('group', { name: '按服务器专属回调 URL' });
+    expect(perServerGroup.tagName).toBe('FIELDSET');
+    expect(screen.getByTitle('主 Emby')).toBeInTheDocument();
+    expect(screen.getByLabelText('主 Emby 回调接收 URL')).toHaveValue(
+      serverUrlsVisible[0].inboundUrl
+    );
+    expect(screen.getByLabelText('Emby 从节点 回调接收 URL')).toHaveValue(
+      serverUrlsVisible[1].inboundUrl
+    );
+    expect(screen.getByText('已启用')).toBeInTheDocument();
+    expect(screen.getByText('已停用')).toBeInTheDocument();
+
+    const copyButtons = screen.getAllByRole('button', { name: '复制' });
+    expect(copyButtons).toHaveLength(3);
+    await user.click(copyButtons[2]);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(serverUrlsVisible[1].inboundUrl);
+    });
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    rerender(
+      <EmbyWebhookTab
+        webhookCfg={makeWebhookCfg({ callback_secret: '' })}
+        webhookUrlInfo={makeUrlInfo({ hasVisibleSecret: false })}
+        serverWebhookUrls={[
+          {
+            serverId: 'emby-1',
+            serverName: '主 Emby',
+            enabled: true,
+            inboundUrl:
+              'https://strm.example.com/api/webhook/emby?token=<已隐藏，留空保持不变，点击重置生成新密钥>&server_id=emby-1',
+          },
+          {
+            serverId: 'emby-2',
+            serverName: 'Emby 从节点',
+            enabled: true,
+            inboundUrl:
+              'https://strm.example.com/api/webhook/emby?token=<已隐藏，留空保持不变，点击重置生成新密钥>&server_id=emby-2',
+          },
+        ]}
+        onChangeWebhookCfg={vi.fn()}
+        onResetSecret={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('group', { name: '按服务器专属回调 URL' }).tagName).toBe('FIELDSET');
+    expect(screen.queryByRole('button', { name: '复制' })).not.toBeInTheDocument();
+  });
 });

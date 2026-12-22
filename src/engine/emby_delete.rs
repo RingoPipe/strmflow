@@ -1,13 +1,18 @@
-use super::{CircuitBreakerScanRequirement, SyncCoordinator, INCREMENTAL_DELETE_WINDOW};
+use super::{CircuitBreakerScanRequirement, SyncCoordinator};
 use crate::db::EMBY_DELETE_APPROVAL_REASON_PREFIX;
 use crate::metadata::gc_after_strm_deleted;
-use crate::models::{AppConfig, ApprovalBatchKind, PendingApprovalBatch, SyncTask};
+use crate::models::{
+    AppConfig, ApprovalBatchKind, PendingApprovalBatch, SyncTask, DEFAULT_MAX_DELETE_COUNT,
+    DEFAULT_MAX_DELETE_RATIO,
+};
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 use uuid::Uuid;
+
+pub(super) const EMBY_DEFAULT_ROOT_TASK_ID: &str = "__emby_default_strm_root__";
+const EMBY_DEFAULT_ROOT_TASK_NAME: &str = "默认 STRM 根目录";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmbyDeleteOutcome {
@@ -106,59 +111,67 @@ fn resolve_emby_delete_target(
     }
 }
 
+struct EmbyBreakerScope {
+    task_id: String,
+    task_name: String,
+    circuit_breaker_enabled: bool,
+    max_delete_count: usize,
+    max_delete_ratio: f64,
+    strm_roots: Vec<PathBuf>,
+}
+
+impl EmbyBreakerScope {
+    fn from_match(matched: &MatchedEmbyTarget, cfg: &AppConfig) -> Self {
+        match matched.task {
+            Some(ref task) => Self {
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                circuit_breaker_enabled: task.circuit_breaker_enabled,
+                max_delete_count: task.max_delete_count,
+                max_delete_ratio: task.max_delete_ratio,
+                strm_roots: SyncCoordinator::collect_task_strm_roots(task),
+            },
+            None => Self {
+                task_id: EMBY_DEFAULT_ROOT_TASK_ID.to_string(),
+                task_name: EMBY_DEFAULT_ROOT_TASK_NAME.to_string(),
+                circuit_breaker_enabled: cfg.strm_defaults.default_circuit_breaker_enabled,
+                max_delete_count: DEFAULT_MAX_DELETE_COUNT,
+                max_delete_ratio: DEFAULT_MAX_DELETE_RATIO,
+                strm_roots: vec![matched.canonical_root.clone()],
+            },
+        }
+    }
+}
+
 impl SyncCoordinator {
-    pub(super) fn recent_emby_delete_count_at(&self, task_id: &str, now: Instant) -> usize {
-        let mut map = self.recent_emby_deletes.lock();
-        let Some(entries) = map.get_mut(task_id) else {
-            return 0;
-        };
-        while let Some(&(ts, _)) = entries.front() {
-            if now.saturating_duration_since(ts) >= INCREMENTAL_DELETE_WINDOW {
-                entries.pop_front();
-            } else {
-                break;
-            }
-        }
-        if entries.is_empty() {
-            map.remove(task_id);
-            return 0;
-        }
-        entries
-            .iter()
-            .fold(0usize, |acc, &(_, count)| acc.saturating_add(count))
-    }
-
-    pub(super) fn record_emby_delete_at(&self, task_id: &str, count: usize, now: Instant) {
-        if count == 0 {
-            return;
-        }
-        let mut map = self.recent_emby_deletes.lock();
-        let entries = map.entry(task_id.to_string()).or_default();
-        while let Some(&(ts, _)) = entries.front() {
-            if now.saturating_duration_since(ts) >= INCREMENTAL_DELETE_WINDOW {
-                entries.pop_front();
-            } else {
-                break;
-            }
-        }
-        entries.push_back((now, count));
-    }
-
     async fn check_emby_circuit_breaker(
         &self,
-        task: &SyncTask,
+        scope: &EmbyBreakerScope,
         canonical_strm: &Path,
         blocking_fs_semaphore: &Arc<tokio::sync::Semaphore>,
     ) -> Result<Option<EmbyDeleteOutcome>> {
-        if !task.circuit_breaker_enabled {
+        if !scope.circuit_breaker_enabled {
             return Ok(None);
         }
-        let recent = self.recent_emby_delete_count_at(&task.id, Instant::now());
+        let recent = match self.recent_task_delete_count(&scope.task_id).await {
+            Ok(count) => count,
+            Err(err) => {
+                self.emit_log(
+                    "WARN",
+                    "DeleteGuard",
+                    format!(
+                        "读取任务 '{}' 近期删除计数失败，已中止 Emby 删除同步: {}",
+                        scope.task_name, err
+                    ),
+                );
+                return Err(err);
+            }
+        };
         let effective_deletes = recent.saturating_add(1);
         let scan_req = Self::circuit_breaker_scan_requirement(
-            task.circuit_breaker_enabled,
-            task.max_delete_count,
-            task.max_delete_ratio,
+            scope.circuit_breaker_enabled,
+            scope.max_delete_count,
+            scope.max_delete_ratio,
             effective_deletes,
             0,
         );
@@ -168,18 +181,14 @@ impl SyncCoordinator {
             let Ok(_fs_permit) = Arc::clone(blocking_fs_semaphore).acquire_owned().await else {
                 return Ok(Some(EmbyDeleteOutcome::SemaphoreClosed));
             };
-            Self::count_existing_strms_for_breaker(
-                scan_req,
-                recent,
-                Self::collect_task_strm_roots(task),
-            )
-            .await?
+            Self::count_existing_strms_for_breaker(scan_req, recent, scope.strm_roots.clone())
+                .await?
         };
         let total_existing_strms = disk_existing_strms.saturating_add(recent);
         let Some(trigger) = Self::evaluate_circuit_breaker_with_window(
-            task.circuit_breaker_enabled,
-            task.max_delete_count,
-            task.max_delete_ratio,
+            scope.circuit_breaker_enabled,
+            scope.max_delete_count,
+            scope.max_delete_ratio,
             1,
             recent,
             super::INCREMENTAL_DELETE_WINDOW_MINS,
@@ -191,8 +200,8 @@ impl SyncCoordinator {
         let batch = PendingApprovalBatch {
             id: Uuid::new_v4().to_string(),
             kind: ApprovalBatchKind::DeleteCircuitBreaker,
-            task_id: task.id.clone(),
-            task_name: task.name.clone(),
+            task_id: scope.task_id.clone(),
+            task_name: scope.task_name.clone(),
             created_at: Utc::now(),
             reason: format!("{}{}", EMBY_DELETE_APPROVAL_REASON_PREFIX, trigger.message),
             breaker_meta: Some(trigger.meta),
@@ -218,7 +227,17 @@ impl SyncCoordinator {
         candidate: &Path,
         blocking_fs_semaphore: &Arc<tokio::sync::Semaphore>,
     ) -> Result<EmbyDeleteOutcome> {
-        let tasks = self.db.list_tasks().await.unwrap_or_default();
+        let tasks = match self.db.list_tasks().await {
+            Ok(tasks) => tasks,
+            Err(err) => {
+                self.emit_log(
+                    "WARN",
+                    "DeleteGuard",
+                    format!("读取同步任务列表失败，已中止 Emby 删除同步: {}", err),
+                );
+                return Err(err);
+            }
+        };
         let cfg_bg = cfg.clone();
         let cand_bg = candidate.to_path_buf();
         let resolution = {
@@ -246,13 +265,16 @@ impl SyncCoordinator {
             .lock_for_strm_dirs_cancellable(&lock_dirs, None)
             .await?;
 
-        if let Some(ref task) = matched.task {
-            if let Some(early_outcome) = self
-                .check_emby_circuit_breaker(task, &matched.canonical_strm, blocking_fs_semaphore)
-                .await?
-            {
-                return Ok(early_outcome);
-            }
+        let breaker_scope = EmbyBreakerScope::from_match(&matched, cfg);
+        if let Some(early_outcome) = self
+            .check_emby_circuit_breaker(
+                &breaker_scope,
+                &matched.canonical_strm,
+                blocking_fs_semaphore,
+            )
+            .await?
+        {
+            return Ok(early_outcome);
         }
 
         let (enable_gc, protect_subs, clean_empty) = match matched.task {
@@ -309,8 +331,16 @@ impl SyncCoordinator {
         };
 
         if matches!(outcome, EmbyDeleteOutcome::Deleted(_)) {
-            if let Some(ref task) = matched.task {
-                self.record_emby_delete_at(&task.id, 1, Instant::now());
+            if let Err(err) = self.record_task_deletes(&breaker_scope.task_id, 1).await {
+                self.emit_log(
+                    "WARN",
+                    "DeleteGuard",
+                    format!(
+                        "记录任务 '{}' 的 Emby 删除计数失败: {}",
+                        breaker_scope.task_name, err
+                    ),
+                );
+                return Err(err);
             }
         }
         Ok(outcome)
