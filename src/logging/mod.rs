@@ -31,7 +31,7 @@ pub use retention::{
     cleanup_expired_logs_in_dir, clear_log_files_in_dir, is_strmflow_log_file,
     should_run_log_retention_cleanup,
 };
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use retention::{
     cleanup_expired_logs_in_dir_with_tracker, clear_log_files_in_dir_with_tracker,
 };
