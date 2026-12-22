@@ -72,10 +72,15 @@ test.describe('Full-stack account pools management, health checks, and role prob
     await expect(createDialog).toBeVisible();
     await createDialog.getByLabel('号池名称').fill('Primary Sync Pool');
     await createDialog.getByLabel('备注说明').fill('Initial pool description');
-    await createDialog.locator('label', { hasText: 'Pool Alpha' }).locator('input[type="checkbox"]').check();
+    await createDialog
+      .locator('label', { hasText: 'Pool Alpha' })
+      .locator('input[type="checkbox"]')
+      .check();
     await createDialog.getByRole('button', { name: '保存号池' }).click();
     await expect(createDialog).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Primary Sync Pool', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Primary Sync Pool', exact: true })
+    ).toBeVisible();
 
     // Edit pool to add the second member and update description.
     await page.getByRole('button', { name: '更多号池操作：Primary Sync Pool' }).click();
@@ -83,7 +88,10 @@ test.describe('Full-stack account pools management, health checks, and role prob
     const editDialog = page.getByRole('dialog');
     await expect(editDialog).toBeVisible();
     await editDialog.getByLabel('备注说明').fill('Updated pool with 2 members');
-    await editDialog.locator('label', { hasText: 'Pool Beta' }).locator('input[type="checkbox"]').check();
+    await editDialog
+      .locator('label', { hasText: 'Pool Beta' })
+      .locator('input[type="checkbox"]')
+      .check();
     await editDialog.getByRole('button', { name: '保存号池' }).click();
     await expect(editDialog).toHaveCount(0);
 

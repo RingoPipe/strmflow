@@ -11,7 +11,7 @@ import type {
   SaProvisionRunReport,
 } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
-import { isGcpApiDisabledError } from '../GcpApiEnableCard';
+import { isGcpApiDisabledError } from '../gcpApiHelpers';
 import type { SaDriveRoleOption } from '../SaAuthModeConfigurator';
 import {
   filterGcpCapableAccounts,

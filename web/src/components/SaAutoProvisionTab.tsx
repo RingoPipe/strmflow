@@ -10,13 +10,7 @@ import {
 } from './accounts/sa-provision/useSaAutoProvision';
 
 export { CopySaEmailsBox } from './accounts/CopySaEmailsBox';
-export {
-  GCP_REQUIRED_APIS,
-  GcpApiEnableCard,
-  extractDisabledApiFromError,
-  extractGcpProjectFromClientOrError,
-  isGcpApiDisabledError,
-} from './accounts/GcpApiEnableCard';
+export { GcpApiEnableCard } from './accounts/GcpApiEnableCard';
 
 export type { SaAutoProvisionTabProps };
 

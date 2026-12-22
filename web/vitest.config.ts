@@ -1,8 +1,9 @@
-import { defineConfig } from 'vitest/config';
+import { defineConfig, type ViteUserConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig({
-  plugins: [react()],
+  // Vitest 3 bundles Vite 6 plugin types while @vitejs/plugin-react targets Vite 8.
+  plugins: [react()] as ViteUserConfig['plugins'],
   test: {
     environment: 'jsdom',
     globals: true,
@@ -17,6 +18,7 @@ export default defineConfig({
       exclude: [
         'src/**/*.test.{ts,tsx}',
         'src/test/**',
+        'src/types.ts',
         'src/types/**',
         'src/**/*.d.ts',
         'src/main.tsx',

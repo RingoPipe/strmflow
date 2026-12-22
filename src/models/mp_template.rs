@@ -970,7 +970,7 @@ mod tests {
                 release_summary: None,
             };
 
-        // 1. MP template configured: skips duplicate 1080p already in episode_label
+        // MP template configured: skips duplicate 1080p already in episode_label.
         let rec_mp = make_rec(
             "added",
             "S01E10 · 1080p",
@@ -992,7 +992,7 @@ mod tests {
             Some("简繁特效 · Crunchyroll@Nest")
         );
 
-        // 2. Unconfigured MP templates: falls back to built-in regex parser
+        // Unconfigured MP templates: falls back to built-in regex parser.
         let rec_fallback = make_rec(
             "added",
             "S01E10 · 1080p",
@@ -1003,21 +1003,21 @@ mod tests {
             Some("WEB-DL · Crunchyroll")
         );
 
-        // 3. Movie without resolution in episode_label includes resolution in summary
+        // Movie without resolution in episode_label includes resolution in summary.
         let rec_movie = make_rec("added", "", "Dune (2024) 2160p.REMUX.DV.WiKi.mkv");
         assert_eq!(
             build_activity_release_summary(&rec_movie, "", "").as_deref(),
             Some("2160p · REMUX · DoVi · WiKi")
         );
 
-        // 4. Folder deletion returns None so directory name stays intact
+        // Folder deletion returns None so directory name stays intact.
         let rec_folder = make_rec("folder_deleted", "", "Season 7");
         assert_eq!(
             build_activity_release_summary(&rec_folder, P_SERVER_MOVIE_TPL, P_SERVER_TV_TPL),
             None
         );
 
-        // 5. Plain filename without recognizable specs returns None for frontend dedup fallback
+        // Plain filename without recognizable specs returns None for frontend dedup fallback.
         let rec_plain = make_rec("added", "", "extras.mkv");
         assert_eq!(build_activity_release_summary(&rec_plain, "", ""), None);
     }

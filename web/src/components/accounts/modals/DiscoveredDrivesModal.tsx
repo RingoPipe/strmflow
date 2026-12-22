@@ -4,7 +4,7 @@ import { drivesApi } from '../../../api/drives';
 import { Modal } from '../../ui/Modal';
 import { ScrollableTable } from '../../ui/ScrollableTable';
 import { btnPrimaryCls, btnSecondaryCls, tableTdCls, tableThCls } from '../../ui/styles';
-import { useConfirm } from '../../ui/ConfirmDialog';
+import { useConfirm } from '../../ui/confirmContext';
 import { getErrorMessage } from '../../../utils/error';
 
 export interface DiscoveredDrivesData {

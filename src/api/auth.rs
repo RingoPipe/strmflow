@@ -763,5 +763,6 @@ async fn auth_logout(State(st): State<ApiState>, headers: HeaderMap, uri: Uri) -
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/auth/mod.rs"]
 mod tests;
