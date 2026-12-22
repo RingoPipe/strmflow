@@ -1994,7 +1994,7 @@ mod tests {
         std::fs::write(&allowed_ok, b"ok").unwrap();
         std::fs::write(&rclone_ok, b"ok").unwrap();
 
-        // 1. Operator-restricted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS = allowed_dir, rclone_dir)
+        // Operator-restricted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS = allowed_dir, rclone_dir).
         let restricted = MountSignFilePolicy {
             data_dir: Some(data_dir.clone()),
             raw_data_dir: None,
@@ -2023,7 +2023,7 @@ mod tests {
             );
         }
 
-        // 2. Unrestricted self-hosted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS unset)
+        // Unrestricted self-hosted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS unset).
         let unrestricted = MountSignFilePolicy {
             data_dir: Some(data_dir.clone()),
             raw_data_dir: None,
@@ -2089,7 +2089,7 @@ mod tests {
             );
         }
 
-        // 3. Unix trailing-slash symlink confinement bypass regressions
+        // Unix trailing-slash symlink confinement bypass regressions.
         #[cfg(unix)]
         {
             let escape_link = allowed_dir.join("escape_link");
