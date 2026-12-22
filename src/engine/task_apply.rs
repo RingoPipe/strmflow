@@ -1017,7 +1017,13 @@ impl SyncCoordinator {
                 return (true, remove_errors);
             }
             if let Ok(c) = std::fs::read(&sp_bg) {
-                let _ = std::fs::write(&sp_bg, c);
+                if let Err(err) = crate::path_utils::atomic_write_file(&sp_bg, &c) {
+                    tracing::warn!(
+                        path = %sp_bg.display(),
+                        error = %err,
+                        "Failed to atomically refresh wash-upgrade STRM file"
+                    );
+                }
             }
             let (Some(pdir), Some(stem)) =
                 (sp_bg.parent(), sp_bg.file_stem().and_then(|s| s.to_str()))

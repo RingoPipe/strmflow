@@ -1,7 +1,9 @@
 use super::full_sync_exec::{record_full_sync_metrics, FullSyncBodyArgs};
 use super::helpers::{has_retryable_apply_errors, should_use_sync_rclone_barrier};
 use super::incremental::PendingTaskDownstream;
-use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable};
+use super::locks::{
+    lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable, StrmDirLockManager,
+};
 use super::overlay::StagedTreeOverlay;
 use super::pool::ResolvedReadPool;
 use super::tree_pull::TreeRebuildOutcome;
@@ -25,6 +27,218 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub(super) const META_STAGE_DIR_PREFIX: &str = ".strmflow_stage_";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StrmArtifactCleanupReport {
+    pub removed_stage_dirs: usize,
+    pub removed_tmp_files: usize,
+}
+
+/// Deduplicates and prunes nested STRM root paths so ancestor roots subsume descendants.
+fn dedupe_and_prune_strm_roots(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut keyed: Vec<(String, PathBuf)> = candidates
+        .into_iter()
+        .filter_map(|path| {
+            let resolved =
+                crate::path_utils::canonicalize_clean(&path).unwrap_or_else(|_| path.clone());
+            let key = SyncCoordinator::normalize_strm_dir_key(&resolved);
+            if key.is_empty() {
+                None
+            } else {
+                Some((key, path))
+            }
+        })
+        .collect();
+    keyed.sort_by(|(ka, _), (kb, _)| ka.len().cmp(&kb.len()).then_with(|| ka.cmp(kb)));
+
+    let mut kept_keys: Vec<String> = Vec::with_capacity(keyed.len());
+    let mut kept_paths: Vec<PathBuf> = Vec::with_capacity(keyed.len());
+    for (key, path) in keyed {
+        if !kept_keys
+            .iter()
+            .any(|ancestor| StrmDirLockManager::paths_overlap(ancestor, &key))
+        {
+            kept_keys.push(key);
+            kept_paths.push(path);
+        }
+    }
+    kept_paths
+}
+
+/// Collects deduplicated, non-nested STRM root directories configured across sync tasks,
+/// including `folder_mappings[*].strm_sub_dir` overrides.
+pub fn collect_task_strm_roots(tasks: &[SyncTask]) -> Vec<PathBuf> {
+    let mut raw_roots = Vec::new();
+    for task in tasks {
+        raw_roots.extend(SyncCoordinator::collect_task_strm_roots(task));
+    }
+    dedupe_and_prune_strm_roots(raw_roots)
+}
+
+fn cleanup_single_strm_root(root: &Path, ctrl: Option<&JobControl>) -> StrmArtifactCleanupReport {
+    let mut report = StrmArtifactCleanupReport::default();
+    if ctrl.is_some_and(JobControl::is_cancelled) {
+        return report;
+    }
+    let Ok(canon) = crate::path_utils::canonicalize_clean(root) else {
+        return report;
+    };
+    if !canon.is_dir() {
+        return report;
+    }
+    let mut iter = walkdir::WalkDir::new(&canon)
+        .follow_links(false)
+        .into_iter();
+    while let Some(entry_res) = iter.next() {
+        if ctrl.is_some_and(JobControl::is_cancelled) {
+            break;
+        }
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(err) => {
+                tracing::warn!(
+                    root = %canon.display(),
+                    error = %err,
+                    "Failed to traverse STRM root during startup artifact cleanup"
+                );
+                continue;
+            }
+        };
+        if entry.depth() == 0 {
+            continue;
+        }
+        let fname = entry.file_name().to_string_lossy();
+        let ftype = entry.file_type();
+        if ftype.is_dir() && fname.starts_with(META_STAGE_DIR_PREFIX) {
+            match std::fs::remove_dir_all(entry.path()) {
+                Ok(()) => report.removed_stage_dirs += 1,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    tracing::warn!(
+                        path = %entry.path().display(),
+                        error = %err,
+                        "Failed to remove orphaned metadata stage directory on startup"
+                    );
+                }
+            }
+            iter.skip_current_dir();
+            continue;
+        }
+        if ftype.is_file()
+            && fname.starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
+            && fname.ends_with(crate::path_utils::ATOMIC_TMP_FILE_SUFFIX)
+        {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => report.removed_tmp_files += 1,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    tracing::warn!(
+                        path = %entry.path().display(),
+                        error = %err,
+                        "Failed to remove orphaned atomic temp file on startup"
+                    );
+                }
+            }
+        }
+    }
+    report
+}
+
+/// Best-effort startup cleanup for orphaned `.strmflow_stage_*` directories and
+/// `.strmflow_meta_*.tmp` sibling files left behind under configured STRM roots.
+pub fn cleanup_orphaned_strm_artifacts(roots: &[PathBuf]) -> StrmArtifactCleanupReport {
+    let mut report = StrmArtifactCleanupReport::default();
+    for root in dedupe_and_prune_strm_roots(roots.to_vec()) {
+        let sub = cleanup_single_strm_root(&root, None);
+        report.removed_stage_dirs += sub.removed_stage_dirs;
+        report.removed_tmp_files += sub.removed_tmp_files;
+    }
+    report
+}
+
+impl SyncCoordinator {
+    /// Cleans orphaned STRM artifacts per root while holding that root's `strm_dir_locks`
+    /// guard so cleanup never races with active sync temp files.
+    pub async fn cleanup_orphaned_strm_artifacts_locked(
+        &self,
+        roots: &[PathBuf],
+        ctrl: Option<Arc<JobControl>>,
+    ) -> StrmArtifactCleanupReport {
+        let mut report = StrmArtifactCleanupReport::default();
+        for root in roots {
+            if self.is_shutting_down() || ctrl.as_ref().is_some_and(|c| c.is_cancelled()) {
+                break;
+            }
+            let guard = match self
+                .lock_for_strm_dirs_cancellable(std::slice::from_ref(root), ctrl.as_deref())
+                .await
+            {
+                Ok(guard) => guard,
+                Err(_) => break,
+            };
+            let root_owned = root.clone();
+            let ctrl_bg = ctrl.clone();
+            match tokio::task::spawn_blocking(move || {
+                cleanup_single_strm_root(&root_owned, ctrl_bg.as_deref())
+            })
+            .await
+            {
+                Ok(sub) => {
+                    report.removed_stage_dirs += sub.removed_stage_dirs;
+                    report.removed_tmp_files += sub.removed_tmp_files;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        root = %root.display(),
+                        error = %err,
+                        "Background startup STRM artifact cleanup task failed"
+                    );
+                }
+            }
+            drop(guard);
+        }
+        report
+    }
+
+    /// Spawns a tracked background startup task to resolve task STRM roots and clean orphaned
+    /// staging directories and atomic temp files without blocking HTTP server startup.
+    pub fn spawn_startup_strm_artifact_cleanup(&self, tasks: Vec<SyncTask>) -> bool {
+        if tasks.is_empty() {
+            return false;
+        }
+        let coord = self.clone();
+        self.spawn_background_task(async move {
+            let shutdown_ctrl = coord.shutdown_linked_control();
+            if shutdown_ctrl.control().is_cancelled() {
+                return;
+            }
+            let roots =
+                match tokio::task::spawn_blocking(move || collect_task_strm_roots(&tasks)).await {
+                    Ok(roots) => roots,
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed to resolve task STRM roots for background startup cleanup"
+                        );
+                        return;
+                    }
+                };
+            if roots.is_empty() {
+                return;
+            }
+            let report = coord
+                .cleanup_orphaned_strm_artifacts_locked(&roots, Some(shutdown_ctrl.control_arc()))
+                .await;
+            if report.removed_stage_dirs > 0 || report.removed_tmp_files > 0 {
+                tracing::info!(
+                    stage_dirs = report.removed_stage_dirs,
+                    tmp_files = report.removed_tmp_files,
+                    "Completed background startup STRM artifact cleanup"
+                );
+            }
+        })
+    }
+}
 
 pub(super) struct StagedMetaDownloadReq<'a> {
     pub(super) stage_parent: &'a Path,
@@ -2803,5 +3017,244 @@ impl SyncCoordinator {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod startup_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn test_cleanup_orphaned_strm_artifacts_removes_stage_dirs_and_meta_tmps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let strm_root = tmp.path().join("strm");
+        let movie_dir = strm_root.join("Movies");
+        let stage_dir = strm_root.join(format!("{}deadbeef", META_STAGE_DIR_PREFIX));
+        std::fs::create_dir_all(&movie_dir).unwrap();
+        std::fs::create_dir_all(stage_dir.join("nested")).unwrap();
+
+        let keep_strm = movie_dir.join("Inception.strm");
+        let keep_nfo = movie_dir.join("Inception.nfo");
+        let orphan_tmp = movie_dir.join(format!(
+            "{}123456{}",
+            crate::path_utils::ATOMIC_TMP_FILE_PREFIX,
+            crate::path_utils::ATOMIC_TMP_FILE_SUFFIX
+        ));
+        let keep_other_tmp = movie_dir.join("notes.tmp");
+        std::fs::write(&keep_strm, "http://example.com/inception.mkv").unwrap();
+        std::fs::write(&keep_nfo, "<movie/>").unwrap();
+        std::fs::write(&orphan_tmp, "partial").unwrap();
+        std::fs::write(&keep_other_tmp, "user").unwrap();
+        std::fs::write(stage_dir.join("nested/poster.jpg"), "partial").unwrap();
+
+        let report = cleanup_orphaned_strm_artifacts(&[strm_root.clone(), strm_root]);
+        assert_eq!(report.removed_stage_dirs, 1);
+        assert_eq!(report.removed_tmp_files, 1);
+
+        assert!(!stage_dir.exists());
+        assert!(!orphan_tmp.exists());
+        assert!(keep_strm.exists());
+        assert!(keep_nfo.exists());
+        assert!(keep_other_tmp.exists());
+    }
+
+    #[test]
+    fn test_collect_task_strm_roots_includes_mapping_overrides_and_prunes_nested() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_a = tmp.path().join("strm_a");
+        let root_b = tmp.path().join("strm_b");
+        let nested_b = root_b.join("Anime");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&nested_b).unwrap();
+
+        let make_task = |id: &str, out_dir: &Path, mappings: Vec<TaskFolderMapping>| SyncTask {
+            id: id.into(),
+            name: id.into(),
+            enabled: true,
+            drive_id: String::new(),
+            cloud_monitor_path: String::new(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: String::new(),
+            strm_output_dir: out_dir.to_string_lossy().to_string(),
+            folder_mappings: mappings,
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 2,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 10,
+            oversized_meta_approval_enabled: false,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: false,
+            circuit_breaker_enabled: false,
+            max_delete_count: 100,
+            max_delete_ratio: 0.5,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let task1 = make_task(
+            "t1",
+            &root_a,
+            vec![
+                TaskFolderMapping {
+                    cloud_path: "/Movies".into(),
+                    strm_sub_dir: "Movies".into(),
+                    ..Default::default()
+                },
+                TaskFolderMapping {
+                    cloud_path: "/Override".into(),
+                    strm_sub_dir: root_b.to_string_lossy().to_string(),
+                    ..Default::default()
+                },
+            ],
+        );
+        let task2 = make_task("t2", &nested_b, vec![]);
+
+        let roots = collect_task_strm_roots(&[task1, task2]);
+        let canon_roots: HashSet<PathBuf> = roots
+            .iter()
+            .map(|p| crate::path_utils::canonicalize_clean(p).unwrap())
+            .collect();
+        assert_eq!(canon_roots.len(), 2);
+        assert!(canon_roots.contains(&crate::path_utils::canonicalize_clean(&root_a).unwrap()));
+        assert!(canon_roots.contains(&crate::path_utils::canonicalize_clean(&root_b).unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_cleanup_orphaned_strm_artifacts_traverses_symlinked_root_without_following_inner_symlinks(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_strm = tmp.path().join("real_strm");
+        let outside_dir = tmp.path().join("outside");
+        let stage_dir = real_strm.join(format!("{}abc123", META_STAGE_DIR_PREFIX));
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let inner_tmp = real_strm.join(format!(
+            "{}inside{}",
+            crate::path_utils::ATOMIC_TMP_FILE_PREFIX,
+            crate::path_utils::ATOMIC_TMP_FILE_SUFFIX
+        ));
+        let outside_tmp = outside_dir.join(format!(
+            "{}outside{}",
+            crate::path_utils::ATOMIC_TMP_FILE_PREFIX,
+            crate::path_utils::ATOMIC_TMP_FILE_SUFFIX
+        ));
+        std::fs::write(&inner_tmp, b"orphan").unwrap();
+        std::fs::write(&outside_tmp, b"keep").unwrap();
+
+        let inner_link = real_strm.join("ext_link");
+        std::os::unix::fs::symlink(&outside_dir, &inner_link).unwrap();
+        let symlinked_root = tmp.path().join("strm_mount_link");
+        std::os::unix::fs::symlink(&real_strm, &symlinked_root).unwrap();
+
+        let report = cleanup_orphaned_strm_artifacts(&[symlinked_root]);
+        assert_eq!(report.removed_stage_dirs, 1);
+        assert_eq!(report.removed_tmp_files, 1);
+        assert!(!stage_dir.exists());
+        assert!(!inner_tmp.exists());
+        assert!(outside_tmp.exists());
+    }
+
+    #[tokio::test]
+    async fn test_spawn_startup_strm_artifact_cleanup_waits_for_strm_dir_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        let orphan_tmp = strm_root.join(format!(
+            "{}locked_test{}",
+            crate::path_utils::ATOMIC_TMP_FILE_PREFIX,
+            crate::path_utils::ATOMIC_TMP_FILE_SUFFIX
+        ));
+        std::fs::write(&orphan_tmp, b"partial").unwrap();
+
+        let db = crate::db::Database::open(&tmp.path().join("test.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+            crate::integrations::IntegrationDispatcher::new().unwrap(),
+        );
+        let task = SyncTask {
+            id: "t_lock".into(),
+            name: "t_lock".into(),
+            enabled: true,
+            drive_id: String::new(),
+            cloud_monitor_path: String::new(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_root.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 2,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 10,
+            oversized_meta_approval_enabled: false,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: false,
+            circuit_breaker_enabled: false,
+            max_delete_count: 100,
+            max_delete_ratio: 0.5,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let guard = coord.try_lock_strm_dir(&strm_root).unwrap();
+        assert!(coord.spawn_startup_strm_artifact_cleanup(vec![task]));
+        tokio::task::yield_now().await;
+        assert!(
+            orphan_tmp.exists(),
+            "background cleanup must wait for strm_dir_locks before removing temp files"
+        );
+
+        drop(guard);
+        assert!(coord.drain_background_tasks(Duration::from_secs(5)).await);
+        assert!(!orphan_tmp.exists());
+        coord.shutdown_log_writer().await;
     }
 }

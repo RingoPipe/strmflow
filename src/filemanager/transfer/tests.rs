@@ -4769,3 +4769,47 @@ async fn test_local_to_cloud_move_reports_unlink_failure_and_preserves_uploaded_
         "uploaded cloud node must still be persisted in SQLite"
     );
 }
+
+#[test]
+fn test_atomic_copy_file_no_clobber_preserves_existing_and_cleans_tmp_on_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("src");
+    let dst_dir = tmp.path().join("dst");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+
+    let src_file = src_dir.join("movie.mkv");
+    let dst_file = dst_dir.join("movie.mkv");
+    std::fs::write(&src_file, b"SOURCE_PAYLOAD").unwrap();
+
+    crate::path_utils::atomic_copy_file_no_clobber(&src_file, &dst_file).unwrap();
+    assert_eq!(std::fs::read(&dst_file).unwrap(), b"SOURCE_PAYLOAD");
+
+    std::fs::write(&src_file, b"NEW_PAYLOAD").unwrap();
+    let collision_err = crate::path_utils::atomic_copy_file_no_clobber(&src_file, &dst_file)
+        .expect_err("existing destination must not be overwritten");
+    assert_eq!(collision_err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst_file).unwrap(), b"SOURCE_PAYLOAD");
+
+    let missing_src = src_dir.join("missing.mkv");
+    let failed_dst = dst_dir.join("failed.mkv");
+    let missing_err = crate::path_utils::atomic_copy_file_no_clobber(&missing_src, &failed_dst)
+        .expect_err("missing source must fail");
+    assert_eq!(missing_err.kind(), std::io::ErrorKind::NotFound);
+    assert!(!failed_dst.exists());
+
+    let leftover_tmps: Vec<_> = std::fs::read_dir(&dst_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
+                && n.ends_with(crate::path_utils::ATOMIC_TMP_FILE_SUFFIX)
+        })
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "no-clobber atomic copy must clean up sibling temp files on collision or error: {:?}",
+        leftover_tmps
+    );
+}

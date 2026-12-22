@@ -11,6 +11,98 @@ use tokio::io::AsyncWriteExt;
 pub(crate) const MAX_CHECKSUMS_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) const MAX_EXTRACTED_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+pub const SELF_UPDATE_TEMP_DIR_PREFIX: &str = "strmflow-self-update-";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct UpdaterCleanupReport {
+    pub removed_files: usize,
+    pub removed_dirs: usize,
+}
+
+/// Best-effort cleanup of stale updater artifacts beside `exe_path` (`<exe>.bak`,
+/// `.<exe>.update.tmp`) and leftover `strmflow-self-update-*` folders inside `temp_dir`.
+pub fn cleanup_stale_update_artifacts_in(
+    exe_path: Option<&Path>,
+    temp_dir: &Path,
+) -> UpdaterCleanupReport {
+    let mut report = UpdaterCleanupReport::default();
+
+    if let Some(exe) = exe_path {
+        if let (Some(parent), Some(file_name)) =
+            (exe.parent(), exe.file_name().and_then(|s| s.to_str()))
+        {
+            let candidates = [
+                parent.join(format!(".{}.update.tmp", file_name)),
+                parent.join(format!("{}.bak", file_name)),
+            ];
+            for path in candidates {
+                let is_file =
+                    std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file());
+                if !is_file {
+                    continue;
+                }
+                match std::fs::remove_file(&path) {
+                    Ok(()) => report.removed_files += 1,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            error = %err,
+                            "Failed to remove stale updater artifact file on startup"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    match std::fs::read_dir(temp_dir) {
+        Ok(rd) => {
+            for entry in rd.flatten() {
+                let name = entry.file_name();
+                if !name
+                    .to_string_lossy()
+                    .starts_with(SELF_UPDATE_TEMP_DIR_PREFIX)
+                {
+                    continue;
+                }
+                let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+                if !is_dir {
+                    continue;
+                }
+                let path = entry.path();
+                match std::fs::remove_dir_all(&path) {
+                    Ok(()) => report.removed_dirs += 1,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            error = %err,
+                            "Failed to remove stale updater temp directory on startup"
+                        );
+                    }
+                }
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            tracing::warn!(
+                path = %temp_dir.display(),
+                error = %err,
+                "Failed to scan temp directory for stale updater folders on startup"
+            );
+        }
+    }
+
+    report
+}
+
+/// Best-effort startup cleanup for stale native-binary self-update leftovers.
+pub fn cleanup_stale_update_artifacts() -> UpdaterCleanupReport {
+    let current_exe = std::env::current_exe().ok();
+    let temp_dir = std::env::temp_dir();
+    cleanup_stale_update_artifacts_in(current_exe.as_deref(), &temp_dir)
+}
 
 #[cfg(windows)]
 const WINDOWS_ROLLBACK_MAX_ATTEMPTS: usize = 5;
@@ -567,7 +659,8 @@ pub async fn apply_native_binary_update(
         .to_string();
 
     let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow-self-update-{}",
+        "{}{}",
+        SELF_UPDATE_TEMP_DIR_PREFIX,
         uuid::Uuid::new_v4().simple()
     ));
     tokio::fs::create_dir_all(&tmp_dir)
@@ -612,4 +705,45 @@ pub async fn apply_native_binary_update(
         "已完成 SHA-256 校验并替换二进制文件（{}），服务即将优雅退出以便由进程守护自动拉起新版本",
         current_exe.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cleanup_stale_update_artifacts_removes_only_updater_leftovers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        let temp_root = tmp.path().join("tmp");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&temp_root).unwrap();
+
+        let exe = bin_dir.join("strmflow");
+        let staged = bin_dir.join(".strmflow.update.tmp");
+        let backup = bin_dir.join("strmflow.bak");
+        let unrelated_bin_file = bin_dir.join("config.toml");
+        std::fs::write(&exe, b"bin").unwrap();
+        std::fs::write(&staged, b"staged").unwrap();
+        std::fs::write(&backup, b"bak").unwrap();
+        std::fs::write(&unrelated_bin_file, b"keep").unwrap();
+
+        let stale_dir = temp_root.join(format!("{}abc123", SELF_UPDATE_TEMP_DIR_PREFIX));
+        let keep_dir = temp_root.join("other-temp-dir");
+        std::fs::create_dir_all(stale_dir.join("extracted")).unwrap();
+        std::fs::write(stale_dir.join("extracted/strmflow"), b"old").unwrap();
+        std::fs::create_dir_all(&keep_dir).unwrap();
+        std::fs::write(keep_dir.join("keep.txt"), b"keep").unwrap();
+
+        let report = cleanup_stale_update_artifacts_in(Some(&exe), &temp_root);
+        assert_eq!(report.removed_files, 2);
+        assert_eq!(report.removed_dirs, 1);
+
+        assert!(exe.exists());
+        assert!(unrelated_bin_file.exists());
+        assert!(!staged.exists());
+        assert!(!backup.exists());
+        assert!(!stale_dir.exists());
+        assert!(keep_dir.join("keep.txt").exists());
+    }
 }

@@ -473,6 +473,41 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
         coord = coord.with_log_filter_reloader(log_filter_reloader);
     }
 
+    let startup_data_dir = args.data_dir.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || {
+        let updater_report = strmflow::updater::binary::cleanup_stale_update_artifacts();
+        let rename_report =
+            strmflow::filemanager::recover_local_batch_rename_journals(&startup_data_dir);
+        if updater_report.removed_files > 0
+            || updater_report.removed_dirs > 0
+            || rename_report.rolled_back > 0
+            || rename_report.collisions > 0
+            || rename_report.errors > 0
+        {
+            tracing::info!(
+                updater_files = updater_report.removed_files,
+                updater_dirs = updater_report.removed_dirs,
+                rename_rolled_back = rename_report.rolled_back,
+                rename_collisions = rename_report.collisions,
+                rename_errors = rename_report.errors,
+                "Completed startup updater cleanup and batch-rename recovery"
+            );
+        }
+    })
+    .await
+    {
+        tracing::warn!(error = %err, "Startup recovery task failed");
+    }
+
+    let startup_tasks = db.list_tasks().await.unwrap_or_else(|err| {
+        tracing::warn!(
+            error = %err,
+            "Failed to list sync tasks for background STRM artifact cleanup"
+        );
+        Vec::new()
+    });
+    coord.spawn_startup_strm_artifact_cleanup(startup_tasks);
+
     // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
     let scheduler_handle = spawn_background_schedulers(
         coord.clone(),
