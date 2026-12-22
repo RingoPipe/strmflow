@@ -1101,3 +1101,405 @@ async fn test_broadcast_notification_sync_task_preserves_title_and_body_across_m
 
     srv_handle.abort();
 }
+
+#[tokio::test]
+async fn test_send_telegram_studio_test_events_and_format_modes() {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+
+    let rich_status = Arc::new(AtomicU16::new(200));
+    let rich_hits = Arc::new(AtomicUsize::new(0));
+    let msg_hits = Arc::new(AtomicUsize::new(0));
+    let last_rich = Arc::new(Mutex::new(serde_json::Value::Null));
+    let last_msg = Arc::new(Mutex::new(serde_json::Value::Null));
+
+    let app = Router::new()
+        .route(
+            "/botSTUDIO_TOK/sendRichMessage",
+            post({
+                let status = Arc::clone(&rich_status);
+                let hits = Arc::clone(&rich_hits);
+                let out = Arc::clone(&last_rich);
+                move |Json(body): Json<serde_json::Value>| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    *out.lock() = body;
+                    match status.load(Ordering::SeqCst) {
+                        400 => (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "ok": false,
+                                "description": "Bad Request: can't parse entities"
+                            })),
+                        ),
+                        401 => (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({ "ok": false, "description": "Unauthorized" })),
+                        ),
+                        502 => (
+                            StatusCode::BAD_GATEWAY,
+                            Json(json!({ "ok": false, "description": "Bad Gateway" })),
+                        ),
+                        _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/botSTUDIO_TOK/sendMessage",
+            post({
+                let hits = Arc::clone(&msg_hits);
+                let out = Arc::clone(&last_msg);
+                move |Json(body): Json<serde_json::Value>| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    *out.lock() = body;
+                    (StatusCode::OK, Json(json!({ "ok": true })))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+
+    let tg = TelegramChannelConfig {
+        enabled: true,
+        bot_token: "STUDIO_TOK".into(),
+        chat_id: "-100300".into(),
+        parse_mode: "rich_html".into(),
+        ..Default::default()
+    };
+
+    for (event, scenario, expected_label) in [
+        ("realtime_strm", "single", "单目录"),
+        ("sync_task", "single", "单目录"),
+        ("circuit_breaker", "", ""),
+        ("unknown_custom_event", "single", "单目录"),
+    ] {
+        let rich_ok = dispatcher
+            .send_telegram_studio_test(
+                &dispatcher.lan_client,
+                &tg,
+                event,
+                scenario,
+                Some("rich_html"),
+            )
+            .await
+            .unwrap();
+        assert!(rich_ok.contains("Rich"), "event {} got {}", event, rich_ok);
+        if !expected_label.is_empty() {
+            assert!(rich_ok.contains(expected_label));
+        }
+        assert!(last_rich.lock()["rich_message"]["html"].is_string());
+
+        let html_ok = dispatcher
+            .send_telegram_studio_test(&dispatcher.lan_client, &tg, event, scenario, Some("html"))
+            .await
+            .unwrap();
+        assert!(html_ok.contains("普通消息"));
+        assert_eq!(last_msg.lock()["parse_mode"], "HTML");
+
+        let md_ok = dispatcher
+            .send_telegram_studio_test(
+                &dispatcher.lan_client,
+                &tg,
+                event,
+                scenario,
+                Some("markdown"),
+            )
+            .await
+            .unwrap();
+        assert!(md_ok.contains("普通消息"));
+        assert_eq!(last_msg.lock()["parse_mode"], "MarkdownV2");
+
+        let plain_ok = dispatcher
+            .send_telegram_studio_test(&dispatcher.lan_client, &tg, event, scenario, Some("plain"))
+            .await
+            .unwrap();
+        assert!(plain_ok.contains("普通消息"));
+        assert!(last_msg.lock().get("parse_mode").is_none());
+    }
+
+    // Format error on Rich HTML downgrades cleanly to legacy HTML for both sync and generic events.
+    rich_status.store(400, Ordering::SeqCst);
+    for event in ["realtime_strm", "circuit_breaker"] {
+        let degraded = dispatcher
+            .send_telegram_studio_test(
+                &dispatcher.lan_client,
+                &tg,
+                event,
+                "single",
+                Some("rich_html"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            degraded.contains("已降级普通消息"),
+            "expected legacy HTML downgrade for {}, got {}",
+            event,
+            degraded
+        );
+        assert_eq!(last_msg.lock()["parse_mode"], "HTML");
+    }
+
+    // 401 Unauthorized must not downgrade to sendMessage.
+    rich_status.store(401, Ordering::SeqCst);
+    let msg_before_401 = msg_hits.load(Ordering::SeqCst);
+    let err_401 = dispatcher
+        .send_telegram_studio_test(
+            &dispatcher.lan_client,
+            &tg,
+            "sync_task",
+            "single",
+            Some("rich_html"),
+        )
+        .await
+        .unwrap_err();
+    assert!(err_401.to_string().contains("401"));
+    assert_eq!(msg_hits.load(Ordering::SeqCst), msg_before_401);
+
+    // 5xx transient error must not downgrade to sendMessage.
+    rich_status.store(502, Ordering::SeqCst);
+    let msg_before_502 = msg_hits.load(Ordering::SeqCst);
+    let err_502 = dispatcher
+        .send_telegram_studio_test(
+            &dispatcher.lan_client,
+            &tg,
+            "circuit_breaker",
+            "",
+            Some("rich_html"),
+        )
+        .await
+        .unwrap_err();
+    assert!(err_502.to_string().contains("502"));
+    assert_eq!(msg_hits.load(Ordering::SeqCst), msg_before_502);
+
+    assert!(rich_hits.load(Ordering::SeqCst) > 0);
+    srv_handle.abort();
+}
+
+#[tokio::test]
+async fn test_send_telegram_studio_test_emby_event_cover_fallbacks_offline() {
+    use axum::{body::Bytes, http::StatusCode, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+
+    let rich_status = Arc::new(AtomicU16::new(200));
+    let photo_status = Arc::new(AtomicU16::new(200));
+    let photo_hits = Arc::new(AtomicUsize::new(0));
+    let msg_hits = Arc::new(AtomicUsize::new(0));
+    let last_rich_raw = Arc::new(Mutex::new(String::new()));
+    let last_photo_raw = Arc::new(Mutex::new(String::new()));
+    let last_msg = Arc::new(Mutex::new(serde_json::Value::Null));
+
+    let app = Router::new()
+        .route(
+            "/botEMBY_STUDIO/sendRichMessage",
+            post({
+                let status = Arc::clone(&rich_status);
+                let out = Arc::clone(&last_rich_raw);
+                move |body: Bytes| async move {
+                    *out.lock() = String::from_utf8_lossy(&body).to_string();
+                    match status.load(Ordering::SeqCst) {
+                        404 => (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({ "ok": false, "description": "Not Found" })),
+                        ),
+                        401 => (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({ "ok": false, "description": "Unauthorized" })),
+                        ),
+                        _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/botEMBY_STUDIO/sendPhoto",
+            post({
+                let status = Arc::clone(&photo_status);
+                let hits = Arc::clone(&photo_hits);
+                let out = Arc::clone(&last_photo_raw);
+                move |body: Bytes| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    *out.lock() = String::from_utf8_lossy(&body).to_string();
+                    match status.load(Ordering::SeqCst) {
+                        400 => (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "ok": false, "description": "Bad Request: wrong file" })),
+                        ),
+                        401 => (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({ "ok": false, "description": "Unauthorized" })),
+                        ),
+                        _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/botEMBY_STUDIO/sendMessage",
+            post({
+                let hits = Arc::clone(&msg_hits);
+                let out = Arc::clone(&last_msg);
+                move |Json(body): Json<serde_json::Value>| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    *out.lock() = body;
+                    (StatusCode::OK, Json(json!({ "ok": true })))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+
+    // Pre-seed all four Studio sample cover keys so emby_event tests stay 100% offline.
+    let fake_jpg = vec![0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+    {
+        let mut cache = dispatcher.poster_cache.lock();
+        for key in [
+            "studio_sample|suzume|poster",
+            "studio_sample|suzume|backdrop",
+            "studio_sample|frieren|poster",
+            "studio_sample|frieren|backdrop",
+        ] {
+            cache.insert(key.to_string(), fake_jpg.clone(), "image/jpeg");
+        }
+    }
+
+    let mut tg = TelegramChannelConfig {
+        enabled: true,
+        bot_token: "EMBY_STUDIO".into(),
+        chat_id: "-100400".into(),
+        parse_mode: "rich_html".into(),
+        emby_poster_style: "poster".into(),
+        ..Default::default()
+    };
+
+    // Rich HTML with cached inline poster sends multipart sendRichMessage.
+    let rich_ok = dispatcher
+        .send_telegram_studio_test(
+            &dispatcher.lan_client,
+            &tg,
+            "emby_event",
+            "movie",
+            Some("rich_html"),
+        )
+        .await
+        .unwrap();
+    assert!(rich_ok.contains("Rich"));
+    assert!(rich_ok.contains("电影"));
+    {
+        let raw = last_rich_raw.lock();
+        assert!(raw.contains("name=\"poster\"; filename=\"poster.jpg\""));
+        assert!(raw.contains("attach://poster"));
+    }
+
+    // Rich HTML failure (404) falls back to sendPhoto with cached backdrop.
+    tg.emby_poster_style = "backdrop".into();
+    rich_status.store(404, Ordering::SeqCst);
+    let photo_fallback = dispatcher
+        .send_telegram_studio_test(
+            &dispatcher.lan_client,
+            &tg,
+            "emby_event",
+            "movie",
+            Some("rich_html"),
+        )
+        .await
+        .unwrap();
+    assert!(photo_fallback.contains("已降级图文"));
+    assert!(last_photo_raw
+        .lock()
+        .contains("name=\"parse_mode\"\r\n\r\nHTML\r\n"));
+
+    // Rich HTML (404) + sendPhoto (400) falls back to sendMessage.
+    tg.emby_poster_style = "poster".into();
+    photo_status.store(400, Ordering::SeqCst);
+    let msg_fallback = dispatcher
+        .send_telegram_studio_test(
+            &dispatcher.lan_client,
+            &tg,
+            "emby_event",
+            "episode",
+            Some("rich_html"),
+        )
+        .await
+        .unwrap();
+    assert!(msg_fallback.contains("已降级普通消息"));
+    assert!(msg_fallback.contains("剧集"));
+    assert_eq!(last_msg.lock()["parse_mode"], "HTML");
+
+    // Standard modes send sendPhoto when available and fall back to sendMessage on 400.
+    tg.emby_poster_style = "backdrop".into();
+    photo_status.store(200, Ordering::SeqCst);
+    for (mode, expected_pm) in [
+        ("html", Some("HTML")),
+        ("markdown", Some("MarkdownV2")),
+        ("plain", None),
+    ] {
+        let ok_photo = dispatcher
+            .send_telegram_studio_test(
+                &dispatcher.lan_client,
+                &tg,
+                "emby_event",
+                "episode",
+                Some(mode),
+            )
+            .await
+            .unwrap();
+        assert!(ok_photo.contains("普通图文"));
+        if let Some(pm) = expected_pm {
+            assert!(last_photo_raw
+                .lock()
+                .contains(&format!("name=\"parse_mode\"\r\n\r\n{}\r\n", pm)));
+        } else {
+            assert!(!last_photo_raw.lock().contains("name=\"parse_mode\""));
+        }
+    }
+
+    photo_status.store(400, Ordering::SeqCst);
+    let std_msg_fallback = dispatcher
+        .send_telegram_studio_test(
+            &dispatcher.lan_client,
+            &tg,
+            "emby_event",
+            "episode",
+            Some("plain"),
+        )
+        .await
+        .unwrap();
+    assert!(std_msg_fallback.contains("普通消息"));
+    assert!(last_msg.lock().get("parse_mode").is_none());
+
+    // 401 Unauthorized on sendRichMessage must not cascade to sendPhoto or sendMessage.
+    rich_status.store(401, Ordering::SeqCst);
+    let photo_before = photo_hits.load(Ordering::SeqCst);
+    let msg_before = msg_hits.load(Ordering::SeqCst);
+    let err_401 = dispatcher
+        .send_telegram_studio_test(
+            &dispatcher.lan_client,
+            &tg,
+            "emby_event",
+            "movie",
+            Some("rich_html"),
+        )
+        .await
+        .unwrap_err();
+    assert!(err_401.to_string().contains("401"));
+    assert_eq!(photo_hits.load(Ordering::SeqCst), photo_before);
+    assert_eq!(msg_hits.load(Ordering::SeqCst), msg_before);
+
+    srv_handle.abort();
+}
