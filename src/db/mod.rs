@@ -8,10 +8,10 @@ mod search;
 mod tasks_logs;
 mod workflows;
 
-pub use accounts::ServiceAccountImportItem;
+pub use accounts::{CleanupDeleteAccountsOutcome, ServiceAccountImportItem};
 pub use drives::{
-    ClearWatchChannelOutcome, ClearedWatchChannel, DriveMetadataUpsert, DriveSettingsUpdate,
-    DriveSettingsUpdateOutcome, WatchChannelCas,
+    ClearWatchChannelOutcome, ClearedWatchChannel, ClearedWatchTarget, DriveMetadataUpsert,
+    DriveSettingsUpdate, DriveSettingsUpdateOutcome, WatchChannelCas,
 };
 pub use nodes::{
     CloudTransferDbBatch, IncrementalCommitSideEffects, IncrementalDeleteEvent,

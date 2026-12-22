@@ -306,12 +306,49 @@ async fn update_drive_remark(
     })))
 }
 
+pub(super) async fn stop_cleared_watch_targets(
+    coord: &crate::engine::SyncCoordinator,
+    targets: &[crate::db::ClearedWatchTarget],
+) {
+    for target in targets {
+        crate::engine::clear_watch_renewal_throttle(coord, &target.drive_id);
+        if target.watch.channel_id.is_empty() || target.watch.resource_id.is_empty() {
+            continue;
+        }
+        let Some(acc) = target.account.as_ref() else {
+            tracing::warn!(
+                drive_id = %target.drive_id,
+                account_id = %target.watch.account_id,
+                channel_id = %target.watch.channel_id,
+                "Skipping remote watch channel teardown because owning account record was unavailable"
+            );
+            continue;
+        };
+        if let Err(err) = coord
+            .gdrive
+            .stop_watch_channel(acc, &target.watch.channel_id, &target.watch.resource_id)
+            .await
+        {
+            tracing::warn!(
+                drive_id = %target.drive_id,
+                account_id = %acc.id,
+                channel_id = %target.watch.channel_id,
+                error = %err,
+                "Best-effort remote watch channel teardown failed after local cleanup"
+            );
+        }
+    }
+}
+
 async fn delete_drive(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.db.delete_drive(&id).await.map_err(internal_err)?;
+    let cleared_watch = st.coord.db.delete_drive(&id).await.map_err(internal_err)?;
     crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
+    if let Some(target) = cleared_watch {
+        stop_cleared_watch_targets(&st.coord, &[target]).await;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1858,5 +1895,171 @@ mod import_concurrency_tests {
         let clamped_utf8 = clamp_log_field(&long_utf8, 64);
         assert_eq!(clamped_utf8.chars().count(), 67);
         assert!(clamped_utf8.ends_with("..."));
+    }
+
+    #[tokio::test]
+    async fn test_delete_drive_endpoint_stops_watch_channel_and_tolerates_remote_failure() {
+        use crate::api::build_router;
+        use crate::api::test_support::build_test_api_state_with_gdrive_urls;
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use axum::routing::post;
+        use axum::Json as AxumJson;
+        use axum::Router;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tower::ServiceExt;
+
+        let stopped_channels: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let fail_remote = Arc::new(AtomicBool::new(false));
+        let stopped_clone = stopped_channels.clone();
+        let fail_clone = fail_remote.clone();
+
+        let mock_app = Router::new().route(
+            "/drive/v3/channels/stop",
+            post(move |AxumJson(payload): AxumJson<serde_json::Value>| {
+                let stopped = stopped_clone.clone();
+                let fail = fail_clone.clone();
+                async move {
+                    if let (Some(id), Some(res_id)) = (
+                        payload.get("id").and_then(|v| v.as_str()),
+                        payload.get("resourceId").and_then(|v| v.as_str()),
+                    ) {
+                        stopped.lock().push((id.to_string(), res_id.to_string()));
+                    }
+                    if fail.load(Ordering::SeqCst) {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    } else {
+                        StatusCode::NO_CONTENT
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "drive-del-token".into();
+        cfg.server.block_private_outbound = false;
+        let base_url = format!("http://{}", addr);
+        let state = build_test_api_state_with_gdrive_urls(tmp.path(), &cfg, &base_url, &base_url);
+
+        let acc = GoogleAccount {
+            id: "acc-drv-del".into(),
+            name: "Drive Owner".into(),
+            email: "owner@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rtok".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        state.coord.db.upsert_account(&acc).await.unwrap();
+        state
+            .coord
+            .gdrive
+            .seed_test_access_token(&acc.id, "mock-token-drive-del");
+
+        let make_drive = |drive_id: &str, ch: &str, res: &str| DriveRecord {
+            drive_id: drive_id.into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            drive_name: format!("Drive {}", drive_id),
+            is_team_drive: true,
+            start_page_token: "100".into(),
+            watch_channel_id: ch.into(),
+            watch_resource_id: res.into(),
+            watch_expiration: Some(1_900_000_000_000),
+            total_nodes: 1,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            remark: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_calibrated_at: None,
+            pull_stream_cap: 0,
+        };
+        state
+            .coord
+            .db
+            .upsert_drive(&make_drive("drv-api-1", "ch-api-1", "res-api-1"))
+            .await
+            .unwrap();
+        state
+            .coord
+            .db
+            .upsert_drive(&make_drive("drv-api-2", "ch-api-2", "res-api-2"))
+            .await
+            .unwrap();
+
+        let app = build_router(state.clone());
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/drives/drv-api-1")
+                    .header(header::AUTHORIZATION, "Bearer drive-del-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(state
+            .coord
+            .db
+            .get_drive("drv-api-1")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            *stopped_channels.lock(),
+            vec![("ch-api-1".to_string(), "res-api-1".to_string())]
+        );
+
+        // Remote stop_watch_channel failure must not block drive deletion.
+        fail_remote.store(true, Ordering::SeqCst);
+        let resp2 = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/drives/drv-api-2")
+                    .header(header::AUTHORIZATION, "Bearer drive-del-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert!(state
+            .coord
+            .db
+            .get_drive("drv-api-2")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            *stopped_channels.lock(),
+            vec![
+                ("ch-api-1".to_string(), "res-api-1".to_string()),
+                ("ch-api-2".to_string(), "res-api-2".to_string()),
+            ]
+        );
+
+        server_handle.abort();
     }
 }
