@@ -1969,6 +1969,131 @@ async fn test_emby_force_refresh_rejects_unmatched_http_url_without_calling_emby
 }
 
 #[tokio::test]
+async fn test_emby_force_refresh_partial_failure_returns_counts_and_warn_log() {
+    use axum::routing::{get, post};
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let ok_emby = Router::new()
+        .route(
+            "/emby/Items",
+            get(|| async { Json(json!({ "Items": [{ "Id": "ep-ok" }] })) }),
+        )
+        .route(
+            "/emby/Items/:id/Refresh",
+            post(|| async { StatusCode::NO_CONTENT }),
+        );
+    let ok_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ok_addr = ok_listener.local_addr().unwrap();
+    let ok_handle = tokio::spawn(async move {
+        let _ = axum::serve(ok_listener, ok_emby).await;
+    });
+
+    let bad_emby = Router::new().route(
+        "/emby/Items",
+        get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+    );
+    let bad_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bad_addr = bad_listener.local_addr().unwrap();
+    let bad_handle = tokio::spawn(async move {
+        let _ = axum::serve(bad_listener, bad_emby).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-ok".into(),
+        name: "Primary".into(),
+        enabled: true,
+        host: format!("http://{}", ok_addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    });
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-bad".into(),
+        name: "Secondary".into(),
+        enabled: true,
+        host: format!("http://{}", bad_addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    });
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let mut log_rx = state.coord.log_tx.subscribe();
+    let token = state.coord.db.load_config().unwrap().auth.api_token;
+    let app = build_router(state.clone());
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/force-refresh")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    json!({
+                        "target_path": "/strm/Movies/Demo.strm",
+                        "replace_all_metadata": false,
+                        "replace_all_images": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let body_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(body_json["failed_count"], 1);
+    assert_eq!(body_json["partial_failure"], true);
+    let results = body_json["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results[0].as_str().unwrap().contains("Emby [Primary]"));
+    assert!(results[1]
+        .as_str()
+        .unwrap()
+        .contains("Emby [Secondary] 刷新失败"));
+
+    let mut emitted = Vec::new();
+    while let Ok(entry) = log_rx.try_recv() {
+        if entry.scope == "EmbyForceRefresh" {
+            emitted.push((entry.level, entry.message));
+        }
+    }
+    assert!(
+        emitted
+            .iter()
+            .any(|(lvl, msg)| lvl == "SUCCESS" && msg.contains("Emby [Primary]")),
+        "expected SUCCESS log for Primary, got: {:?}",
+        emitted
+    );
+    assert!(
+        emitted
+            .iter()
+            .any(|(lvl, msg)| lvl == "WARN" && msg.contains("Emby [Secondary] 刷新失败")),
+        "expected WARN log for Secondary, got: {:?}",
+        emitted
+    );
+
+    state.coord.shutdown_log_writer().await;
+    ok_handle.abort();
+    bad_handle.abort();
+}
+
+#[tokio::test]
 async fn test_emby_delete_webhook_supports_secondary_server_trailing_slash_and_confinement() {
     let tmp = tempfile::TempDir::new().unwrap();
     let strm_root_primary = tmp.path().join("strm_primary");

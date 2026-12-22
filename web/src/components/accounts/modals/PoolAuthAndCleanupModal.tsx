@@ -141,7 +141,7 @@ export function PoolAuthAndCleanupModal({
       open={open}
       title={`号池授权与全链路清理 · ${pool.name}`}
       widthCls="max-w-5xl"
-      heightCls="sm:h-[min(640px,82dvh)]"
+      heightCls="sm:sf-modal-h-640"
       error={tab === 'grant' && grantSubmitError ? grantSubmitError : undefined}
       subheader={
         <UnderlineTabs

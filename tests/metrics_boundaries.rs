@@ -414,6 +414,7 @@ async fn verify_sse_active_clients_and_lagged_dropped_events(handle: &Prometheus
         coord: h.coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: vec![],
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),

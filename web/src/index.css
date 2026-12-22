@@ -542,7 +542,99 @@
   }
   .sf-app-shell {
     height: 100vh;
-    height: 100dvh;
+  }
+  .sf-min-h-viewport {
+    min-height: 100vh;
+  }
+  .sf-h-viewport {
+    height: 100vh;
+  }
+  .sf-h-90vh {
+    height: 90vh;
+  }
+  .sf-max-h-90vh {
+    max-height: 90vh;
+  }
+  .sf-max-h-70vh {
+    max-height: 70vh;
+  }
+  .sf-max-h-62vh {
+    max-height: 62vh;
+  }
+  .sf-modal-max-h {
+    max-height: calc(
+      100vh - 1rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+    );
+  }
+  .sf-modal-h-580 {
+    height: min(580px, 82vh);
+  }
+  .sf-modal-h-640 {
+    height: min(640px, 82vh);
+  }
+  .sf-modal-h-660 {
+    height: min(660px, 84vh);
+  }
+  .sf-modal-h-680 {
+    height: min(680px, 84vh);
+  }
+  .sf-palette-pt {
+    padding-top: max(3.5rem, calc(10vh + env(safe-area-inset-top, 0px)));
+  }
+  .sf-palette-list-max-h {
+    max-height: min(340px, 55vh);
+  }
+  .sf-drive-tree-h {
+    height: calc(100vh - 230px);
+  }
+  @supports (height: 100dvh) {
+    .sf-app-shell {
+      height: 100dvh;
+    }
+    .sf-min-h-viewport {
+      min-height: 100dvh;
+    }
+    .sf-h-viewport {
+      height: 100dvh;
+    }
+    .sf-h-90vh {
+      height: 90dvh;
+    }
+    .sf-max-h-90vh {
+      max-height: 90dvh;
+    }
+    .sf-max-h-70vh {
+      max-height: 70dvh;
+    }
+    .sf-max-h-62vh {
+      max-height: 62dvh;
+    }
+    .sf-modal-max-h {
+      max-height: calc(
+        100dvh - 1rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+      );
+    }
+    .sf-modal-h-580 {
+      height: min(580px, 82dvh);
+    }
+    .sf-modal-h-640 {
+      height: min(640px, 82dvh);
+    }
+    .sf-modal-h-660 {
+      height: min(660px, 84dvh);
+    }
+    .sf-modal-h-680 {
+      height: min(680px, 84dvh);
+    }
+    .sf-palette-pt {
+      padding-top: max(3.5rem, calc(10dvh + env(safe-area-inset-top, 0px)));
+    }
+    .sf-palette-list-max-h {
+      max-height: min(340px, 55dvh);
+    }
+    .sf-drive-tree-h {
+      height: calc(100dvh - 230px);
+    }
   }
   .sf-safe-top {
     padding-top: env(safe-area-inset-top, 0px);

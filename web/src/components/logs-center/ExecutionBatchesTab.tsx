@@ -7,6 +7,7 @@ import {
   FilterSelect,
   MetaTag,
   ScrollableTable,
+  SkeletonListRows,
   SkeletonTableRows,
   TabPanel,
   Toolbar,
@@ -167,7 +168,12 @@ export function ExecutionBatchesTab({
       <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
         {isMobile ? (
           loading ? (
-            <div className="py-10 text-center text-xs text-ink-muted">加载执行记录...</div>
+            <SkeletonListRows
+              rows={5}
+              variant="card"
+              label="加载执行记录..."
+              className="p-3 space-y-2.5"
+            />
           ) : filteredHistory.length === 0 ? (
             <div className="py-12 px-4 text-center text-sm text-ink-muted">
               {onlyEffective && historyCount > 0
@@ -189,13 +195,22 @@ export function ExecutionBatchesTab({
                 return (
                   <div
                     key={i}
-                    className="p-3.5 space-y-2 hover:bg-surface-subtle/55 transition-colors"
+                    data-testid={`batch-mobile-card-${i}`}
+                    onClick={() => onSelectDetail({ ts, st })}
+                    className="p-3.5 space-y-2 cursor-pointer hover:bg-surface-subtle/55 transition-colors"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-semibold text-sm text-ink-primary break-words">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectDetail({ ts, st });
+                          }}
+                          className="font-semibold text-sm text-left text-ink-primary hover:underline break-words rounded transition-colors"
+                        >
                           {st.task_name}
-                        </div>
+                        </button>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
                           <ExecutionModeBadge mode={st.mode} dryRun={st.dry_run} />
                           <span className="font-mono text-[11px] text-ink-muted tabular-nums">
@@ -206,8 +221,11 @@ export function ExecutionBatchesTab({
                       <button
                         type="button"
                         aria-label={`查看 ${st.task_name} (${t.main}) 执行明细`}
-                        onClick={() => onSelectDetail({ ts, st })}
-                        className={btnGhostCls}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectDetail({ ts, st });
+                        }}
+                        className={`${btnGhostCls} shrink-0`}
                       >
                         明细
                       </button>

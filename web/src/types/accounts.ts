@@ -201,7 +201,7 @@ export interface AccountPool {
 
 export interface AccountHealthSnapshot {
   account_id: string;
-  status: 'healthy' | 'cooling' | 'dead' | 'disabled' | string;
+  status: 'healthy' | 'restricted' | 'cooling' | 'dead' | 'disabled' | string;
   inflight: number;
   total_requests: number;
   total_errors: number;
@@ -210,6 +210,7 @@ export interface AccountHealthSnapshot {
   cooldown_remaining_secs: number;
   dead_reason?: string | null;
   denied_drives: string[];
+  write_denied_drives?: string[];
 }
 
 type DriveRoleKind =

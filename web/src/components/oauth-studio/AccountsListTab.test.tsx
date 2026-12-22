@@ -319,4 +319,77 @@ describe('AccountsListTab', () => {
       expect(notify).toHaveBeenCalledWith('error', '删除账号失败');
     });
   });
+
+  it('excludes restricted, legacy denied-drive, and disabled accounts from healthy KPI and surfaces restricted counts', () => {
+    const healthyAcc = makeAccount({ id: 'acc-ok', name: 'Healthy SA' });
+    const restrictedAcc = makeAccount({ id: 'acc-rest', name: 'Restricted SA' });
+    const legacyDeniedAcc = makeAccount({ id: 'acc-legacy', name: 'Legacy Denied SA' });
+    const disabledAcc = makeAccount({ id: 'acc-dis', name: 'Disabled SA', enabled: false });
+
+    const health: AccountHealthSnapshot[] = [
+      {
+        account_id: 'acc-ok',
+        status: 'healthy',
+        inflight: 0,
+        total_requests: 10,
+        total_errors: 0,
+        avg_latency_ms: 40,
+        consecutive_failures: 0,
+        cooldown_remaining_secs: 0,
+        dead_reason: null,
+        denied_drives: [],
+      },
+      {
+        account_id: 'acc-rest',
+        status: 'restricted',
+        inflight: 0,
+        total_requests: 10,
+        total_errors: 1,
+        avg_latency_ms: 45,
+        consecutive_failures: 0,
+        cooldown_remaining_secs: 0,
+        dead_reason: null,
+        denied_drives: ['td-1'],
+      },
+      {
+        account_id: 'acc-legacy',
+        status: 'healthy',
+        inflight: 0,
+        total_requests: 8,
+        total_errors: 1,
+        avg_latency_ms: 50,
+        consecutive_failures: 0,
+        cooldown_remaining_secs: 0,
+        dead_reason: null,
+        denied_drives: ['td-2'],
+      },
+      {
+        account_id: 'acc-dis',
+        status: 'disabled',
+        inflight: 0,
+        total_requests: 0,
+        total_errors: 0,
+        avg_latency_ms: 0,
+        consecutive_failures: 0,
+        cooldown_remaining_secs: 0,
+        dead_reason: null,
+        denied_drives: [],
+      },
+    ];
+
+    render(
+      <AccountsListTabHarness
+        accounts={[healthyAcc, restrictedAcc, legacyDeniedAcc, disabledAcc]}
+        accountHealth={health}
+      />
+    );
+
+    expect(screen.getByText('1 / 4')).toBeInTheDocument();
+    expect(screen.getByText('25')).toBeInTheDocument();
+    expect(
+      screen.getByRole('img', { name: '1 健康 · 2 受限 · 0 冷却 · 0 失效 · 1 停用' })
+    ).toBeInTheDocument();
+    expect(screen.getByText('异常 / 受限凭证')).toBeInTheDocument();
+    expect(screen.getByText('冷却 0 · 受限 2 · 失效 0')).toBeInTheDocument();
+  });
 });

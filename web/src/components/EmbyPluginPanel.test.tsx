@@ -117,13 +117,19 @@ describe('EmbyPluginPanel', () => {
       expect(notify).toHaveBeenCalledWith('success', 'Home Emby v4.8.10 (1 个媒体库)');
     });
 
-    // Toggle server enabled switch via accessible aria-label
+    // Toggle server enabled switch via accessible aria-label, then re-enable before force refresh
     const toggle = screen.getByRole('switch', { name: '启用服务器 主 Emby' });
     expect(toggle).toHaveAttribute('aria-checked', 'true');
     await user.click(toggle);
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await user.click(toggle);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(2);
+    });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
 
     // Open Edit modal, fetch libraries, and click library location to jump to refresh tab
     await user.click(screen.getByRole('button', { name: '编辑' }));

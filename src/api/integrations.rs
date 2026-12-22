@@ -630,10 +630,10 @@ async fn emby_force_refresh(
             resolved.effective_path
         )));
     }
-    let mut msgs = st
+    let report = st
         .coord
         .dispatcher
-        .manual_force_refresh_emby_with_options(
+        .manual_force_refresh_emby_report(
             &cfg.emby_servers,
             req.server_id.as_deref().filter(|s| !s.is_empty()),
             &resolved.effective_path,
@@ -646,8 +646,12 @@ async fn emby_force_refresh(
         )
         .await
         .map_err(bad_request_err)?;
-    for m in &msgs {
-        st.coord.emit_log("SUCCESS", "EmbyForceRefresh", m.clone());
+    let mut msgs = Vec::with_capacity(report.entries.len() + 1);
+    for entry in &report.entries {
+        let level = if entry.failed { "WARN" } else { "SUCCESS" };
+        st.coord
+            .emit_log(level, "EmbyForceRefresh", entry.message.clone());
+        msgs.push(entry.message.clone());
     }
     if let Some(source_kind) = resolved.rewritten_from {
         let note = format!(
@@ -657,10 +661,14 @@ async fn emby_force_refresh(
         st.coord.emit_log("INFO", "EmbyForceRefresh", note.clone());
         msgs.insert(0, note);
     }
+    let failed_count = report.failed_count;
+    let partial_failure = failed_count > 0;
     Ok(Json(json!({
         "results": msgs,
         "resolved_path": resolved.effective_path,
-        "rewritten_from": resolved.rewritten_from
+        "rewritten_from": resolved.rewritten_from,
+        "failed_count": failed_count,
+        "partial_failure": partial_failure
     })))
 }
 
@@ -1411,7 +1419,7 @@ async fn test_outbound_webhook(
     let logs = st
         .coord
         .dispatcher
-        .notify_outbound_webhooks(&[hook], "Manual-Test", "test_drive", &[ev], &[])
+        .test_outbound_webhooks(&[hook], "Manual-Test", "test_drive", &[ev], &[])
         .await;
     for l in &logs {
         st.coord.emit_log("INFO", "WebhookTest", l.clone());

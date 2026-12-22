@@ -112,7 +112,39 @@ export function strategyLabel(s: PoolScheduleStrategy): string {
   }
 }
 
-export function HealthBadge({ health }: { health?: AccountHealthSnapshot }) {
+export interface HealthBadgeProps {
+  health?: AccountHealthSnapshot;
+  activeDriveId?: string;
+  driveNamesById?: Map<string, string>;
+}
+
+export function HealthBadge({ health, activeDriveId, driveNamesById }: HealthBadgeProps) {
+  const deniedDrives = health?.denied_drives ?? [];
+  const isRestricted =
+    health?.status === 'restricted' ||
+    ((!health?.status || health.status === 'healthy') && deniedDrives.length > 0);
+
+  if (isRestricted) {
+    const isCurrentDriveDenied = Boolean(activeDriveId && deniedDrives.includes(activeDriveId));
+    const affectedLabels = deniedDrives
+      .map((driveId) => driveNamesById?.get(driveId) || driveId)
+      .join('、');
+    const tooltip = affectedLabels
+      ? `受限网盘：${affectedLabels}（读取受限）· 点击重置健康可立即恢复`
+      : '部分网盘读取受限 · 点击重置健康可立即恢复';
+    return (
+      <span
+        title={tooltip}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-warning cursor-help"
+      >
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 rounded-full bg-amber-600 dark:bg-amber-400 shrink-0"
+        />
+        {isCurrentDriveDenied ? '当前盘受限' : '部分受限'}
+      </span>
+    );
+  }
   if (!health || health.status === 'healthy') {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary">

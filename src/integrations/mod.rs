@@ -22,7 +22,10 @@ pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_s
 pub(crate) use emby::{
     parse_emby_media_card_from_payload_with_mp, select_emby_public_link_for_webhook,
 };
-pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
+pub use emby::{
+    EmbyCoverFetchOptions, EmbyForceRefreshEntry, EmbyForceRefreshReport, EmbyLibraryBrief,
+    EmbyManualRefreshOptions, EmbyTestResult,
+};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
 pub(crate) use mapping::{
@@ -604,6 +607,16 @@ impl IntegrationDispatcher {
         .await
     }
 
+    pub async fn manual_force_refresh_emby_report(
+        &self,
+        servers: &[EmbyServerConfig],
+        server_id: Option<&str>,
+        target_path: &str,
+        opts: EmbyManualRefreshOptions,
+    ) -> Result<EmbyForceRefreshReport> {
+        emby::manual_force_refresh_emby_report(self, servers, server_id, target_path, opts).await
+    }
+
     pub async fn manual_force_refresh_emby_with_options(
         &self,
         servers: &[EmbyServerConfig],
@@ -921,7 +934,8 @@ impl IntegrationDispatcher {
     ) -> Result<String> {
         let plain = format!("{}\n{}", title, content);
         let payload = wechat::build_wechat_generic_payload(wc, "test", title, content, &plain);
-        wechat::send_wechat_payload(self, wc, &payload).await
+        wechat::send_wechat_payload_with_policy(self, wc, &payload, http::RetryPolicy::no_retry())
+            .await
     }
 
     pub async fn send_custom_notify(
