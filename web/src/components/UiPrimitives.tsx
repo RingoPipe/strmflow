@@ -54,6 +54,8 @@ export type { ScrollableRegionElement, ScrollableRegionProps } from './ui/Scroll
 
 export { DisclosureButton } from './ui/DisclosureButton';
 export type { DisclosureButtonProps } from './ui/DisclosureButton';
+export { CollapsiblePanel, DisclosureChevron } from './ui/CollapsiblePanel';
+export type { CollapsiblePanelProps, DisclosureChevronProps } from './ui/CollapsiblePanel';
 
 export { ToggleButtonGroup, ToggleButton } from './ui/ToggleButtonGroup';
 export type { ToggleButtonGroupProps, ToggleButtonProps } from './ui/ToggleButtonGroup';

@@ -1,7 +1,6 @@
-import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { AccountPool } from '../../../types';
 import { formatNodeScale } from '../../../utils/format';
-import { MetaTag } from '../../UiPrimitives';
+import { DisclosureChevron, MetaTag } from '../../UiPrimitives';
 import { strategyLabel } from '../poolScalePresets';
 import type { PoolDriveSelection } from './poolListHelpers';
 
@@ -35,11 +34,7 @@ export function PoolCardTitle({
         title={isCollapsed ? '点击展开号池成员明细' : '点击折叠号池成员明细'}
         className="inline-flex items-center gap-1.5 rounded-md -ml-1.5 px-1.5 py-0.5 text-left hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
       >
-        {isCollapsed ? (
-          <ChevronRight className="h-4 w-4 text-ink-muted shrink-0" />
-        ) : (
-          <ChevronDown className="h-4 w-4 text-ink-muted shrink-0" />
-        )}
+        <DisclosureChevron expanded={!isCollapsed} className="text-ink-muted" />
         <span className="font-semibold text-ink-primary">{pool.name}</span>
       </button>
       <MetaTag>{strategyLabel(pool.strategy)}</MetaTag>

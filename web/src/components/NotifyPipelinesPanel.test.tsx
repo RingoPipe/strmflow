@@ -74,7 +74,7 @@ describe('NotifyPipelinesPanel', () => {
     const saveBtn = screen.getByRole('button', { name: /保存配置/ });
     expect(saveBtn).toBeDisabled();
 
-    await user.type(await screen.findByLabelText(/Chat ID/), '-100123456');
+    await user.type(await screen.findByRole('textbox', { name: /Chat ID/ }), '-100123456');
     await user.click(screen.getByRole('switch', { name: '增量变更' }));
 
     expect(saveBtn).toBeEnabled();
@@ -242,7 +242,7 @@ describe('NotifyPipelinesPanel', () => {
     const { notify } = renderNotifyPanel({ config: initialConfig, onSaveConfig });
 
     // Edit Telegram Chat ID without saving
-    const chatIdInput = await screen.findByLabelText(/Chat ID/);
+    const chatIdInput = await screen.findByRole('textbox', { name: /Chat ID/ });
     await user.clear(chatIdInput);
     await user.type(chatIdInput, 'unsaved-draft-chat');
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
@@ -286,7 +286,9 @@ describe('NotifyPipelinesPanel', () => {
 
     // Switch back to Telegram tab: unsaved edit is still preserved
     await user.click(screen.getByRole('tab', { name: 'Telegram' }));
-    expect(await screen.findByLabelText(/Chat ID/)).toHaveValue('unsaved-draft-chat');
+    expect(await screen.findByRole('textbox', { name: /Chat ID/ })).toHaveValue(
+      'unsaved-draft-chat'
+    );
 
     // Saving channel config merges onto live config (preserving deleted outbound_webhooks)
     await user.click(screen.getAllByRole('button', { name: /保存配置/ })[0]);

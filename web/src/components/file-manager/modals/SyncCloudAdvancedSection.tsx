@@ -1,8 +1,10 @@
 import { useId } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { ArrowDown, ArrowUp, SlidersHorizontal } from 'lucide-react';
 import type { CloudLinkType, StrmMode } from '../../../types';
 import {
+  CollapsiblePanel,
   DisclosureButton,
+  DisclosureChevron,
   FieldInput,
   FieldSelect,
   FormField,
@@ -35,18 +37,11 @@ export function SyncCloudAdvancedSection({
             <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
             高级 STRM 与过滤参数（模式、链接格式、扩展名、最小体积、排除词）
           </span>
-          {state.showAdvanced ? (
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          )}
+          <DisclosureChevron expanded={state.showAdvanced} />
         </DisclosureButton>
 
-        {state.showAdvanced && (
-          <div
-            id={advancedPanelId}
-            className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800"
-          >
+        <CollapsiblePanel open={state.showAdvanced} id={advancedPanelId}>
+          <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800">
             <FormField label="STRM 模式">
               <FieldSelect
                 value={state.strmMode}
@@ -141,7 +136,7 @@ export function SyncCloudAdvancedSection({
               </label>
             </div>
           </div>
-        )}
+        </CollapsiblePanel>
       </div>
 
       {state.result && (

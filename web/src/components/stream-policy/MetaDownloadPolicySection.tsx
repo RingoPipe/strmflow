@@ -1,5 +1,6 @@
+import { useId } from 'react';
 import { formatPerAccountLoad } from '../../utils/streamCalibration';
-import { FormRow } from '../UiPrimitives';
+import { CollapsiblePanel, FormRow } from '../UiPrimitives';
 import {
   CustomStreamCapSection,
   ManualStreamInput,
@@ -33,6 +34,7 @@ export function MetaDownloadPolicySection({
       streams,
       streamCap,
     });
+  const capPanelId = useId();
 
   return (
     <FormRow label={label} tip={tip} group>
@@ -44,6 +46,7 @@ export function MetaDownloadPolicySection({
           onSelectManual={() => onStreamsChange(isAuto ? autoEff : streams)}
           showCapToggle={!isLocalMount}
           capOpen={capOpen}
+          capControlsId={capPanelId}
           onToggleCap={onToggleCap}
         />
 
@@ -72,16 +75,18 @@ export function MetaDownloadPolicySection({
           />
         )}
 
-        {!isLocalMount && capOpen && (
-          <CustomStreamCapSection
-            checkboxLabel="自定义下载流上限"
-            inputAriaLabel="自定义下载流上限"
-            hasCustomCap={hasCustomCap}
-            streamCap={streamCap}
-            recCap={recCap}
-            hardCap={hardCap}
-            onStreamCapChange={onStreamCapChange}
-          />
+        {!isLocalMount && (
+          <CollapsiblePanel open={capOpen} id={capPanelId}>
+            <CustomStreamCapSection
+              checkboxLabel="自定义下载流上限"
+              inputAriaLabel="自定义下载流上限"
+              hasCustomCap={hasCustomCap}
+              streamCap={streamCap}
+              recCap={recCap}
+              hardCap={hardCap}
+              onStreamCapChange={onStreamCapChange}
+            />
+          </CollapsiblePanel>
         )}
 
         <StreamPolicyWarning text={warningText} />

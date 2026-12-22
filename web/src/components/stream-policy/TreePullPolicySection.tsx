@@ -1,5 +1,6 @@
+import { useId } from 'react';
 import { formatPerAccountLoad } from '../../utils/streamCalibration';
-import { FormRow } from '../UiPrimitives';
+import { CollapsiblePanel, FormRow } from '../UiPrimitives';
 import {
   CustomStreamCapSection,
   ManualStreamInput,
@@ -55,6 +56,7 @@ export function TreePullPolicySection({
     streamCap,
     calibratedAt,
   });
+  const capPanelId = useId();
 
   return (
     <FormRow label={label} tip={tip} group>
@@ -65,6 +67,7 @@ export function TreePullPolicySection({
           onSelectAuto={() => onModeChange('auto', recommendedManual)}
           onSelectManual={() => onModeChange('manual', recommendedManual)}
           capOpen={capOpen}
+          capControlsId={capPanelId}
           onToggleCap={onToggleCap}
         />
 
@@ -130,7 +133,7 @@ export function TreePullPolicySection({
           />
         )}
 
-        {capOpen && (
+        <CollapsiblePanel open={capOpen} id={capPanelId}>
           <CustomStreamCapSection
             checkboxLabel="自定义流上限"
             inputAriaLabel="自定义拉取流上限"
@@ -140,7 +143,7 @@ export function TreePullPolicySection({
             hardCap={hardCap}
             onStreamCapChange={onStreamCapChange}
           />
-        )}
+        </CollapsiblePanel>
 
         <StreamPolicyWarning text={warningText} />
 

@@ -1,6 +1,11 @@
 import { useId } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
-import { DisclosureButton, Toolbar, btnSecondaryCls } from '../../UiPrimitives';
+import {
+  CollapsiblePanel,
+  DisclosureButton,
+  DisclosureChevron,
+  Toolbar,
+  btnSecondaryCls,
+} from '../../UiPrimitives';
 import { GcpApiEnableCard } from '../GcpApiEnableCard';
 
 interface SaProvisionToolbarProps {
@@ -61,27 +66,21 @@ export function SaProvisionToolbar({
               className="inline-flex items-center gap-1 h-9 rounded-md px-2.5 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
             >
               <span>API 检查</span>
-              {showHostApiLinks ? (
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
+              <DisclosureChevron expanded={showHostApiLinks} sizeCls="h-3.5 w-3.5" />
             </DisclosureButton>
           </>
         }
       />
 
-      {showCard && (
-        <div id={apiLinksPanelId}>
-          <GcpApiEnableCard
-            mode="proactive"
-            defaultExpanded
-            clientId={clientId}
-            highlightOrgGroup={highlightOrgGroup}
-            onDismiss={onDismissHostApiLinks}
-          />
-        </div>
-      )}
+      <CollapsiblePanel open={showCard} id={apiLinksPanelId}>
+        <GcpApiEnableCard
+          mode="proactive"
+          defaultExpanded
+          clientId={clientId}
+          highlightOrgGroup={highlightOrgGroup}
+          onDismiss={onDismissHostApiLinks}
+        />
+      </CollapsiblePanel>
     </>
   );
 }
