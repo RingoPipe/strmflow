@@ -60,7 +60,18 @@ async fn test_apply_changes_to_task_overlapping_roots_count_existing_strms_once(
         .collect();
 
     let (stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert!(
@@ -174,7 +185,18 @@ async fn test_apply_changes_to_task_excluded_and_bdmv_creates_do_not_offset_dele
     }
 
     let (stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert!(
@@ -231,14 +253,16 @@ async fn test_apply_changes_to_task_rolling_delete_window_catches_drip_deletions
     // Dry run must neither delete files nor record deletes into the rolling window.
     let (dry_stats, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &first_batch,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &first_batch,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: true,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            true,
         )
         .await
         .unwrap();
@@ -249,14 +273,16 @@ async fn test_apply_changes_to_task_rolling_delete_window_catches_drip_deletions
     // First real batch of 10 deletes succeeds and is recorded in the rolling window.
     let (batch1_stats, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &first_batch,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &first_batch,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -292,14 +318,16 @@ async fn test_apply_changes_to_task_rolling_delete_window_catches_drip_deletions
     };
     let (add_stats, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &[add_only],
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &[add_only],
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -334,14 +362,16 @@ async fn test_apply_changes_to_task_rolling_delete_window_catches_drip_deletions
     }];
     let (rename_stats, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &rename_batch,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &rename_batch,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -352,14 +382,16 @@ async fn test_apply_changes_to_task_rolling_delete_window_catches_drip_deletions
     let second_batch: Vec<ResolvedCloudChange> = (11..=16).map(mk_del).collect();
     let (batch2_stats, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &second_batch,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &second_batch,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -519,7 +551,18 @@ async fn test_incremental_circuit_breaker_defers_deleted_and_moved_metadata() {
 
     let overlay = StagedTreeOverlay::default();
     let (stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
 

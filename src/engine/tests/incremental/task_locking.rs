@@ -169,14 +169,16 @@ async fn test_apply_changes_to_task_with_pool_snapshot_offloads_path_validation(
     let mut cached_read_pool: Option<ResolvedReadPool> = None;
     let (stats, _, _, _) = coord
         .apply_changes_to_task_with_pool_snapshot(
-            &task,
-            &acc,
-            &drive,
-            &changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "TestOffload",
+                dry_run: false,
+            },
             &snapshot,
-            &cfg,
-            "TestOffload",
-            false,
             &mut cached_read_pool,
             None,
             None,

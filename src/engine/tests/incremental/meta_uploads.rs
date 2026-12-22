@@ -365,14 +365,16 @@ async fn test_incremental_sync_oversized_meta_queueing_and_bypass_modes() {
     ];
     let (stats_queued, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &initial_changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &initial_changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -407,14 +409,16 @@ async fn test_incremental_sync_oversized_meta_queueing_and_bypass_modes() {
     )];
     let (stats_disabled, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &disabled_changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &disabled_changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -435,14 +439,16 @@ async fn test_incremental_sync_oversized_meta_queueing_and_bypass_modes() {
     )];
     let (stats_unlimited, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &unlimited_changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &unlimited_changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
