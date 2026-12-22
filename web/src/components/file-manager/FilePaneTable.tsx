@@ -398,7 +398,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 </th>
               </tr>
             </thead>
-            <tbody className="text-[13px]">
+            <tbody className="sf-tbody text-[13px]">
               {loading && displayedEntries.length === 0 ? (
                 <>
                   {[0, 1, 2, 3, 4].map((idx) => (

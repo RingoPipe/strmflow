@@ -80,12 +80,33 @@ describe('DeleteApprovalsModal', () => {
     expect(within(dialog).getByText('净删除数量超过阈值 (103 > 100)')).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: '全部忽略' })).not.toBeInTheDocument();
 
-    // Expand details and verify formatted entries and truncation indicator
-    const summary = within(dialog).getByText('本次待删路径 (1 目录 · 102 文件)');
-    await user.click(summary);
+    // Expand details via DisclosureButton and verify formatted entries and progressive controls
+    const toggleBtn = within(dialog).getByRole('button', {
+      name: '本次待删路径 (1 目录 · 102 文件)',
+    });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
     expect(within(dialog).getByText('[目录] /data/strm/Movies/OldDir')).toBeInTheDocument();
     expect(within(dialog).getByText('[STRM] /data/strm/Movies/File_0.strm')).toBeInTheDocument();
-    expect(within(dialog).getByText('... 其余 3 项已省略')).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText('[STRM] /data/strm/Movies/File_101.strm')
+    ).not.toBeInTheDocument();
+    expect(within(dialog).getByText('已显示 100 / 103')).toHaveClass('tabular-nums');
+    expect(within(dialog).getByRole('button', { name: '再显示 100 条' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '显示全部' })).toBeInTheDocument();
+
+    // Search finds items past index 100
+    const searchInput = within(dialog).getByRole('searchbox', { name: '筛选待删路径' });
+    await user.type(searchInput, 'File_101');
+    expect(within(dialog).getByText('[STRM] /data/strm/Movies/File_101.strm')).toBeInTheDocument();
+    expect(within(dialog).getByText('已显示 1 / 1（总计 103）')).toBeInTheDocument();
+
+    // Clear search and test progressive +100 expansion
+    await user.clear(searchInput);
+    await user.click(within(dialog).getByRole('button', { name: '再显示 100 条' }));
+    expect(within(dialog).getByText('[STRM] /data/strm/Movies/File_101.strm')).toBeInTheDocument();
+    expect(within(dialog).getByText('已显示 103 / 103')).toBeInTheDocument();
 
     const axeResults = await axe.run(dialog, {
       rules: { 'color-contrast': { enabled: false } },
@@ -99,6 +120,45 @@ describe('DeleteApprovalsModal', () => {
     // Header close button also invokes onClose
     await user.click(within(dialog).getByRole('button', { name: '关闭弹窗' }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('supports expand-all for batches with more than 200 pending delete paths', async () => {
+    const user = userEvent.setup();
+    const manyStrmPaths = Array.from({ length: 250 }, (_, i) => `/data/strm/Shows/Ep_${i}.strm`);
+    const approval = makeApproval({
+      id: 'batch-250',
+      task_name: 'Shows Sync',
+      reason: '净删除数量超过阈值',
+      delete_folder_paths: [],
+      delete_strm_paths: manyStrmPaths,
+    });
+
+    render(
+      <DeleteApprovalsModal
+        open
+        approvals={[approval]}
+        onClose={vi.fn()}
+        onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '本次待删路径 (250)' }));
+    expect(within(dialog).getByText('已显示 100 / 250')).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText('[STRM] /data/strm/Shows/Ep_249.strm')
+    ).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: '再显示 100 条' }));
+    expect(within(dialog).getByText('已显示 200 / 250')).toBeInTheDocument();
+    expect(within(dialog).getByText('[STRM] /data/strm/Shows/Ep_199.strm')).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText('[STRM] /data/strm/Shows/Ep_249.strm')
+    ).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: '显示全部' }));
+    expect(within(dialog).getByText('已显示 250 / 250')).toBeInTheDocument();
+    expect(within(dialog).getByText('[STRM] /data/strm/Shows/Ep_249.strm')).toBeInTheDocument();
   });
 
   it('previews queued delete_meta_paths and reports deleted metadata count on approve', async () => {

@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { CircuitBreakerMeta, PendingApprovalBatch } from '../../types';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
@@ -9,7 +10,14 @@ import {
   useActiveJobsState,
 } from '../../stores/activeJobsStore';
 import { notify } from '../../stores/toastStore';
-import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import {
+  DisclosureButton,
+  Modal,
+  btnDangerCls,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+} from '../UiPrimitives';
 
 interface DeleteApprovalsModalProps {
   open: boolean;
@@ -93,6 +101,108 @@ function formatPendingPathsSummary(folderCount: number, fileCount: number): stri
     return `本次待删路径 (${folderCount} 目录)`;
   }
   return `本次待删路径 (${fileCount})`;
+}
+
+const PATH_PAGE_SIZE = 100;
+
+function PendingDeletePathsDisclosure({
+  summaryLabel,
+  allPaths,
+}: {
+  summaryLabel: string;
+  allPaths: string[];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [query, setQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(PATH_PAGE_SIZE);
+  const panelId = useId();
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredPaths = useMemo(
+    () =>
+      normalizedQuery
+        ? allPaths.filter((p) => p.toLowerCase().includes(normalizedQuery))
+        : allPaths,
+    [allPaths, normalizedQuery]
+  );
+  const visiblePaths = filteredPaths.slice(0, visibleLimit);
+  const remainingCount = Math.max(0, filteredPaths.length - visiblePaths.length);
+
+  return (
+    <div className="text-[11px] text-ink-muted">
+      <DisclosureButton
+        expanded={expanded}
+        controlsId={panelId}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="inline-flex items-center gap-1 cursor-pointer hover:text-ink-primary transition-colors"
+      >
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        )}
+        <span className="tabular-nums">{summaryLabel}</span>
+      </DisclosureButton>
+      {expanded && (
+        <div
+          id={panelId}
+          className="mt-1.5 rounded border border-border-default bg-surface-canvas overflow-hidden"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 border-b border-border-subtle bg-surface-subtle/60">
+            <input
+              type="search"
+              aria-label="筛选待删路径"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setVisibleLimit(PATH_PAGE_SIZE);
+              }}
+              placeholder="按关键词搜索路径..."
+              className={`${inputCls} max-w-xs py-1 text-[11px] font-mono`}
+            />
+            <span className="font-mono tabular-nums text-[11px] text-ink-muted">
+              已显示 {visiblePaths.length} / {filteredPaths.length}
+              {normalizedQuery ? `（总计 ${allPaths.length}）` : ''}
+            </span>
+          </div>
+          <div className="max-h-44 overflow-y-auto p-2 font-mono text-[11px] space-y-0.5 text-ink-secondary">
+            {visiblePaths.length === 0 ? (
+              <div className="py-3 text-center text-ink-muted">未找到匹配的待删路径</div>
+            ) : (
+              visiblePaths.map((p, idx) => (
+                <div key={idx} className="break-all">
+                  {p}
+                </div>
+              ))
+            )}
+          </div>
+          {remainingCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 border-t border-border-subtle bg-surface-subtle/40">
+              <span className="tabular-nums text-[11px] text-ink-muted">
+                剩余 {remainingCount} 项未展开
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + PATH_PAGE_SIZE)}
+                  className={btnSecondaryCls}
+                >
+                  再显示 100 条
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(filteredPaths.length)}
+                  className={btnSecondaryCls}
+                >
+                  显示全部
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
@@ -598,23 +708,10 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                   </div>
                 </div>
                 {allPaths.length > 0 && (
-                  <details className="text-[11px] text-ink-muted">
-                    <summary className="cursor-pointer hover:text-ink-primary">
-                      {formatPendingPathsSummary(folderCount, fileCount)}
-                    </summary>
-                    <div className="mt-1.5 max-h-36 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800 bg-white dark:bg-surface-canvas p-2 font-mono text-[11px] space-y-0.5">
-                      {allPaths.slice(0, 100).map((p, idx) => (
-                        <div key={idx} className="break-all">
-                          {p}
-                        </div>
-                      ))}
-                      {allPaths.length > 100 && (
-                        <div className="text-ink-muted">
-                          ... 其余 {allPaths.length - 100} 项已省略
-                        </div>
-                      )}
-                    </div>
-                  </details>
+                  <PendingDeletePathsDisclosure
+                    summaryLabel={formatPendingPathsSummary(folderCount, fileCount)}
+                    allPaths={allPaths}
+                  />
                 )}
               </div>
             );

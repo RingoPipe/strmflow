@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { DriveRecord } from '../../../types';
 import { drivesApi } from '../../../api/drives';
 import {
@@ -34,7 +34,81 @@ export function DiscoveredDrivesModal({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const confirmDialog = useConfirm();
+  const [addingAll, setAddingAll] = useState(false);
+  const [addingDriveIds, setAddingDriveIds] = useState<Set<string>>(() => new Set());
   const existingDriveIds = useMemo(() => new Set(drives.map((d) => d.drive_id)), [drives]);
+  const pendingDrives = useMemo(
+    () => discovered.shared_drives.filter((sd) => !existingDriveIds.has(sd.id)),
+    [discovered.shared_drives, existingDriveIds]
+  );
+
+  const handleAddAll = async () => {
+    if (addingAll || addingDriveIds.size > 0) {
+      return;
+    }
+    setAddingAll(true);
+    let added = 0;
+    let failed = 0;
+    let lastError = '';
+    try {
+      for (const sd of pendingDrives) {
+        try {
+          await drivesApi.saveDrive({
+            drive_id: sd.id,
+            account_id: discovered.accountId,
+            drive_name: sd.name,
+            is_team_drive: true,
+          });
+          added++;
+        } catch (e: unknown) {
+          failed++;
+          lastError = getErrorMessage(e);
+        }
+      }
+      if (failed === 0) {
+        notify('success', `已批量添加 ${added} 个共享盘`);
+      } else if (added > 0) {
+        notify('error', `批量添加完成：成功 ${added} 个，失败 ${failed} 个（${lastError}）`);
+      } else {
+        notify('error', `批量添加失败（${failed} 个）：${lastError}`);
+      }
+      try {
+        await onRefreshAll();
+      } catch (e: unknown) {
+        notify('error', getErrorMessage(e));
+      }
+    } finally {
+      setAddingAll(false);
+    }
+  };
+
+  const handleAddSingle = async (sd: { id: string; name: string }) => {
+    if (addingAll || addingDriveIds.has(sd.id)) {
+      return;
+    }
+    setAddingDriveIds((prev) => {
+      const next = new Set(prev);
+      next.add(sd.id);
+      return next;
+    });
+    try {
+      await drivesApi.saveDrive({
+        drive_id: sd.id,
+        account_id: discovered.accountId,
+        drive_name: sd.name,
+        is_team_drive: true,
+      });
+      await onRefreshAll();
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setAddingDriveIds((prev) => {
+        const next = new Set(prev);
+        next.delete(sd.id);
+        return next;
+      });
+    }
+  };
 
   return (
     <Modal
@@ -45,25 +119,11 @@ export function DiscoveredDrivesModal({
       footer={
         <button
           type="button"
-          onClick={async () => {
-            let added = 0;
-            for (const sd of discovered.shared_drives) {
-              if (!existingDriveIds.has(sd.id)) {
-                await drivesApi.saveDrive({
-                  drive_id: sd.id,
-                  account_id: discovered.accountId,
-                  drive_name: sd.name,
-                  is_team_drive: true,
-                });
-                added++;
-              }
-            }
-            notify('success', `已批量添加 ${added} 个共享盘`);
-            await onRefreshAll();
-          }}
+          disabled={addingAll || addingDriveIds.size > 0 || pendingDrives.length === 0}
+          onClick={() => void handleAddAll()}
           className={btnPrimaryCls}
         >
-          一键添加全部
+          {addingAll ? '添加中...' : '一键添加全部'}
         </button>
       }
     >
@@ -81,9 +141,10 @@ export function DiscoveredDrivesModal({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="sf-tbody">
           {discovered.shared_drives.map((sd) => {
             const exists = existingDriveIds.has(sd.id);
+            const isAdding = addingDriveIds.has(sd.id);
             return (
               <tr key={sd.id}>
                 <td className={tableTdCls}>{sd.name}</td>
@@ -120,18 +181,11 @@ export function DiscoveredDrivesModal({
                   ) : (
                     <button
                       type="button"
-                      onClick={async () => {
-                        await drivesApi.saveDrive({
-                          drive_id: sd.id,
-                          account_id: discovered.accountId,
-                          drive_name: sd.name,
-                          is_team_drive: true,
-                        });
-                        await onRefreshAll();
-                      }}
+                      disabled={addingAll || isAdding}
+                      onClick={() => void handleAddSingle(sd)}
                       className={btnSecondaryCls}
                     >
-                      添加
+                      {isAdding ? '添加中...' : '添加'}
                     </button>
                   )}
                 </td>

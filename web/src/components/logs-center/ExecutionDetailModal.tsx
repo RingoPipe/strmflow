@@ -42,12 +42,14 @@ export function ExecutionDetailModal({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
           <div className="flex items-center gap-2">
             <ExecutionModeBadge mode={detail.st.mode} dryRun={detail.st.dry_run} />
-            <span className="font-mono">{new Date(detail.ts).toLocaleString()}</span>
+            <span className="font-mono tabular-nums">{new Date(detail.ts).toLocaleString()}</span>
           </div>
-          <span className="font-mono">耗时 {formatDuration(detail.st.duration_ms)}</span>
+          <span className="font-mono tabular-nums">
+            耗时 {formatDuration(detail.st.duration_ms)}
+          </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center font-mono">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center font-mono tabular-nums">
           <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
             <div className="text-[11px] text-ink-muted">新增 STRM</div>
             <div className="mt-1 text-base font-bold text-ink-success">
@@ -78,8 +80,10 @@ export function ExecutionDetailModal({
         {oversizedCount > 0 && (
           <div className="rounded-lg border border-border-warning bg-surface-warning/50 overflow-hidden">
             <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border-warning text-xs font-medium text-ink-warning">
-              <span>已跳过 {oversizedCount} 个超大元数据</span>
-              <span className="font-mono text-[11px]">{oversizedItems.length} 项明细</span>
+              <span className="tabular-nums">已跳过 {oversizedCount} 个超大元数据</span>
+              <span className="font-mono tabular-nums text-[11px]">
+                {oversizedItems.length} 项明细
+              </span>
             </div>
             {oversizedItems.length > 0 && (
               <ScrollableRegion
@@ -117,7 +121,7 @@ export function ExecutionDetailModal({
               sampleActions.map((line, idx) => (
                 <div
                   key={idx}
-                  className={
+                  className={`break-all ${
                     line.startsWith('[+STRM]')
                       ? 'text-emerald-700 dark:text-emerald-400'
                       : line.startsWith('[~STRM]')
@@ -127,7 +131,7 @@ export function ExecutionDetailModal({
                           : line.startsWith('[同名保护]') || line.startsWith('[跳过超大元数据]')
                             ? 'text-amber-700 dark:text-amber-300'
                             : 'text-slate-700 dark:text-slate-200'
-                  }
+                  }`}
                 >
                   {line}
                 </div>

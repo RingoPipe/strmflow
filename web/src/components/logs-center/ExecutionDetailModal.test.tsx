@@ -144,7 +144,31 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText('2.00 GB > 100 MB')).toBeInTheDocument();
     expect(within(dialog).getByText('[跳过超大元数据] Anime/ep1.mka')).toHaveClass(
       'text-amber-700',
-      'dark:text-amber-300'
+      'dark:text-amber-300',
+      'break-all'
     );
+  });
+
+  it('applies break-all to long unspaced CJK sample paths and tabular-nums to metrics', async () => {
+    const longPath =
+      '[+STRM] /动漫/2026年春季新番无空格超长番剧名称合集/第01集_1080p_HEVC_10bit_AAC_字幕组发布版本.strm';
+    render(
+      <ExecutionDetailModal
+        detail={{
+          ts: '2026-12-16T03:00:00Z',
+          st: makeStats({
+            sample_actions: [longPath],
+            errors: [],
+          }),
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    const sampleRow = within(dialog).getByText(longPath);
+    expect(sampleRow).toHaveClass('break-all');
+    expect(within(dialog).getByText(/耗时/)).toHaveClass('tabular-nums');
+    expect(within(dialog).getByText('+5').closest('.grid')).toHaveClass('tabular-nums');
   });
 });
