@@ -194,6 +194,7 @@ pub struct MetaUploadItem {
     pub file_name: String,
     pub rel_path: String,
     pub src: PathBuf,
+    pub preloaded_bytes: Option<Vec<u8>>,
 }
 
 pub struct MetaUploadOptions {
@@ -483,16 +484,24 @@ impl MetadataTransferPipeline {
                     )
                     .await
                 } else {
-                    let src_path = item.src.clone();
-                    let bytes = match tokio::task::spawn_blocking(move || {
-                        std::fs::read(crate::path_utils::to_windows_io_path(&src_path))
-                    })
-                    .await
-                    {
-                        Ok(Ok(b)) => b,
-                        Ok(Err(e)) => return (item.rel_path, Err(e.to_string())),
-                        Err(e) => {
-                            return (item.rel_path, Err(format!("读取元数据文件任务异常: {}", e)));
+                    let bytes = match item.preloaded_bytes {
+                        Some(b) => b,
+                        None => {
+                            let src_path = item.src.clone();
+                            match tokio::task::spawn_blocking(move || {
+                                std::fs::read(crate::path_utils::to_windows_io_path(&src_path))
+                            })
+                            .await
+                            {
+                                Ok(Ok(b)) => b,
+                                Ok(Err(e)) => return (item.rel_path, Err(e.to_string())),
+                                Err(e) => {
+                                    return (
+                                        item.rel_path,
+                                        Err(format!("读取元数据文件任务异常: {}", e)),
+                                    );
+                                }
+                            }
                         }
                     };
                     hub.upload_metadata_file_pooled(

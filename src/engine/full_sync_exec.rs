@@ -441,6 +441,8 @@ impl SyncCoordinator {
             !state.pending_meta_dls.is_empty() || !state.pending_overwrite_meta_ups.is_empty();
         let mut released_fs_guard = false;
         if has_deferred_meta_transfers && !dry_run && !state.was_cancelled {
+            Self::snapshot_pending_meta_dl_parents(&mut state.pending_meta_dls).await?;
+
             // Release `strm_dir_locks` before slow mapping metadata transfers, and execute them
             // before orphan cleanup so cancelling mid-transfer skips orphan deletion and circuit breaker.
             released_fs_guard = fs_guard.take().is_some();
@@ -1834,6 +1836,7 @@ impl SyncCoordinator {
                         local_mount_root: ctx.scoped_task.local_mount_root.clone(),
                         use_local_mount,
                         is_overwrite: dec == AliveMetaDecision::OverwriteLocalFromCloud,
+                        require_existing_parent: false,
                     });
                 }
             }
@@ -1841,6 +1844,8 @@ impl SyncCoordinator {
                 if ctx.dry_run {
                     out.meta_uploaded += 1;
                 } else {
+                    let preloaded_bytes =
+                        std::fs::read(crate::path_utils::to_windows_io_path(&dst_meta)).ok();
                     out.pending_meta_ups.push(MetaUploadItem {
                         drive_id: node.drive_id.clone(),
                         parent_id: node.parent_id.clone(),
@@ -1848,6 +1853,7 @@ impl SyncCoordinator {
                         file_name: node.name.clone(),
                         rel_path,
                         src: dst_meta,
+                        preloaded_bytes,
                     });
                 }
             }
@@ -2357,6 +2363,7 @@ impl SyncCoordinator {
                             file_name: fname,
                             rel_path: item.rel_path,
                             src: item.local_path,
+                            preloaded_bytes: None,
                         });
                     }
                 }
@@ -2398,7 +2405,18 @@ impl SyncCoordinator {
         }
 
         if !state.was_cancelled && !pending_local_uploads.is_empty() {
-            state.pending_local_meta_ups.extend(pending_local_uploads);
+            // Snapshot local upload bytes while `strm_dir_locks` is still held so unlocked HTTP
+            // uploads do not race with concurrent local mutations.
+            let preloaded_uploads = tokio::task::spawn_blocking(move || {
+                for item in &mut pending_local_uploads {
+                    item.preloaded_bytes =
+                        std::fs::read(crate::path_utils::to_windows_io_path(&item.src)).ok();
+                }
+                pending_local_uploads
+            })
+            .await
+            .map_err(|e| anyhow!("预读本地元数据任务异常: {}", e))?;
+            state.pending_local_meta_ups.extend(preloaded_uploads);
         }
         Ok(())
     }
