@@ -35,6 +35,27 @@ fn test_multi_folder_mapping_roots_and_mount_derivation() {
         SyncCoordinator::resolve_mapping_strm_root(base, ""),
         PathBuf::from("/Media/strm/Anime")
     );
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root(base, "Re:Zero"),
+        PathBuf::from("/Media/strm/Anime")
+            .join(crate::path_utils::sanitize_local_segment("Re:Zero").as_ref())
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root(base, "C:/strm"),
+        PathBuf::from("C:/strm")
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root(base, r"C:\strm"),
+        PathBuf::from(r"C:\strm")
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root(base, "/strm"),
+        PathBuf::from("/strm")
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root(base, r"\\server\share\strm"),
+        PathBuf::from(r"\\server\share\strm")
+    );
 
     let m = TaskFolderMapping {
         cloud_path: "/pilipili2/2026新番".into(),
@@ -1134,4 +1155,26 @@ async fn test_rolling_task_delete_window_prunes_expired_entries() {
     );
 
     restarted_coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_resolve_mapping_strm_root_async_colons_and_absolute_paths() {
+    let base = Path::new("/Media/strm/Anime");
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root_async(base, "Re:Zero").await,
+        PathBuf::from("/Media/strm/Anime")
+            .join(crate::path_utils::sanitize_local_segment("Re:Zero").as_ref())
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root_async(base, "C:/strm").await,
+        PathBuf::from("C:/strm")
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root_async(base, r"C:\strm").await,
+        PathBuf::from(r"C:\strm")
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root_async(base, "/strm").await,
+        PathBuf::from("/strm")
+    );
 }

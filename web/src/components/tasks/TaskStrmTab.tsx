@@ -1,5 +1,6 @@
 import type { CloudLinkType, StrmMode, SyncTask } from '../../types';
-import { FieldInput, FieldSelect, FormRow, inputCls, selectCls } from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
+import { inputCls, selectCls } from '../ui/styles';
 import { previewStrmLine } from './taskFormHelpers';
 import type { TaskFieldErrors } from './useTaskEditor';
 
@@ -69,7 +70,7 @@ export function TaskStrmTab({
         </>
       )}
       <FormRow label="输出示例" fullWidth group>
-        <div className="rounded-md bg-slate-100 dark:bg-surface-canvas border border-slate-200 dark:border-zinc-800 px-3 py-2 font-mono text-xs text-slate-700 dark:text-emerald-400 break-all">
+        <div className="rounded-md bg-slate-100 dark:bg-surface-canvas border border-border-default px-3 py-2 font-mono text-xs text-slate-700 dark:text-emerald-400 break-all">
           {previewStrmLine(editing)}
         </div>
       </FormRow>

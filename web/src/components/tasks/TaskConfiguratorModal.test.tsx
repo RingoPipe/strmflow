@@ -5,7 +5,7 @@ import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { SyncTask } from '../../types';
 import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { TaskConfiguratorModal } from './TaskConfiguratorModal';
 import type { TaskEditTab } from './taskFormHelpers';
 

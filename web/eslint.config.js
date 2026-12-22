@@ -31,6 +31,35 @@ const FORBIDDEN_DARK_TOKEN_CHECKS = [
     message: (token) =>
       `Avoid raw hex dark background "${token}". Use semantic surface tokens (bg-surface-canvas, bg-surface-sidebar, bg-surface-card, bg-surface-subtle, bg-surface-elevated) instead.`,
   },
+  {
+    regex:
+      /\bdark:(?:(?:[a-z-]+|data-\[[^\]]+\]|group-hover(?:\/[a-z-]+)?):)*border-zinc-\d+(?:\/\d+)?\b/g,
+    message: (token) =>
+      `Avoid hardcoded "${token}". Use semantic border tokens (border-border-default, border-border-subtle, border-border-strong, or border-control-border) instead.`,
+  },
+  {
+    regex:
+      /\bdark:(?:(?:[a-z-]+|data-\[[^\]]+\]|group-hover(?:\/[a-z-]+)?):)*divide-zinc-\d+(?:\/\d+)?\b/g,
+    message: (token) =>
+      `Avoid hardcoded "${token}". Use the semantic divider token "divide-border-subtle" (or ".sf-tbody" on data tables) instead.`,
+  },
+  {
+    regex:
+      /\bdark:(?:(?:[a-z-]+|data-\[[^\]]+\]|group-hover(?:\/[a-z-]+)?):)*bg-zinc-800(?:\/\d+)?\b/g,
+    message: (token) =>
+      `Avoid hardcoded "${token}". Use semantic surface tokens (bg-surface-subtle, bg-surface-elevated, bg-surface-tooltip, or hover:bg-surface-subtle / dark:hover:bg-white/[0.08]) instead.`,
+  },
+  {
+    regex: /(?<![a-zA-Z0-9:-])(?:[a-z-]+:)*bg-black\/\d+\b/g,
+    message: (token) =>
+      `Avoid hardcoded scrim "${token}". Use semantic "bg-surface-scrim/45 dark:bg-surface-scrim/65" (or "bg-surface-scrim/*") instead.`,
+  },
+  {
+    regex:
+      /(?<![a-zA-Z0-9:-])(?:[a-z-]+:)*shadow-(?:red|emerald|amber|blue|rose|green|indigo|sky|violet)-\d+(?:\/\d+)?\b/g,
+    message: (token) =>
+      `Avoid colored drop shadow "${token}". Keep buttons and controls 100% pure-flat with zero colored shadows.`,
+  },
 ];
 
 const FORBIDDEN_LOW_CONTRAST_STATUS_TEXT_CHECKS = [
@@ -579,7 +608,7 @@ const strmflowTokensPlugin = {
 };
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules', 'coverage'] },
+  { ignores: ['dist', 'node_modules', 'coverage', 'playwright-report', 'test-results'] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ['src/**/*.{ts,tsx}'],
@@ -604,10 +633,7 @@ export default tseslint.config(
           caughtErrorsIgnorePattern: '^_',
         },
       ],
-      'react-refresh/only-export-components': [
-        'warn',
-        { allowConstantExport: true },
-      ],
+      'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
     },
   },
   {
@@ -620,5 +646,51 @@ export default tseslint.config(
       'strmflow-tokens/no-hairline-form-control-border': 'error',
     },
   },
-  eslintConfigPrettier,
+  {
+    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    files: ['e2e/**/*.ts'],
+    languageOptions: {
+      ecmaVersion: 2020,
+      globals: {
+        ...globals.node,
+        ...globals.browser,
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
+    },
+  },
+  {
+    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    files: [
+      'playwright.config.ts',
+      'vite.config.ts',
+      'vitest.config.ts',
+      'eslint.config.js',
+      'postcss.config.js',
+      'tailwind.config.js',
+    ],
+    languageOptions: {
+      ecmaVersion: 2020,
+      globals: globals.node,
+    },
+    rules: {
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
+    },
+  },
+  eslintConfigPrettier
 );

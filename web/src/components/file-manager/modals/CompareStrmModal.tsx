@@ -3,21 +3,13 @@ import { FilePlus2, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmCompareStrmResp, SyncTask } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
-import {
-  FieldInput,
-  FieldSelect,
-  FormField,
-  Modal,
-  PathDisplay,
-  TabPanel,
-  UnderlineTabs,
-  btnDangerCls,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-  useConfirm,
-} from '../../UiPrimitives';
+import { notify } from '../../../stores/toastStore';
+import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { PathDisplay } from '../../ui/PathDisplay';
+import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';
+import { btnDangerCls, btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
+import { useConfirm } from '../../ui/confirmContext';
 import { formatBytes } from '../../../utils/format';
 import { getErrorMessage } from '../../../utils/error';
 
@@ -28,7 +20,6 @@ export function CompareStrmModal({
   cloudPath,
   tasks,
   onClose,
-  notify,
 }: {
   open?: boolean;
   driveId: string;
@@ -36,7 +27,6 @@ export function CompareStrmModal({
   cloudPath: string;
   tasks: SyncTask[];
   onClose: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const confirmDialog = useConfirm();
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -269,7 +259,7 @@ export function CompareStrmModal({
             <TabPanel
               id={`${tabsPrefix}-panel-${tab}`}
               labelledBy={`${tabsPrefix}-tab-${tab}`}
-              className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80"
+              className="rounded-lg border border-border-default max-h-64 overflow-y-auto divide-y divide-border-subtle"
             >
               {tab === 'missing' ? (
                 result.missing_local.length === 0 ? (

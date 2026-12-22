@@ -1,5 +1,7 @@
+import { useId } from 'react';
 import { formatPerAccountLoad } from '../../utils/streamCalibration';
-import { FormRow } from '../UiPrimitives';
+import { CollapsiblePanel } from '../ui/CollapsiblePanel';
+import { FormRow } from '../ui/FormControls';
 import {
   CustomStreamCapSection,
   ManualStreamInput,
@@ -40,6 +42,7 @@ export function MetaUploadPolicySection({
     streams,
     streamCap,
   });
+  const capPanelId = useId();
 
   return (
     <FormRow label={label} tip={tip} group>
@@ -50,6 +53,7 @@ export function MetaUploadPolicySection({
           onSelectAuto={() => onStreamsChange(0)}
           onSelectManual={() => onStreamsChange(isAuto ? autoEff : streams)}
           capOpen={capOpen}
+          capControlsId={capPanelId}
           onToggleCap={onToggleCap}
         />
 
@@ -70,17 +74,19 @@ export function MetaUploadPolicySection({
           />
         )}
 
-        {capOpen && (
-          <CustomStreamCapSection
-            checkboxLabel="自定义上传流上限"
-            inputAriaLabel="自定义上传流上限"
-            hasCustomCap={hasCustomCap}
-            streamCap={streamCap}
-            recCap={recCap}
-            hardCap={hardCap}
-            onStreamCapChange={onStreamCapChange}
-          />
-        )}
+        <CollapsiblePanel open={capOpen} id={capPanelId} className="!mt-0">
+          <div className="pt-2">
+            <CustomStreamCapSection
+              checkboxLabel="自定义上传流上限"
+              inputAriaLabel="自定义上传流上限"
+              hasCustomCap={hasCustomCap}
+              streamCap={streamCap}
+              recCap={recCap}
+              hardCap={hardCap}
+              onStreamCapChange={onStreamCapChange}
+            />
+          </div>
+        </CollapsiblePanel>
 
         <StreamPolicyWarning text={warningText} />
 

@@ -1,35 +1,27 @@
 import { FolderPlus, GitCompare, RefreshCw, Wrench } from 'lucide-react';
-import { btnGhostCls } from '../../UiPrimitives';
+import { btnGhostCls } from '../../ui/styles';
+import {
+  useFilePaneMeta,
+  useFilePaneModalsContext,
+  useFilePaneNavigation,
+} from '../context/filePaneContext';
 
-interface ToolbarActionsProps {
-  readOnly: boolean;
-  isGdrive: boolean;
-  hasListing: boolean;
-  busyAction: boolean;
-  onOpenMkdir: () => void;
-  onOpenCompareStrm: () => void;
-  onRefreshRclone: () => void;
-  onOpenLocalOrganize: () => void;
-  onRefreshEmby: () => void;
-}
+export function ToolbarActions() {
+  const { readOnly, isGdrive } = useFilePaneMeta();
+  const { listing, handleNotifyRefresh } = useFilePaneNavigation();
+  const { busyAction, setMkdirName, setShowMkdir, setShowCompareStrm, setShowLocalOrganize } =
+    useFilePaneModalsContext();
+  const hasListing = Boolean(listing);
 
-export function ToolbarActions({
-  readOnly,
-  isGdrive,
-  hasListing,
-  busyAction,
-  onOpenMkdir,
-  onOpenCompareStrm,
-  onRefreshRclone,
-  onOpenLocalOrganize,
-  onRefreshEmby,
-}: ToolbarActionsProps) {
   return (
     <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 max-w-full">
       {!readOnly && (
         <button
           type="button"
-          onClick={onOpenMkdir}
+          onClick={() => {
+            setMkdirName('');
+            setShowMkdir(true);
+          }}
           className={`${btnGhostCls} whitespace-nowrap px-2.5`}
         >
           <FolderPlus className="h-3.5 w-3.5 shrink-0" />
@@ -41,7 +33,7 @@ export function ToolbarActions({
           <button
             type="button"
             disabled={!hasListing}
-            onClick={onOpenCompareStrm}
+            onClick={() => setShowCompareStrm(true)}
             className={`${btnGhostCls} whitespace-nowrap px-2.5`}
           >
             <GitCompare className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -50,7 +42,7 @@ export function ToolbarActions({
           <button
             type="button"
             disabled={busyAction || !hasListing}
-            onClick={onRefreshRclone}
+            onClick={() => void handleNotifyRefresh(true, false)}
             className={`${btnGhostCls} whitespace-nowrap px-2.5`}
           >
             <RefreshCw className="h-3 w-3 shrink-0" />刷 Rclone
@@ -61,7 +53,7 @@ export function ToolbarActions({
           <button
             type="button"
             disabled={!hasListing}
-            onClick={onOpenLocalOrganize}
+            onClick={() => setShowLocalOrganize(true)}
             className={`${btnGhostCls} whitespace-nowrap px-2.5`}
           >
             <Wrench className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -70,7 +62,7 @@ export function ToolbarActions({
           <button
             type="button"
             disabled={busyAction || !hasListing}
-            onClick={onRefreshEmby}
+            onClick={() => void handleNotifyRefresh(false, true)}
             className={`${btnGhostCls} whitespace-nowrap px-2.5`}
           >
             <RefreshCw className="h-3 w-3 shrink-0" />刷 Emby

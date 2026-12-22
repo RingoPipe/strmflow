@@ -17,22 +17,23 @@ async fn test_notify_outbound_webhooks_dispatches_concurrently_and_preserves_hma
     let secret = "super-secret-hmac-key";
     let hits = Arc::new(AtomicUsize::new(0));
     let valid_sigs = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(tokio::sync::Barrier::new(6));
     let mut hooks = Vec::new();
     let mut handles = Vec::new();
 
-    // Spawn 3 mock webhook endpoints, each sleeping 300ms per POST.
-    // With 3 hooks x 2 CustomTemplate events = 6 POSTs:
-    // Sequential would take >= 1800ms; concurrent hooks + concurrent batches should finish in < 900ms.
+    // All 3 hooks x 2 CustomTemplate events = 6 POSTs must overlap at the barrier.
     for i in 0..3 {
         let hits_c = hits.clone();
         let sigs_c = valid_sigs.clone();
+        let barrier_c = barrier.clone();
         let app = Router::new().route(
             "/hook",
             post(move |headers: HeaderMap, body: Bytes| {
                 let h = hits_c.clone();
                 let s = sigs_c.clone();
+                let b = barrier_c.clone();
                 async move {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    b.wait().await;
                     h.fetch_add(1, Ordering::SeqCst);
                     if let Some(sig_hdr) = headers
                         .get("X-StrmFlow-Signature")
@@ -99,11 +100,18 @@ async fn test_notify_outbound_webhooks_dispatches_concurrently_and_preserves_hma
     ];
 
     let dispatcher = IntegrationDispatcher::new().unwrap();
-    let t0 = std::time::Instant::now();
-    let logs = dispatcher
-        .notify_outbound_webhooks(&hooks, "TaskA", "drv1", &events, &["/strm/Movies".into()])
-        .await;
-    let elapsed = t0.elapsed();
+    let logs = tokio::time::timeout(
+        Duration::from_secs(5),
+        dispatcher.notify_outbound_webhooks(
+            &hooks,
+            "TaskA",
+            "drv1",
+            &events,
+            &["/strm/Movies".into()],
+        ),
+    )
+    .await
+    .expect("3 hooks x 2 batches must dispatch concurrently without hitting deadlock guard");
 
     for h in handles {
         h.abort();
@@ -112,11 +120,6 @@ async fn test_notify_outbound_webhooks_dispatches_concurrently_and_preserves_hma
     assert_eq!(hits.load(Ordering::SeqCst), 6);
     assert_eq!(valid_sigs.load(Ordering::SeqCst), 6);
     assert_eq!(logs.len(), 6);
-    assert!(
-        elapsed < Duration::from_millis(1200),
-        "3 hooks x 2 batches (300ms each) should dispatch concurrently (<1.2s), took {:?}",
-        elapsed
-    );
 }
 
 #[tokio::test]
@@ -183,23 +186,19 @@ async fn test_notify_outbound_webhooks_bounded_concurrent_deterministic_order_an
         .collect();
 
     let dispatcher = IntegrationDispatcher::new().unwrap();
-    let t0 = Instant::now();
-    let logs = dispatcher
-        .notify_outbound_webhooks(
+    let logs = tokio::time::timeout(
+        Duration::from_secs(10),
+        dispatcher.notify_outbound_webhooks(
             &hooks,
             "TaskBatch",
             "drv1",
             &events,
             &["/strm/Movies".into()],
-        )
-        .await;
-    let elapsed = t0.elapsed();
+        ),
+    )
+    .await
+    .expect("bounded webhook dispatch timed out");
 
-    assert!(
-        elapsed < Duration::from_millis(350),
-        "2 hooks x 8 payloads (100ms each, cap 4/hook) must complete in <350ms, took {:?}",
-        elapsed
-    );
     for (idx, mx) in max_in_flight_per_hook.iter().enumerate() {
         let peak = mx.load(Ordering::SeqCst);
         assert!(

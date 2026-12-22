@@ -6,14 +6,11 @@ import type {
   SyncTask,
   SyncTriggerMode,
 } from '../../types';
-import {
-  Modal,
-  PathDisplay,
-  ScrollableRegion,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  useConfirm,
-} from '../UiPrimitives';
+import { Modal } from '../ui/Modal';
+import { PathDisplay } from '../ui/PathDisplay';
+import { ScrollableRegion } from '../ui/ScrollableRegion';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
+import { useConfirm } from '../ui/confirmContext';
 
 export function TaskReportModal({
   open = true,
@@ -145,9 +142,7 @@ export function TaskReportModal({
             <div
               key={idx}
               className={`rounded border p-2 ${
-                x.warn
-                  ? 'border-border-warning bg-surface-warning/70'
-                  : 'border-slate-200 dark:border-zinc-800'
+                x.warn ? 'border-border-warning bg-surface-warning/70' : 'border-border-default'
               }`}
             >
               <div
@@ -169,8 +164,8 @@ export function TaskReportModal({
         </div>
 
         {dupConflicts.length > 0 && (
-          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card overflow-hidden">
-            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-zinc-800 bg-surface-subtle text-xs">
+          <div className="rounded-md border border-border-default bg-surface-card overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border-default bg-surface-subtle text-xs">
               <div className="flex items-center gap-1.5 min-w-0 font-medium text-amber-700 dark:text-amber-400">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
@@ -186,13 +181,13 @@ export function TaskReportModal({
 
             <ScrollableRegion
               label="重名冲突明细"
-              className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800"
+              className="max-h-56 overflow-y-auto divide-y divide-border-subtle"
             >
               {groupedConflicts.map((g) => (
                 <div key={g.key} className="px-3 py-2 space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="shrink-0 rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-zinc-300">
+                      <span className="shrink-0 rounded border border-border-default bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-zinc-300">
                         {g.conflict_kind === 'duplicate_dir'
                           ? `同名文件夹 ×${g.duplicate_count}`
                           : `同名文件 ×${g.duplicate_count}`}
@@ -208,7 +203,7 @@ export function TaskReportModal({
                       影响 {g.items.length} 个 STRM
                     </span>
                   </div>
-                  <div className="pl-2 border-l border-slate-200 dark:border-zinc-700 space-y-0.5">
+                  <div className="pl-2 border-l border-border-default space-y-0.5">
                     {g.items.map((item, idx) => (
                       <div
                         key={`${item.rel_path}-${idx}`}
@@ -233,8 +228,8 @@ export function TaskReportModal({
         )}
 
         {oversizedItems.length > 0 && (
-          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card overflow-hidden">
-            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-zinc-800 bg-surface-subtle text-xs">
+          <div className="rounded-md border border-border-default bg-surface-card overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border-default bg-surface-subtle text-xs">
               <div className="flex items-center gap-1.5 min-w-0 font-medium text-amber-700 dark:text-amber-400">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
@@ -248,7 +243,7 @@ export function TaskReportModal({
             </div>
             <ScrollableRegion
               label="已跳过超大元数据明细"
-              className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800"
+              className="max-h-48 overflow-y-auto divide-y divide-border-subtle"
             >
               {oversizedItems.map((item, idx) => (
                 <div

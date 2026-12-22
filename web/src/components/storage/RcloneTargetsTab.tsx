@@ -1,15 +1,10 @@
 import { Trash2 } from 'lucide-react';
 import type { RcloneTarget } from '../../types';
 import { useIsMobile } from '../../hooks/useMediaQuery';
-import {
-  Panel,
-  ScrollableTable,
-  Switch,
-  btnDangerCls,
-  btnGhostCls,
-  tableTdCls,
-  tableThCls,
-} from '../UiPrimitives';
+import { Panel } from '../ui/Layout';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { Switch } from '../ui/FormControls';
+import { btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../ui/styles';
 import { countRcloneRules } from './storageHelpers';
 
 interface RcloneTargetsTabProps {

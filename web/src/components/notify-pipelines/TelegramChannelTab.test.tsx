@@ -58,7 +58,7 @@ describe('TelegramChannelTab', () => {
     expect(tokenInput).toHaveAttribute('type', 'password');
     await user.type(tokenInput, '12345:bot-token');
 
-    await user.type(screen.getByLabelText(/Chat ID/), '-100999888');
+    await user.type(screen.getByRole('textbox', { name: /Chat ID/ }), '-100999888');
     await user.type(screen.getByLabelText('用户白名单 ID'), '1001,1002');
     await user.type(screen.getByLabelText('屏蔽词过滤'), 'sample;trailer');
 
@@ -199,7 +199,7 @@ describe('TelegramChannelTab', () => {
     const highlightsBefore = highlightSpy.mock.calls.length;
 
     await user.type(screen.getByPlaceholderText('留空保持不变'), '999:token');
-    await user.type(screen.getByLabelText(/Chat ID/), '-100555');
+    await user.type(screen.getByRole('textbox', { name: /Chat ID/ }), '-100555');
     await user.type(screen.getByLabelText('屏蔽词过滤'), 'trailer');
 
     await user.click(screen.getByRole('button', { name: /高级发送、防抖聚合与话题路由/ }));

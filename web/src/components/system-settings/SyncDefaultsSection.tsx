@@ -1,5 +1,6 @@
 import type { CloudLinkType, StrmDefaultsConfig, StrmMode } from '../../types';
-import { FieldInput, FieldSelect, FormRow, Switch, inputCls, selectCls } from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
+import { inputCls, selectCls } from '../ui/styles';
 
 interface SyncDefaultsSectionProps {
   defs: StrmDefaultsConfig;

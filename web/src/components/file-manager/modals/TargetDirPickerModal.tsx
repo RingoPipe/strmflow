@@ -3,16 +3,11 @@ import { ChevronRight, Folder, Loader2 } from 'lucide-react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
-import {
-  AlertBanner,
-  FieldSelect,
-  FormField,
-  Modal,
-  SkeletonListRows,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { AlertBanner } from '../../ui/AlertBanner';
+import { FieldSelect, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { SkeletonListRows } from '../../ui/Status';
+import { btnPrimaryCls, btnSecondaryCls, selectCls } from '../../ui/styles';
 import { getErrorMessage } from '../../../utils/error';
 
 export function TargetDirPickerModal({
@@ -176,7 +171,7 @@ export function TargetDirPickerModal({
         </FormField>
 
         {listing && (
-          <div className="flex flex-wrap items-center gap-1 rounded-md bg-surface-subtle/70 border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1 rounded-md bg-surface-subtle/70 border border-border-default px-2.5 py-1.5 text-xs">
             {listing.breadcrumbs.map((b, i) => (
               <React.Fragment key={`${b.id}-${i}`}>
                 {i > 0 && <ChevronRight className="h-3 w-3 text-ink-muted" />}
@@ -198,7 +193,7 @@ export function TargetDirPickerModal({
           </AlertBanner>
         )}
 
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
+        <div className="rounded-lg border border-border-default max-h-64 overflow-y-auto divide-y divide-border-subtle">
           {loading ? (
             <SkeletonListRows rows={5} label="加载目录中..." />
           ) : dirs.length === 0 ? (
@@ -211,7 +206,7 @@ export function TargetDirPickerModal({
                 key={d.id}
                 type="button"
                 onClick={() => activeMedium && void loadDir(activeMedium, d.path, d.id)}
-                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-zinc-800/70 transition-colors"
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-xs hover:bg-surface-subtle/70 transition-colors"
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <Folder className="h-4 w-4 text-amber-500 shrink-0" />

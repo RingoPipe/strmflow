@@ -1,5 +1,7 @@
 import type { SyncTask, TaskFolderMapping } from '../../../types';
-import { FormattedPath, MetaTag, PathDisplay, tableTdCls } from '../../UiPrimitives';
+import { FormattedPath, MetaTag } from '../../ui/PrecisionPrimitives';
+import { PathDisplay } from '../../ui/PathDisplay';
+import { tableTdCls } from '../../ui/styles';
 
 export function TaskMappingsCell({
   task,

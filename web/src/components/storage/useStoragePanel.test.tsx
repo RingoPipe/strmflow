@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types';
 import { ApiError } from '../../api/client';
 import { installFetchRouter, jsonResponse, makeConfig, makeTask } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
+import { getToasts, resetToastStore } from '../../stores/toastStore';
 import { useStoragePanel } from './useStoragePanel';
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -66,11 +67,10 @@ describe('useStoragePanel', () => {
     });
 
     const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
-    const notify = vi.fn();
     const initialRclone = makeRclone();
     const config = makeConfig({ rclone_targets: [initialRclone] });
 
-    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -87,7 +87,9 @@ describe('useStoragePanel', () => {
     });
     expect(onSaveConfig).toHaveBeenCalledTimes(1);
     expect((onSaveConfig.mock.calls[0][0] as AppConfig).rclone_targets).toHaveLength(2);
-    expect(notify).toHaveBeenCalledWith('success', 'Rclone 实例已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Rclone 实例已保存' })
+    );
 
     // Open edit modal creates a deep clone
     act(() => result.current.openEditRclone(0, initialRclone));
@@ -104,13 +106,17 @@ describe('useStoragePanel', () => {
     await act(async () => {
       await result.current.testRclone(initialRclone);
     });
-    expect(notify).toHaveBeenCalledWith('success', 'Rclone 正常');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Rclone 正常' })
+    );
 
     shouldFailTest = true;
     await act(async () => {
       await result.current.testRclone(initialRclone);
     });
-    expect(notify).toHaveBeenCalledWith('error', 'Rclone 连接被拒绝');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'Rclone 连接被拒绝' })
+    );
 
     // Delete Rclone: cancel first
     let deletePromise: Promise<void>;
@@ -144,12 +150,11 @@ describe('useStoragePanel', () => {
     });
 
     const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
-    const notify = vi.fn();
     const alist = makeAlist();
     const mount = makeMount();
     const config = makeConfig({ alist_targets: [alist], mount_checks: [mount] });
 
-    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -162,13 +167,17 @@ describe('useStoragePanel', () => {
     await act(async () => {
       await result.current.saveAlistItem();
     });
-    expect(notify).toHaveBeenCalledWith('success', 'Alist 实例已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Alist 实例已保存' })
+    );
 
     await act(async () => {
       await result.current.toggleAlist(0, false);
       await result.current.testAlist(alist);
     });
-    expect(notify).toHaveBeenCalledWith('success', 'Alist 连接成功');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Alist 连接成功' })
+    );
 
     let deleteAlistPromise: Promise<void>;
     act(() => {
@@ -192,13 +201,17 @@ describe('useStoragePanel', () => {
     await act(async () => {
       await result.current.saveMountItem();
     });
-    expect(notify).toHaveBeenCalledWith('success', '掉盘检测规则已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '掉盘检测规则已保存' })
+    );
 
     await act(async () => {
       await result.current.toggleMount(0, false);
       await result.current.testMount(mount);
     });
-    expect(notify).toHaveBeenCalledWith('error', '标志文件不存在');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '标志文件不存在' })
+    );
 
     // Mount check delete: cancel first -> no save call
     const saveCallsBeforeDelete = onSaveConfig.mock.calls.length;
@@ -229,12 +242,11 @@ describe('useStoragePanel', () => {
     const onSaveConfig = vi.fn(async () => {
       if (failSave) throw new Error('保存正则失败');
     });
-    const notify = vi.fn();
     const config = makeConfig({
       rclone_shared_mappings: [{ regex: '^/a/(.*)$', replacement: '/b/$1' }],
     });
 
-    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -258,7 +270,9 @@ describe('useStoragePanel', () => {
     await act(async () => {
       await result.current.saveSharedRegex();
     });
-    expect(notify).toHaveBeenCalledWith('error', '保存正则失败');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '保存正则失败' })
+    );
     expect(result.current.saving).toBe(false);
 
     // Save success notifies
@@ -267,7 +281,9 @@ describe('useStoragePanel', () => {
       await result.current.saveSharedRegex();
     });
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '共享正则已保存');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '共享正则已保存' })
+      );
     });
     expect(result.current.saving).toBe(false);
   });
@@ -291,16 +307,17 @@ describe('useStoragePanel', () => {
       .mockRejectedValueOnce(new Error('mount toggle failed'))
       .mockRejectedValueOnce(new Error('mount delete failed'))
       .mockRejectedValueOnce(new ApiError('UNAUTHORIZED', 401));
-    const notify = vi.fn();
 
-    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig }), {
       wrapper,
     });
 
     await act(async () => {
       await result.current.toggleRclone(0, false);
     });
-    expect(notify).toHaveBeenCalledWith('error', 'rclone toggle failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'rclone toggle failed' })
+    );
 
     let pending: Promise<void>;
     act(() => {
@@ -310,12 +327,16 @@ describe('useStoragePanel', () => {
     await act(async () => {
       await pending!;
     });
-    expect(notify).toHaveBeenCalledWith('error', 'rclone delete failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'rclone delete failed' })
+    );
 
     await act(async () => {
       await result.current.toggleAlist(0, false);
     });
-    expect(notify).toHaveBeenCalledWith('error', 'alist toggle failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'alist toggle failed' })
+    );
 
     act(() => {
       pending = result.current.deleteAlist(0, alist);
@@ -324,12 +345,16 @@ describe('useStoragePanel', () => {
     await act(async () => {
       await pending!;
     });
-    expect(notify).toHaveBeenCalledWith('error', 'alist delete failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'alist delete failed' })
+    );
 
     await act(async () => {
       await result.current.toggleMount(0, false);
     });
-    expect(notify).toHaveBeenCalledWith('error', 'mount toggle failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'mount toggle failed' })
+    );
 
     act(() => {
       pending = result.current.deleteMount(0);
@@ -338,14 +363,16 @@ describe('useStoragePanel', () => {
     await act(async () => {
       await pending!;
     });
-    expect(notify).toHaveBeenCalledWith('error', 'mount delete failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'mount delete failed' })
+    );
 
     // 401 error is suppressed without flashing a toast
-    notify.mockClear();
+    resetToastStore();
     await act(async () => {
       await result.current.toggleRclone(0, false);
     });
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('blocks deleting bound mount-check rules and requires confirmation when disabling bound rules', async () => {
@@ -364,9 +391,8 @@ describe('useStoragePanel', () => {
       makeTask({ id: 't-3', name: '动漫同步', mount_check_group_id: 'mnt-disabled-bound' }),
     ];
     const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
-    const notify = vi.fn();
 
-    const { result } = renderHook(() => useStoragePanel({ config, tasks, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useStoragePanel({ config, tasks, onSaveConfig }), {
       wrapper,
     });
 
@@ -375,7 +401,12 @@ describe('useStoragePanel', () => {
       await result.current.deleteMount(0);
     });
     expect(onSaveConfig).not.toHaveBeenCalled();
-    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('电影同步、剧集同步'));
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: expect.stringContaining('电影同步、剧集同步'),
+      })
+    );
 
     // Disabling a bound rule prompts confirmation with affected task names; cancel aborts save.
     let togglePromise: Promise<void>;

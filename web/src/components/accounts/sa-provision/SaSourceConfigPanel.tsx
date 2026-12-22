@@ -1,5 +1,6 @@
 import type { AccountPool } from '../../../types';
-import { Panel, ToggleButton, ToggleButtonGroup } from '../../UiPrimitives';
+import { Panel } from '../../ui/Layout';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { ExistingPoolSourceSection } from './ExistingPoolSourceSection';
 import { GcpProjectQuotaSection } from './GcpProjectQuotaSection';
 import type { SaAutoProvisionController } from './useSaAutoProvision';
@@ -8,22 +9,16 @@ interface SaSourceConfigPanelProps {
   ctrl: SaAutoProvisionController;
   pools: AccountPool[];
   onOpenAddOAuth: (scopeMode: string) => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
-export function SaSourceConfigPanel({
-  ctrl,
-  pools,
-  onOpenAddOAuth,
-  notify,
-}: SaSourceConfigPanelProps) {
+export function SaSourceConfigPanel({ ctrl, pools, onOpenAddOAuth }: SaSourceConfigPanelProps) {
   return (
     <Panel
       title="SA 来源配置"
       right={
         <ToggleButtonGroup
           ariaLabel="SA 来源模式"
-          className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-subtle/80 p-0.5 text-xs"
+          className="inline-flex rounded-lg border border-border-default bg-surface-subtle/80 p-0.5 text-xs"
         >
           <ToggleButton
             pressed={ctrl.sourceMode === 'generate'}
@@ -62,7 +57,6 @@ export function SaSourceConfigPanel({
           loadingPoolEmails={ctrl.loadingPoolEmails}
           onLoadExistingPoolEmails={(pid) => void ctrl.handleLoadExistingPoolEmails(pid)}
           groupEmail={ctrl.groupEmail}
-          notify={notify}
         />
       )}
     </Panel>

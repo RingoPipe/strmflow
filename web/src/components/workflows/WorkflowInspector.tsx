@@ -1,81 +1,48 @@
 import { useId } from 'react';
 import { Trash2 } from 'lucide-react';
-import type {
-  AppConfig,
-  DriveRecord,
-  SyncTask,
-  WorkflowDefinition,
-  WorkflowNode,
-  WorkflowRunRecord,
-} from '../../types';
-import { FieldSelect, FormField, TabPanel, btnDangerCls, selectCls } from '../UiPrimitives';
+import { FieldSelect, FormField } from '../ui/FormControls';
+import { TabPanel } from '../ui/UnderlineTabs';
+import { btnDangerCls, selectCls } from '../ui/styles';
 import { isTriggerNode } from './canvas/nodeCatalog';
 import { InspectorHeader } from './inspector/InspectorHeader';
 import { NodeConnectionsSection } from './inspector/NodeConnectionsSection';
 import { NodePositionSection } from './inspector/NodePositionSection';
 import { WorkflowOverviewSection } from './inspector/WorkflowOverviewSection';
 import { NodeKindConfigEditor } from './NodeKindConfigEditor';
-import type { CommitHistoryOptions } from './useWorkflowHistory';
 import { WorkflowRunsPanel } from './WorkflowRunsPanel';
+import { useWorkflowStudioContext } from './workflowStudioContext';
 
-export function WorkflowInspector({
-  draft,
-  selectedNode,
-  rightMode,
-  runs,
-  loadingRuns = false,
-  activeRun,
-  config,
-  drives,
-  tasks,
-  webhookUrl,
-  visibleWebhookToken,
-  rotatingToken,
-  onSetRightMode,
-  onRefreshRuns,
-  onSelectRun,
-  onSelectNode,
-  onDescriptionChange,
-  onCopyWebhook,
-  onRotateWebhookToken,
-  onUpdateSelectedNode,
-  onUpdateSelectedNodeConfig,
-  onConnectNodes,
-  onDeleteNode,
-  onDeleteEdge,
-}: {
-  draft: WorkflowDefinition;
-  selectedNode: WorkflowNode | null;
-  rightMode: 'inspector' | 'runs';
-  runs: WorkflowRunRecord[];
-  loadingRuns?: boolean;
-  activeRun: WorkflowRunRecord | null;
-  config: AppConfig;
-  drives: DriveRecord[];
-  tasks: SyncTask[];
-  webhookUrl: string;
-  visibleWebhookToken: string;
-  rotatingToken: boolean;
-  onSetRightMode: (mode: 'inspector' | 'runs') => void;
-  onRefreshRuns: () => void;
-  onSelectRun: (runId: string) => void;
-  onSelectNode: (nodeId: string) => void;
-  onDescriptionChange: (description: string) => void;
-  onCopyWebhook: (message: string) => void;
-  onRotateWebhookToken: () => void;
-  onUpdateSelectedNode: (
-    patch: Partial<WorkflowNode>,
-    options?: boolean | CommitHistoryOptions
-  ) => void;
-  onUpdateSelectedNodeConfig: (patch: Record<string, unknown>) => void;
-  onConnectNodes: (source: string, sourcePort: string, target: string) => void;
-  onDeleteNode: (id: string) => void;
-  onDeleteEdge: (id: string) => void;
-}) {
+export function WorkflowInspector() {
+  const {
+    draft,
+    selectedNode,
+    rightMode,
+    runs,
+    loadingRuns,
+    activeRun,
+    config,
+    drives,
+    tasks,
+    webhookUrl,
+    visibleWebhookToken,
+    rotatingToken,
+    onSetRightMode,
+    onRefreshRuns,
+    onSelectRun,
+    onSelectNode,
+    onDescriptionChange,
+    onCopyWebhook,
+    onRotateWebhookToken,
+    onUpdateSelectedNode,
+    onUpdateSelectedNodeConfig,
+    onConnectNodes,
+    onDeleteNode,
+    onDeleteEdge,
+  } = useWorkflowStudioContext();
   const tabsPrefix = useId();
 
   return (
-    <div className="w-full xl:w-80 xl:shrink-0 xl:min-h-0 border-t xl:border-t-0 xl:border-l border-border-subtle bg-surface-sidebar flex flex-col xl:overflow-hidden">
+    <div className="w-full xl:w-80 flex-1 xl:shrink-0 xl:min-h-0 border-t xl:border-t-0 xl:border-l border-border-subtle bg-surface-sidebar flex flex-col xl:overflow-hidden">
       <InspectorHeader
         rightMode={rightMode}
         runCount={runs.length}
@@ -138,7 +105,7 @@ export function WorkflowInspector({
             {!isTriggerNode(selectedNode.kind) && (
               <FormField
                 label="节点出错时策略"
-                className="pt-2 border-t border-slate-200 dark:border-zinc-800"
+                className="pt-2 border-t border-border-default"
                 labelClassName="block text-[11px] font-medium text-ink-muted mb-1"
               >
                 <FieldSelect
@@ -154,7 +121,7 @@ export function WorkflowInspector({
               </FormField>
             )}
 
-            <div className="pt-3 border-t border-slate-200 dark:border-zinc-800">
+            <div className="pt-3 border-t border-border-default">
               <button
                 type="button"
                 onClick={() => onDeleteNode(selectedNode.id)}

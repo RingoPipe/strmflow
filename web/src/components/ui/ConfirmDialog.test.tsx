@@ -4,8 +4,8 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { runSessionResetHandlers } from '../../stores/sessionResetRegistry';
-import { ConfirmModal, ConfirmProvider } from '../UiPrimitives';
-import { useConfirm } from './ConfirmDialog';
+import { ConfirmDialog as ConfirmModal, ConfirmProvider } from '../ui/ConfirmDialog';
+import { useConfirm } from './confirmContext';
 
 function ConfirmHarness({ options }: { options: Parameters<ReturnType<typeof useConfirm>>[0] }) {
   const confirm = useConfirm();
@@ -55,7 +55,8 @@ describe('ConfirmModal and useConfirm', () => {
     expect(axeResults.violations).toEqual([]);
 
     const confirmBtn = screen.getByRole('button', { name: '永久删除' });
-    expect(confirmBtn).toHaveClass('bg-red-600');
+    expect(confirmBtn).toHaveClass('bg-surface-danger-solid');
+    expect(confirmBtn.className).not.toMatch(/\bshadow-/);
 
     await user.click(confirmBtn);
     expect(onConfirm).toHaveBeenCalledTimes(1);

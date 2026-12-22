@@ -1,6 +1,7 @@
 import { Loader2, Trash2 } from 'lucide-react';
 import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
-import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../../UiPrimitives';
+import { Modal } from '../../ui/Modal';
+import { btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';
 import { SaCleanupFlow } from '../SaCleanupFlow';
 
 export function DirectSaCleanupModal({
@@ -10,10 +11,8 @@ export function DirectSaCleanupModal({
   pools,
   drives,
   activeJobs = [],
-  onTriggerJobPoll,
   onClose,
   onCleaned,
-  notify,
 }: {
   open?: boolean;
   selectedSas: GoogleAccount[];
@@ -21,10 +20,8 @@ export function DirectSaCleanupModal({
   pools: AccountPool[];
   drives: DriveRecord[];
   activeJobs?: ActiveJob[];
-  onTriggerJobPoll?: () => void;
   onClose: () => void;
   onCleaned: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   return (
     <SaCleanupFlow
@@ -34,9 +31,7 @@ export function DirectSaCleanupModal({
       pools={pools}
       drives={drives}
       activeJobs={activeJobs}
-      onTriggerJobPoll={onTriggerJobPoll}
       onCleaned={onCleaned}
-      notify={notify}
       renderLayout={({ content, busy, report, handlePreview, handleExecute }) => (
         <Modal
           open={open}

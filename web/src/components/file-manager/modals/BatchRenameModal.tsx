@@ -1,16 +1,10 @@
 import { useId } from 'react';
 import { Loader2, Wand2 } from 'lucide-react';
 import type { FmEntry } from '../../../types';
-import {
-  FieldInput,
-  FormField,
-  Modal,
-  TabPanel,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { FieldInput, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../../ui/styles';
 import { RenameDiffPreview } from './RenameDiffPreview';
 import { RenameTemplateBuilder } from './RenameTemplateBuilder';
 import { useBatchRename } from './useBatchRename';
@@ -22,7 +16,6 @@ export function BatchRenameModal({
   items,
   onClose,
   onDone,
-  notify,
 }: {
   open?: boolean;
   medium: string;
@@ -30,7 +23,6 @@ export function BatchRenameModal({
   items: FmEntry[];
   onClose: () => void;
   onDone: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const {
     ruleState,
@@ -43,13 +35,13 @@ export function BatchRenameModal({
     changedCount,
     setRuleField,
     handleExecute,
-  } = useBatchRename({ medium, driveId, items, onClose, onDone, notify });
+  } = useBatchRename({ medium, driveId, items, onClose, onDone });
   const tabsPrefix = useId();
 
   return (
     <Modal
       open={open}
-      title={`智能批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
+      title={`批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
       widthCls="max-w-4xl"
       heightCls="sm:sf-modal-h-680"
       dirty={isDirty && !executing}
@@ -60,7 +52,7 @@ export function BatchRenameModal({
           active={ruleState.mode}
           onChange={(nextMode) => setRuleField('mode', nextMode)}
           tabs={[
-            { key: 'episode', label: '剧集智能格式化' },
+            { key: 'episode', label: '剧集格式化' },
             { key: 'template', label: '积木模板' },
             { key: 'replace', label: '查找替换 / 正则' },
             { key: 'affix', label: '前后缀与裁剪' },
@@ -133,7 +125,7 @@ export function BatchRenameModal({
           )}
 
           {ruleState.mode === 'episode' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
               <FormField label="剧名（留空自动提取）" className="sm:col-span-2">
                 <FieldInput
                   value={ruleState.title}
@@ -197,7 +189,7 @@ export function BatchRenameModal({
           )}
 
           {ruleState.mode === 'replace' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
               <FormField label="查找内容">
                 <FieldInput
                   value={ruleState.find}
@@ -247,7 +239,7 @@ export function BatchRenameModal({
           )}
 
           {ruleState.mode === 'affix' && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
               <FormField label="添加前缀">
                 <FieldInput
                   value={ruleState.prefix}
@@ -284,7 +276,7 @@ export function BatchRenameModal({
           )}
 
           {ruleState.mode === 'sequence' && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
               <FormField label="名称前缀 ({title})">
                 <FieldInput
                   value={ruleState.title}

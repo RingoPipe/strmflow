@@ -173,8 +173,9 @@ async fn verify_watch_renewal_metrics(handle: &PrometheusHandle) {
     );
     assert_eq!(parse_counter(&handle.render(), err_key), err_0 + 1);
 
+    // Return non-retryable 400 so register_watch_channel fails without retrying into the mock's default 200.
     h.mock.push_watch(MockResponse::err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::BAD_REQUEST,
         json!({"error": {"message": "watch failed"}}),
     ));
     assert!(try_renew_drive_watch_channel(

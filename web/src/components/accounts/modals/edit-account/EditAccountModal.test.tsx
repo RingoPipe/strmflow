@@ -3,7 +3,10 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountDriveRole, DriveRecord, GoogleAccount } from '../../../../types';
-import { ConfirmProvider, TooltipProvider } from '../../../UiPrimitives';
+import { ConfirmProvider } from '../../../ui/ConfirmDialog';
+import { TooltipProvider } from '../../../ui/Tooltip';
+import * as appDomainsStore from '../../../../stores/appDomainsStore';
+import { getToasts } from '../../../../stores/toastStore';
 import { EditAccountModal, type EditAccountModalProps } from '../EditAccountModal';
 
 const {
@@ -93,10 +96,11 @@ function renderModal(overrides: Partial<EditAccountModalProps> = {}) {
       } as AccountDriveRole,
     ],
     onClose: vi.fn(),
-    onRefreshAll: vi.fn().mockResolvedValue(undefined),
-    notify: vi.fn(),
     ...overrides,
   };
+  const onRefreshAll = vi
+    .spyOn(appDomainsStore, 'refreshAccountsDomain')
+    .mockResolvedValue(undefined);
 
   const view = render(
     <TooltipProvider>
@@ -104,7 +108,7 @@ function renderModal(overrides: Partial<EditAccountModalProps> = {}) {
     </TooltipProvider>
   );
 
-  return { ...view, props };
+  return { ...view, props, onRefreshAll };
 }
 
 describe('EditAccountModal', () => {
@@ -136,7 +140,7 @@ describe('EditAccountModal', () => {
 
   it('validates empty remark name and saves OAuth account updates', async () => {
     const user = userEvent.setup();
-    const { props } = renderModal();
+    const { props, onRefreshAll } = renderModal();
 
     expect(screen.getByText('编辑账号 - 主 OAuth 账号')).toBeInTheDocument();
 
@@ -144,7 +148,9 @@ describe('EditAccountModal', () => {
     await user.clear(nameInput);
     await user.click(screen.getByRole('button', { name: '保存修改' }));
 
-    expect(props.notify).toHaveBeenCalledWith('error', '请填写账号备注名称');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请填写账号备注名称' })
+    );
     expect(saveAccountMock).not.toHaveBeenCalled();
 
     await user.type(nameInput, '主 OAuth 账号 v2');
@@ -163,8 +169,10 @@ describe('EditAccountModal', () => {
     });
     expect(saveAccountMock.mock.calls[0][0]).not.toHaveProperty('read_only_lock');
     expect(props.onClose).toHaveBeenCalledTimes(1);
-    expect(props.notify).toHaveBeenCalledWith('success', '账号凭证已更新');
-    expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '账号凭证已更新' })
+    );
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
   });
 
   it('renders Service Account fields and omits OAuth scope section', () => {
@@ -187,7 +195,7 @@ describe('EditAccountModal', () => {
 
   it('handles OAuth scope changes, empty-scope validation, and reauth URL generation', async () => {
     const user = userEvent.setup();
-    const { props } = renderModal();
+    renderModal();
 
     // Selecting "不申请 Drive" with no other scopes triggers empty-scope warning
     await user.click(screen.getByRole('button', { name: '不申请 Drive' }));
@@ -198,7 +206,9 @@ describe('EditAccountModal', () => {
 
     const saveReauthBtn = screen.getByRole('button', { name: '保存并生成授权链接' });
     await user.click(saveReauthBtn);
-    expect(props.notify).toHaveBeenCalledWith('error', '请至少保留一项 OAuth 授权权限');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请至少保留一项 OAuth 授权权限' })
+    );
     expect(generateOAuthUrlMock).not.toHaveBeenCalled();
 
     // Enable readwrite scope and generate reauth URL
@@ -241,7 +251,9 @@ describe('EditAccountModal', () => {
 
     // Empty callback input triggers validation error
     await user.click(screen.getByRole('button', { name: '手动完成更新' }));
-    expect(props.notify).toHaveBeenCalledWith('error', '请粘贴回调 URL 或授权码');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请粘贴回调 URL 或授权码' })
+    );
     expect(exchangeOAuthCodeMock).not.toHaveBeenCalled();
 
     const callbackInput = screen.getByPlaceholderText(
@@ -260,15 +272,17 @@ describe('EditAccountModal', () => {
       );
     });
     expect(props.onClose).toHaveBeenCalledTimes(1);
-    expect(props.notify).toHaveBeenCalledWith(
-      'success',
-      '已原位更新账号「主 OAuth 账号」的授权权限与令牌'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '已原位更新账号「主 OAuth 账号」的授权权限与令牌',
+      })
     );
   });
 
   it('updates shared drive roles and displays per-drive results', async () => {
     const user = userEvent.setup();
-    const { props } = renderModal();
+    renderModal();
 
     // Non-team drive should not appear in shared drives list
     expect(screen.queryByText('我的云端硬盘')).not.toBeInTheDocument();
@@ -297,9 +311,11 @@ describe('EditAccountModal', () => {
       .getAllByRole('status')
       .find((el) => el.textContent?.includes('影视共享盘 A'));
     expect(roleStatus).toBeDefined();
-    expect(props.notify).toHaveBeenCalledWith(
-      'success',
-      '已完成 1/1 个共享盘的云端角色调整并刷新缓存'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '已完成 1/1 个共享盘的云端角色调整并刷新缓存',
+      })
     );
 
     updateAccountDriveRolesMock.mockResolvedValueOnce({
@@ -374,7 +390,7 @@ describe('EditAccountModal', () => {
       oauth_scopes: 'https://www.googleapis.com/auth/drive.readonly',
     });
     const onClearReauthSession = vi.fn();
-    const { rerender, props } = renderModal({
+    const { rerender, props, onRefreshAll } = renderModal({
       account: initialAccount,
       onClearReauthSession,
     });
@@ -384,12 +400,12 @@ describe('EditAccountModal', () => {
     await waitFor(() => {
       expect(generateOAuthUrlMock).toHaveBeenCalledTimes(1);
     });
-    expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
 
     // Returning focus during active reauth triggers a live refresh
     window.dispatchEvent(new Event('focus'));
     await waitFor(() => {
-      expect(props.onRefreshAll).toHaveBeenCalledTimes(2);
+      expect(onRefreshAll).toHaveBeenCalledTimes(2);
     });
 
     // Live account update arrives after out-of-band /api/oauth/callback completes
@@ -501,6 +517,7 @@ describe('EditAccountModal', () => {
     );
 
     const onClose = vi.fn();
+    vi.spyOn(appDomainsStore, 'refreshAccountsDomain').mockResolvedValue(undefined);
     const account = makeAccount();
     render(
       <ConfirmProvider>
@@ -511,8 +528,6 @@ describe('EditAccountModal', () => {
             drives={[]}
             accountDriveRoles={[]}
             onClose={onClose}
-            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-            notify={vi.fn()}
           />
         </TooltipProvider>
       </ConfirmProvider>

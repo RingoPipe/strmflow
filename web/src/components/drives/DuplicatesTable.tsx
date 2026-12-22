@@ -1,7 +1,10 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { DuplicateSiblingGroup } from '../../types';
-import { Panel, ScrollableTable, SkeletonTableRows, tableTdCls, tableThCls } from '../UiPrimitives';
+import { Panel } from '../ui/Layout';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { SkeletonTableRows } from '../ui/Status';
+import { tableTdCls, tableThCls } from '../ui/styles';
 import { formatBytes, formatEpoch } from './driveHelpers';
 
 export const DuplicatesTable = memo(function DuplicatesTable({
@@ -100,7 +103,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
               return (
                 <tr
                   key={`${g.parent_id}-${g.name}-${startIdx + i}`}
-                  className="hover:bg-slate-50 dark:hover:bg-zinc-800/60"
+                  className="hover:bg-surface-subtle/60"
                 >
                   <td className={`${tableTdCls} font-mono text-xs`}>{g.parent_path}</td>
                   <td className={`${tableTdCls} font-medium text-xs`}>{g.name}</td>
@@ -147,7 +150,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
         </tbody>
       </ScrollableTable>
       {groups.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-zinc-800 px-4 py-2 text-xs text-ink-muted">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-default px-4 py-2 text-xs text-ink-muted">
           <div className="flex items-center gap-2">
             <span>
               显示第{' '}
@@ -164,7 +167,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
               aria-label="每页显示组数"
               value={pageSize}
               onChange={(e) => setPageSize(Number(e.target.value) || 50)}
-              className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-card px-1.5 py-0.5 text-xs text-slate-700 dark:text-zinc-200"
+              className="rounded border border-control-border hover:border-control-border-hover bg-surface-card px-1.5 py-0.5 text-xs text-ink-primary"
             >
               <option value={50}>50 组/页</option>
               <option value={100}>100 组/页</option>
@@ -176,7 +179,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
               type="button"
               disabled={safePage <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="rounded border border-slate-200 dark:border-zinc-700 px-2 py-0.5 text-xs hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-40"
+              className="rounded border border-border-default px-2 py-0.5 text-xs hover:bg-surface-subtle disabled:opacity-40"
             >
               上一页
             </button>
@@ -187,7 +190,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
               type="button"
               disabled={safePage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="rounded border border-slate-200 dark:border-zinc-700 px-2 py-0.5 text-xs hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-40"
+              className="rounded border border-border-default px-2 py-0.5 text-xs hover:bg-surface-subtle disabled:opacity-40"
             >
               下一页
             </button>

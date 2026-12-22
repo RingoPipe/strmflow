@@ -1,6 +1,7 @@
 import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import type { WorkflowRunRecord } from '../../types';
-import { SkeletonListRows, ToggleButton, ToggleButtonGroup } from '../UiPrimitives';
+import { SkeletonListRows } from '../ui/Status';
+import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
 
 function renderRunStatusIcon(status: WorkflowRunRecord['status']) {
   if (status === 'success') {
@@ -77,7 +78,7 @@ export function WorkflowRunsPanel({
             className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors ${
               activeRun?.id === r.id
                 ? 'border-ink-primary bg-surface-subtle sf-row-selected'
-                : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300'
+                : 'border-border-default hover:border-slate-300'
             }`}
           >
             <div className="flex items-center justify-between gap-1">
@@ -98,7 +99,7 @@ export function WorkflowRunsPanel({
       </ToggleButtonGroup>
 
       {activeRun && (
-        <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 space-y-1.5">
+        <div className="pt-2 border-t border-border-default space-y-1.5">
           <div className="font-semibold text-slate-700 dark:text-zinc-200">逐节点执行明细</div>
           {activeRun.node_runs.map((nr, i) => (
             <button
@@ -115,7 +116,7 @@ export function WorkflowRunsPanel({
                       ? 'bg-surface-success text-ink-success'
                       : nr.status === 'failed'
                         ? 'bg-surface-danger text-ink-danger'
-                        : 'bg-slate-200/70 text-ink-muted dark:bg-zinc-800'
+                        : 'bg-surface-subtle text-ink-muted'
                   }`}
                 >
                   {nr.status} · {nr.duration_ms}ms

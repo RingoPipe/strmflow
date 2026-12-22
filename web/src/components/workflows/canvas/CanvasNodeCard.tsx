@@ -3,54 +3,37 @@ import { Check, X } from 'lucide-react';
 import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
 import { getOutputPortOffset, summarizeNodeConfig } from '../../../utils/workflowHelpers';
 import { NODE_H, NODE_W, getNodeMeta, isTriggerNode } from './nodeCatalog';
-import type { WiringState } from './useCanvasViewport';
+import { useWorkflowCanvasContext, type ActiveWire } from './workflowCanvasContext';
 
-export interface ActiveWire {
-  sourceId: string;
-  sourcePort: string;
-}
+export type { ActiveWire };
 
 export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   node,
   isSelected,
   run,
-  driveNameById,
-  taskNameById,
-  pendingConnection,
-  activeWire,
-  suppressNextPortClickRef,
-  nodeRef,
-  onSelectNode,
-  onSelectEdge,
-  onStartDrag,
-  onMoveNode,
-  onDeleteNode,
-  onStartWiring,
-  onClearWiring,
-  onTogglePendingConnection,
-  onCompleteConnection,
-  announce,
 }: {
   node: WorkflowNode;
   isSelected: boolean;
   run?: WorkflowNodeRun;
-  driveNameById: Record<string, string>;
-  taskNameById: Record<string, string>;
-  pendingConnection: { sourceId: string; sourcePort: string } | null;
-  activeWire: ActiveWire | null;
-  suppressNextPortClickRef: React.MutableRefObject<boolean>;
-  nodeRef: (id: string, el: HTMLElement | null) => void;
-  onSelectNode: (id: string | null) => void;
-  onSelectEdge: (id: string | null) => void;
-  onStartDrag: (node: WorkflowNode, clientX: number, clientY: number) => void;
-  onMoveNode: (id: string, x: number, y: number) => void;
-  onDeleteNode: (id: string) => void;
-  onStartWiring: (state: WiringState) => void;
-  onClearWiring: () => void;
-  onTogglePendingConnection: (sourceNode: WorkflowNode, sourcePort: string) => void;
-  onCompleteConnection: (sourceId: string, sourcePort: string, targetNode: WorkflowNode) => boolean;
-  announce: (msg: string) => void;
 }) {
+  const {
+    driveNameById,
+    taskNameById,
+    pendingConnection,
+    activeWire,
+    suppressNextPortClickRef,
+    nodeRef,
+    onSelectNode,
+    onSelectEdge,
+    onStartDrag,
+    onMoveNode,
+    onDeleteNode,
+    onStartWiring,
+    onClearWiring,
+    onTogglePendingConnection,
+    onCompleteConnection,
+    announce,
+  } = useWorkflowCanvasContext();
   const setCardRef = useCallback(
     (el: HTMLElement | null) => {
       nodeRef(node.id, el);
@@ -317,7 +300,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             <span
               aria-hidden="true"
               style={{ top: 'max(0px, calc(var(--port-hit-size) / 2 - 14.2px))' }}
-              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-success-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-surface-card bg-surface-success-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
                 isPendingTrue ? 'scale-125 ring-4 ring-emerald-400/50 animate-pulse' : ''
               }`}
             >
@@ -343,7 +326,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             <span
               aria-hidden="true"
               style={{ top: 'min(0px, calc(15.72px - var(--port-hit-size) / 2))' }}
-              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-warning-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-surface-card bg-surface-warning-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
                 isPendingFalse ? 'scale-125 ring-4 ring-amber-400/50 animate-pulse' : ''
               }`}
             >

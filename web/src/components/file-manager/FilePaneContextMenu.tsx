@@ -22,21 +22,23 @@ import {
   Wrench,
 } from 'lucide-react';
 import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
-import { PopoverMenuItem } from '../UiPrimitives';
+import { PopoverMenuItem } from '../ui/PopoverMenu';
 import type { ContextMenuState } from './fileManagerTypes';
-import type { FilePaneController } from './hooks/useFilePaneState';
-
-interface FilePaneContextMenuProps {
-  ctrl: FilePaneController;
-}
+import {
+  useFilePaneMeta,
+  useFilePaneModalsContext,
+  useFilePaneNavigation,
+  useFilePaneSearch,
+  useFilePaneSelectionContext,
+} from './context/filePaneContext';
 
 const defaultItemCls =
-  'w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 focus:bg-slate-100 dark:focus:bg-zinc-800 data-[highlighted]:bg-slate-100 dark:data-[highlighted]:bg-zinc-800 focus-visible:outline-offset-[-2px] text-left';
+  'w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08] focus:bg-black/[0.05] dark:focus:bg-white/[0.08] data-[highlighted]:bg-black/[0.05] dark:data-[highlighted]:bg-white/[0.08] focus-visible:outline-offset-[-2px] text-left';
 
 const defaultItemBetweenCls =
-  'w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 focus:bg-slate-100 dark:focus:bg-zinc-800 data-[highlighted]:bg-slate-100 dark:data-[highlighted]:bg-zinc-800 focus-visible:outline-offset-[-2px] text-left';
+  'w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08] focus:bg-black/[0.05] dark:focus:bg-white/[0.08] data-[highlighted]:bg-black/[0.05] dark:data-[highlighted]:bg-white/[0.08] focus-visible:outline-offset-[-2px] text-left';
 
-const separatorCls = 'my-1 border-t border-slate-100 dark:border-zinc-800';
+const separatorCls = 'my-1 border-t border-border-subtle';
 
 function MenuItem({
   onSelect,
@@ -54,37 +56,34 @@ function MenuItem({
   );
 }
 
-export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
+export function FilePaneContextMenu() {
+  const { readOnly, isGdrive, canTransferToPeer, peerLocation } = useFilePaneMeta();
+  const { handleOpenEntry, handleNotifyRefresh, refreshCurrent } = useFilePaneNavigation();
+  const { displayedEntries } = useFilePaneSearch();
   const {
     ctxMenu,
     ctxMenuRef: menuRef,
     selectedItems,
     selectedIds,
-    displayedEntries,
-    readOnly,
-    busyAction,
-    isGdrive,
-    canTransferToPeer,
-    peerLocation,
     closeContextMenu: onClose,
-    handleOpenEntry,
+    toggleSelectAll,
+  } = useFilePaneSelectionContext();
+  const {
+    busyAction,
     setShowSyncModal,
     setTransferAction,
     handleTransferSelectedTo,
     handleStartRename,
     setShowBatchRename,
-    handleNotifyRefresh,
     handleCopyPath,
     handleDelete,
     handleDownloadDirect,
     handleDownloadArchive,
-    refreshCurrent,
     setMkdirName,
     setShowMkdir,
-    toggleSelectAll,
     setShowCompareStrm,
     setShowLocalOrganize,
-  } = ctrl;
+  } = useFilePaneModalsContext();
   const selectedCount = selectedIds.size;
   const displayedCount = displayedEntries.length;
 
@@ -166,7 +165,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
               onClose(false);
             }
           }}
-          className="z-[90] w-52 rounded-xl border border-slate-200/90 dark:border-zinc-700/90 surface-elevated shadow-popover py-1.5 text-xs text-slate-700 dark:text-zinc-200 select-none focus:outline-none data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out"
+          className="z-[90] w-52 rounded-xl border border-border-default surface-elevated shadow-popover py-1.5 text-xs text-ink-primary select-none focus:outline-none data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out"
         >
           {activeMenu.kind === 'item' && activeMenu.targetEntry ? (
             <>
@@ -356,7 +355,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                     className={defaultItemCls}
                   >
                     <Wand2 className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />{' '}
-                    智能批量重命名...
+                    批量重命名...
                   </MenuItem>
                 </>
               )}

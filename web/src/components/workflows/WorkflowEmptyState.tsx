@@ -1,6 +1,6 @@
 import { LayoutTemplate, Plus } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
-import { btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { buildStarterTemplate } from './starterTemplates';
 
 export function WorkflowEmptyState({
@@ -13,7 +13,7 @@ export function WorkflowEmptyState({
   onCreateWorkflow: (template?: Partial<WorkflowDefinition>) => void;
 }) {
   return (
-    <div className="flex-1 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 bg-surface-card/60 p-8 text-center space-y-3">
+    <div className="flex-1 flex flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-surface-card/60 p-8 text-center space-y-3">
       <div className="text-sm font-semibold text-slate-800 dark:text-zinc-200">
         可视化 DAG 工作流编排
       </div>

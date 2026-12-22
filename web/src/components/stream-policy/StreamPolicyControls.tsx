@@ -1,9 +1,11 @@
-import { ChevronDown, ChevronRight } from 'lucide-react';
-import { DisclosureButton, ToggleButton, ToggleButtonGroup, inputCls } from '../UiPrimitives';
+import { DisclosureButton } from '../ui/DisclosureButton';
+import { DisclosureChevron } from '../ui/CollapsiblePanel';
+import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
+import { inputCls } from '../ui/styles';
 import { clampCustomStreamCap, parsePositiveStreamInput } from './streamPolicyHelpers';
 
 const segmentWrapCls =
-  'inline-flex items-center rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-subtle p-0.5';
+  'inline-flex items-center rounded-md border border-border-default bg-surface-subtle p-0.5';
 
 const segmentBtnCls = (active: boolean) =>
   `px-2.5 py-1 rounded text-xs font-medium transition-colors ${
@@ -20,6 +22,7 @@ interface StreamModeHeaderProps {
   onSelectManual: () => void;
   showCapToggle?: boolean;
   capOpen: boolean;
+  capControlsId?: string;
   onToggleCap: () => void;
 }
 
@@ -31,6 +34,7 @@ export function StreamModeHeader({
   onSelectManual,
   showCapToggle = true,
   capOpen,
+  capControlsId,
   onToggleCap,
 }: StreamModeHeaderProps) {
   return (
@@ -54,15 +58,12 @@ export function StreamModeHeader({
       {showCapToggle && (
         <DisclosureButton
           expanded={capOpen}
+          controlsId={capControlsId}
           onClick={onToggleCap}
           className="inline-flex items-center gap-0.5 rounded text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
         >
           <span>高级上限</span>
-          {capOpen ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          )}
+          <DisclosureChevron expanded={capOpen} sizeCls="h-3.5 w-3.5" />
         </DisclosureButton>
       )}
     </div>

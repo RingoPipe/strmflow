@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { FmBatchRenamePreviewRow } from '../../../types';
-import { ScrollableRegion } from '../../UiPrimitives';
+import { ScrollableRegion } from '../../ui/ScrollableRegion';
 import { computeEdgeDiff } from './renameTemplateHelpers';
 
 export function RenameDiffPreview({
@@ -24,8 +24,8 @@ export function RenameDiffPreview({
   );
 
   return (
-    <div className="rounded-lg border border-slate-200 dark:border-zinc-800 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-subtle/90 px-3.5 py-2 border-b border-slate-200 dark:border-zinc-800 text-xs font-medium text-ink-muted">
+    <div className="rounded-lg border border-border-default overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-subtle/90 px-3.5 py-2 border-b border-border-default text-xs font-medium text-ink-muted">
         <div className="flex items-center gap-2">
           <span>重命名预览</span>
           <span className="text-[11px] font-normal text-ink-muted">
@@ -55,7 +55,7 @@ export function RenameDiffPreview({
 
       <ScrollableRegion
         label="重命名预览列表"
-        className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80"
+        className="max-h-72 overflow-y-auto divide-y divide-border-subtle"
       >
         {visibleRows.length === 0 ? (
           <div className="px-3.5 py-6 text-center text-xs text-ink-muted space-y-2">
@@ -81,7 +81,7 @@ export function RenameDiffPreview({
                 }`}
               >
                 <div className="flex items-start gap-2 min-w-0">
-                  <span className="shrink-0 mt-0.5 inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none bg-slate-200/80 dark:bg-zinc-800 text-ink-muted">
+                  <span className="shrink-0 mt-0.5 inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none bg-surface-subtle text-ink-muted">
                     原
                   </span>
                   <div className="min-w-0 flex-1 font-mono break-all leading-relaxed text-ink-muted">
@@ -111,7 +111,7 @@ export function RenameDiffPreview({
                         ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
                         : r.changed
                           ? 'bg-surface-subtle text-ink-primary'
-                          : 'bg-slate-200/80 dark:bg-zinc-800 text-ink-muted'
+                          : 'bg-surface-subtle text-ink-muted'
                     }`}
                   >
                     新

@@ -946,7 +946,7 @@ pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<
             trimmed
         );
     }
-    tokio::fs::create_dir_all(crate::path_utils::to_windows_io_path(&resolved)).await?;
+    crate::path_utils::create_dir_all_inheriting_perms_async(&resolved).await?;
     Ok(path_to_display_slash(&resolved))
 }
 
@@ -1484,6 +1484,26 @@ mod tests {
         let crumbs = super::super::browse::build_local_breadcrumbs(Path::new(r"\\?\C:\Media\strm"));
         let crumb_paths: Vec<&str> = crumbs.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(crumb_paths, vec!["C:/", "C:/Media", "C:/Media/strm"]);
+
+        let unc_crumbs = super::super::browse::build_local_breadcrumbs(Path::new(
+            r"\\server\share\Movies\Anime",
+        ));
+        let unc_paths: Vec<&str> = unc_crumbs.iter().map(|c| c.path.as_str()).collect();
+        let unc_names: Vec<&str> = unc_crumbs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            unc_paths,
+            vec![
+                "//server/share",
+                "//server/share/Movies",
+                "//server/share/Movies/Anime"
+            ]
+        );
+        assert_eq!(unc_names, vec!["//server/share", "Movies", "Anime"]);
+
+        let verbatim_unc =
+            super::super::browse::build_local_breadcrumbs(Path::new(r"\\?\UNC\server\share"));
+        let verbatim_unc_paths: Vec<&str> = verbatim_unc.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(verbatim_unc_paths, vec!["//server/share"]);
     }
 
     #[test]
@@ -1974,7 +1994,7 @@ mod tests {
         std::fs::write(&allowed_ok, b"ok").unwrap();
         std::fs::write(&rclone_ok, b"ok").unwrap();
 
-        // 1. Operator-restricted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS = allowed_dir, rclone_dir)
+        // Operator-restricted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS = allowed_dir, rclone_dir).
         let restricted = MountSignFilePolicy {
             data_dir: Some(data_dir.clone()),
             raw_data_dir: None,
@@ -2003,7 +2023,7 @@ mod tests {
             );
         }
 
-        // 2. Unrestricted self-hosted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS unset)
+        // Unrestricted self-hosted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS unset).
         let unrestricted = MountSignFilePolicy {
             data_dir: Some(data_dir.clone()),
             raw_data_dir: None,
@@ -2069,7 +2089,7 @@ mod tests {
             );
         }
 
-        // 3. Unix trailing-slash symlink confinement bypass regressions
+        // Unix trailing-slash symlink confinement bypass regressions.
         #[cfg(unix)]
         {
             let escape_link = allowed_dir.join("escape_link");

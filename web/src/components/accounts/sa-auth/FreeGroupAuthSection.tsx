@@ -1,36 +1,21 @@
 import { ExternalLink, Loader2, RefreshCw } from 'lucide-react';
-import {
-  FieldInput,
-  FormRow,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
-import { formatFreeGroupDriveLabel, type ParsedFreeGroupEmail } from './saAuthHelpers';
-import type { FreeGroupCandidate, SaAuthModeVariant } from './types';
+import { FieldInput, FormRow } from '../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnSecondaryCls, inputCls } from '../../ui/styles';
+import { useSaAuthContext } from './saAuthContext';
+import { formatFreeGroupDriveLabel } from './saAuthHelpers';
 
-interface FreeGroupAuthSectionProps {
-  variant: SaAuthModeVariant;
-  groupEmail: string;
-  onGroupEmailChange: (email: string) => void;
-  freeGroupInfo: ParsedFreeGroupEmail;
-  freeGroups: FreeGroupCandidate[];
-  loadingFreeGroups: boolean;
-  scanAdminId: string;
-  onScanFreeGroups: (adminAccId?: string, showToast?: boolean) => Promise<void>;
-}
-
-export function FreeGroupAuthSection({
-  variant,
-  groupEmail,
-  onGroupEmailChange,
-  freeGroupInfo,
-  freeGroups,
-  loadingFreeGroups,
-  scanAdminId,
-  onScanFreeGroups,
-}: FreeGroupAuthSectionProps) {
+export function FreeGroupAuthSection() {
+  const { variant, value, onChange, state } = useSaAuthContext();
+  const { groupEmail } = value;
+  const {
+    freeGroupInfo,
+    freeGroups,
+    loadingFreeGroups,
+    scanAdminId,
+    handleLoadFreeGroups: onScanFreeGroups,
+  } = state;
+  const onGroupEmailChange = (email: string) => onChange({ groupEmail: email });
   if (variant === 'pool_modal') {
     return (
       <FormRow label="免费群组邮箱 (选填)" tip="可留空生成清单，或填免费群邮箱">
@@ -45,7 +30,7 @@ export function FreeGroupAuthSection({
   }
 
   return (
-    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-surface-subtle/40">
+    <div className="rounded-lg border border-border-subtle p-3.5 space-y-2 bg-surface-subtle/40">
       <FormRow label="已有 / 新建免费群邮箱 (选填)" tip="填免费群邮箱，或点右侧反查">
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">

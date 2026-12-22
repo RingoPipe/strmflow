@@ -2,35 +2,53 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { LiveLogsToolbar } from './LiveLogsToolbar';
+import {
+  LiveLogsToolbar,
+  type LiveLogsToolbarActions,
+  type LiveLogsToolbarState,
+} from './LiveLogsToolbar';
 
-function renderToolbar(overrides: Partial<React.ComponentProps<typeof LiveLogsToolbar>> = {}) {
-  const callbacks = {
-    onLevelChange: vi.fn(),
-    onKeywordChange: vi.fn(),
-    onToggleSortOrder: vi.fn(),
-    onToggleAutoScrollLock: vi.fn(),
-    onTogglePause: vi.fn(),
-    onCopyVisible: vi.fn(),
-    onExportLogs: vi.fn(),
-    onClearBuffer: vi.fn(),
+type FlatToolbarOverrides = Partial<LiveLogsToolbarState & LiveLogsToolbarActions>;
+
+function buildToolbarProps(overrides: FlatToolbarOverrides = {}) {
+  const actions: LiveLogsToolbarActions = {
+    onLevelChange: overrides.onLevelChange ?? vi.fn(),
+    onKeywordChange: overrides.onKeywordChange ?? vi.fn(),
+    onToggleSortOrder: overrides.onToggleSortOrder ?? vi.fn(),
+    onToggleAutoScrollLock: overrides.onToggleAutoScrollLock ?? vi.fn(),
+    onTogglePause: overrides.onTogglePause ?? vi.fn(),
+    onCopyVisible: overrides.onCopyVisible ?? vi.fn(),
+    onExportLogs: overrides.onExportLogs ?? vi.fn(),
+    onClearBuffer: overrides.onClearBuffer ?? vi.fn(),
+    onReconnect: overrides.onReconnect,
+    onChangeRuntimeLogLevel: overrides.onChangeRuntimeLogLevel,
   };
+  const state: LiveLogsToolbarState = {
+    count: overrides.count ?? 10,
+    level: overrides.level ?? 'ALL',
+    keyword: overrides.keyword ?? '',
+    newestFirst: overrides.newestFirst ?? true,
+    autoScrollLock: overrides.autoScrollLock ?? false,
+    paused: overrides.paused ?? false,
+    pausedDelta: overrides.pausedDelta ?? 0,
+    sseStatus: overrides.sseStatus,
+    logLevelStatus: overrides.logLevelStatus,
+    logLevelBusy: overrides.logLevelBusy,
+  };
+  return { state, actions };
+}
 
-  const view = render(
-    <LiveLogsToolbar
-      count={10}
-      level="ALL"
-      keyword=""
-      newestFirst={true}
-      autoScrollLock={false}
-      paused={false}
-      pausedDelta={0}
-      {...callbacks}
-      {...overrides}
-    />
-  );
-
-  return { ...view, ...callbacks };
+function renderToolbar(overrides: FlatToolbarOverrides = {}) {
+  const { state, actions } = buildToolbarProps(overrides);
+  const view = render(<LiveLogsToolbar state={state} actions={actions} />);
+  return {
+    ...view,
+    ...actions,
+    rerenderWith: (next: FlatToolbarOverrides) => {
+      const nextProps = buildToolbarProps(next);
+      view.rerender(<LiveLogsToolbar state={nextProps.state} actions={nextProps.actions} />);
+    },
+  };
 }
 
 describe('LiveLogsToolbar', () => {
@@ -105,7 +123,7 @@ describe('LiveLogsToolbar', () => {
   it('shows SSE status badge and manual reconnect control when disconnected or reconnecting with zero axe violations', async () => {
     const user = userEvent.setup();
     const onReconnect = vi.fn();
-    const { container, rerender } = renderToolbar({
+    const { container, rerenderWith } = renderToolbar({
       sseStatus: 'connected',
       onReconnect,
     });
@@ -113,51 +131,11 @@ describe('LiveLogsToolbar', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /重新连接/ })).not.toBeInTheDocument();
 
-    rerender(
-      <LiveLogsToolbar
-        count={10}
-        level="ALL"
-        keyword=""
-        newestFirst={true}
-        autoScrollLock={false}
-        paused={false}
-        pausedDelta={0}
-        sseStatus="reconnecting"
-        onReconnect={onReconnect}
-        onLevelChange={vi.fn()}
-        onKeywordChange={vi.fn()}
-        onToggleSortOrder={vi.fn()}
-        onToggleAutoScrollLock={vi.fn()}
-        onTogglePause={vi.fn()}
-        onCopyVisible={vi.fn()}
-        onExportLogs={vi.fn()}
-        onClearBuffer={vi.fn()}
-      />
-    );
+    rerenderWith({ sseStatus: 'reconnecting', onReconnect });
     expect(screen.getByRole('status')).toHaveTextContent('SSE 重连中');
     expect(screen.getByRole('button', { name: /重新连接/ })).toBeInTheDocument();
 
-    rerender(
-      <LiveLogsToolbar
-        count={10}
-        level="ALL"
-        keyword=""
-        newestFirst={true}
-        autoScrollLock={false}
-        paused={false}
-        pausedDelta={0}
-        sseStatus="disconnected"
-        onReconnect={onReconnect}
-        onLevelChange={vi.fn()}
-        onKeywordChange={vi.fn()}
-        onToggleSortOrder={vi.fn()}
-        onToggleAutoScrollLock={vi.fn()}
-        onTogglePause={vi.fn()}
-        onCopyVisible={vi.fn()}
-        onExportLogs={vi.fn()}
-        onClearBuffer={vi.fn()}
-      />
-    );
+    rerenderWith({ sseStatus: 'disconnected', onReconnect });
     expect(screen.getByRole('status')).toHaveTextContent('SSE 已断开');
 
     await user.click(screen.getByRole('button', { name: /重新连接/ }));
@@ -172,7 +150,7 @@ describe('LiveLogsToolbar', () => {
   it('toggles runtime Debug log level and respects CLI override lock', async () => {
     const user = userEvent.setup();
     const onChangeRuntimeLogLevel = vi.fn();
-    const { rerender } = renderToolbar({
+    const { rerenderWith } = renderToolbar({
       logLevelStatus: { configured_level: 'info', effective_level: 'info', overridden: false },
       onChangeRuntimeLogLevel,
     });
@@ -182,53 +160,23 @@ describe('LiveLogsToolbar', () => {
     await user.click(debugBtn);
     expect(onChangeRuntimeLogLevel).toHaveBeenCalledWith('debug');
 
-    rerender(
-      <LiveLogsToolbar
-        count={5}
-        level="DEBUG"
-        keyword=""
-        newestFirst={true}
-        autoScrollLock={false}
-        paused={false}
-        pausedDelta={0}
-        logLevelStatus={{ configured_level: 'debug', effective_level: 'debug', overridden: false }}
-        onChangeRuntimeLogLevel={onChangeRuntimeLogLevel}
-        onLevelChange={vi.fn()}
-        onKeywordChange={vi.fn()}
-        onToggleSortOrder={vi.fn()}
-        onToggleAutoScrollLock={vi.fn()}
-        onTogglePause={vi.fn()}
-        onCopyVisible={vi.fn()}
-        onExportLogs={vi.fn()}
-        onClearBuffer={vi.fn()}
-      />
-    );
+    rerenderWith({
+      count: 5,
+      level: 'DEBUG',
+      logLevelStatus: { configured_level: 'debug', effective_level: 'debug', overridden: false },
+      onChangeRuntimeLogLevel,
+    });
     const activeBtn = screen.getByRole('button', { name: /Debug 已开/ });
     expect(activeBtn).toHaveAttribute('aria-pressed', 'true');
     await user.click(activeBtn);
     expect(onChangeRuntimeLogLevel).toHaveBeenCalledWith('info');
 
-    rerender(
-      <LiveLogsToolbar
-        count={5}
-        level="ALL"
-        keyword=""
-        newestFirst={true}
-        autoScrollLock={false}
-        paused={false}
-        pausedDelta={0}
-        logLevelStatus={{ configured_level: 'info', effective_level: 'quiet', overridden: true }}
-        onChangeRuntimeLogLevel={onChangeRuntimeLogLevel}
-        onLevelChange={vi.fn()}
-        onKeywordChange={vi.fn()}
-        onToggleSortOrder={vi.fn()}
-        onToggleAutoScrollLock={vi.fn()}
-        onTogglePause={vi.fn()}
-        onCopyVisible={vi.fn()}
-        onExportLogs={vi.fn()}
-        onClearBuffer={vi.fn()}
-      />
-    );
+    rerenderWith({
+      count: 5,
+      level: 'ALL',
+      logLevelStatus: { configured_level: 'info', effective_level: 'quiet', overridden: true },
+      onChangeRuntimeLogLevel,
+    });
     expect(screen.getByRole('button', { name: /CLI: quiet/ })).toBeDisabled();
   });
 

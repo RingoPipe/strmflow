@@ -11,9 +11,11 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../../types';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { AccountsListTab } from './AccountsListTab';
 import { useAccountListState } from './useAccountListState';
+import * as appDomainsStore from '../../stores/appDomainsStore';
+import { getToasts } from '../../stores/toastStore';
 
 interface HarnessProps {
   config?: AppConfig;
@@ -30,8 +32,6 @@ interface HarnessProps {
     email: string;
     shared_drives: Array<{ id: string; name: string }>;
   }) => void;
-  onRefreshAll?: () => Promise<void>;
-  notify?: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 function AccountsListTabHarness({
@@ -45,8 +45,6 @@ function AccountsListTabHarness({
   onEditAccount = vi.fn(),
   onOpenDirectCleanup = vi.fn(),
   onDiscoveredDrives = vi.fn(),
-  onRefreshAll = vi.fn().mockResolvedValue(undefined),
-  notify = vi.fn(),
 }: HarnessProps) {
   const listState = useAccountListState(accounts, pools);
   return (
@@ -63,8 +61,6 @@ function AccountsListTabHarness({
         onEditAccount={onEditAccount}
         onOpenDirectCleanup={onOpenDirectCleanup}
         onDiscoveredDrives={onDiscoveredDrives}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
       />
     </ConfirmProvider>
   );
@@ -112,7 +108,9 @@ describe('AccountsListTab', () => {
 
     // Search with no matches, then click reset filters
     await user.type(screen.getByLabelText('搜索备注、邮箱或 GCP 项目'), 'nonexistent');
-    expect(screen.getByText('没有符合当前筛选条件的账号')).toBeInTheDocument();
+    expect(
+      screen.getByText('没有符合当前筛选条件的账号', { selector: 'span' })
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '重置筛选条件' }));
     expect(screen.getByText('Primary OAuth')).toBeInTheDocument();
 
@@ -130,8 +128,9 @@ describe('AccountsListTab', () => {
 
   it('handles scan drives success/error, health reset, and personal drive add/remove', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const onRefreshAll = vi
+      .spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockResolvedValue(undefined);
     const onDiscoveredDrives = vi.fn();
 
     const oauth = makeAccount({
@@ -180,8 +179,6 @@ describe('AccountsListTab', () => {
         accounts={[oauth]}
         accountHealth={health}
         onDiscoveredDrives={onDiscoveredDrives}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
       />
     );
 
@@ -202,7 +199,9 @@ describe('AccountsListTab', () => {
     await user.click(screen.getByRole('button', { name: '更多操作：Primary OAuth' }));
     await user.click(await screen.findByRole('menuitem', { name: '扫描共享盘' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'quota exceeded');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'quota exceeded' })
+      );
     });
 
     // Reset health
@@ -210,7 +209,9 @@ describe('AccountsListTab', () => {
     await waitFor(() => {
       expect(resetHealthSpy).toHaveBeenCalledWith('oauth-1');
     });
-    expect(notify).toHaveBeenCalledWith('info', '已重置「Primary OAuth」的调度状态');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已重置「Primary OAuth」的调度状态' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
 
     // Add personal drive
@@ -224,7 +225,9 @@ describe('AccountsListTab', () => {
         is_team_drive: false,
       });
     });
-    expect(notify).toHaveBeenCalledWith('success', '已添加个人云端硬盘');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已添加个人云端硬盘' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(2);
 
     // Remove personal drive with confirm dialog
@@ -236,14 +239,7 @@ describe('AccountsListTab', () => {
     });
     const deleteDriveSpy = vi.spyOn(drivesApi, 'deleteDrive').mockResolvedValue({ ok: true });
 
-    rerender(
-      <AccountsListTabHarness
-        accounts={[oauth]}
-        drives={[personalDrive]}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
-      />
-    );
+    rerender(<AccountsListTabHarness accounts={[oauth]} drives={[personalDrive]} />);
 
     await user.click(screen.getByRole('button', { name: '更多操作：Primary OAuth' }));
     await user.click(await screen.findByRole('menuitem', { name: '移除个人盘' }));
@@ -252,19 +248,20 @@ describe('AccountsListTab', () => {
     await waitFor(() => {
       expect(deleteDriveSpy).toHaveBeenCalledWith('root');
     });
-    expect(notify).toHaveBeenCalledWith('info', '已取消添加个人云端硬盘');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已取消添加个人云端硬盘' })
+    );
   });
 
   it('confirms before deleting an account and supports cancelling deletion', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const onRefreshAll = vi
+      .spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockResolvedValue(undefined);
     const deleteAccountSpy = vi.spyOn(accountsApi, 'deleteAccount').mockResolvedValue({ ok: true });
     const oauth = makeAccount({ id: 'oauth-1', name: 'Disposable OAuth' });
 
-    render(
-      <AccountsListTabHarness accounts={[oauth]} onRefreshAll={onRefreshAll} notify={notify} />
-    );
+    render(<AccountsListTabHarness accounts={[oauth]} />);
 
     // Cancel first
     await user.click(screen.getByRole('button', { name: '更多操作：Disposable OAuth' }));
@@ -280,13 +277,14 @@ describe('AccountsListTab', () => {
     await waitFor(() => {
       expect(deleteAccountSpy).toHaveBeenCalledWith('oauth-1');
     });
-    expect(notify).toHaveBeenCalledWith('info', '账号已删除并从号池移出');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '账号已删除并从号池移出' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
   });
 
   it('catches errors from reset health and delete account and reports error toasts', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const oauth = makeAccount({ id: 'oauth-err', name: 'Broken OAuth' });
     const health: AccountHealthSnapshot[] = [
       {
@@ -305,18 +303,22 @@ describe('AccountsListTab', () => {
     vi.spyOn(accountsApi, 'resetAccountHealth').mockRejectedValueOnce(new Error('重置状态失败'));
     vi.spyOn(accountsApi, 'deleteAccount').mockRejectedValueOnce(new Error('删除账号失败'));
 
-    render(<AccountsListTabHarness accounts={[oauth]} accountHealth={health} notify={notify} />);
+    render(<AccountsListTabHarness accounts={[oauth]} accountHealth={health} />);
 
     await user.click(screen.getByTitle('重置冷却/异常状态'));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '重置状态失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '重置状态失败' })
+      );
     });
 
     await user.click(screen.getByRole('button', { name: '更多操作：Broken OAuth' }));
     await user.click(await screen.findByRole('menuitem', { name: '删除本地账号' }));
     await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '删除账号失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '删除账号失败' })
+      );
     });
   });
 

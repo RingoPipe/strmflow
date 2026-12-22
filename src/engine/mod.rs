@@ -1,5 +1,4 @@
 mod dedupe;
-mod dedupe_exec;
 mod emby_delete;
 mod full_sync;
 mod full_sync_exec;
@@ -212,6 +211,13 @@ impl SyncCoordinator {
         coord
     }
 
+    #[cfg(any(test, debug_assertions))]
+    pub fn with_updater(mut self, updater: crate::updater::UpdateManager) -> Self {
+        updater.set_shutdown_rx(self.shutdown_rx.clone());
+        self.updater = Arc::new(updater);
+        self
+    }
+
     pub fn next_config_commit_seq(&self) -> u64 {
         self.config_commit_seq
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
@@ -262,6 +268,7 @@ impl SyncCoordinator {
     pub fn with_shutdown_rx(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
         self._default_shutdown_tx = None;
         self.dispatcher.set_shutdown_rx(shutdown_rx.clone());
+        self.updater.set_shutdown_rx(shutdown_rx.clone());
         self.shutdown_rx = shutdown_rx;
         self
     }
@@ -504,11 +511,7 @@ impl ApprovalBatchInFlightError {
 
 impl std::fmt::Display for ApprovalBatchInFlightError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Pending approval batch '{}' is already being processed",
-            self.batch_id
-        )
+        write!(f, "待审批批次 '{}' 正在处理中", self.batch_id)
     }
 }
 
@@ -529,7 +532,7 @@ impl ApprovalBatchNotFoundError {
 
 impl std::fmt::Display for ApprovalBatchNotFoundError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Pending approval batch '{}' not found", self.batch_id)
+        write!(f, "待审批批次 '{}' 不存在", self.batch_id)
     }
 }
 

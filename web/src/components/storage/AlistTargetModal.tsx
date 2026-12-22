@@ -1,14 +1,9 @@
 import type { AlistTarget } from '../../types';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
-import {
-  FieldInput,
-  FormRow,
-  Modal,
-  SecretInput,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../UiPrimitives';
+import { FieldInput, FormRow } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { SecretInput } from '../ui/SecretInput';
+import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../ui/styles';
 import { PathRulesEditor } from '../editors/RuleEditors';
 import { getAlistTokenPlaceholder, getAlistTokenTip } from './storageHelpers';
 

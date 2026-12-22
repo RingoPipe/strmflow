@@ -1,6 +1,6 @@
 use super::helpers::*;
 use crate::gdrive::*;
-use crate::models::PoolScheduleStrategy;
+use crate::models::{GoogleAccount, PoolScheduleStrategy};
 use anyhow::anyhow;
 use std::sync::atomic::AtomicUsize;
 
@@ -16,6 +16,7 @@ fn test_pool_scheduler_strategies_cooldown_and_drive_denial() {
 
     // Failover always picks first healthy account
     let picked = hub
+        .pool()
         .select_from_pool(
             "p1",
             PoolScheduleStrategy::Failover,
@@ -29,6 +30,7 @@ fn test_pool_scheduler_strategies_cooldown_and_drive_denial() {
 
     // Require write skips read-only a1 & a2 and picks a3
     let w = hub
+        .pool()
         .select_from_pool(
             "p1",
             PoolScheduleStrategy::Failover,
@@ -41,8 +43,10 @@ fn test_pool_scheduler_strategies_cooldown_and_drive_denial() {
     assert_eq!(w.id, "a3");
 
     // Cooling down a1 shifts failover to a2
-    hub.record_pool_error("a1", "d1", PoolErrorKind::RateLimited, 15, "HTTP 429");
+    hub.pool()
+        .record_pool_error("a1", "d1", PoolErrorKind::RateLimited, 15, "HTTP 429");
     let picked2 = hub
+        .pool()
         .select_from_pool(
             "p1",
             PoolScheduleStrategy::Failover,
@@ -55,8 +59,10 @@ fn test_pool_scheduler_strategies_cooldown_and_drive_denial() {
     assert_eq!(picked2.id, "a2");
 
     // Drive denial isolates a2 only for drive d1 (still healthy for d2!)
-    hub.record_pool_error("a2", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 404");
+    hub.pool()
+        .record_pool_error("a2", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 404");
     let picked_d1 = hub
+        .pool()
         .select_from_pool(
             "p1",
             PoolScheduleStrategy::Failover,
@@ -68,6 +74,7 @@ fn test_pool_scheduler_strategies_cooldown_and_drive_denial() {
         .unwrap();
     assert_eq!(picked_d1.id, "a3");
     let picked_d2 = hub
+        .pool()
         .select_from_pool(
             "p1",
             PoolScheduleStrategy::Failover,
@@ -81,9 +88,10 @@ fn test_pool_scheduler_strategies_cooldown_and_drive_denial() {
 
     // LeastInflight picks the idle account when another is busy
     hub.reset_accounts_health(&["a1".into(), "a2".into(), "a3".into()]);
-    let _busy1 = hub.begin_account_call("a1");
-    let _busy2 = hub.begin_account_call("a2");
+    let _busy1 = hub.pool().begin_account_call("a1");
+    let _busy2 = hub.pool().begin_account_call("a2");
     let idle = hub
+        .pool()
         .select_from_pool(
             "p2",
             PoolScheduleStrategy::LeastInflight,
@@ -102,12 +110,14 @@ async fn test_pooled_wrappers_empty_pool_and_writable_guards() {
     let ro = make_acc("ro-only", true);
 
     let dl_err = hub
+        .pool()
         .download_file_bytes_pooled(&[], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1")
         .await
         .expect_err("empty pool should fail");
     assert!(dl_err.to_string().contains("号池内无可用账号"));
 
     let trash_err = hub
+        .pool()
         .trash_file_pooled(
             std::slice::from_ref(&ro),
             "p1",
@@ -127,6 +137,7 @@ async fn test_pooled_wrappers_empty_pool_and_writable_guards() {
         cooldown_base_secs: 60,
     };
     let rename_err = hub
+        .pool()
         .rename_file_pooled(ro_ctx, "d1", "f1", "n")
         .await
         .expect_err("read-only account must be skipped for rename_file_pooled");
@@ -135,21 +146,22 @@ async fn test_pooled_wrappers_empty_pool_and_writable_guards() {
         .contains("无可用可写账号执行改名操作"));
 
     let move_err = hub
+        .pool()
         .move_file_parent_pooled(ro_ctx, "d1", "f1", "p0", "p1")
         .await
         .expect_err("read-only account must be skipped for move_file_parent_pooled");
     assert!(move_err.to_string().contains("无可用可写账号执行移动操作"));
 
     let upload_err = hub
+        .pool()
         .upload_metadata_file_pooled(
-            std::slice::from_ref(&ro),
-            "p1",
-            PoolScheduleStrategy::RoundRobin,
-            60,
-            "d1",
-            "p0",
-            None,
-            "a.nfo",
+            ro_ctx,
+            UploadFileRequest {
+                drive_id: "d1",
+                parent_id: "p0",
+                existing_file_id: None,
+                file_name: "a.nfo",
+            },
             b"hi",
         )
         .await
@@ -173,6 +185,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
     let tried_ids = Arc::new(Mutex::new(Vec::<String>::new()));
     let tried_clone = tried_ids.clone();
     let res = hub
+        .pool()
         .execute_pooled(
             &candidates,
             PooledCallOptions {
@@ -185,6 +198,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let tried = tried_clone.clone();
@@ -207,7 +221,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
         *tried_ids.lock(),
         vec!["p-a1".to_string(), "p-a2".to_string()]
     );
-    let snaps = hub.get_account_health_snapshots(&candidates);
+    let snaps = hub.pool().get_account_health_snapshots(&candidates);
     let snap_a1 = snaps.iter().find(|s| s.account_id == "p-a1").unwrap();
     assert_eq!(
         snap_a1.status, "cooling",
@@ -220,6 +234,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
     let fatal_tried = Arc::new(Mutex::new(Vec::<String>::new()));
     let fatal_clone = fatal_tried.clone();
     let fatal_err = hub
+        .pool()
         .execute_pooled::<String, _, _>(
             &candidates,
             PooledCallOptions {
@@ -232,6 +247,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let tried = fatal_clone.clone();
@@ -257,6 +273,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
     let dq_tried = Arc::new(Mutex::new(Vec::<String>::new()));
     let dq_clone = dq_tried.clone();
     let dq_err = hub
+        .pool()
         .execute_pooled::<Vec<u8>, _, _>(
             &candidates,
             PooledCallOptions {
@@ -269,6 +286,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: Some("file-999"),
+                control: None,
             },
             move |acc| {
                 let tried = dq_clone.clone();
@@ -292,39 +310,39 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
 #[tokio::test]
 async fn test_classify_error_401_and_midstream_transient_errors() {
     assert_eq!(
-        GoogleDriveHub::classify_error("Download file f1 failed (401 Unauthorized): invalid"),
+        crate::gdrive::classify_error("Download file f1 failed (401 Unauthorized): invalid"),
         PoolErrorKind::AuthDead
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "Resumable upload initiation failed (401 Unauthorized): expired"
         ),
         PoolErrorKind::AuthDead
     );
     assert_eq!(
-        GoogleDriveHub::classify_error("Google Drive API hard error HTTP 401: revoked"),
+        crate::gdrive::classify_error("Google Drive API hard error HTTP 401: revoked"),
         PoolErrorKind::AuthDead
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "Streaming download interrupted for file f1: error reading a body from connection"
         ),
         PoolErrorKind::Transient
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "Streaming download incomplete for file f1: received 1024 of 65536 bytes (unexpected eof)"
         ),
         PoolErrorKind::Transient
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "Download file f1 network error: error sending request for url (https://www.googleapis.com/drive/v3/files/f1)"
         ),
         PoolErrorKind::Transient
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "error sending request for url (https://www.googleapis.com/upload/drive/v3/files)"
         ),
         PoolErrorKind::Transient
@@ -340,13 +358,13 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
         "insufficientFilePermissions",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, true),
+            crate::gdrive::classify_error_for_op(msg, true),
             PoolErrorKind::WriteDenied,
             "expected WriteDenied on write for: {}",
             msg
         );
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, false),
+            crate::gdrive::classify_error_for_op(msg, false),
             PoolErrorKind::DriveDenied,
             "expected DriveDenied on read for: {}",
             msg
@@ -359,19 +377,19 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
         "teamDriveFileNotFound",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, true),
+            crate::gdrive::classify_error_for_op(msg, true),
             PoolErrorKind::Fatal,
             "write 404 must not classify as drive/write denial: {}",
             msg
         );
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, false),
+            crate::gdrive::classify_error_for_op(msg, false),
             PoolErrorKind::NotFound,
             "item-scoped read 404 must classify as NotFound: {}",
             msg
         );
         assert_eq!(
-            GoogleDriveHub::classify_drive_scoped_error(msg),
+            crate::gdrive::classify_drive_scoped_error(msg),
             PoolErrorKind::DriveDenied,
             "drive-scoped 404 must classify as DriveDenied: {}",
             msg
@@ -380,21 +398,21 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
 
     // Auth and quota errors still take precedence over HTTP 403 on writes.
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(
+        crate::gdrive::classify_error_for_op(
             "Google Drive API 返回错误 (HTTP 403)：userRateLimitExceeded",
             true
         ),
         PoolErrorKind::RateLimited
     );
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(
+        crate::gdrive::classify_error_for_op(
             "Google Drive API 返回错误 (HTTP 403)：dailyLimitExceeded",
             true
         ),
         PoolErrorKind::DailyQuota
     );
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op("HTTP 401 Unauthorized", true),
+        crate::gdrive::classify_error_for_op("HTTP 401 Unauthorized", true),
         PoolErrorKind::AuthDead
     );
 }
@@ -408,7 +426,7 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
     let empty = HashSet::new();
 
     // WriteDenied blocks writes on d1 only; reads on d1 and writes on d2 stay eligible.
-    hub.record_pool_error(
+    hub.pool().record_pool_error(
         "w-a1",
         "d1",
         PoolErrorKind::WriteDenied,
@@ -416,7 +434,7 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
         "HTTP 403 insufficientFilePermissions",
     );
 
-    let snaps = hub.get_account_health_snapshots(&accts);
+    let snaps = hub.pool().get_account_health_snapshots(&accts);
     let snap_a1 = snaps.iter().find(|s| s.account_id == "w-a1").unwrap();
     assert!(
         snap_a1.denied_drives.is_empty(),
@@ -426,94 +444,104 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
     assert_eq!(snap_a1.status, "healthy");
 
     assert_eq!(
-        hub.select_from_pool(
-            "p-split",
-            PoolScheduleStrategy::Failover,
-            &accts,
-            "d1",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "p-split",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "w-a1"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "p-split",
-            PoolScheduleStrategy::Failover,
-            &accts,
-            "d1",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "p-split",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "w-a2"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "p-split",
-            PoolScheduleStrategy::Failover,
-            &accts,
-            "d2",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "p-split",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d2",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "w-a1"
     );
 
     // invalidate_account_cache clears both read and write denials.
-    hub.record_pool_error("w-a1", "d2", PoolErrorKind::DriveDenied, 15, "HTTP 403");
+    hub.pool()
+        .record_pool_error("w-a1", "d2", PoolErrorKind::DriveDenied, 15, "HTTP 403");
     hub.invalidate_account_cache("w-a1");
     assert_eq!(
-        hub.select_from_pool(
-            "p-split",
-            PoolScheduleStrategy::Failover,
-            &accts,
-            "d1",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "p-split",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "w-a1"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "p-split",
-            PoolScheduleStrategy::Failover,
-            &accts,
-            "d2",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "p-split",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d2",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "w-a1"
     );
 
     // Expired read and write denials recover automatically without reset_accounts_health.
-    hub.set_drive_denial_ttl(Duration::from_millis(25));
-    hub.record_pool_error("w-a1", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 403");
-    hub.record_pool_error("w-a2", "d1", PoolErrorKind::WriteDenied, 15, "HTTP 403");
+    hub.pool().set_drive_denial_ttl(Duration::from_millis(25));
+    hub.pool()
+        .record_pool_error("w-a1", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 403");
+    hub.pool()
+        .record_pool_error("w-a2", "d1", PoolErrorKind::WriteDenied, 15, "HTTP 403");
 
     assert_eq!(
-        hub.select_from_pool(
-            "p-ttl",
-            PoolScheduleStrategy::Failover,
-            &accts,
-            "d1",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "p-ttl",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "w-a2"
     );
     assert!(hub
+        .pool()
         .select_from_pool(
             "p-ttl",
             PoolScheduleStrategy::Failover,
@@ -526,7 +554,7 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
 
     tokio::time::sleep(Duration::from_millis(45)).await;
 
-    let snaps_after = hub.get_account_health_snapshots(&accts);
+    let snaps_after = hub.pool().get_account_health_snapshots(&accts);
     assert!(snaps_after
         .iter()
         .find(|s| s.account_id == "w-a1")
@@ -534,29 +562,31 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
         .denied_drives
         .is_empty());
     assert_eq!(
-        hub.select_from_pool(
-            "p-ttl",
-            PoolScheduleStrategy::Failover,
-            &accts,
-            "d1",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "p-ttl",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "w-a1"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "p-ttl",
-            PoolScheduleStrategy::Failover,
-            &accts,
-            "d1",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "p-ttl",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "w-a1"
     );
 }
@@ -706,8 +736,8 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
     ] {
         *state.mode.lock() = StatusCode::FORBIDDEN;
         let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
-        hub.seed_access_token(&viewer.id, "tok_viewer");
-        hub.seed_access_token(&writer.id, "tok_writer");
+        hub.auth().seed_access_token(&viewer.id, "tok_viewer");
+        hub.auth().seed_access_token(&writer.id, "tok_writer");
 
         let ctx = PoolCallCtx {
             candidates: &pool,
@@ -717,74 +747,70 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
         };
         match op_name {
             "trash" => {
-                hub.trash_file_pooled(
-                    &pool,
-                    "p-write-403",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "f1",
-                )
-                .await
-                .expect("trash should fail over to writer");
+                hub.pool()
+                    .trash_file_pooled(
+                        &pool,
+                        "p-write-403",
+                        PoolScheduleStrategy::Failover,
+                        10,
+                        "d1",
+                        "f1",
+                    )
+                    .await
+                    .expect("trash should fail over to writer");
             }
             "rename" => {
-                hub.rename_file_pooled(ctx, "d1", "f1", "new.mkv")
+                hub.pool()
+                    .rename_file_pooled(ctx, "d1", "f1", "new.mkv")
                     .await
                     .expect("rename should fail over to writer");
             }
             "move" => {
-                hub.move_file_parent_pooled(ctx, "d1", "f1", "p0", "p1")
+                hub.pool()
+                    .move_file_parent_pooled(ctx, "d1", "f1", "p0", "p1")
                     .await
                     .expect("move should fail over to writer");
             }
             "upload_metadata" => {
-                hub.upload_metadata_file_pooled(
-                    &pool,
-                    "p-write-403",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    None,
-                    "a.nfo",
-                    b"hi",
-                )
-                .await
-                .expect("metadata upload should fail over to writer");
+                hub.pool()
+                    .upload_metadata_file_pooled(
+                        ctx,
+                        UploadFileRequest {
+                            drive_id: "d1",
+                            parent_id: "p0",
+                            existing_file_id: None,
+                            file_name: "a.nfo",
+                        },
+                        b"hi",
+                    )
+                    .await
+                    .expect("metadata upload should fail over to writer");
             }
             "upload_resumable" => {
-                hub.upload_file_resumable_pooled(
-                    &pool,
-                    "p-write-403",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    None,
-                    "up.bin",
-                    &upload_src,
-                )
-                .await
-                .expect("resumable upload should fail over to writer");
+                hub.pool()
+                    .upload_file_resumable_pooled(
+                        ctx,
+                        UploadFileRequest {
+                            drive_id: "d1",
+                            parent_id: "p0",
+                            existing_file_id: None,
+                            file_name: "up.bin",
+                        },
+                        &upload_src,
+                    )
+                    .await
+                    .expect("resumable upload should fail over to writer");
             }
             "create_folder" => {
-                hub.create_folder_pooled(
-                    &pool,
-                    "p-write-403",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    "Sub",
-                )
-                .await
-                .expect("create_folder should fail over to writer");
+                hub.pool()
+                    .create_folder_pooled(ctx, "d1", "p0", "Sub")
+                    .await
+                    .expect("create_folder should fail over to writer");
             }
             _ => unreachable!(),
         }
 
-        let snaps = hub.get_account_health_snapshots(&pool);
+        let snaps = hub.pool().get_account_health_snapshots(&pool);
         let viewer_snap = snaps.iter().find(|s| s.account_id == "viewer").unwrap();
         assert!(
             viewer_snap.denied_drives.is_empty(),
@@ -793,36 +819,39 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
             viewer_snap.denied_drives
         );
         assert_eq!(
-            hub.select_from_pool(
-                "p-read-check",
-                PoolScheduleStrategy::Failover,
-                &pool,
-                "d1",
-                &empty,
-                false
-            )
-            .unwrap()
-            .id,
+            hub.pool()
+                .select_from_pool(
+                    "p-read-check",
+                    PoolScheduleStrategy::Failover,
+                    &pool,
+                    "d1",
+                    &empty,
+                    false
+                )
+                .unwrap()
+                .id,
             "viewer",
             "op {} HTTP 403 must keep viewer eligible for reads",
             op_name
         );
         assert_eq!(
-            hub.select_from_pool(
-                "p-write-check",
-                PoolScheduleStrategy::Failover,
-                &pool,
-                "d1",
-                &empty,
-                true
-            )
-            .unwrap()
-            .id,
+            hub.pool()
+                .select_from_pool(
+                    "p-write-check",
+                    PoolScheduleStrategy::Failover,
+                    &pool,
+                    "d1",
+                    &empty,
+                    true
+                )
+                .unwrap()
+                .id,
             "writer",
             "op {} HTTP 403 must skip viewer for future writes on d1",
             op_name
         );
         let dl = hub
+            .pool()
             .download_file_bytes_pooled(
                 std::slice::from_ref(&viewer),
                 "p-dl-check",
@@ -847,7 +876,7 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
         "create_folder",
     ] {
         let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
-        hub.seed_access_token(&viewer.id, "tok_viewer");
+        hub.auth().seed_access_token(&viewer.id, "tok_viewer");
         let single = std::slice::from_ref(&viewer);
         let ctx = PoolCallCtx {
             candidates: single,
@@ -857,6 +886,7 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
         };
         let res_is_err = match op_name {
             "trash" => hub
+                .pool()
                 .trash_file_pooled(
                     single,
                     "p-write-404",
@@ -868,82 +898,83 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
                 .await
                 .is_err(),
             "rename" => hub
+                .pool()
                 .rename_file_pooled(ctx, "d1", "f404", "new.mkv")
                 .await
                 .is_err(),
             "move" => hub
+                .pool()
                 .move_file_parent_pooled(ctx, "d1", "f404", "p0", "p1")
                 .await
                 .is_err(),
             "upload_metadata" => hub
+                .pool()
                 .upload_metadata_file_pooled(
-                    single,
-                    "p-write-404",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    None,
-                    "a.nfo",
+                    ctx,
+                    UploadFileRequest {
+                        drive_id: "d1",
+                        parent_id: "p0",
+                        existing_file_id: None,
+                        file_name: "a.nfo",
+                    },
                     b"hi",
                 )
                 .await
                 .is_err(),
             "upload_resumable" => hub
+                .pool()
                 .upload_file_resumable_pooled(
-                    single,
-                    "p-write-404",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    None,
-                    "up.bin",
+                    ctx,
+                    UploadFileRequest {
+                        drive_id: "d1",
+                        parent_id: "p0",
+                        existing_file_id: None,
+                        file_name: "up.bin",
+                    },
                     &upload_src,
                 )
                 .await
                 .is_err(),
             "create_folder" => hub
-                .create_folder_pooled(
-                    single,
-                    "p-write-404",
-                    PoolScheduleStrategy::Failover,
-                    10,
-                    "d1",
-                    "p0",
-                    "Sub",
-                )
+                .pool()
+                .create_folder_pooled(ctx, "d1", "p0", "Sub")
                 .await
                 .is_err(),
             _ => unreachable!(),
         };
         assert!(res_is_err, "op {} expected 404 error", op_name);
-        let snap = hub.get_account_health_snapshots(single).pop().unwrap();
+        let snap = hub
+            .pool()
+            .get_account_health_snapshots(single)
+            .pop()
+            .unwrap();
         assert!(snap.denied_drives.is_empty());
         assert_eq!(
-            hub.select_from_pool(
-                "p-check",
-                PoolScheduleStrategy::Failover,
-                single,
-                "d1",
-                &empty,
-                false
-            )
-            .unwrap()
-            .id,
+            hub.pool()
+                .select_from_pool(
+                    "p-check",
+                    PoolScheduleStrategy::Failover,
+                    single,
+                    "d1",
+                    &empty,
+                    false
+                )
+                .unwrap()
+                .id,
             "viewer"
         );
         assert_eq!(
-            hub.select_from_pool(
-                "p-check",
-                PoolScheduleStrategy::Failover,
-                single,
-                "d1",
-                &empty,
-                true
-            )
-            .unwrap()
-            .id,
+            hub.pool()
+                .select_from_pool(
+                    "p-check",
+                    PoolScheduleStrategy::Failover,
+                    single,
+                    "d1",
+                    &empty,
+                    true
+                )
+                .unwrap()
+                .id,
             "viewer",
             "op {} HTTP 404 must not poison write eligibility",
             op_name
@@ -962,9 +993,11 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
     let empty = HashSet::new();
 
     // Server Retry-After deadline must not be shortened by a smaller local cooldown
-    hub.apply_retry_after_cooldown(&a1.id, Duration::from_secs(120));
+    hub.inner
+        .apply_retry_after_cooldown(&a1.id, Duration::from_secs(120));
     let before = hub.account_cooldown_until(&a1.id).unwrap();
-    hub.record_pool_error(&a1.id, "drv1", PoolErrorKind::RateLimited, 5, "HTTP 429");
+    hub.pool()
+        .record_pool_error(&a1.id, "drv1", PoolErrorKind::RateLimited, 5, "HTTP 429");
     let after = hub.account_cooldown_until(&a1.id).unwrap();
     assert!(
         after >= before,
@@ -972,25 +1005,29 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
     );
 
     // Put a2 into long cooldown as well -> select_from_pool returns None
-    hub.record_pool_error(&a2.id, "drv1", PoolErrorKind::RateLimited, 60, "HTTP 429");
+    hub.pool()
+        .record_pool_error(&a2.id, "drv1", PoolErrorKind::RateLimited, 60, "HTTP 429");
     assert!(
-        hub.select_from_pool(
-            "pool-cool-gate",
-            PoolScheduleStrategy::Failover,
-            &candidates,
-            "drv1",
-            &empty,
-            false
-        )
-        .is_none(),
+        hub.pool()
+            .select_from_pool(
+                "pool-cool-gate",
+                PoolScheduleStrategy::Failover,
+                &candidates,
+                "drv1",
+                &empty,
+                false
+            )
+            .is_none(),
         "select_from_pool must return None when all accounts are cooling"
     );
 
     // execute_pooled fails fast without dispatching when all cooldowns exceed max wait
-    hub.set_max_pool_cooldown_wait(Duration::from_millis(200));
+    hub.pool()
+        .set_max_pool_cooldown_wait(Duration::from_millis(200));
     let dispatched = Arc::new(AtomicUsize::new(0));
     let dispatched_cb = dispatched.clone();
     let err = hub
+        .pool()
         .execute_pooled::<String, _, _>(
             &candidates,
             PooledCallOptions {
@@ -1003,6 +1040,7 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let c = dispatched_cb.clone();
@@ -1015,7 +1053,7 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
         .await
         .expect_err("execute_pooled must fail fast when all cooldowns exceed wait budget");
     assert_eq!(
-        GoogleDriveHub::classify_error(&err.to_string()),
+        crate::gdrive::classify_error(&err.to_string()),
         PoolErrorKind::RateLimited
     );
     assert_eq!(
@@ -1026,13 +1064,16 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
 
     // When earliest cooldown is within wait budget, execute_pooled waits until expiry then dispatches
     hub.reset_accounts_health(&[a1.id.clone(), a2.id.clone()]);
-    hub.apply_retry_after_cooldown(&a1.id, Duration::from_millis(120));
-    hub.apply_retry_after_cooldown(&a2.id, Duration::from_secs(60));
+    hub.inner
+        .apply_retry_after_cooldown(&a1.id, Duration::from_millis(120));
+    hub.inner
+        .apply_retry_after_cooldown(&a2.id, Duration::from_secs(60));
     let deadline_a1 = hub.account_cooldown_until(&a1.id).unwrap();
     let dispatched_at = Arc::new(Mutex::new(None::<Instant>));
     let dispatched_at_cb = dispatched_at.clone();
 
     let picked = hub
+        .pool()
         .execute_pooled(
             &candidates,
             PooledCallOptions {
@@ -1045,6 +1086,7 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let slot = dispatched_at_cb.clone();
@@ -1076,6 +1118,7 @@ async fn test_execute_pooled_bounds_rate_limit_failover_amplification() {
     let tried_cb = tried.clone();
 
     let err = hub
+        .pool()
         .execute_pooled::<String, _, _>(
             &candidates,
             PooledCallOptions {
@@ -1088,6 +1131,7 @@ async fn test_execute_pooled_bounds_rate_limit_failover_amplification() {
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let t = tried_cb.clone();
@@ -1100,7 +1144,7 @@ async fn test_execute_pooled_bounds_rate_limit_failover_amplification() {
         .await
         .expect_err("all-429 pool must fail");
     assert_eq!(
-        GoogleDriveHub::classify_error(&err.to_string()),
+        crate::gdrive::classify_error(&err.to_string()),
         PoolErrorKind::RateLimited
     );
     assert_eq!(
@@ -1157,27 +1201,32 @@ async fn test_pull_full_drive_tree_pooled_propagates_shard_init_429_without_fall
     hub.seed_test_access_token(&acc.id, "tok");
 
     let err = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
-            "pool-tree-429",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 4,
-                max_streams: 4,
-                calibrate: false,
+            ShardedPullConfig {
+                pool_key: "pool-tree-429".to_string(),
+                drive_id: "drv-shared-1".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 4,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 30,
+                control: None,
             },
-            30,
-            "drv-shared-1",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect_err("429 during shard init must propagate instead of falling back");
     assert_eq!(
-        GoogleDriveHub::classify_error(&err.to_string()),
+        crate::gdrive::classify_error(&err.to_string()),
         PoolErrorKind::RateLimited
     );
     assert!(probe_hits.load(Ordering::SeqCst) >= 1);
@@ -1203,6 +1252,7 @@ async fn test_write_not_found_bounded_non_poisoning_failover() {
     let attempts = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let attempts_clone = attempts.clone();
     let ok = hub
+        .pool()
         .execute_pooled(
             &candidates,
             PooledCallOptions {
@@ -1215,6 +1265,7 @@ async fn test_write_not_found_bounded_non_poisoning_failover() {
                 record_drive_denied: true,
                 empty_pool_msg: "no writable",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let attempts_clone = attempts_clone.clone();
@@ -1233,16 +1284,17 @@ async fn test_write_not_found_bounded_non_poisoning_failover() {
     assert_eq!(*attempts.lock(), vec!["w404-a1", "w404-a2"]);
     let empty = HashSet::new();
     assert_eq!(
-        hub.select_from_pool(
-            "p-write-404-check",
-            PoolScheduleStrategy::Failover,
-            std::slice::from_ref(&a1),
-            "d1",
-            &empty,
-            true,
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "p-write-404-check",
+                PoolScheduleStrategy::Failover,
+                std::slice::from_ref(&a1),
+                "d1",
+                &empty,
+                true,
+            )
+            .unwrap()
+            .id,
         "w404-a1",
         "write 404 failover must not poison read or write drive denial state"
     );
@@ -1251,6 +1303,7 @@ async fn test_write_not_found_bounded_non_poisoning_failover() {
     let all_404_attempts = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let all_404_clone = all_404_attempts.clone();
     let err: anyhow::Result<()> = hub
+        .pool()
         .execute_pooled(
             &candidates,
             PooledCallOptions {
@@ -1263,6 +1316,7 @@ async fn test_write_not_found_bounded_non_poisoning_failover() {
                 record_drive_denied: true,
                 empty_pool_msg: "no writable",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let all_404_clone = all_404_clone.clone();
@@ -1284,16 +1338,18 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
     let hub = GoogleDriveHub::new("", 100.0).unwrap();
     hub.set_test_retry_backoff_ms(5);
     hub.set_test_rate_limit_cooldown(Duration::from_millis(40));
-    hub.set_max_pool_cooldown_wait(Duration::from_millis(500));
+    hub.pool()
+        .set_max_pool_cooldown_wait(Duration::from_millis(500));
 
     let acc = make_acc("single-a1", false);
     let single = vec![acc.clone()];
 
     // AccountCallGuard::mark_success clears an already-expired cooldown_until timestamp
-    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(15));
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_millis(15));
     assert!(hub.account_cooldown_until(&acc.id).is_some());
     tokio::time::sleep(Duration::from_millis(25)).await;
-    let guard = hub.begin_account_call(&acc.id);
+    let guard = hub.pool().begin_account_call(&acc.id);
     guard.mark_success();
     assert!(
         hub.account_cooldown_until(&acc.id).is_none(),
@@ -1305,6 +1361,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
     let rl_attempts_cb = rl_attempts.clone();
     let started = Instant::now();
     let rl_ok = hub
+        .pool()
         .execute_pooled(
             &single,
             PooledCallOptions {
@@ -1317,6 +1374,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |a| {
                 let c = rl_attempts_cb.clone();
@@ -1346,6 +1404,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
     let tr_attempts = Arc::new(AtomicUsize::new(0));
     let tr_attempts_cb = tr_attempts.clone();
     let tr_ok = hub
+        .pool()
         .execute_pooled(
             &single,
             PooledCallOptions {
@@ -1358,6 +1417,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |a| {
                 let c = tr_attempts_cb.clone();
@@ -1380,6 +1440,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
     let exhausted_hits = Arc::new(AtomicUsize::new(0));
     let exhausted_hits_cb = exhausted_hits.clone();
     let exhausted_res = hub
+        .pool()
         .execute_pooled::<String, _, _>(
             &single,
             PooledCallOptions {
@@ -1392,6 +1453,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |_| {
                 let c = exhausted_hits_cb.clone();
@@ -1409,6 +1471,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
         "single failed pooled call must not self-trip 30s transient cooldown"
     );
     let immediate_recovery = hub
+        .pool()
         .execute_pooled(
             &single,
             PooledCallOptions {
@@ -1421,6 +1484,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             |a| async move { Ok(a.id) },
         )
@@ -1449,6 +1513,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_cb = hits.clone();
         let res = hub
+            .pool()
             .execute_pooled::<String, _, _>(
                 &single,
                 PooledCallOptions {
@@ -1461,6 +1526,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                     record_drive_denied: true,
                     empty_pool_msg: "empty",
                     download_quota_file_id: None,
+                    control: None,
                 },
                 move |_| {
                     let c = hits_cb.clone();
@@ -1496,17 +1562,18 @@ async fn test_mark_success_does_not_wipe_newer_active_cooldown() {
     let started_a = req_a_started.clone();
     let cooled_a = req_b_cooled.clone();
     let task_a = tokio::spawn(async move {
-        let guard_a = hub_a.begin_account_call(&acc_id_a);
+        let guard_a = hub_a.pool().begin_account_call(&acc_id_a);
         started_a.notify_one();
         cooled_a.notified().await;
         guard_a.mark_success();
     });
 
     req_a_started.notified().await;
-    let guard_b = hub.begin_account_call(&acc.id);
-    hub.apply_retry_after_cooldown(&acc.id, Duration::from_secs(60));
+    let guard_b = hub.pool().begin_account_call(&acc.id);
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_secs(60));
     guard_b.mark_error();
-    hub.record_pool_error(
+    hub.pool().record_pool_error(
         &acc.id,
         "drv1",
         PoolErrorKind::RateLimited,
@@ -1524,26 +1591,27 @@ async fn test_mark_success_does_not_wipe_newer_active_cooldown() {
         Some(active_deadline),
         "older in-flight 200 OK must not wipe newer active 429 cooldown"
     );
-    assert!(hub.is_account_cooling(&acc.id));
+    assert!(hub.pool().is_account_cooling(&acc.id));
     assert!(
-        hub.select_from_pool(
-            "concurrent-cd-pool",
-            PoolScheduleStrategy::Failover,
-            &single,
-            "drv1",
-            &HashSet::new(),
-            false,
-        )
-        .is_none(),
+        hub.pool()
+            .select_from_pool(
+                "concurrent-cd-pool",
+                PoolScheduleStrategy::Failover,
+                &single,
+                "drv1",
+                &HashSet::new(),
+                false,
+            )
+            .is_none(),
         "account with active cooldown must remain unselectable after older 200 OK"
     );
 
     // Concurrent in-flight 200 OK must not wipe a 3600s DailyQuota cooldown either
     hub.reset_accounts_health(std::slice::from_ref(&acc.id));
-    let guard_c = hub.begin_account_call(&acc.id);
-    let guard_d = hub.begin_account_call(&acc.id);
+    let guard_c = hub.pool().begin_account_call(&acc.id);
+    let guard_d = hub.pool().begin_account_call(&acc.id);
     guard_d.mark_error();
-    hub.record_pool_error(
+    hub.pool().record_pool_error(
         &acc.id,
         "drv1",
         PoolErrorKind::DailyQuota,
@@ -1559,13 +1627,14 @@ async fn test_mark_success_does_not_wipe_newer_active_cooldown() {
         Some(daily_deadline),
         "older in-flight 200 OK must not wipe active DailyQuota cooldown"
     );
-    assert!(hub.is_account_cooling(&acc.id));
+    assert!(hub.pool().is_account_cooling(&acc.id));
 
     // Once a cooldown has actually expired, mark_success cleans up the stale timestamp
     hub.reset_accounts_health(std::slice::from_ref(&acc.id));
-    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(20));
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_millis(20));
     tokio::time::sleep(Duration::from_millis(35)).await;
-    let guard_e = hub.begin_account_call(&acc.id);
+    let guard_e = hub.pool().begin_account_call(&acc.id);
     guard_e.mark_success();
     assert!(
         hub.account_cooldown_until(&acc.id).is_none(),
@@ -1632,16 +1701,15 @@ async fn test_pooled_streaming_download_to_path_fail_fast_on_429_and_403_rate_li
 
         let target = tmp.path().join(format!("{}.nfo", label));
         let started = Instant::now();
+        let pool_ctx = PoolCallCtx {
+            candidates: &pool,
+            pool_key: label,
+            strategy: PoolScheduleStrategy::Failover,
+            cooldown_base_secs: 60,
+        };
         let written = hub
-            .download_file_to_path_pooled(
-                &pool,
-                label,
-                PoolScheduleStrategy::Failover,
-                60,
-                "drv1",
-                "file-1",
-                &target,
-            )
+            .pool()
+            .download_file_to_path_pooled(pool_ctx, "drv1", "file-1", &target)
             .await
             .expect("multi-account pooled streaming download must fail over to a2");
         let elapsed = started.elapsed();
@@ -1662,24 +1730,17 @@ async fn test_pooled_streaming_download_to_path_fail_fast_on_429_and_403_rate_li
             elapsed
         );
         assert!(
-            hub.is_account_cooling(&a1.id),
+            hub.pool().is_account_cooling(&a1.id),
             "{}: throttled account must enter PoolState cooldown immediately",
             label
         );
 
         // Follow-up pooled call sees cooldown immediately and skips a1 without hitting it again.
         let target2 = tmp.path().join(format!("{}_next.nfo", label));
-        hub.download_file_to_path_pooled(
-            &pool,
-            label,
-            PoolScheduleStrategy::Failover,
-            60,
-            "drv1",
-            "file-2",
-            &target2,
-        )
-        .await
-        .expect("follow-up download should route directly to healthy a2");
+        hub.pool()
+            .download_file_to_path_pooled(pool_ctx, "drv1", "file-2", &target2)
+            .await
+            .expect("follow-up download should route directly to healthy a2");
         assert_eq!(
             acc1_hits.load(Ordering::SeqCst),
             1,
@@ -1819,11 +1880,14 @@ async fn test_pooled_streaming_download_401_refresh_and_midstream_resume_cap() {
     let target_401 = tmp.path().join("ok_after_401.bin");
     let started = Instant::now();
     let written = hub
+        .pool()
         .download_file_to_path_pooled(
-            &pool,
-            "pool-401",
-            PoolScheduleStrategy::Failover,
-            60,
+            PoolCallCtx {
+                candidates: &pool,
+                pool_key: "pool-401",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 60,
+            },
             "drv1",
             "auth-refresh",
             &target_401,
@@ -1837,6 +1901,7 @@ async fn test_pooled_streaming_download_401_refresh_and_midstream_resume_cap() {
     assert_eq!(a2_reqs.load(Ordering::SeqCst), 0);
     assert!(started.elapsed() < Duration::from_secs(2));
     let snap_a1 = hub
+        .pool()
         .get_account_health_snapshots(&pool)
         .into_iter()
         .find(|s| s.account_id == a1.id)
@@ -1853,11 +1918,14 @@ async fn test_pooled_streaming_download_401_refresh_and_midstream_resume_cap() {
     let target_mid = mid_dir.join("recovered.bin");
     let mid_started = Instant::now();
     let mid_written = hub
+        .pool()
         .download_file_to_path_pooled(
-            &pool,
-            "pool-mid",
-            PoolScheduleStrategy::Failover,
-            60,
+            PoolCallCtx {
+                candidates: &pool,
+                pool_key: "pool-mid",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 60,
+            },
             "drv1",
             "midstream",
             &target_mid,
@@ -1873,7 +1941,7 @@ async fn test_pooled_streaming_download_401_refresh_and_midstream_resume_cap() {
     );
     assert_eq!(a2_reqs.load(Ordering::SeqCst), 1);
     assert!(mid_started.elapsed() < Duration::from_secs(2));
-    assert!(hub.is_account_cooling(&a1.id));
+    assert!(hub.pool().is_account_cooling(&a1.id));
 
     let leftover_parts: Vec<_> = std::fs::read_dir(&mid_dir)
         .unwrap()
@@ -1944,11 +2012,14 @@ async fn test_pooled_streaming_download_range_fail_fast_on_429() {
 
     let started = Instant::now();
     let resp = hub
+        .pool()
         .download_file_stream_pooled_range(
-            &pool,
-            "pool-range",
-            PoolScheduleStrategy::Failover,
-            60,
+            PoolCallCtx {
+                candidates: &pool,
+                pool_key: "pool-range",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 60,
+            },
             "drv1",
             "file-rng",
             Some("bytes=0-15"),
@@ -1966,7 +2037,7 @@ async fn test_pooled_streaming_download_range_fail_fast_on_429() {
         vec!["bytes=0-15".to_string(), "bytes=0-15".to_string()]
     );
     assert!(elapsed < Duration::from_secs(2));
-    assert!(hub.is_account_cooling(&a1.id));
+    assert!(hub.pool().is_account_cooling(&a1.id));
 }
 
 #[tokio::test]
@@ -2018,11 +2089,14 @@ async fn test_single_account_and_direct_streaming_download_retain_full_retries()
     // Single-account pooled call keeps full inner retries on HTTP 429.
     let target_429 = tmp.path().join("single_429.nfo");
     let bytes_429 = hub
+        .pool()
         .download_file_to_path_pooled(
-            std::slice::from_ref(&acc),
-            "pool-solo",
-            PoolScheduleStrategy::Failover,
-            60,
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&acc),
+                pool_key: "pool-solo",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 60,
+            },
             "drv1",
             "f-single-429",
             &target_429,
@@ -2036,12 +2110,128 @@ async fn test_single_account_and_direct_streaming_download_retain_full_retries()
     // Direct download_file_to_path retains full TRANSFER_MAX_RETRIES (4) attempts on HTTP 503.
     let target_503 = tmp.path().join("direct_503.nfo");
     let bytes_503 = hub
+        .drive()
         .download_file_to_path(&acc, "f-direct-503", &target_503)
         .await
         .expect("direct download_file_to_path must succeed on 4th attempt");
     assert_eq!(bytes_503, b"recovered-503".len() as u64);
     assert_eq!(std::fs::read(&target_503).unwrap(), b"recovered-503");
     assert_eq!(err_5xx_hits.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn test_pooled_single_shot_transfers_recover_from_401_without_marking_auth_dead() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits_srv = token_hits.clone();
+    let router = axum::Router::new()
+        .route(
+            "/token",
+            post(move || {
+                let hits = token_hits_srv.clone();
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    axum::Json(serde_json::json!({
+                        "access_token": format!("fresh-pool-tok-{}", n),
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/files/:id",
+            get(|headers: HeaderMap| async move {
+                let auth = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if !auth.starts_with("Bearer fresh-pool-tok-") {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#,
+                    )
+                        .into_response();
+                }
+                (StatusCode::OK, b"pooled-bytes-ok".to_vec()).into_response()
+            }),
+        )
+        .route(
+            "/upload/drive/v3/files",
+            post(|headers: HeaderMap| async move {
+                let auth = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if !auth.starts_with("Bearer fresh-pool-tok-") {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#,
+                    )
+                        .into_response();
+                }
+                (
+                    StatusCode::OK,
+                    r#"{"id":"up-401-ok","name":"a.nfo","parents":["p1"],"mimeType":"text/plain","size":"4"}"#,
+                )
+                    .into_response()
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+
+    let acc = make_sa_account_with_token_uri("pool-401-sa", false, String::new());
+    hub.seed_test_access_token(&acc.id, "expired-pool-tok");
+
+    let dl = hub
+        .pool()
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&acc),
+            "pool-dl-401-check",
+            PoolScheduleStrategy::Failover,
+            30,
+            "drv1",
+            "file-1",
+        )
+        .await
+        .expect("download_file_bytes_pooled must recover from single 401");
+    assert_eq!(dl, b"pooled-bytes-ok");
+
+    hub.seed_test_access_token(&acc.id, "expired-pool-tok-2");
+    let up = hub
+        .pool()
+        .upload_metadata_file_pooled(
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&acc),
+                pool_key: "pool-up-401-check",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 30,
+            },
+            UploadFileRequest {
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "a.nfo",
+            },
+            b"meta",
+        )
+        .await
+        .expect("upload_metadata_file_pooled must recover from single 401");
+    assert_eq!(up.id, "up-401-ok");
+    assert_eq!(token_hits.load(Ordering::SeqCst), 2);
+
+    let snap = hub
+        .pool()
+        .get_account_health_snapshots(std::slice::from_ref(&acc))
+        .pop()
+        .unwrap();
+    assert_eq!(snap.status, "healthy");
+    assert!(snap.dead_reason.is_none());
 }
 
 #[tokio::test]
@@ -2111,6 +2301,7 @@ async fn test_pooled_read_wrappers_missing_item_404_caps_at_two_attempts_and_doe
         let target = tmp.path().join(format!("{}.bin", op_name));
         let is_err = match op_name {
             "download_bytes" => hub
+                .pool()
                 .download_file_bytes_pooled(
                     &accounts,
                     "pool-read-404",
@@ -2122,34 +2313,22 @@ async fn test_pooled_read_wrappers_missing_item_404_caps_at_two_attempts_and_doe
                 .await
                 .is_err(),
             "download_to_path" => hub
-                .download_file_to_path_pooled(
-                    &accounts,
-                    "pool-read-404",
-                    PoolScheduleStrategy::Failover,
-                    15,
-                    "drv-1",
-                    "missing-file",
-                    &target,
-                )
+                .pool()
+                .download_file_to_path_pooled(ctx, "drv-1", "missing-file", &target)
                 .await
                 .is_err(),
             "download_stream_range" => hub
-                .download_file_stream_pooled_range(
-                    &accounts,
-                    "pool-read-404",
-                    PoolScheduleStrategy::Failover,
-                    15,
-                    "drv-1",
-                    "missing-file",
-                    Some("bytes=0-15"),
-                )
+                .pool()
+                .download_file_stream_pooled_range(ctx, "drv-1", "missing-file", Some("bytes=0-15"))
                 .await
                 .is_err(),
             "list_live_children" => hub
+                .pool()
                 .list_live_folder_children_pooled(ctx, "drv-1", true, "missing-folder")
                 .await
                 .is_err(),
             "has_any_live_child" => hub
+                .pool()
                 .has_any_live_child_pooled(ctx, "drv-1", true, "missing-folder")
                 .await
                 .is_err(),
@@ -2162,7 +2341,7 @@ async fn test_pooled_read_wrappers_missing_item_404_caps_at_two_attempts_and_doe
             "op {} must try at most 2 accounts to confirm missing item 404",
             op_name
         );
-        let snaps = hub.get_account_health_snapshots(&accounts);
+        let snaps = hub.pool().get_account_health_snapshots(&accounts);
         for snap in snaps {
             assert!(
                 snap.denied_drives.is_empty(),
@@ -2214,6 +2393,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
     }
 
     let bytes = hub
+        .pool()
         .download_file_bytes_pooled(
             &accounts,
             "pool-peer-confirm",
@@ -2226,7 +2406,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
         .expect("peer account must succeed after first account 404");
     assert_eq!(bytes, b"peer-confirmed-bytes");
 
-    let snaps = hub.get_account_health_snapshots(&accounts);
+    let snaps = hub.pool().get_account_health_snapshots(&accounts);
     let s1 = snaps.iter().find(|s| s.account_id == "a1").unwrap();
     let s2 = snaps.iter().find(|s| s.account_id == "a2").unwrap();
     let s3 = snaps.iter().find(|s| s.account_id == "a3").unwrap();
@@ -2239,7 +2419,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
 
     // Manual reset clears denied_drives and restores healthy status immediately.
     hub.reset_accounts_health(&["a1".to_string()]);
-    let snaps_after_reset = hub.get_account_health_snapshots(&accounts);
+    let snaps_after_reset = hub.pool().get_account_health_snapshots(&accounts);
     let s1_reset = snaps_after_reset
         .iter()
         .find(|s| s.account_id == "a1")
@@ -2249,8 +2429,9 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
 
     // TTL expiry also restores status from restricted back to healthy.
     hub.seed_test_access_token(&a1.id, "tok-a1");
-    hub.set_drive_denial_ttl(Duration::from_millis(40));
+    hub.pool().set_drive_denial_ttl(Duration::from_millis(40));
     let _ = hub
+        .pool()
         .download_file_bytes_pooled(
             &accounts,
             "pool-peer-confirm",
@@ -2262,6 +2443,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
         .await
         .unwrap();
     let s1_restricted = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&a1))
         .pop()
         .unwrap();
@@ -2269,6 +2451,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
 
     tokio::time::sleep(Duration::from_millis(60)).await;
     let s1_expired = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&a1))
         .pop()
         .unwrap();
@@ -2299,6 +2482,7 @@ async fn test_probe_account_drive_role_treats_drive_404_as_no_access() {
     hub.seed_test_access_token(&acc.id, "tok-probe");
 
     let role = hub
+        .drive()
         .probe_account_drive_role(&acc, "drv-removed", true)
         .await;
     assert_eq!(role.role, "no_access");

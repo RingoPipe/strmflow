@@ -292,7 +292,7 @@ fn login_rate_limited_response(retry_after_secs: u64) -> Response {
     let mut resp = (
         StatusCode::TOO_MANY_REQUESTS,
         Json(json!({
-            "error": "Too many login attempts; please try again later",
+            "error": "登录尝试过于频繁，请稍后再试",
             "retry_after_seconds": retry_after
         })),
     )
@@ -552,11 +552,8 @@ pub(super) async fn domain_restriction_middleware(
                 "Domain restriction middleware failed to load configuration; rejecting request fail-closed: {}",
                 err
             );
-            return err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Domain restriction configuration unavailable",
-            )
-            .into_response();
+            return err_resp(StatusCode::SERVICE_UNAVAILABLE, "域名访问限制配置不可用")
+                .into_response();
         }
     };
     if !cfg.server.restrict_to_domain {
@@ -565,11 +562,7 @@ pub(super) async fn domain_restriction_middleware(
     let host_allowed = effective_request_host(req.headers())
         .is_some_and(|host| url_matches_request_origin(&cfg.server.public_url, host, None));
     if !host_allowed {
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "Access restricted to configured public domain",
-        )
-        .into_response();
+        return err_resp(StatusCode::FORBIDDEN, "仅允许通过已配置的公网域名访问").into_response();
     }
     next.run(req).await
 }
@@ -586,11 +579,7 @@ pub(super) async fn auth_guard_middleware(
                 "Authentication guard failed to load configuration; rejecting request fail-closed: {}",
                 err
             );
-            return err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Authentication configuration unavailable",
-            )
-            .into_response();
+            return err_resp(StatusCode::SERVICE_UNAVAILABLE, "认证配置不可用").into_response();
         }
     };
     if !cfg.auth.enabled {
@@ -637,10 +626,7 @@ async fn auth_status(
 ) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(|err| {
         tracing::error!("Failed to load configuration in auth_status: {}", err);
-        err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Authentication configuration unavailable",
-        )
+        err_resp(StatusCode::SERVICE_UNAVAILABLE, "认证配置不可用")
     })?;
     let include_username = if !cfg.auth.enabled {
         true
@@ -698,11 +684,7 @@ async fn auth_login(
         Ok(cfg) => cfg,
         Err(err) => {
             tracing::error!("Failed to load configuration in auth_login: {}", err);
-            return err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Authentication configuration unavailable",
-            )
-            .into_response();
+            return err_resp(StatusCode::SERVICE_UNAVAILABLE, "认证配置不可用").into_response();
         }
     };
 
@@ -720,11 +702,7 @@ async fn auth_login(
         Ok(ok) => ok,
         Err(err) => {
             tracing::error!("Password verification task failed in auth_login: {}", err);
-            return err_resp(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Authentication verification failed",
-            )
-            .into_response();
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "身份验证失败").into_response();
         }
     };
 
@@ -785,5 +763,6 @@ async fn auth_logout(State(st): State<ApiState>, headers: HeaderMap, uri: Uri) -
 }
 
 #[cfg(test)]
-#[path = "tests/auth.rs"]
+#[allow(clippy::too_many_lines)]
+#[path = "tests/auth/mod.rs"]
 mod tests;

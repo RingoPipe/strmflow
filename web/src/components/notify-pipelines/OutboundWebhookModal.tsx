@@ -2,15 +2,12 @@ import { useState } from 'react';
 import type { OutboundWebhookConfig, WebhookFormat } from '../../types';
 import { integrationsApi } from '../../api/integrations';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
+import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
+import { FieldInput, FieldSelect, FieldTextarea, FormRow, Switch } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { SecretInput } from '../ui/SecretInput';
 import {
-  FieldInput,
-  FieldSelect,
-  FieldTextarea,
-  FormRow,
-  Modal,
-  SecretInput,
-  Switch,
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -18,7 +15,7 @@ import {
   inputCls,
   selectCls,
   textareaCls,
-} from '../UiPrimitives';
+} from '../ui/styles';
 import { HeadersEditor, PathRulesEditor, RegexRulesEditor } from '../editors/RuleEditors';
 import {
   DEFAULT_WEBHOOK_TEST_ACTION,
@@ -27,7 +24,6 @@ import {
   appendTemplateVar,
   parseWebhookTimeoutSeconds,
 } from './helpers';
-import type { NotifyToastFn } from './types';
 
 export function OutboundWebhookModal({
   open = true,
@@ -38,7 +34,6 @@ export function OutboundWebhookModal({
   onChange,
   onSave,
   onClose,
-  notify,
 }: {
   open?: boolean;
   editing: ConfigArrayModalState<OutboundWebhookConfig>;
@@ -48,7 +43,6 @@ export function OutboundWebhookModal({
   onChange: (next: ConfigArrayModalState<OutboundWebhookConfig>) => void;
   onSave: () => void;
   onClose: () => void;
-  notify: NotifyToastFn;
 }) {
   const [testPath, setTestPath] = useState(DEFAULT_WEBHOOK_TEST_PATH);
   const [testAction, setTestAction] = useState(DEFAULT_WEBHOOK_TEST_ACTION);

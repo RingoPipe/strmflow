@@ -2,13 +2,10 @@ import { memo, useEffect, useId, useMemo, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { Code2, Plus, RotateCcw } from 'lucide-react';
 import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types';
-import {
-  Panel,
-  ScrollableRegion,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnPrimaryCls,
-} from '../../UiPrimitives';
+import { Panel } from '../../ui/Layout';
+import { ScrollableRegion } from '../../ui/ScrollableRegion';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnPrimaryCls } from '../../ui/styles';
 import { highlightTelegramTemplate } from '../telegramCodeHighlight';
 import { TelegramRichPreview, type TelegramPosterStyle } from '../TelegramRichPreview';
 import {
@@ -31,7 +28,7 @@ type ScenariosMap = Record<TelegramTemplateEventKey, TelegramScenarioSpec[]>;
 
 let cachedScenariosMap: ScenariosMap | null = null;
 
-export interface TelegramTemplateWorkbenchSectionProps {
+export interface TelegramTemplateWorkbenchState {
   activeEvent: TelegramTemplateEventKey;
   parseMode: TelegramRenderMode;
   preset: string;
@@ -42,6 +39,9 @@ export interface TelegramTemplateWorkbenchSectionProps {
   customInlineButtons: Record<string, TelegramInlineButtonTemplate[][]>;
   savedTemplates: TelegramSavedTemplate[];
   activeTemplateIds: Record<string, string>;
+}
+
+export interface TelegramTemplateWorkbenchActions {
   onSelectEvent: (event: TelegramTemplateEventKey) => void;
   onParseModeChange: (mode: TelegramRenderMode) => void;
   onPresetChange: (presetId: string) => void;
@@ -56,30 +56,41 @@ export interface TelegramTemplateWorkbenchSectionProps {
   onCopyToken: (token: string) => Promise<void>;
 }
 
+export interface TelegramTemplateWorkbenchSectionProps {
+  state: TelegramTemplateWorkbenchState;
+  actions: TelegramTemplateWorkbenchActions;
+}
+
 export const TelegramTemplateWorkbenchSection = memo(function TelegramTemplateWorkbenchSection({
-  activeEvent,
-  parseMode,
-  preset,
-  enableInlineButtons,
-  posterStyle,
-  customTemplates,
-  customRichTemplates,
-  customInlineButtons,
-  savedTemplates,
-  activeTemplateIds,
-  onSelectEvent,
-  onParseModeChange,
-  onPresetChange,
-  onPosterStyleChange,
-  onOpenStudioForCurrent,
-  onOpenStudioForBlank,
-  onOpenStudioForTemplate,
-  onApplySavedTemplate,
-  onDuplicateSavedTemplate,
-  onDeleteSavedTemplate,
-  onResetEventTemplates,
-  onCopyToken,
+  state,
+  actions,
 }: TelegramTemplateWorkbenchSectionProps) {
+  const {
+    activeEvent,
+    parseMode,
+    preset,
+    enableInlineButtons,
+    posterStyle,
+    customTemplates,
+    customRichTemplates,
+    customInlineButtons,
+    savedTemplates,
+    activeTemplateIds,
+  } = state;
+  const {
+    onSelectEvent,
+    onParseModeChange,
+    onPresetChange,
+    onPosterStyleChange,
+    onOpenStudioForCurrent,
+    onOpenStudioForBlank,
+    onOpenStudioForTemplate,
+    onApplySavedTemplate,
+    onDuplicateSavedTemplate,
+    onDeleteSavedTemplate,
+    onResetEventTemplates,
+    onCopyToken,
+  } = actions;
   const eventTabsId = useId();
   const [scenarioMap, setScenarioMap] = useState<Record<string, string>>({});
   const [scenariosMap, setScenariosMap] = useState<ScenariosMap | null>(() => cachedScenariosMap);

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn sample_drive(id: &str, name: &str) -> DriveRecord {
+pub(in crate::db) fn sample_drive(id: &str, name: &str) -> DriveRecord {
     DriveRecord {
         drive_id: id.to_string(),
         account_id: "acc1".to_string(),
@@ -23,7 +23,7 @@ pub(super) fn sample_drive(id: &str, name: &str) -> DriveRecord {
     }
 }
 
-pub(super) fn sample_node(
+pub(in crate::db) fn sample_node(
     id: &str,
     drive_id: &str,
     parent_id: &str,
@@ -50,7 +50,7 @@ pub(super) fn sample_node(
     }
 }
 
-pub(super) fn assert_fts5_integrity(db: &BlockingReadDb) {
+pub(in crate::db) fn assert_fts5_integrity(db: &BlockingReadDb) {
     let conn = db.inner.writer.lock();
     conn.execute(
         "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('integrity-check')",
@@ -59,7 +59,7 @@ pub(super) fn assert_fts5_integrity(db: &BlockingReadDb) {
     .expect("FTS5 integrity-check must succeed");
 }
 
-pub(super) fn assert_fts5_triggers_present(db: &BlockingReadDb) {
+pub(in crate::db) fn assert_fts5_triggers_present(db: &BlockingReadDb) {
     let conn = db.inner.writer.lock();
     let mut stmt = conn
         .prepare(
@@ -81,7 +81,7 @@ pub(super) fn assert_fts5_triggers_present(db: &BlockingReadDb) {
     );
 }
 
-pub(super) fn make_bulk_nodes(drive_id: &str, prefix: &str, count: usize) -> Vec<CloudNode> {
+pub(in crate::db) fn make_bulk_nodes(drive_id: &str, prefix: &str, count: usize) -> Vec<CloudNode> {
     let dir_id = format!("{}_dir", drive_id);
     let mut nodes = Vec::with_capacity(count);
     nodes.push(sample_node(&dir_id, drive_id, drive_id, "BulkSeason", true));

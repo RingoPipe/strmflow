@@ -217,7 +217,7 @@ describe('PoolCleanupView', () => {
     );
     expect(screen.getByText('本次清理已执行完毕 (3/3)')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /确认执行清理/ })).not.toBeInTheDocument();
-    expect(screen.getByText(/全链路清理完成！共执行 3 \/ 3 项/)).toBeInTheDocument();
+    expect(screen.getByText(/清理完成，共执行 3 \/ 3 项/)).toBeInTheDocument();
   });
 
   it('renders busy progress panel for preview and execute with elapsed seconds and job progress', () => {
@@ -257,7 +257,7 @@ describe('PoolCleanupView', () => {
     );
 
     expect(screen.getByRole('button', { name: /正在执行云端清理 \(12s\)/ })).toBeDisabled();
-    expect(screen.getByText('正在执行全链路云端与本地清理，请勿关闭窗口…')).toBeInTheDocument();
+    expect(screen.getByText('正在执行云端与本地清理，请勿关闭窗口…')).toBeInTheDocument();
     expect(screen.getByText('当前进度：删除 GCP 云端 SA')).toBeInTheDocument();
     expect(screen.getByText('已完成 6 / 10')).toBeInTheDocument();
     expect(screen.getByText('60%')).toBeInTheDocument();

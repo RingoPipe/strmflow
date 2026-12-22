@@ -17,7 +17,6 @@ on:
       - .github/workflows/docker.yml
   push:
     branches:
-      - main
       - dev
     tags:
       - "v*"
@@ -40,7 +39,7 @@ jobs:
 
   docker-smoke-test:
     name: Docker Build & Smoke Test
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -313,33 +312,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Check Docker Hub credentials
-        id: dockerhub
-        shell: bash
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPO }}
-        run: |
-          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            if [ -n "${DOCKERHUB_REPO}" ]; then
-              IMAGE="$(printf '%s' "${DOCKERHUB_REPO}" | tr '[:upper:]' '[:lower:]')"
-            else
-              IMAGE="$(printf '%s/strmflow' "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')"
-            fi
-            echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Log in to Docker Hub
-        if: steps.dockerhub.outputs.enabled == 'true'
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
       - name: Normalize image name
         id: image
         shell: bash
@@ -367,6 +339,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           load: true
           push: false
+          provenance: false
           tags: strmflow:release-test-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -481,6 +454,7 @@ jobs:
           context: .
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
+          provenance: false
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             STRMFLOW_BUILD_COMMIT=${{ github.sha }}
@@ -505,43 +479,6 @@ jobs:
         with:
           name: digests-${{ matrix.arch }}
           path: /tmp/digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Push platform image by digest (Docker Hub)
-        id: build_dockerhub
-        if: steps.dockerhub.outputs.enabled == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: ${{ matrix.platform }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
-            STRMFLOW_BUILD_CHANNEL=${{ (github.ref == 'refs/heads/dev' || contains(github.ref_name, '-')) && 'dev' || 'stable' }}
-          outputs: type=image,name=${{ steps.dockerhub.outputs.image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=docker-${{ matrix.arch }}
-
-      - name: Export Docker Hub image digest
-        if: steps.dockerhub.outputs.enabled == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          digest="${{ steps.build_dockerhub.outputs.digest }}"
-          if [ -z "$digest" ]; then
-            echo "Missing pushed Docker Hub image digest." >&2
-            exit 1
-          fi
-          mkdir -p /tmp/dockerhub-digests
-          touch "/tmp/dockerhub-digests/${digest#sha256:}"
-
-      - name: Upload Docker Hub digest artifact
-        if: steps.dockerhub.outputs.enabled == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: dockerhub-digests-${{ matrix.arch }}
-          path: /tmp/dockerhub-digests/*
           if-no-files-found: error
           retention-days: 1
 
@@ -650,14 +587,6 @@ jobs:
           FIRST_TAG="$(printf '%s\n' "$TAGS" | head -n 1)"
           docker buildx imagetools inspect "$FIRST_TAG"
 
-      - name: Download Docker Hub digest artifacts
-        if: steps.dockerhub.outputs.enabled == 'true'
-        uses: actions/download-artifact@v8
-        with:
-          path: /tmp/dockerhub-digests
-          pattern: dockerhub-digests-*
-          merge-multiple: true
-
       - name: Extract Docker Hub metadata
         id: dockerhub_meta
         if: steps.dockerhub.outputs.enabled == 'true'
@@ -672,14 +601,15 @@ jobs:
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
             type=sha,prefix=dev-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
 
-      - name: Create and push multi-arch manifest (Docker Hub)
+      - name: Mirror multi-arch manifest to Docker Hub
         if: steps.dockerhub.outputs.enabled == 'true'
         shell: bash
         env:
           TAGS: ${{ steps.dockerhub_meta.outputs.tags }}
-          IMAGE_NAME: ${{ steps.dockerhub.outputs.image }}
         run: |
           set -euo pipefail
+          GHCR_IMAGE_NAME="$(printf 'ghcr.io/%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+
           TAG_ARGS=()
           while IFS= read -r tag; do
             if [ -n "$tag" ]; then
@@ -688,14 +618,14 @@ jobs:
           done <<< "$TAGS"
 
           DIGEST_ARGS=()
-          for digest_file in /tmp/dockerhub-digests/*; do
+          for digest_file in /tmp/digests/*; do
             if [ -f "$digest_file" ]; then
-              DIGEST_ARGS+=("${IMAGE_NAME}@sha256:$(basename "$digest_file")")
+              DIGEST_ARGS+=("${GHCR_IMAGE_NAME}@sha256:$(basename "$digest_file")")
             fi
           done
 
           if [ "${#TAG_ARGS[@]}" -eq 0 ] || [ "${#DIGEST_ARGS[@]}" -lt 2 ]; then
-            echo "Expected Docker Hub tags and at least 2 platform digests, got ${#TAG_ARGS[@]} tags and ${#DIGEST_ARGS[@]} digests." >&2
+            echo "Expected Docker Hub tags and at least 2 GHCR platform digests, got ${#TAG_ARGS[@]} tags and ${#DIGEST_ARGS[@]} digests." >&2
             exit 1
           fi
 

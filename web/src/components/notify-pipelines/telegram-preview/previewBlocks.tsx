@@ -1,5 +1,5 @@
-import { type ReactNode, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { type ReactNode, useId, useState } from 'react';
+import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function sanitizePreviewHref(raw: string): string {
@@ -73,22 +73,14 @@ export function ExpandableQuote({
       {expandable && (
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
           className={`mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium hover:underline ${
             isDark ? 'text-[#5eead4]' : 'text-[#047857]'
           }`}
         >
-          {expanded ? (
-            <>
-              <ChevronDown className="h-3 w-3" />
-              收起引用
-            </>
-          ) : (
-            <>
-              <ChevronRight className="h-3 w-3" />
-              展开全部
-            </>
-          )}
+          <DisclosureChevron expanded={expanded} sizeCls="h-3 w-3" />
+          <span>{expanded ? '收起引用' : '展开全部'}</span>
         </button>
       )}
     </div>
@@ -107,6 +99,7 @@ export function InteractiveDetails({
   isDark: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const contentId = useId();
   return (
     <div
       className={`rounded-lg border transition-colors ${
@@ -119,20 +112,17 @@ export function InteractiveDetails({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
+        aria-controls={open ? contentId : undefined}
         className={`flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px] font-medium transition-colors ${
           isDark
             ? 'text-slate-100 hover:bg-white/[0.03]'
             : 'text-slate-800 hover:bg-slate-900/[0.03]'
         }`}
       >
-        {open ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
-        )}
+        <DisclosureChevron expanded={open} sizeCls="h-3.5 w-3.5" className="opacity-70" />
         <span className="min-w-0 truncate">{summary}</span>
       </button>
-      {open && (
+      <CollapsiblePanel open={open} id={contentId}>
         <div
           className={`border-t px-2.5 py-2 text-[12px] space-y-1.5 ${
             isDark ? 'border-white/[0.06] text-slate-300' : 'border-slate-900/[0.06] text-slate-600'
@@ -140,7 +130,7 @@ export function InteractiveDetails({
         >
           {children}
         </div>
-      )}
+      </CollapsiblePanel>
     </div>
   );
 }

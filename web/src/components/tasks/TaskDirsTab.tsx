@@ -1,17 +1,15 @@
 import { FolderPlus, Plus, Trash2, X } from 'lucide-react';
 import type { AppConfig, DriveRecord, SyncTask, TaskFolderMapping } from '../../types';
+import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
+import { ScrollableTable } from '../ui/ScrollableTable';
 import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  ScrollableTable,
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
   selectCls,
   tableThCls,
-} from '../UiPrimitives';
+} from '../ui/styles';
 import { getEffectiveMappings } from './taskFormHelpers';
 import { type TaskFieldErrors, getMissingMountCheckError } from './useTaskEditor';
 
@@ -137,7 +135,7 @@ export function TaskDirsTab({
         group
       >
         <div className="space-y-2.5">
-          <div className="rounded-md border border-slate-200 dark:border-zinc-800 overflow-hidden">
+          <div className="rounded-md border border-border-default overflow-hidden">
             <ScrollableTable label="监控目录映射列表">
               <thead>
                 <tr>

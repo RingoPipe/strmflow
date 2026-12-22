@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
+import { notify } from '../../../stores/toastStore';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
-import { useConfirm } from '../../UiPrimitives';
+import { useConfirm } from '../../ui/confirmContext';
 import {
   buildCleanupConfirmMessage,
   buildCleanupSuccessMessage,
@@ -19,8 +20,7 @@ export function useInvalidAccountAudit({
   poolId = '',
   poolName = '',
   onCleaned,
-  notify,
-}: Pick<InvalidAccountAuditModalProps, 'poolId' | 'poolName' | 'onCleaned' | 'notify'>) {
+}: Pick<InvalidAccountAuditModalProps, 'poolId' | 'poolName' | 'onCleaned'>) {
   const {
     loading,
     run: runAuditRequest,

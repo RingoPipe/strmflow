@@ -50,6 +50,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
     let handle =
         crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
 
+    let slow_release = Arc::new(tokio::sync::Notify::new());
     let app = Router::new()
         .route("/emby/System/Info", get(|| async { Json(json!({ "ServerName": "MockEmby", "Version": "4.8", "OperatingSystem": "Linux" })) }))
         .route("/emby/Library/VirtualFolders", get(|| async { Json(json!([])) }))
@@ -60,9 +61,12 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
         .route("/custom", post(|| async { StatusCode::OK }))
         .route(
             "/slow",
-            get(|| async {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                StatusCode::OK
+            get({
+                let release = Arc::clone(&slow_release);
+                move || async move {
+                    release.notified().await;
+                    StatusCode::OK
+                }
             }),
         )
         .route(
@@ -202,11 +206,12 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
     let timeout_req = dispatcher
         .lan_client
         .get(format!("{}/slow", base_url))
-        .timeout(Duration::from_millis(50));
+        .timeout(Duration::from_millis(250));
     let timeout_err = send_measured(IntegrationTarget::CustomNotify, timeout_req)
         .await
         .unwrap_err();
     assert!(timeout_err.is_timeout());
+    slow_release.notify_waiters();
 
     // WeChat HTTP 200 with errcode != 0 -> app_error (exact non-increment of success is verified in tests/metrics_boundaries.rs)
     let wc = WeChatChannelConfig {
@@ -548,7 +553,7 @@ async fn test_moviepilot_rename_recognize_and_cover_metrics() {
         .route(
             "/slow",
             get(|| async {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
                 StatusCode::OK
             }),
         );
@@ -677,7 +682,7 @@ async fn test_moviepilot_rename_recognize_and_cover_metrics() {
     let timeout_req = dispatcher
         .lan_client
         .get(format!("{}/slow", base_url))
-        .timeout(Duration::from_millis(50));
+        .timeout(Duration::from_millis(250));
     assert!(
         send_measured_deferred(IntegrationTarget::MoviePilot, timeout_req)
             .await
@@ -715,6 +720,7 @@ async fn test_workflow_http_and_mount_probe_metrics() {
     let handle =
         crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
 
+    let slow_release = Arc::new(tokio::sync::Notify::new());
     let app = Router::new()
         .route("/ok", get(|| async { StatusCode::OK }))
         .route("/redirect", get(|| async { StatusCode::FOUND }))
@@ -725,9 +731,12 @@ async fn test_workflow_http_and_mount_probe_metrics() {
         )
         .route(
             "/slow",
-            get(|| async {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                StatusCode::OK
+            get({
+                let release = Arc::clone(&slow_release);
+                move || async move {
+                    release.notified().await;
+                    StatusCode::OK
+                }
             }),
         );
 
@@ -802,7 +811,7 @@ async fn test_workflow_http_and_mount_probe_metrics() {
     let wf_timeout_req = dispatcher
         .lan_client
         .get(format!("{}/slow", base_url))
-        .timeout(Duration::from_millis(50));
+        .timeout(Duration::from_millis(250));
     assert!(
         send_measured(IntegrationTarget::WorkflowHttp, wf_timeout_req)
             .await
@@ -840,13 +849,14 @@ async fn test_workflow_http_and_mount_probe_metrics() {
     let probe_timeout_req = dispatcher
         .lan_client
         .get(format!("{}/slow", base_url))
-        .timeout(Duration::from_millis(50));
+        .timeout(Duration::from_millis(250));
     assert!(
         send_measured_deferred(IntegrationTarget::MountProbe, probe_timeout_req)
             .await
             .unwrap_err()
             .is_timeout()
     );
+    slow_release.notify_waiters();
 
     let snap_after = handle.render();
     let req_after = |target: &str, outcome: &str| {

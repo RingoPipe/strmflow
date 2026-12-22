@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { AlertBanner } from './AlertBanner';
-import { type ConfirmOptions, useOptionalConfirm } from './ConfirmDialog';
+import { type ConfirmOptions, useOptionalConfirm } from './confirmContext';
 
 export interface ModalFooterActions {
   requestClose: () => void;
@@ -28,7 +28,7 @@ export function Modal({
   radiusCls = 'rounded-xl',
   contentClassName = '',
   bodyClassName = 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] overscroll-contain p-4 sm:p-5',
-  footerClassName = 'shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75',
+  footerClassName = 'shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-border-subtle bg-surface-subtle/75',
   subheader,
   error,
   onClose,
@@ -181,15 +181,15 @@ export function Modal({
               event.preventDefault();
               requestClose();
             }}
-            className={`w-full ${widthCls} ${heightCls} sf-modal-max-h sm:sf-max-h-90vh flex flex-col ${radiusCls} border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out ${contentClassName}`.trim()}
+            className={`w-full ${widthCls} ${heightCls} sf-modal-max-h sm:sf-max-h-90vh flex flex-col ${radiusCls} border border-border-default surface-elevated text-ink-primary shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out ${contentClassName}`.trim()}
           >
-            <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-zinc-800/90">
+            <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b border-border-subtle">
               {headerIcon || subtitle ? (
                 <div className="flex items-center gap-3 min-w-0">
                   {headerIcon}
                   <div className="min-w-0">
                     <Dialog.Title asChild>
-                      <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
+                      <HeadingTag className="text-sm font-semibold tracking-tight text-ink-primary min-w-0 truncate">
                         {title}
                       </HeadingTag>
                     </Dialog.Title>
@@ -200,7 +200,7 @@ export function Modal({
                 </div>
               ) : (
                 <Dialog.Title asChild>
-                  <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
+                  <HeadingTag className="text-sm font-semibold tracking-tight text-ink-primary min-w-0 truncate">
                     {title}
                   </HeadingTag>
                 </Dialog.Title>
@@ -210,7 +210,7 @@ export function Modal({
                 disabled={busy}
                 aria-label={closeLabel}
                 onClick={requestClose}
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 disabled:opacity-40 disabled:pointer-events-none transition-all duration-150 shrink-0"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-ink-primary active:scale-95 disabled:opacity-40 disabled:pointer-events-none transition-all duration-150 shrink-0"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>

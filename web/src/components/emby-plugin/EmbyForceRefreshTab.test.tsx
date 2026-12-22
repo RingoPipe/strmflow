@@ -3,7 +3,11 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { EmbyServerConfig } from '../../types';
-import { EmbyForceRefreshTab } from './EmbyForceRefreshTab';
+import {
+  EmbyForceRefreshTab,
+  type EmbyForceRefreshActions,
+  type EmbyForceRefreshForm,
+} from './EmbyForceRefreshTab';
 
 function makeServer(overrides: Partial<EmbyServerConfig> = {}): EmbyServerConfig {
   return {
@@ -22,34 +26,52 @@ function makeServer(overrides: Partial<EmbyServerConfig> = {}): EmbyServerConfig
   };
 }
 
-function renderTab(overrides: Partial<React.ComponentProps<typeof EmbyForceRefreshTab>> = {}) {
-  const callbacks = {
-    onChangeServerId: vi.fn(),
-    onChangePath: vi.fn(),
-    onChangeReplaceAllMeta: vi.fn(),
-    onChangeReplaceAllImages: vi.fn(),
-    onChangeSyncExternalSubtitles: vi.fn(),
-    onChangeExtractMissingMediaInfo: vi.fn(),
-    onForceRefresh: vi.fn(async () => {}),
+type FlatTabOverrides = Partial<
+  EmbyForceRefreshForm &
+    EmbyForceRefreshActions & {
+      servers: EmbyServerConfig[];
+      forcing: boolean;
+      forceLogs: string[];
+    }
+>;
+
+function buildTabProps(overrides: FlatTabOverrides = {}) {
+  const actions: EmbyForceRefreshActions = {
+    onChangeServerId: overrides.onChangeServerId ?? vi.fn(),
+    onChangePath: overrides.onChangePath ?? vi.fn(),
+    onChangeReplaceAllMeta: overrides.onChangeReplaceAllMeta ?? vi.fn(),
+    onChangeReplaceAllImages: overrides.onChangeReplaceAllImages ?? vi.fn(),
+    onChangeSyncExternalSubtitles: overrides.onChangeSyncExternalSubtitles ?? vi.fn(),
+    onChangeExtractMissingMediaInfo: overrides.onChangeExtractMissingMediaInfo ?? vi.fn(),
+    onForceRefresh: overrides.onForceRefresh ?? vi.fn(async () => {}),
   };
+  const form: EmbyForceRefreshForm = {
+    forceServerId: overrides.forceServerId ?? '',
+    forcePath: overrides.forcePath ?? '',
+    forcePathError: overrides.forcePathError,
+    replaceAllMeta: overrides.replaceAllMeta ?? false,
+    replaceAllImages: overrides.replaceAllImages ?? true,
+    syncExternalSubtitles: overrides.syncExternalSubtitles ?? false,
+    extractMissingMediaInfo: overrides.extractMissingMediaInfo ?? false,
+  };
+  return {
+    servers: overrides.servers ?? [makeServer()],
+    form,
+    forcing: overrides.forcing ?? false,
+    forceLogs: overrides.forceLogs ?? [],
+    actions,
+  };
+}
 
-  const view = render(
-    <EmbyForceRefreshTab
-      servers={[makeServer()]}
-      forceServerId=""
-      forcePath=""
-      replaceAllMeta={false}
-      replaceAllImages={true}
-      syncExternalSubtitles={false}
-      extractMissingMediaInfo={false}
-      forcing={false}
-      forceLogs={[]}
-      {...callbacks}
-      {...overrides}
-    />
-  );
-
-  return { ...view, ...callbacks };
+function renderTab(overrides: FlatTabOverrides = {}) {
+  const props = buildTabProps(overrides);
+  const view = render(<EmbyForceRefreshTab {...props} />);
+  return {
+    ...view,
+    ...props.actions,
+    rerenderWith: (next: FlatTabOverrides) =>
+      view.rerender(<EmbyForceRefreshTab {...buildTabProps(next)} />),
+  };
 }
 
 describe('EmbyForceRefreshTab', () => {
@@ -144,7 +166,7 @@ describe('EmbyForceRefreshTab', () => {
   });
 
   it('pre-mounts a role=log polite live region with aria-atomic=false and appends logs without moving focus', async () => {
-    const { container, rerender } = renderTab({ forceLogs: [] });
+    const { container, rerenderWith } = renderTab({ forceLogs: [] });
 
     const logRegion = screen.getByRole('log');
     expect(logRegion).toHaveAttribute('aria-live', 'polite');
@@ -154,26 +176,10 @@ describe('EmbyForceRefreshTab', () => {
     const refreshBtn = screen.getByRole('button', { name: /立即刷新/ });
     refreshBtn.focus();
 
-    rerender(
-      <EmbyForceRefreshTab
-        servers={[makeServer()]}
-        forceServerId=""
-        forcePath="/mnt/strm/Anime"
-        replaceAllMeta={false}
-        replaceAllImages={true}
-        syncExternalSubtitles={false}
-        extractMissingMediaInfo={false}
-        forcing={false}
-        forceLogs={['[OK] 主 Emby refreshed /mnt/strm/Anime']}
-        onChangeServerId={vi.fn()}
-        onChangePath={vi.fn()}
-        onChangeReplaceAllMeta={vi.fn()}
-        onChangeReplaceAllImages={vi.fn()}
-        onChangeSyncExternalSubtitles={vi.fn()}
-        onChangeExtractMissingMediaInfo={vi.fn()}
-        onForceRefresh={vi.fn(async () => {})}
-      />
-    );
+    rerenderWith({
+      forcePath: '/mnt/strm/Anime',
+      forceLogs: ['[OK] 主 Emby refreshed /mnt/strm/Anime'],
+    });
 
     expect(screen.getByRole('log')).toBe(logRegion);
     expect(logRegion).toHaveTextContent('[OK] 主 Emby refreshed /mnt/strm/Anime');

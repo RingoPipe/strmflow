@@ -10,7 +10,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { FmRenameTemplateToken } from '../../../types';
-import { FieldInput, FormField, inputCls } from '../../UiPrimitives';
+import { FieldInput, FormField } from '../../ui/FormControls';
+import { inputCls } from '../../ui/styles';
 import {
   RENAME_TEMPLATE_FIELDS,
   RENAME_TEMPLATE_PRESETS,
@@ -184,7 +185,7 @@ export function RenameTemplateBuilder({
   };
 
   return (
-    <div className="space-y-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+    <div className="space-y-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] font-medium text-ink-muted mr-1">快捷预设:</span>
@@ -207,7 +208,7 @@ export function RenameTemplateBuilder({
         </span>
       </div>
 
-      <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle p-2.5 space-y-2.5">
+      <div className="rounded-lg border border-border-default bg-surface-subtle p-2.5 space-y-2.5">
         <div className="flex flex-wrap items-center gap-1.5 min-h-[36px]">
           <span className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted pr-1.5 select-none">
             <FileCode2 className="h-3.5 w-3.5 text-ink-success" />
@@ -258,7 +259,7 @@ export function RenameTemplateBuilder({
                 aria-label={chipAriaLabel}
                 className={`relative group inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all cursor-grab active:cursor-grabbing max-lg:min-h-[44px] max-lg:min-w-[44px] ${
                   tok.kind === 'text'
-                    ? 'border border-slate-300/90 dark:border-zinc-700 bg-slate-100/90 dark:bg-zinc-800/90 font-mono text-slate-700 dark:text-zinc-300'
+                    ? 'border border-border-default bg-surface-subtle font-mono text-slate-700 dark:text-zinc-300'
                     : isOptional
                       ? 'border border-dashed border-border-strong bg-surface-subtle text-ink-secondary'
                       : 'border border-border-strong bg-surface-subtle text-ink-primary'
@@ -301,7 +302,7 @@ export function RenameTemplateBuilder({
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-zinc-800/80">
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-border-subtle">
           <div ref={menuContainerRef} className="relative">
             <button
               ref={menuTriggerRef}
@@ -373,7 +374,7 @@ export function RenameTemplateBuilder({
                 aria-label="固定文本内容"
                 value={selectedToken.value}
                 onChange={(e) => updateToken(safeSelectedIdx, { value: e.target.value })}
-                className="w-28 rounded border border-slate-300 dark:border-zinc-700 bg-surface-subtle px-2 py-0.5 font-mono text-xs text-slate-800 dark:text-zinc-100"
+                className="w-28 rounded border border-control-border bg-surface-subtle px-2 py-0.5 font-mono text-xs text-slate-800 dark:text-zinc-100"
               />
             ) : (
               <>
@@ -385,7 +386,7 @@ export function RenameTemplateBuilder({
                     value={selectedToken.prefix ?? ''}
                     onChange={(e) => updateToken(safeSelectedIdx, { prefix: e.target.value })}
                     placeholder="如 . 或 空格"
-                    className="w-20 rounded border border-slate-300 dark:border-zinc-700 bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-slate-800 dark:text-zinc-100"
+                    className="w-20 rounded border border-control-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-slate-800 dark:text-zinc-100"
                   />
                 </label>
                 <label className="inline-flex items-center gap-1 text-ink-muted">
@@ -396,7 +397,7 @@ export function RenameTemplateBuilder({
                     value={selectedToken.suffix ?? ''}
                     onChange={(e) => updateToken(safeSelectedIdx, { suffix: e.target.value })}
                     placeholder="如 ) 或 ]"
-                    className="w-20 rounded border border-slate-300 dark:border-zinc-700 bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-slate-800 dark:text-zinc-100"
+                    className="w-20 rounded border border-control-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-slate-800 dark:text-zinc-100"
                   />
                 </label>
                 <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-zinc-200 cursor-pointer">

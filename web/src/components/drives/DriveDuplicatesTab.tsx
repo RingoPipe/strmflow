@@ -1,5 +1,6 @@
 import { Layers, RefreshCw } from 'lucide-react';
-import { Toolbar, btnPrimaryCls, btnSecondaryCls, selectInlineCls } from '../UiPrimitives';
+import { Toolbar } from '../ui/Layout';
+import { btnPrimaryCls, btnSecondaryCls, selectInlineCls } from '../ui/styles';
 import { DuplicatesTable } from './DuplicatesTable';
 import type { DriveTreeController } from './useDriveTree';
 
@@ -117,7 +118,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           <button
             type="button"
             onClick={() => setDupFilter('file_identical')}
-            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-emerald-400 transition-colors"
+            className="text-left rounded-lg border border-border-default bg-surface-card px-3 py-2 hover:border-emerald-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">同名同大小文件</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-ink-success">
@@ -127,7 +128,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           <button
             type="button"
             onClick={() => setDupFilter('file_size_mismatch')}
-            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-rose-400 transition-colors"
+            className="text-left rounded-lg border border-border-default bg-surface-card px-3 py-2 hover:border-rose-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">同名但大小不同</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-rose-600 dark:text-rose-400">
@@ -137,20 +138,20 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           <button
             type="button"
             onClick={() => setDupFilter('file_has_zero_byte')}
-            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-amber-400 transition-colors"
+            className="text-left rounded-lg border border-border-default bg-surface-card px-3 py-2 hover:border-amber-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">重名含 0B 空文件</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-ink-warning">
               {dupSummary.duplicate_file_zero_groups}
             </div>
           </button>
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2">
+          <div className="rounded-lg border border-border-default bg-surface-card px-3 py-2">
             <div className="text-[11px] text-ink-muted">全盘 0B 空文件</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-slate-700 dark:text-zinc-200">
               {dupSummary.standalone_zero_byte_files}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2">
+          <div className="rounded-lg border border-border-default bg-surface-card px-3 py-2">
             <div className="text-[11px] text-ink-muted">全盘空目录</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-slate-700 dark:text-zinc-200">
               {dupSummary.empty_dirs}

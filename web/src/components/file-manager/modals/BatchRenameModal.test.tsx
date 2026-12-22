@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry } from '../../../test/fixtures';
 import type { FmOpResult } from '../../../types';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { BatchRenameModal } from './BatchRenameModal';
+import { getToasts } from '../../../stores/toastStore';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -36,13 +37,12 @@ describe('BatchRenameModal', () => {
         items={[makeFmEntry({ id: 'f1', name: 'ep01.mkv' })]}
         onClose={onClose}
         onDone={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveAttribute('aria-modal', 'true');
-    expect(screen.getByText('智能批量重命名（已选 1 项 · Google Drive）')).toBeInTheDocument();
+    expect(screen.getByText('批量重命名（已选 1 项 · Google Drive）')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeInTheDocument();
     expect(screen.getByRole('tablist')).toBeInTheDocument();
 
@@ -156,11 +156,10 @@ describe('BatchRenameModal', () => {
         items={[makeFmEntry({ id: 'f1', name: 'a.mkv' })]}
         onClose={vi.fn()}
         onDone={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
-    expect(screen.getByText('智能批量重命名（已选 1 项 · 本地文件）')).toBeInTheDocument();
+    expect(screen.getByText('批量重命名（已选 1 项 · 本地文件）')).toBeInTheDocument();
     const previewAlert = await screen.findByRole('alert');
     expect(previewAlert).toHaveTextContent(/无效正则表达式 syntax error/);
     expect(screen.getByRole('button', { name: /执行重命名/ })).toBeDisabled();
@@ -183,7 +182,6 @@ describe('BatchRenameModal', () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     const onDone = vi.fn();
-    const notify = vi.fn();
 
     vi.spyOn(fileManagerApi, 'fmBatchRenamePreview').mockResolvedValue([
       {
@@ -210,7 +208,6 @@ describe('BatchRenameModal', () => {
         items={[makeFmEntry({ id: 'f1', name: 'a.mkv' })]}
         onClose={onClose}
         onDone={onDone}
-        notify={notify}
       />
     );
 
@@ -224,7 +221,9 @@ describe('BatchRenameModal', () => {
     resolveExec({ succeeded: 1, failed: 0, messages: [], errors: [] });
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '已批量重命名 1 个项目');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已批量重命名 1 个项目' })
+      );
       expect(onDone).toHaveBeenCalledTimes(1);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
@@ -261,7 +260,6 @@ describe('BatchRenameModal', () => {
         items={[makeFmEntry({ id: 'f1', name: 'a.mkv' })]}
         onClose={vi.fn()}
         onDone={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -318,7 +316,6 @@ describe('BatchRenameModal', () => {
         items={[makeFmEntry({ id: 'f1', name: 'ep01.mkv' })]}
         onClose={vi.fn()}
         onDone={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -356,7 +353,6 @@ describe('BatchRenameModal', () => {
         items={[makeFmEntry({ id: 'f1', name: longOld })]}
         onClose={vi.fn()}
         onDone={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -415,7 +411,6 @@ describe('BatchRenameModal', () => {
         items={[makeFmEntry({ id: 'f1', name: 'Show S02E05.mkv' })]}
         onClose={onClose}
         onDone={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -460,7 +455,6 @@ describe('BatchRenameModal', () => {
           items={[makeFmEntry({ id: 'f1', name: 'a.mkv' })]}
           onClose={onClose}
           onDone={vi.fn()}
-          notify={vi.fn()}
         />
       </ConfirmProvider>
     );

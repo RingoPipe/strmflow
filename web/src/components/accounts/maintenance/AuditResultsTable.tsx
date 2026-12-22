@@ -1,4 +1,6 @@
-import { Checkbox, ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
+import { Checkbox } from '../../ui/FormControls';
+import { ScrollableTable } from '../../ui/ScrollableTable';
+import { tableTdCls, tableThCls } from '../../ui/styles';
 import { stickyHeaderScrollCls } from '../../ui/styles';
 import {
   auditStatusBadge,
@@ -25,7 +27,7 @@ export function AuditResultsTable({
   return (
     <ScrollableTable
       label="账号凭证体检结果列表"
-      className={`max-h-[44vh] overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800 ${stickyHeaderScrollCls}`}
+      className={`max-h-[44vh] overflow-y-auto rounded-lg border border-border-default ${stickyHeaderScrollCls}`}
     >
       <thead className="sticky top-0 z-10 bg-surface-subtle shadow-xs">
         <tr>
@@ -82,7 +84,7 @@ export function AuditResultsTable({
                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                         isSa
                           ? 'border border-border-default bg-surface-subtle text-ink-secondary'
-                          : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300'
+                          : 'bg-surface-subtle text-ink-secondary'
                       }`}
                     >
                       {isSa ? 'SA' : 'OAuth'}
@@ -106,7 +108,7 @@ export function AuditResultsTable({
                       it.pool_names.map((pn) => (
                         <span
                           key={pn}
-                          className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-zinc-300"
+                          className="rounded bg-surface-subtle px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-zinc-300"
                         >
                           池：{pn}
                         </span>

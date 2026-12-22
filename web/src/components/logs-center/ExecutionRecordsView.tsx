@@ -5,14 +5,13 @@ import { authApi } from '../../api/auth';
 import { isAbortError } from '../../api/client';
 import { logsApi } from '../../api/logs';
 import { useSubPageTitle } from '../../stores/pageTitleStore';
+import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
-import {
-  ActivityPulseStrip,
-  LazyModalPresence,
-  PageHeader,
-  UnderlineTabs,
-  btnSecondaryCls,
-} from '../UiPrimitives';
+import { ActivityPulseStrip } from '../ui/ActivityPulseStrip';
+import { LazyModalPresence } from '../ui/LazyModalPresence';
+import { PageHeader } from '../ui/PageHeader';
+import { UnderlineTabs } from '../ui/UnderlineTabs';
+import { btnSecondaryCls } from '../ui/styles';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyModalSlot } from '../ui/LazyModalSlot';
 import { ExecutionBatchesTab } from './ExecutionBatchesTab';
@@ -24,12 +23,7 @@ import {
   filterMediaActivities,
   hasEffectiveChanges,
 } from './logsCenterHelpers';
-import type {
-  ExecutionDetailItem,
-  LogsNotifyFn,
-  MediaKindFilter,
-  RecordTabKey,
-} from './logsCenterTypes';
+import type { ExecutionDetailItem, MediaKindFilter, RecordTabKey } from './logsCenterTypes';
 
 const executionDetailModalLoader = createRetryableLazy(() =>
   import('./ExecutionDetailModal').then((m) => ({ default: m.ExecutionDetailModal }))
@@ -37,7 +31,7 @@ const executionDetailModalLoader = createRetryableLazy(() =>
 
 const MEDIA_ACTIVITY_LIMIT = 200;
 
-export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
+export function ExecutionRecordsView() {
   const [recordTab, setRecordTab] = useState<RecordTabKey>('batches');
   const recordsTabPrefix = useId();
   useSubPageTitle(recordTab === 'media' ? '媒体增删明细' : '执行批次记录');
@@ -59,63 +53,60 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
   const historySeqRef = useRef(0);
   const mediaSeqRef = useRef(0);
 
-  const loadRecords = useCallback(
-    (includeEmbyMedia = false) => {
-      abortControllerRef.current?.abort();
-      mediaEnrichAbortRef.current?.abort();
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-      const historyReqId = ++historySeqRef.current;
-      const mediaReqId = ++mediaSeqRef.current;
+  const loadRecords = useCallback((includeEmbyMedia = false) => {
+    abortControllerRef.current?.abort();
+    mediaEnrichAbortRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const historyReqId = ++historySeqRef.current;
+    const mediaReqId = ++mediaSeqRef.current;
 
-      setLoading(true);
+    setLoading(true);
 
-      void logsApi
-        .listHistory({ signal: controller.signal })
-        .then((hist) => {
-          if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
-          setHistory(hist);
-        })
-        .catch((e: unknown) => {
-          if (
-            controller.signal.aborted ||
-            historySeqRef.current !== historyReqId ||
-            isAbortError(e)
-          ) {
-            return;
-          }
-          notify('error', getErrorMessage(e));
-        })
-        .finally(() => {
-          if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
-          setLoading(false);
-          setHasLoaded(true);
+    void logsApi
+      .listHistory({ signal: controller.signal })
+      .then((hist) => {
+        if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
+        setHistory(hist);
+      })
+      .catch((e: unknown) => {
+        if (
+          controller.signal.aborted ||
+          historySeqRef.current !== historyReqId ||
+          isAbortError(e)
+        ) {
+          return;
+        }
+        notify('error', getErrorMessage(e));
+      })
+      .finally(() => {
+        if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
+        setLoading(false);
+        setHasLoaded(true);
+      });
+
+    const fetchMedia = includeEmbyMedia
+      ? authApi.getDashboardMedia({ limit: MEDIA_ACTIVITY_LIMIT, signal: controller.signal })
+      : authApi.getDashboardMedia({
+          includeEmby: false,
+          limit: MEDIA_ACTIVITY_LIMIT,
+          signal: controller.signal,
         });
-
-      const fetchMedia = includeEmbyMedia
-        ? authApi.getDashboardMedia({ limit: MEDIA_ACTIVITY_LIMIT, signal: controller.signal })
-        : authApi.getDashboardMedia({
-            includeEmby: false,
-            limit: MEDIA_ACTIVITY_LIMIT,
-            signal: controller.signal,
-          });
-      if (!includeEmbyMedia) {
-        mediaEnrichedRef.current = false;
-      }
-      void fetchMedia
-        .then((media) => {
-          if (controller.signal.aborted || mediaSeqRef.current !== mediaReqId) return;
-          if (includeEmbyMedia || media.emby_connected) {
-            mediaEnrichedRef.current = true;
-          }
-          setMediaData(media);
-        })
-        .catch(() => {
-          // Tolerate media endpoint failure gracefully; keep previous snapshot
-        });
-    },
-    [notify]
-  );
+    if (!includeEmbyMedia) {
+      mediaEnrichedRef.current = false;
+    }
+    void fetchMedia
+      .then((media) => {
+        if (controller.signal.aborted || mediaSeqRef.current !== mediaReqId) return;
+        if (includeEmbyMedia || media.emby_connected) {
+          mediaEnrichedRef.current = true;
+        }
+        setMediaData(media);
+      })
+      .catch(() => {
+        // Tolerate media endpoint failure gracefully; keep previous snapshot
+      });
+  }, []);
 
   useEffect(() => {
     loadRecords(false);

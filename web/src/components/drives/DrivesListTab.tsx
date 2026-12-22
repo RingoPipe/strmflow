@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import { MetricStrip, MetricStripCell, RingGauge, StatusDotLabel } from '../UiPrimitives';
+import { MetricStrip, MetricStripCell, StatusDotLabel } from '../ui/PrecisionPrimitives';
+import { RingGauge } from '../ui/RingGauge';
 import { DriveActiveJobsBanner } from './DriveActiveJobsBanner';
 import { DrivesListTable } from './list/DrivesListTable';
 import { useDriveRowActions } from './list/useDriveRowActions';

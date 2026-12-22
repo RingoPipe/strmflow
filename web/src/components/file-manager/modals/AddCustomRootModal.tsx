@@ -2,26 +2,20 @@ import React, { useRef, useState } from 'react';
 import { FolderPlus, Loader2 } from 'lucide-react';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
-import {
-  FieldInput,
-  FormField,
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { notify } from '../../../stores/toastStore';
+import { FieldInput, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../../ui/styles';
 import { getErrorMessage } from '../../../utils/error';
 
 export function AddCustomRootModal({
   open = true,
   onClose,
   onAdded,
-  notify,
 }: {
   open?: boolean;
   onClose: () => void;
   onAdded: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const formRef = useRef<HTMLFormElement | null>(null);
   const { errors: fieldErrors, validate, clearError } = useFieldErrors<'path'>(formRef);

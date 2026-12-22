@@ -1,3 +1,5 @@
+#![warn(clippy::too_many_lines)]
+
 use crate::engine::SyncCoordinator;
 use crate::filemanager as fm_ops;
 use crate::metrics::MetricsRuntimeOverrides;
@@ -125,6 +127,33 @@ pub(super) fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json:
     }
 }
 
+fn service_err(err: services::ServiceError) -> (StatusCode, Json<serde_json::Value>) {
+    match err {
+        services::ServiceError::BadRequest(msg) => err_resp(StatusCode::BAD_REQUEST, msg),
+        services::ServiceError::NotFound(msg) => err_resp(StatusCode::NOT_FOUND, msg),
+        services::ServiceError::Conflict(msg) => err_resp(StatusCode::CONFLICT, msg),
+        services::ServiceError::TooManyRequests(msg) => {
+            err_resp(StatusCode::TOO_MANY_REQUESTS, msg)
+        }
+        services::ServiceError::GatewayTimeout(msg) => err_resp(StatusCode::GATEWAY_TIMEOUT, msg),
+        services::ServiceError::ServiceUnavailable(msg) => {
+            err_resp(StatusCode::SERVICE_UNAVAILABLE, msg)
+        }
+        services::ServiceError::Internal(msg) => internal_err(msg),
+        services::ServiceError::FileManager(msg) => fm_err(msg),
+    }
+}
+
+fn webhook_status(outcome: services::webhooks::WebhookOutcome) -> StatusCode {
+    match outcome {
+        services::webhooks::WebhookOutcome::Ok => StatusCode::OK,
+        services::webhooks::WebhookOutcome::NoContent => StatusCode::NO_CONTENT,
+        services::webhooks::WebhookOutcome::Forbidden => StatusCode::FORBIDDEN,
+        services::webhooks::WebhookOutcome::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        services::webhooks::WebhookOutcome::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 pub(super) fn default_true_fn() -> bool {
     true
 }
@@ -224,8 +253,7 @@ async fn fallback_router(
                     "Fallback router failed to load configuration; rejecting POST request fail-closed: {}",
                     err
                 );
-                return err_resp(StatusCode::SERVICE_UNAVAILABLE, "Configuration unavailable")
-                    .into_response();
+                return err_resp(StatusCode::SERVICE_UNAVAILABLE, "配置不可用").into_response();
             }
         };
         let is_current_webhook_path = path == cfg.server.gd_webhook_path;

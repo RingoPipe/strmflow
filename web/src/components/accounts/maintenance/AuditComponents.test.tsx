@@ -4,7 +4,7 @@ import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { AuditModalFooter } from './AuditModalFooter';
 import { AuditResultsTable } from './AuditResultsTable';
 import { AuditSummaryCards } from './AuditSummaryCards';
@@ -321,7 +321,6 @@ describe('AuditComponents', () => {
           <InvalidAccountAuditModal
             onClose={onClose}
             onCleaned={vi.fn().mockResolvedValue(undefined)}
-            notify={vi.fn()}
           />
         </ConfirmProvider>
       );

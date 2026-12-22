@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { WorkflowDefinition, WorkflowNode } from '../../../types';
-import { btnDangerCls, btnPrimaryCls, selectCls } from '../../UiPrimitives';
+import { btnDangerCls, btnPrimaryCls, selectCls } from '../../ui/styles';
 import {
   type ConnectionPort,
   getAvailableTargetNodes,
@@ -42,7 +42,7 @@ export function NodeConnectionsSection({
   );
 
   return (
-    <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 space-y-2">
+    <div className="pt-2 border-t border-border-default space-y-2">
       <div className="text-[11px] font-medium text-ink-muted">下游连线</div>
       {selectedNodeOutgoingEdges.length === 0 ? (
         <div className="text-[11px] text-ink-muted">暂无下游连线</div>
@@ -54,7 +54,7 @@ export function NodeConnectionsSection({
             return (
               <div
                 key={edge.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-surface-canvas/60 px-2.5 py-1.5"
+                className="flex items-center justify-between gap-2 rounded-lg border border-border-default bg-slate-50/80 dark:bg-surface-canvas/60 px-2.5 py-1.5"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   {selectedNode.kind === 'condition' && (

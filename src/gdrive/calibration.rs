@@ -1,4 +1,3 @@
-use super::GoogleDriveHub;
 use crate::models::GoogleAccount;
 use std::collections::HashSet;
 
@@ -31,9 +30,7 @@ pub fn count_distinct_projects(accounts: &[GoogleAccount]) -> usize {
             let pid = acc.sa_project_id.trim();
             if !pid.is_empty() {
                 projects.insert(format!("gcp:{}", pid.to_ascii_lowercase()));
-            } else if let Some(inferred) =
-                GoogleDriveHub::extract_gcp_project_from_sa_email(&acc.email)
-            {
+            } else if let Some(inferred) = super::extract_gcp_project_from_sa_email(&acc.email) {
                 projects.insert(format!("gcp:{}", inferred.to_ascii_lowercase()));
             } else {
                 projects.insert(format!("sa:{}", acc.id));
@@ -204,8 +201,8 @@ impl RampUpCalibrator {
             0.0
         };
 
-        // 1. Backoff and lock on meaningful 429 / 403 rate-limiting (>= 3% error rate or >= 6 hits in one 8s window),
-        //    ignoring isolated <1% transient Drive list noise at high stream counts.
+        // Backoff and lock on meaningful 429 / 403 rate-limiting (>= 3% error rate or >= 6 hits in one 8s window),
+        // ignoring isolated <1% transient Drive list noise at high stream counts.
         let total_attempts = delta_pages.saturating_add(delta_rate_limits).max(1);
         let meaningful_rl = delta_rate_limits > 0
             && (delta_rate_limits >= 6
@@ -223,7 +220,7 @@ impl RampUpCalibrator {
             return RampDecision::BackoffAndLock(safe_w);
         }
 
-        // 2. First sampling window establishes baseline throughput, then scales up one step
+        // First sampling window establishes baseline throughput, then scales up one step.
         if self.windows_seen == 1 {
             self.best_nps = nps;
             self.best_workers = self.current_workers;
@@ -236,7 +233,7 @@ impl RampUpCalibrator {
             return RampDecision::PlateauLock(self.best_workers);
         }
 
-        // 3. Meaningful throughput gain (>= +8%) with healthy page density (>= 200 nodes/page)
+        // Meaningful throughput gain (>= +8%) with healthy page density (>= 200 nodes/page).
         if nps >= self.best_nps * 1.08 && avg_per_page >= 200.0 {
             self.best_nps = nps;
             self.best_workers = self.current_workers;
@@ -250,7 +247,7 @@ impl RampUpCalibrator {
             return RampDecision::PlateauLock(self.best_workers);
         }
 
-        // 4. Flat/degraded throughput or fragmented empty shards: confirm over 2 consecutive windows
+        // Flat/degraded throughput or fragmented empty shards: confirm over 2 consecutive windows.
         self.stalled_windows += 1;
         if self.stalled_windows >= 2 {
             self.locked = true;
@@ -284,7 +281,7 @@ impl RampUpCalibrator {
         if elapsed_secs <= 8.5 {
             // Fast/short drive: already finishes in a few seconds; lock cleanly without chasing diminishing returns.
             let settled = if self.windows_seen == 0 {
-                GoogleDriveHub::recommended_workers_for_nodes(total_nodes_pulled as i64)
+                super::recommended_workers_for_nodes(total_nodes_pulled as i64)
                     .unwrap_or(reached)
                     .min(reached)
                     .clamp(1, cap)

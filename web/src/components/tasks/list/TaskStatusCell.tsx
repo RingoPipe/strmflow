@@ -1,8 +1,13 @@
 import { Loader2, Square } from 'lucide-react';
 import type { ActiveJob, SyncTask } from '../../../types';
 import { authApi } from '../../../api/auth';
+import { triggerJobPoll } from '../../../stores/appDomainsStore';
+import { notify } from '../../../stores/toastStore';
 import { getErrorMessage } from '../../../utils/error';
-import { MicroSparkline, StatusDotLabel, tableTdCls, useConfirm } from '../../UiPrimitives';
+import { MicroSparkline } from '../../ui/MicroSparkline';
+import { StatusDotLabel } from '../../ui/PrecisionPrimitives';
+import { tableTdCls } from '../../ui/styles';
+import { useConfirm } from '../../ui/confirmContext';
 
 const FAILURE_RE = /失败|错误|异常|fail|error/i;
 
@@ -18,8 +23,6 @@ export function TaskStatusContent({
   activeJob,
   isTaskBusy,
   runningLabel,
-  onTriggerJobPoll,
-  notify,
   showSparkline = true,
 }: {
   task: SyncTask;
@@ -27,8 +30,6 @@ export function TaskStatusContent({
   activeJob: ActiveJob | undefined;
   isTaskBusy: boolean;
   runningLabel: string;
-  onTriggerJobPoll: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
   showSparkline?: boolean;
 }) {
   const confirmDialog = useConfirm();
@@ -65,7 +66,7 @@ export function TaskStatusContent({
               try {
                 await authApi.cancelJob(activeJob.id);
                 notify('info', `正在安全停止「${task.name}」...`);
-                onTriggerJobPoll();
+                triggerJobPoll();
               } catch (e: unknown) {
                 notify('error', getErrorMessage(e));
               }
@@ -113,16 +114,12 @@ export function TaskStatusCell({
   activeJob,
   isTaskBusy,
   runningLabel,
-  onTriggerJobPoll,
-  notify,
 }: {
   task: SyncTask;
   shortStatus: string;
   activeJob: ActiveJob | undefined;
   isTaskBusy: boolean;
   runningLabel: string;
-  onTriggerJobPoll: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   return (
     <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
@@ -132,8 +129,6 @@ export function TaskStatusCell({
         activeJob={activeJob}
         isTaskBusy={isTaskBusy}
         runningLabel={runningLabel}
-        onTriggerJobPoll={onTriggerJobPoll}
-        notify={notify}
       />
     </td>
   );

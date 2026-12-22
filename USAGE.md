@@ -2,7 +2,7 @@
 
 `StrmFlow` 是一款用于 **Google Drive 目录树变更监控** 与 **STRM / 元数据同步** 的单体工具软件。采用 `Rust + SQLite + Web 管理面板` 编译为独立单文件二进制，无需外部运行时依赖。
 
-> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.1.0`）作为权威版本号来源；Web 侧边栏徽章（`web/src/components/shell/AppNavigation.tsx`）当前显示 `v0.2.0` 仅作前端标识。
+> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.3.3`，与 `web/package.json` 保持同步）作为权威版本号来源；Web 侧边栏版本徽章（`web/src/components/shell/AppNavigation.tsx`）会通过 `GET /api/system/update/status` 动态获取当前运行版本与可用更新状态（请求未就绪时回退显示 `0.3.3`）。
 
 ---
 
@@ -15,9 +15,9 @@
    - 扫描是整盘维护的，但 **STRM 输出按具体文件夹映射执行**。
    - 在同步任务的「目录映射」中，可从已扫描的网盘目录树**勾选一个或多个指定子文件夹**（例如只勾选 `/动漫/2025新番`、`/动漫/2026新番`、`/剧场版`，忽略盘内其他杂项文件夹），分别映射到对应的本地 STRM 子目录。
    - **子目录四象限变更判定**：
-     - 监控目录外 ➔ 目录外：直接忽略；
-     - 监控目录外 ➔ 移入监控子目录：自动展开整个子目录树补建 `.strm` 与元数据；
-     - 监控子目录内 ➔ 移出到目录外 / 回收站：自动触发本地 `.strm` 删除与孤儿元数据回收；
+     - 监控目录外 → 目录外：直接忽略；
+     - 监控目录外 → 移入监控子目录：自动展开整个子目录树补建 `.strm` 与元数据；
+     - 监控子目录内 → 移出到目录外 / 回收站：自动触发本地 `.strm` 删除与孤儿元数据回收；
      - 监控子目录内改名 / 移动：自动拆解为旧路径清理 + 新路径生成；若同名文件 MD5 或体积变化（洗版升级），自动更新时间戳并触发 Emby 重读流媒体信息。
    - **同目录重名文件保护**：Google Drive 允许同一父目录下存在同名但不同 `File ID` 的文件。当删除其中一个副本时，引擎自动查询本地树是否仍有同名存活节点，若有则保留本地 `.strm` 不误删。
 
@@ -25,10 +25,12 @@
 
 ## 二、 部署方式
 
-### 方式 1：单文件二进制直接运行（Windows / Linux）
+### 方式 1：单文件二进制直接运行（Linux / Windows / macOS）
+
+官方预编译发布归档覆盖 5 个平台：`linux-amd64`、`linux-arm64`、`windows-amd64`、`macos-arm64`、`macos-amd64`（均附带 `SHA256SUMS.txt` 校验文件）：
 
 ```bash
-# Linux
+# Linux / macOS
 chmod +x ./strmflow
 ./strmflow --listen 0.0.0.0:8686 --data-dir ./data --log-level info
 
@@ -42,7 +44,7 @@ chmod +x ./strmflow
 | :--- | :--- | :--- | :--- |
 | `--listen` | `STRMFLOW_LISTEN` | `127.0.0.1:8686`（Docker 镜像默认 `0.0.0.0:8686`） | Web 面板、REST API 与 Webhook 监听地址（纯 HTTP） |
 | `--data-dir` | `STRMFLOW_DATA_DIR` | `./data` | SQLite 数据库 (`strmflow.db`) 存储目录 |
-| `--log-level` | `STRMFLOW_LOG_LEVEL` | *(留空，跟随 SQLite 配置，兜底 `info`)* | 控制台日志级别（`trace` / `debug` / `info` / `warn` / `error` / `quiet`）；优先级：`RUST_LOG` > `STRMFLOW_LOG_LEVEL` / `--log-level` > SQLite `LoggingConfig.log_level` > `info` |
+| `--log-level` | `STRMFLOW_LOG_LEVEL` | *(留空，跟随 SQLite 配置，兜底 `info`)* | 控制台日志级别（支持 `off` / `error` / `warn` / `quiet` / `info` / `debug` / `trace` 及模块级 `EnvFilter` 指令，如 `strmflow=debug`、`info,strmflow::engine=debug`）；优先级：`RUST_LOG` > `STRMFLOW_LOG_LEVEL` / `--log-level` > SQLite `LoggingConfig.log_level` > `info` |
 | `--log-format` | `STRMFLOW_LOG_FORMAT` | `text` | 控制台日志输出格式（`text` 人类可读 / `json` 结构化 JSON） |
 | `--healthcheck` | *(无)* | `false` | 探测本地 `/readyz` 就绪端点，健康退出 `0`，否则退出 `1`（供 Docker `HEALTHCHECK` 使用） |
 | `--metrics-enabled` | `STRMFLOW_METRICS_ENABLED` | `true`（未设置时跟随配置） | 是否启用 Prometheus `GET /metrics` 指标采集端点 |
@@ -52,8 +54,9 @@ chmod +x ./strmflow
 | *(无)* | `STRMFLOW_BLOCK_PRIVATE_OUTBOUND` | `false`（未设置时跟随配置） | 设为 `true` 时严格拦截出站请求访问私网/LAN/Docker/CGNAT/回环地址（优先级高于配置文件 `server.block_private_outbound`） |
 | *(无)* | `STRMFLOW_OUTBOUND_ALLOWLIST` | *(留空)* | 逗号或分号分隔的受信任出站主机名、域名后缀或 CIDR 列表（与 `server.outbound_allowlist` 合并生效） |
 | *(无)* | `STRMFLOW_ADMIN_PASSWORD` | *(留空，首次启动自动生成随机密码)* | 首次初始化数据库时指定管理员 `admin` 的初始密码；未设置时自动生成高强度随机初始密码并在启动日志中打印一次 |
-| *(无)* | `PUID` | `1000`（仅 Docker 容器） | 容器内运行进程的 UID（非负整数）；降权时会保留容器通过 `group_add` 注入的非零附加组，若挂载的 Docker Socket 为非零 GID 的组可写套接字也会自动加入该 GID（绝不自动加入 GID `0`）。显式设置时若受限挂载（如 NAS、NFS `root_squash`、SMB 或 rootless 卷）导致 `chown` 失败，只要数据目录及现有 SQLite 文件对目标 `PUID:PGID` 可写仍会告警并继续启动，缺少写权限则报权限错误并中止启动；若已挂载的 Docker Socket 对目标 `PUID:PGID` 与附加组不可读写，启动时会输出告警日志。与 `PGID` 均未设置时，挂载目录及已挂载 Docker Socket 均可访问则自动降权为 `1000:1000`，否则保持 `root` 并打印说明以兼容现有权限挂载 |
+| *(无)* | `PUID` | `1000`（仅 Docker 容器） | 容器内运行进程的 UID（非负整数）；`Dockerfile` 预建 `/app/data`、`/app/logs` 与 `/Media` 并归属 `1000:1000`。降权时会保留容器通过 `group_add` 注入的非零附加组，若挂载的 Docker Socket 为非零 GID 的组可写套接字也会自动加入该 GID（绝不自动加入 GID `0`）。显式设置时入口脚本会递归对齐数据目录与 `/app/logs` 属主；若受限挂载（如 NAS、NFS `root_squash`、SMB 或 rootless 卷）导致 `chown` 失败，只要数据目录及现有 SQLite 文件对目标 `PUID:PGID` 可写仍会告警并继续启动，缺少写权限则报权限错误并中止启动；若已挂载的 Docker Socket 对目标 `PUID:PGID` 与附加组不可读写，启动时会输出告警日志。与 `PGID` 均未设置时，数据目录、`/app/logs`、`/Media` 及已挂载 Docker Socket 均可访问则自动降权为 `1000:1000`，否则保持 `root` 并打印说明以兼容现有权限挂载 |
 | *(无)* | `PGID` | `1000`（仅 Docker 容器，若仅设 `PUID` 则跟随 `PUID`） | 容器内运行进程的 GID（非负整数）；与 `PUID` 及容器非零 `group_add` 附加组配合控制容器内文件、Docker Socket 读写权限及启动前的数据目录写权限校验（受限挂载 `chown` 失败时：可写则告警后继续，不可写则报错退出） |
+| *(无)* | `UMASK` | *(留空，跟随容器默认 `022`)* | 可选 3～4 位八进制进程权限掩码（如 `002` 或 `000`）；未设置时保持默认 `022` 以保护 `/app/data` SQLite 数据库，同时媒体输出目录与 `.strm`/元数据文件会自动继承最近已有祖先目录的权限位与非 root 属主（兼容 Emby/Jellyfin 刮削写入） |
 | *(无)* | `STRMFLOW_DOCKER_SOCKET` | `/var/run/docker.sock` | 面板内 Docker 热自更新连接的 Docker Engine Unix Socket 路径（挂载后自动启用面板一键更新与空闲自动更新，失败自动回滚；非 root 运行且配合 `no-new-privileges:true` 时，入口脚本会自动加入该套接字的非零组可写 GID 并保留 `group_add` 附加组，若因权限不足导致 `/_ping` 失败会在启动和探测日志中输出告警） |
 | *(无)* | `STRMFLOW_UPDATE_REPO` | `RingoPipe/strmflow` | 检测更新时查询的 GitHub 仓库（`owner/repo`） |
 | *(构建期)* | `STRMFLOW_BUILD_COMMIT` | `unknown` | 编译期注入的 Git 提交短哈希，用于 `:dev` 测试通道比对远端更新 |
@@ -63,7 +66,7 @@ chmod +x ./strmflow
 
 ### 方式 2：Docker Compose 部署
 
-> 镜像构建阶段（`Dockerfile`）使用 `corepack enable` + `pnpm install --frozen-lockfile` 与 `web/pnpm-lock.yaml` 构建前端静态资源，与本地 `build.sh` / `build.ps1` 保持一致。
+> 官方镜像提供 `:latest`、`:0.3.3`、`:0.3`（稳定版）与 `:dev`（测试预览版）标签；镜像构建阶段（`Dockerfile`）使用 `corepack enable` + `pnpm install --frozen-lockfile` 与 `web/pnpm-lock.yaml` 构建前端静态资源，与本地 `build.sh` / `build.ps1` 保持一致。
 
 ```yaml
 services:
@@ -76,6 +79,11 @@ services:
     stop_grace_period: 30s
     security_opt:
       - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # 使用内置 --healthcheck 探针检测 /readyz 就绪端点（无需额外安装 curl）
     healthcheck:
       test: ["CMD", "/usr/local/bin/strmflow", "--healthcheck"]
@@ -106,6 +114,7 @@ services:
       # （可选）指定运行进程的 UID/GID（未设置时：挂载目录可写则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载）
       # - PUID=1000
       # - PGID=1000
+      # - UMASK=002
     volumes:
       # SQLite 目录树与配置文件持久化目录
       - ./data:/app/data
@@ -115,34 +124,37 @@ services:
       # - /mnt/rclone:/mnt/rclone:rslave
 ```
 
-> **路径对齐建议**：若希望免配 Emby 路径映射，建议让 `StrmFlow` 容器与 `Emby` 容器挂载相同的容器内目标路径（例如均挂载为 `/Media`，并在其下按任务输出到 `/Media/strm/...`）；若路径不同，可在「服务联动 ➔ 媒体服务器 ➔ 编辑服务器 ➔ 路径映射」中添加前缀替换规则。
+> **路径与日志目录说明**：若希望免配 Emby 路径映射，建议让 `StrmFlow` 容器与 `Emby` 容器挂载相同的容器内目标路径（例如均挂载为 `/Media`，并在其下按任务输出到 `/Media/strm/...`）；若路径不同，可在「服务联动 > 媒体服务器 > 编辑服务器 > 路径映射」中添加前缀替换规则。容器标准输出默认通过 `logging` 配置 `json-file` 日志轮转（`max-size: "10m"`、`max-file: "3"`）避免占满磁盘；应用落盘日志目录 `/app/logs` 在镜像构建时预建并归属 `1000:1000`，启动时由 `docker-entrypoint.sh` 校验可写性并在配置 `PUID`/`PGID` 时自动对齐属主。
 
 ### 可观测性与运维端点
 
 - **存活探针 `GET /healthz`**：无需鉴权，进程存活即返回 `200 OK`（`{"status":"ok"}`）。
 - **就绪探针 `GET /readyz`**：无需鉴权，执行非阻塞 SQLite 健康检查；正常返回 `200 OK`（`{"status":"ready"}`），收到 `SIGTERM`/`SIGINT` 进入优雅停机排空期返回 `503`（`{"status":"draining"}`），数据库异常返回 `503`（`{"status":"unready"}`）。Docker 容器使用内置 `strmflow --healthcheck` 自动探测 `/readyz`。
+- **请求链路追踪（`X-Request-Id`）**：所有 HTTP 请求（含 `/healthz`、`/readyz` 与 `/metrics`）均由追踪中间件校验入站 `X-Request-Id`（允许最长 128 字符的 ASCII 字母、数字及 `-` `_` `.` `:`；缺失或非法时自动生成 UUID v4），将其绑定到日志 Span 且不记录原始查询参数，并在响应头中原样回传 `X-Request-Id`。
+- **系统状态与日志健康（`GET /api/system/status`）**：除运行状态 `status`、`db_ok`、`uptime_seconds` 与内存缓冲日志数 `buffered_logs` 外，还暴露异步磁盘日志健康计数 `dropped_log_events`（通道满丢弃事件数）与 `disk_log_write_errors`（落盘 I/O 错误数）。
 - **Prometheus 指标 `GET /metrics`**：输出标准 Prometheus 文本格式（`text/plain; version=0.0.4; charset=utf-8`），默认开启且仅允许回环地址抓取。鉴权优先级为：
   1. 若已配置 `metrics_token`（或 `STRMFLOW_METRICS_TOKEN`），所有抓取请求均须携带 `Authorization: Bearer <metrics_token>`；
   2. 未配置专用令牌但面板鉴权开启时，所有接口（含回环地址）均须携带 `Authorization: Bearer <auth.api_token>`；
-  3. 暴露指标涵盖 HTTP 请求量与耗时（`strmflow_http_*`）、Google Drive API 调用/限流等待/重试/号池错误与内存下载体积超限拒绝（`strmflow_gdrive_*`、`strmflow_gdrive_download_size_limit_rejections_total`）、同步与工作流执行（`strmflow_sync_*`、`strmflow_workflow_*`）、活跃任务、待审批删除批次与超大元数据护栏（`strmflow_active_jobs`、`strmflow_pending_approval_batches`、`strmflow_pending_oversized_meta_batches`、`strmflow_oversized_meta_skipped_total`、`strmflow_oversized_meta_actions_total`）、SQLite 读写等待与 WAL 体积（`strmflow_sqlite_*`）以及进程运行时长（`strmflow_process_uptime_seconds`）。
+  3. 暴露指标涵盖 HTTP 请求量与耗时（`strmflow_http_*`）、Google Drive API 调用/限流等待/重试/号池错误与内存下载体积超限拒绝（`strmflow_gdrive_*`、`strmflow_gdrive_download_size_limit_rejections_total`）、同步与工作流执行（`strmflow_sync_*`、`strmflow_workflow_*`）、后台任务异常与 Push 通道续期（`strmflow_background_*`、`strmflow_watch_renewals_total`）、活跃任务、删除熔断与超大元数据护栏（`strmflow_active_jobs`、`strmflow_pending_approval_batches`、`strmflow_pending_oversized_meta_batches`、`strmflow_circuit_breaker_triggers_total`、`strmflow_oversized_meta_skipped_total`、`strmflow_oversized_meta_actions_total`）、SQLite 读写等待/WAL 体积与反序列化错误（`strmflow_sqlite_*`、`strmflow_db_json_deserialize_errors_total`）、异步磁盘日志健康（`strmflow_log_*`：`strmflow_log_dropped_events_total`、`strmflow_log_write_errors_total`）、下游集成请求（`strmflow_integration_*`）、SSE 实时日志流（`strmflow_sse_*`）、异步通知队列（`strmflow_notify_*`）、应用内自更新（`strmflow_updater_*`）、文件归档流式下载（`strmflow_archive_*`）以及进程运行时长（`strmflow_process_uptime_seconds`）。
 - **优雅停机**：进程收到 `SIGTERM` / `SIGINT` 后会立即切换 `/readyz` 为 `draining`、向活跃同步/工作流任务发送协作取消信号，并等待最多 25 秒完成任务与后台调度排空；容器入口脚本（`docker-entrypoint.sh`）全程通过 `exec` / `exec setpriv` 以 PID 1 启动主进程，确保信号直达。
 
 ---
 
 ## 三、 模块配置指南
 
-### 1. 网盘管理 ➔ 账号授权
+### 1. 网盘管理 > 账号授权
 点击右上角 **「添加账号」**，支持三种方式：
 1. **Google OAuth 在线授权**：
    - 在 Google Cloud Console 启用 `Google Drive API`，创建 **Web 应用** 类型的 OAuth 客户端，将面板显示的 `Redirect URI`（如 `http://127.0.0.1:8686/api/oauth/callback`）加入「已获授权的重定向 URI」。
    - 选择授权范围：日常监控与下载元数据选 **`drive.readonly`（只读安全锁）** 即可；仅在需要将本地刮削元数据反向上传回网盘时选择 `drive`。
+   - **全局默认回调地址（`server.oauth_redirect_uri`）**：可在「系统 > 系统设置 > Google Push 监听」中配置全局默认 `server.oauth_redirect_uri`；新建 OAuth 账号或对已有账号原位重新授权时会自动继承该地址，也支持单次覆盖，同时后端会动态接管已配置的同域名回调路径完成自动回跳。
    - **远程 NAS 换取技巧**：若服务部署在无浏览器的远程 Linux 服务器，点击「打开 Google 授权页」同意授权后，浏览器跳转到 `127.0.0.1` 提示无法访问属正常现象，直接复制浏览器地址栏完整 URL（含 `?code=...`）粘贴到「步骤 2」点击「换取 Token」即可完成绑定。
 2. **导入 `rclone.conf`**：粘贴已有 Rclone 配置文件内容，自动批量提取账号凭证与 `team_drive` 共享盘。
 3. **手动录入 Token**：直接填入已有的 `Client ID`、`Client Secret` 与 `Refresh Token`。
 
 绑定账号后，在账号行点击 **「扫描共享盘」** 即可将名下团队盘加入监控底座。
 
-在 **「网盘管理 ➔ 账号授权」** 顶部标签页中，除「账号列表」外，还提供以下多账号与服务账号（SA）能力：
+在 **「网盘管理 > 账号授权」** 顶部标签页中，除「账号列表」外，还提供以下多账号与服务账号（SA）能力：
 
 - **号池与调度**（多账号并发调度）：
   1. 点击新建/编辑号池，勾选多个 OAuth 或 SA 账号组成并发号池，并在网盘配置中将目标共享盘绑定至该号池。
@@ -157,9 +169,9 @@ services:
 
 ---
 
-### 2. 网盘管理 ➔ 网盘与目录树
+### 2. 网盘管理 > 网盘与目录树
 - **网盘列表**：
-  - 首次添加网盘后，点击 **「全量拉取」** 建立本地 SQLite 目录树基线并初始化 `StartPageToken`（可在「系统 ➔ 运行日志」查看实时拉取页数进度）。
+  - 首次添加网盘后，点击 **「全量拉取」** 建立本地 SQLite 目录树基线并初始化 `StartPageToken`（可在「系统 > 运行日志」查看实时拉取页数进度）。
   - 若已配置公网 HTTPS 反代域名，可点击 **「注册 Push」** 开启 Google 官方实时推送（系统后台会在 7 天到期前 24 小时自动续期）；若在内网无公网域名，无需注册 Push，直接在同步任务中开启「增量轮询」即可。
 - **目录树浏览与选目录**：
   - 直接浏览本地 SQLite 目录树（本地快速查询，不消耗 Google API 配额）。
@@ -171,18 +183,19 @@ services:
 
 ---
 
-### 3. 网盘管理 ➔ 文件管理
+### 3. 网盘管理 > 文件管理
 统一管理多种存储介质（本地媒体根目录、挂载目录与已接入的 Google Drive），支持双栏/多选、右键菜单与快捷键操作：
 - **存储介质与本地根目录**：在左侧介质栏查看已接入网盘，并可按需新增或移除本地目录根路径（如 `/Media`），用于直接管理本地 STRM 与媒体资产。
 - **浏览、搜索与预览编辑**：支持目录浏览、关键词搜索、新建文件夹、复制、移动、删除（Google Drive 为移入回收站），以及在线预览与编辑 `.strm`、`.nfo`、字幕等文本文件。
-- **批量重命名**：选中多个文件/目录后，在右键菜单选择 **「智能批量重命名...」**，配置替换/正则/编号规则后先实时查看 **重命名预览**，确认无误再批量执行。
+- **积木模板批量重命名**：选中多个文件/目录后，在右键菜单选择 **「批量重命名...」**，既可配置替换/正则/编号规则，也可使用可视化 **「积木模板」** 编辑器（内置 4 套快捷预设、必填实线块、空值自动省略连接符的虚线可选块、拖拽/按钮调序及自动提取字段手动覆盖），并通过全宽双行字符级差异预览与「仅看变更」过滤核对无误后再批量执行。
+- **流式下载与多格式打包（含 `Range 206` 断点续传）**：支持单文件直下（`GET /api/fm/download`）以及多选/目录流式打包下载（`POST /api/fm/download-archive/prepare` + `GET /api/fm/download-archive/:token`），提供 4 种归档格式：`ZIP 无压缩归档`（自动启用 ZIP64 突破 4 GiB 限制并输出精确大小）、`TAR 原始归档`（支持 HTTP `Range 206` 多线程分片与断点续传）、`ZIP 标准压缩` 与 `TAR.GZ`。
 - **网盘 ↔ 本地 STRM 对照**：在工具栏点击 **「对照 STRM」** 或右键选择 **「对照本地 STRM」**，指定对应的本地 STRM 目录，自动比对并列出 **缺失 STRM** 与 **本地多余孤儿 STRM**，支持直接 **补生成缺失 STRM** 或 **清理孤儿 STRM**。
 - **本地目录整理**：在本地目录中点击 **「目录整理」**（或右键 **「本地目录整理」**），采用「先预演 · 再清理」模式扫描并清理本地孤儿文件与空目录。
 - **快捷同步与刷新**：可直接对选定云端目录发起快速 STRM/元数据同步（支持预演），并直接触发下游 Rclone/Emby 刷新。
 
 ---
 
-### 4. STRM 同步 ➔ 同步任务（核心）
+### 4. STRM 同步 > 同步任务（核心）
 新建或编辑任务包含 6 个配置分栏：
 
 #### (1) 目录映射
@@ -219,8 +232,8 @@ services:
 
 ---
 
-### 5. STRM 同步 ➔ 工作流编排
-在 **「STRM 同步 ➔ 工作流编排」** 中通过可视化 DAG 画布拖拽节点与连线，将定时任务、外部 Webhook、内部事件与同步/去重/刷新/通知动作自由组合：
+### 5. STRM 同步 > 工作流编排
+在 **「STRM 同步 > 工作流编排」** 中通过可视化 DAG 画布拖拽节点与连线，将定时任务、外部 Webhook、内部事件与同步/去重/刷新/通知动作自由组合：
 - **新建与内置模板**：支持点击 **「新建空白工作流」** 从零搭建，或直接套用内置模板（如「每晚 03:00 全量拉树 + 同步 + 条件判断通知」「Webhook 触发重名体检与通知」「Push 变更后延时刷新 Rclone 与通知」）。
 - **触发方式**：
   1. **手动触发**：在控制台随时点击立即运行。
@@ -242,6 +255,7 @@ services:
   - **Webhook 回调与同步删除**：将回调 URL 配置到 Emby Webhooks 中，可实现新媒体入库消息转发，以及在 Emby 客户端删除影片时反向清理本地对应的 `.strm`。
 - **消息与 Webhook**：
   - **Telegram / 企业微信 / 自定义推送**：推送增量目录树汇总、全量任务统计、异常告警与 Emby 入库消息。
+    - **Telegram Rich Message 工作台与 16:9 封面管线**：支持 Bot API 10.1+ Rich HTML 富卡片（双列紧凑表、折叠 `<details>`、`language-diff` 变更块、`tg-time` 与内联封面图）、自定义模板库（新建/保存/复制/删除/切换）、全事件底部按钮可视化编辑器（含 Bot API 9.4 按钮配色与变量插值）、桌面与手机 360px 双端实时预览以及标准 HTML 一键转译 Rich HTML；Emby 封面支持在「横版背景图 (16:9)」与「竖版海报 (2:3)」间切换，按「本地 STRM 根目录邻近图 → 可选 TMDB API → Emby `Backdrop/Thumb/Primary` → Webhook 附件」四级降级获取。
   - **下游业务 Webhook**：面向外部自动化工具分发标准化事件，支持：
     1. `native_json`：批量 JSON 数组，附带 `X-StrmFlow-Signature: sha256=...` HMAC 签名；
     2. `clouddrive2_compat`：兼容 CloudDrive2 0.9.8 `file_notify` 报文结构；
@@ -249,8 +263,8 @@ services:
 
 ---
 
-### 7. 系统 ➔ 系统设置
-通过左侧六大子项分别管理：
+### 7. 系统 > 系统设置
+通过左侧七大子项分别管理：
 - **常规与访问鉴权**：开启面板登录密码保护、修改管理员密码与重置外部调用 `API Bearer Token`。
   - **安全加固与 HTTPS 运维说明**：
     - **鉴权与会话**：受保护 API 由 `auth_guard_middleware` 保护，支持 `Authorization: Bearer <token>` 请求头或登录后签发的 `HttpOnly` 会话 Cookie（Cookie 鉴权下的状态变更请求强制执行 Same-Origin CSRF 校验，登录接口内置速率限制与并发控制）；外部触发工作流 Webhook 单独通过 `/api/workflows/:id/trigger` 的 `?token=<密钥>` 或 `X-Workflow-Token` 请求头校验。
@@ -261,8 +275,10 @@ services:
 - **网络代理与限流**：配置 HTTP/SOCKS5 代理、Google API QPS 令牌桶速率（推荐 `4.0` QPS）与分页延迟。
 - **Google Push 监听**：配置公网回调域名、防抖聚批窗口秒数与兜底轮询周期。
 - **默认同步规则**：配置新建同步任务默认继承的输出根目录、直链地址、视频/元数据后缀与过滤规则。
-- **日志文件策略**：设置日志级别、按天落盘目录与单文件上限，并支持后台定时过期日志清理与点击 **「立即清理日志文件」** 手动删除历史日志。
+- **日志文件策略与运行期热调级**：设置日志级别、按天落盘目录与单文件上限，并支持后台定时过期日志清理与点击 **「立即清理日志文件」** 手动删除历史日志。
+  - **运行期日志级别控制**：通过 `GET /api/logs/level` 与 `PUT /api/logs/level`（或在「系统 > 运行日志」工具栏点击一键 Debug 开关）可在不重启进程的情况下动态切换全局级别（`off` / `error` / `warn` / `quiet` / `info` / `debug` / `trace`）或模块级 `EnvFilter` 指令（如 `info,strmflow::engine=debug`）。
   - **定时日志清理说明**：后台定时日志清理调度器默认启用，默认配置为 `cleanup_enabled: true`、`retention_days: 7`、`cleanup_cron: "0 3 * * *"`（按本地时区依据 5 段 Cron 表达式每日凌晨 03:00 自动清理超过保留天数的历史日志文件）；也可随时使用面板中的 **「立即清理日志文件」** 按钮手动清理。
+- **版本检测与应用内自更新**：在「系统 > 系统设置 > 版本与系统更新」中通过 `GET /api/system/update/status`、`POST /api/system/update/check` 与 `POST /api/system/update/apply` 检测并执行升级，支持 `auto` / `stable` / `dev` 通道切换及跨通道防 Compose 漂移确认；Docker 环境挂载 `/var/run/docker.sock` 可经由临时自清理助手容器热切换镜像（保留网络与卷配置，启动失败自动回滚），原生二进制支持校验 `SHA256SUMS.txt` 后原子替换，同时兼容 Watchtower HTTP API。
 - **配置备份与恢复**：导出或恢复全量 JSON 配置文件。
 
 ---
@@ -274,13 +290,16 @@ services:
 cargo test --locked
 cargo clippy --all-targets --locked
 
-# 前端安装、质量门禁（typecheck / lint / format:check / test）与构建
+# 前端安装、质量门禁（typecheck / lint / format:check / test）、覆盖率与 E2E 测试、构建
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web run check
+pnpm --dir web run test:coverage
 pnpm --dir web run build
+pnpm --dir web run test:e2e
 
-# 文档与部署配置一致性检查
+# 文档与部署配置一致性检查（含自测）
 sh scripts/check-docs-drift.sh
+sh scripts/check-docs-drift.sh --self-test
 ```
 
 提交代码前请启用本地 Conventional Commits 校验钩子，详见 [CONTRIBUTING.md](CONTRIBUTING.md)：

@@ -1,5 +1,4 @@
 use super::{err_resp, internal_err, ApiResult, ApiState};
-use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use axum::{
     extract::{Path as AxumPath, Query, State},
@@ -60,7 +59,7 @@ async fn list_pools(State(st): State<ApiState>) -> ApiResult<serde_json::Value> 
         })
         .await
         .map_err(internal_err)?;
-    let health = st.coord.gdrive.get_account_health_snapshots(&accts);
+    let health = st.coord.gdrive.pool().get_account_health_snapshots(&accts);
     Ok(Json(json!({
         "pools": pools,
         "health": health,
@@ -232,8 +231,8 @@ async fn test_pool_accounts(
         join_set.spawn(async move {
             let _permit = permit;
             let started = Instant::now();
-            let guard = hub.begin_account_call(&acc.id);
-            let value = match hub.get_access_token(&acc, true).await {
+            let guard = hub.pool().begin_account_call(&acc.id);
+            let value = match hub.auth().get_access_token(&acc, true).await {
                 Ok(_) => {
                     guard.mark_success();
                     json!({
@@ -247,9 +246,10 @@ async fn test_pool_accounts(
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let kind = GoogleDriveHub::classify_error(&msg);
+                    let kind = crate::gdrive::classify_error(&msg);
                     guard.mark_error();
-                    hub.record_pool_error(&acc.id, "", kind, pool.cooldown_base_secs, &msg);
+                    hub.pool()
+                        .record_pool_error(&acc.id, "", kind, pool.cooldown_base_secs, &msg);
                     json!({
                         "account_id": acc.id,
                         "name": acc.name,
@@ -314,168 +314,23 @@ async fn probe_pool_drive_roles(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<ProbePoolRolesReq>>,
 ) -> ApiResult<serde_json::Value> {
-    let (pool, all_drives, members) = st
-        .coord
-        .db
-        .run_blocking(move |db| {
-            let Some(pool) = db.get_pool(&id)? else {
-                return Ok(None);
-            };
-            let all_drives = db.list_drives()?;
-            let acc_map = db.get_accounts_by_ids(&pool.account_ids)?;
-            let members: Vec<GoogleAccount> = pool
-                .account_ids
-                .iter()
-                .filter_map(|aid| acc_map.get(aid).cloned())
-                .collect();
-            Ok(Some((pool, all_drives, members)))
-        })
-        .await
-        .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
     let req_drive_id = body
         .map(|Json(b)| b.drive_id.trim().to_string())
         .unwrap_or_default();
-
-    let target_drives: Vec<DriveRecord> = if !req_drive_id.is_empty() {
-        all_drives
-            .into_iter()
-            .filter(|d| d.drive_id == req_drive_id)
-            .collect()
-    } else {
-        let bound: Vec<DriveRecord> = all_drives
-            .iter()
-            .filter(|d| d.pool_id == pool.id)
-            .cloned()
-            .collect();
-        if !bound.is_empty() {
-            bound
-        } else {
-            all_drives
-        }
-    };
-
-    if target_drives.is_empty() {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            "暂无可检测的目标网盘，请先在「网盘与目录树」添加网盘",
-        ));
-    }
-
-    let sem = Arc::new(tokio::sync::Semaphore::new(16));
-    let mut join_set = tokio::task::JoinSet::new();
-    let mut shutdown_rx = st.shutdown_rx.clone();
-    let mut next_idx = 0usize;
-    'outer: for drv in &target_drives {
-        for acc in &members {
-            if st.is_shutting_down() {
-                join_set.abort_all();
-                break 'outer;
-            }
-            let permit = tokio::select! {
-                biased;
-                _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
-                    join_set.abort_all();
-                    break 'outer;
-                }
-                permit = sem.clone().acquire_owned() => permit.map_err(internal_err)?,
-            };
-            if st.is_shutting_down() {
-                drop(permit);
-                join_set.abort_all();
-                break 'outer;
-            }
-            let idx = next_idx;
-            next_idx += 1;
-            let hub = st.coord.gdrive.clone();
-            let acc_c = acc.clone();
-            let did = drv.drive_id.clone();
-            let is_td = drv.is_team_drive;
-            join_set.spawn(async move {
-                let _permit = permit;
-                (idx, hub.probe_account_drive_role(&acc_c, &did, is_td).await)
-            });
-        }
-    }
-
-    let mut indexed_roles = Vec::with_capacity(join_set.len());
-    loop {
-        if st.is_shutting_down() {
-            join_set.abort_all();
-            break;
-        }
-        tokio::select! {
-            biased;
-            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
-                join_set.abort_all();
-                break;
-            }
-            res = join_set.join_next() => {
-                let Some(res) = res else {
-                    break;
-                };
-                if let Ok(item) = res {
-                    indexed_roles.push(item);
-                }
-            }
-        }
-    }
-    indexed_roles.sort_by_key(|(idx, _)| *idx);
-    let roles: Vec<AccountDriveRole> = indexed_roles.into_iter().map(|(_, r)| r).collect();
-    if !roles.is_empty() {
-        let _ = st.coord.db.upsert_account_drive_roles_batch(&roles).await;
-    }
-
-    // Build per-drive summary counts for quick toast & UI display
-    let mut summary_by_drive = Vec::new();
-    for drv in &target_drives {
-        let mut manager = 0usize;
-        let mut content_manager = 0usize;
-        let mut contributor = 0usize;
-        let mut commenter = 0usize;
-        let mut viewer = 0usize;
-        let mut no_access = 0usize;
-        let mut error = 0usize;
-        for r in roles.iter().filter(|x| x.drive_id == drv.drive_id) {
-            match r.role.as_str() {
-                "manager" => manager += 1,
-                "content_manager" => content_manager += 1,
-                "contributor" => contributor += 1,
-                "commenter" => commenter += 1,
-                "viewer" => viewer += 1,
-                "no_access" => no_access += 1,
-                _ => error += 1,
-            }
-        }
-        summary_by_drive.push(json!({
-            "drive_id": drv.drive_id,
-            "drive_name": drv.drive_name,
-            "manager": manager,
-            "content_manager": content_manager,
-            "contributor": contributor,
-            "commenter": commenter,
-            "viewer": viewer,
-            "no_access": no_access,
-            "error": error,
-        }));
-    }
-
-    st.coord.emit_log(
-        "INFO",
-        "AccountPool",
-        format!(
-            "号池 '{}' 网盘权限检测完成：共检测 {} 个网盘 × {} 个成员",
-            pool.name,
-            target_drives.len(),
-            members.len()
-        ),
-    );
+    let outcome = super::services::pools::probe_pool_drive_roles_service(
+        &st.coord,
+        &id,
+        &req_drive_id,
+        st.shutdown_rx.clone(),
+    )
+    .await
+    .map_err(super::service_err)?;
 
     Ok(Json(json!({
-        "pool_id": pool.id,
-        "drives_probed": target_drives.len(),
-        "roles": roles,
-        "summary_by_drive": summary_by_drive,
+        "pool_id": outcome.pool_id,
+        "drives_probed": outcome.drives_probed,
+        "roles": outcome.roles,
+        "summary_by_drive": outcome.summary_by_drive,
     })))
 }
 
@@ -515,5 +370,6 @@ async fn get_pool_sa_emails(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/pools.rs"]
 mod tests;

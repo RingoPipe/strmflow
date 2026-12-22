@@ -1,11 +1,6 @@
-import {
-  FieldInput,
-  FormRow,
-  SecretInput,
-  Switch,
-  btnPrimaryCls,
-  inputCls,
-} from '../../../UiPrimitives';
+import { FieldInput, FormRow, Switch } from '../../../ui/FormControls';
+import { SecretInput } from '../../../ui/SecretInput';
+import { btnPrimaryCls, inputCls } from '../../../ui/styles';
 import type { ManualAccountForm } from './types';
 
 interface ManualTokenTabPanelProps {

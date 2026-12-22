@@ -1,8 +1,9 @@
-import { memo, useState } from 'react';
+import { memo, useId, useState } from 'react';
 import { ArrowRight, ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { DashboardMediaResp, MediaActivityRecord, ModuleTabKey } from '../../types';
 import { formatShortTime } from '../../utils/format';
-import { Skeleton } from '../UiPrimitives';
+import { CollapsiblePanel } from '../ui/CollapsiblePanel';
+import { Skeleton } from '../ui/Status';
 import { formatActivitySecondaryLabel, formatDashboardBytes } from './dashboardHelpers';
 
 function PosterThumb({
@@ -42,6 +43,7 @@ function PosterThumb({
 
 function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 'deleted' }) {
   const [expanded, setExpanded] = useState(false);
+  const pathPanelId = useId();
   const isFolderDel = rec.action === 'folder_deleted';
   const isSpared = rec.action === 'spared';
   const isWash = rec.action === 'updated';
@@ -115,6 +117,7 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
               <button
                 type="button"
                 aria-expanded={expanded}
+                aria-controls={expanded ? pathPanelId : undefined}
                 onClick={() => setExpanded((v) => !v)}
                 className="min-w-0 truncate text-left hover:text-ink-secondary transition-colors cursor-pointer rounded-sm focus-visible:underline"
               >
@@ -144,10 +147,12 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
             </>
           )}
         </div>
-        {expanded && fullPathLabel && (
-          <div className="mt-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2 py-1 font-mono text-[11px] text-ink-secondary break-all select-all">
-            {fullPathLabel}
-          </div>
+        {fullPathLabel && (
+          <CollapsiblePanel open={expanded} id={pathPanelId}>
+            <div className="mt-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2 py-1 font-mono text-[11px] text-ink-secondary break-all select-all">
+              {fullPathLabel}
+            </div>
+          </CollapsiblePanel>
         )}
       </div>
 

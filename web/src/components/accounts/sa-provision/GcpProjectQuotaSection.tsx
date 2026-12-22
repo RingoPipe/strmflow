@@ -1,18 +1,9 @@
 import { AlertTriangle, Check, Loader2, RefreshCw } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import {
-  AlertBanner,
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { AlertBanner } from '../../ui/AlertBanner';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
 import { GcpApiEnableCard } from '../GcpApiEnableCard';
 import { getAccountScopeTags } from '../accountFilters';
 import {
@@ -81,7 +72,7 @@ export function GcpProjectQuotaSection({
             </button>
           </div>
           {(!ctrl.gcpAccountId || !ctrl.selectedGcpHasScope) && (
-            <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-lg border border-border-default bg-surface-subtle/70 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-500" />
                 <span>
@@ -203,7 +194,7 @@ export function GcpProjectQuotaSection({
                   className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                     ctrl.saCount === n
                       ? 'border-ink-primary bg-surface-subtle text-ink-primary font-semibold'
-                      : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-600 dark:text-zinc-300 hover:border-slate-300'
+                      : 'border-border-default bg-surface-card text-slate-600 dark:text-zinc-300 hover:border-slate-300'
                   }`}
                 >
                   {n} 个

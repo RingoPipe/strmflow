@@ -1,17 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
-import { btnPrimaryCls, btnSecondaryCls } from './styles';
+import { btnDangerSolidCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 import { registerSessionResetHandler } from '../../stores/sessionResetRegistry';
+import { ConfirmContext, type ConfirmFn, type ConfirmOptions } from './confirmContext';
 
-export interface ConfirmOptions {
-  title?: string;
-  headingLevel?: 'h2' | 'h3' | 'h4';
-  message: string;
-  confirmLabel?: string;
-  cancelLabel?: string;
-  danger?: boolean;
-}
+export type { ConfirmOptions };
 
 export function ConfirmDialog({
   open,
@@ -57,9 +51,9 @@ export function ConfirmDialog({
               event.preventDefault();
               onCancel();
             }}
-            className="w-full max-w-md flex flex-col rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out"
+            className="w-full max-w-md flex flex-col rounded-xl border border-border-default surface-elevated text-ink-primary shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out"
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200/80 dark:border-zinc-800/90">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-border-subtle">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span
                   aria-hidden="true"
@@ -72,7 +66,7 @@ export function ConfirmDialog({
                   <AlertTriangle className="h-4 w-4" />
                 </span>
                 <Dialog.Title asChild>
-                  <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
+                  <HeadingTag className="text-sm font-semibold tracking-tight text-ink-primary truncate">
                     {title}
                   </HeadingTag>
                 </Dialog.Title>
@@ -81,29 +75,25 @@ export function ConfirmDialog({
                 <button
                   type="button"
                   aria-label="关闭确认弹窗"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 transition-all duration-150"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-ink-primary active:scale-95 transition-all duration-150"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </Dialog.Close>
             </div>
             <div className="p-5">
-              <Dialog.Description className="text-[13.5px] leading-relaxed text-slate-600 dark:text-zinc-300 whitespace-pre-line break-words">
+              <Dialog.Description className="text-[13.5px] leading-relaxed text-ink-secondary whitespace-pre-line break-words">
                 {message}
               </Dialog.Description>
             </div>
-            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75">
+            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-border-subtle bg-surface-subtle/75">
               <button type="button" onClick={onCancel} className={btnSecondaryCls}>
                 {cancelLabel}
               </button>
               <button
                 type="button"
                 onClick={onConfirm}
-                className={
-                  danger
-                    ? 'inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-9 rounded-lg bg-red-600 hover:bg-red-700 active:scale-[0.98] px-3.5 text-[13px] leading-none font-medium text-white shadow-sm shadow-red-600/15 focus-visible:outline-focus-ring-danger transition-all duration-150 shrink-0'
-                    : btnPrimaryCls
-                }
+                className={danger ? btnDangerSolidCls : btnPrimaryCls}
               >
                 {confirmLabel}
               </button>
@@ -114,10 +104,6 @@ export function ConfirmDialog({
     </Dialog.Root>
   );
 }
-
-type ConfirmFn = (options: ConfirmOptions | string) => Promise<boolean>;
-
-const ConfirmContext = createContext<ConfirmFn | null>(null);
 
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<(ConfirmOptions & { open: boolean }) | null>(null);
@@ -194,17 +180,4 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
       />
     </ConfirmContext.Provider>
   );
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function useOptionalConfirm(): ConfirmFn | null {
-  return useContext(ConfirmContext);
-}
-
-export function useConfirm(): ConfirmFn {
-  const ctx = useContext(ConfirmContext);
-  if (!ctx) {
-    throw new Error('useConfirm must be used within a ConfirmProvider');
-  }
-  return ctx;
 }

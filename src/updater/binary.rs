@@ -129,53 +129,40 @@ const WINDOWS_ROLLBACK_MAX_ATTEMPTS: usize = 5;
 const WINDOWS_ROLLBACK_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// Returns the preferred (and legacy fallback) GitHub Release archive suffixes plus the
-/// extracted binary filename for the current OS/architecture.
-pub fn current_release_asset_spec() -> Option<(&'static [&'static str], &'static str)> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        Some((
+/// extracted binary filename for the given Rust `std::env::consts::{OS, ARCH}` pair.
+pub fn release_asset_spec_for(
+    os: &str,
+    arch: &str,
+) -> Option<(&'static [&'static str], &'static str)> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some((
             &["-linux-amd64.tar.gz", "-x86_64-unknown-linux-gnu.tar.gz"],
             "strmflow",
-        ))
-    }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        Some((
+        )),
+        ("linux", "aarch64") => Some((
             &["-linux-arm64.tar.gz", "-aarch64-unknown-linux-gnu.tar.gz"],
             "strmflow",
-        ))
-    }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        Some((
+        )),
+        ("windows", "x86_64") => Some((
             &["-windows-amd64.zip", "-x86_64-pc-windows-msvc.zip"],
             "strmflow.exe",
-        ))
-    }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        Some((
+        )),
+        ("macos", "aarch64") => Some((
             &["-macos-arm64.tar.gz", "-aarch64-apple-darwin.tar.gz"],
             "strmflow",
-        ))
-    }
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        Some((
+        )),
+        ("macos", "x86_64") => Some((
             &["-macos-amd64.tar.gz", "-x86_64-apple-darwin.tar.gz"],
             "strmflow",
-        ))
+        )),
+        _ => None,
     }
-    #[cfg(not(any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "macos", target_arch = "x86_64")
-    )))]
-    {
-        None
-    }
+}
+
+/// Returns the preferred (and legacy fallback) GitHub Release archive suffixes plus the
+/// extracted binary filename for the current OS/architecture.
+pub fn current_release_asset_spec() -> Option<(&'static [&'static str], &'static str)> {
+    release_asset_spec_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// Verifies a precomputed lowercase SHA-256 hex digest against the matching `filename` entry
@@ -184,7 +171,11 @@ pub(crate) fn verify_sha256_hex(sums_text: &str, filename: &str, actual_hex: &st
     let expected = sums_text.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?.trim();
-        let name = parts.next()?.trim().trim_start_matches('*');
+        let name = parts
+            .next()?
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches("./");
         if name == filename && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
             Some(hash.to_ascii_lowercase())
         } else {
@@ -216,10 +207,109 @@ pub fn verify_sha256_sums(sums_text: &str, filename: &str, actual_bytes: &[u8]) 
     verify_sha256_hex(sums_text, filename, &actual_hex)
 }
 
+#[derive(Clone, Copy)]
+pub struct BinaryUpdateSpec<'a> {
+    pub asset_name: &'a str,
+    pub asset_url: &'a str,
+    pub checksums_url: &'a str,
+    pub binary_name: &'a str,
+}
+
+async fn wait_shutdown_signal(shutdown_rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match shutdown_rx.as_mut() {
+        Some(rx) => {
+            if *rx.borrow() {
+                return;
+            }
+            loop {
+                if rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                if *rx.borrow() {
+                    return;
+                }
+            }
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+struct TempDirGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let path = std::mem::take(&mut self.path);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(&path);
+            });
+        } else {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+struct SyncTempDirGuard(PathBuf);
+
+impl Drop for SyncTempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
 pub(crate) async fn download_text_with_limit(
     resp: reqwest::Response,
     max_bytes: usize,
     label: &str,
+) -> Result<String> {
+    download_text_with_limit_cancellable(resp, max_bytes, label, &mut None).await
+}
+
+async fn download_text_with_limit_cancellable(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+    shutdown_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<String> {
     if let Some(cl) = resp.content_length() {
         if cl > max_bytes as u64 {
@@ -228,7 +318,17 @@ pub(crate) async fn download_text_with_limit(
     }
     let mut buf = Vec::new();
     let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = wait_shutdown_signal(shutdown_rx) => {
+                bail!("服务正在关闭，已取消下载 {}", label);
+            }
+            chunk = stream.next() => chunk,
+        };
+        let Some(chunk) = next else {
+            break;
+        };
         let chunk = chunk
             .map_err(|e| super::format_request_error(&format!("读取 {} 数据失败", label), e))?;
         let next_len = buf
@@ -243,11 +343,22 @@ pub(crate) async fn download_text_with_limit(
     String::from_utf8(buf).with_context(|| format!("{} 不是有效的 UTF-8 文本", label))
 }
 
+#[cfg(test)]
 pub(crate) async fn download_file_with_sha256(
     resp: reqwest::Response,
     dest_path: &Path,
     max_bytes: u64,
     label: &str,
+) -> Result<String> {
+    download_file_with_sha256_cancellable(resp, dest_path, max_bytes, label, &mut None).await
+}
+
+async fn download_file_with_sha256_cancellable(
+    resp: reqwest::Response,
+    dest_path: &Path,
+    max_bytes: u64,
+    label: &str,
+    shutdown_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<String> {
     if let Some(cl) = resp.content_length() {
         if cl > max_bytes {
@@ -260,7 +371,17 @@ pub(crate) async fn download_file_with_sha256(
     let mut hasher = Sha256::new();
     let mut total_bytes = 0u64;
     let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = wait_shutdown_signal(shutdown_rx) => {
+                bail!("服务正在关闭，已取消下载 {}", label);
+            }
+            chunk = stream.next() => chunk,
+        };
+        let Some(chunk) = next else {
+            break;
+        };
         let chunk = chunk
             .map_err(|e| super::format_request_error(&format!("读取 {} 数据失败", label), e))?;
         let next_total = total_bytes
@@ -491,13 +612,20 @@ fn extract_binary_from_archive(
     )
 }
 
-fn copy_and_sync_file(src: &Path, dest: &Path) -> io::Result<()> {
-    let mut reader = std::fs::File::open(src)?;
+fn copy_reader_to_synced_file<R: Read>(reader: &mut R, dest: &Path) -> io::Result<()> {
+    // Declare guard before writer so the file handle closes before unlink on Windows.
+    let mut guard = TempFileGuard::new(dest.to_path_buf());
     let mut writer = std::fs::File::create(dest)?;
-    io::copy(&mut reader, &mut writer)?;
+    io::copy(reader, &mut writer)?;
     writer.flush()?;
     writer.sync_all()?;
+    guard.disarm();
     Ok(())
+}
+
+fn copy_and_sync_file(src: &Path, dest: &Path) -> io::Result<()> {
+    let mut reader = std::fs::File::open(src)?;
+    copy_reader_to_synced_file(&mut reader, dest)
 }
 
 fn is_transient_rename_lock_error(err: &io::Error) -> bool {
@@ -600,7 +728,7 @@ pub fn restore_backup_executable(target_exe: &Path) -> Result<()> {
             target_exe,
             WINDOWS_ROLLBACK_MAX_ATTEMPTS,
             WINDOWS_ROLLBACK_RETRY_DELAY,
-            std::fs::rename,
+            |from, to| std::fs::rename(from, to),
         )
     }
 }
@@ -884,7 +1012,7 @@ pub fn replace_executable_atomically(target_exe: &Path, new_binary: &Path) -> Re
                 target_exe,
                 WINDOWS_ROLLBACK_MAX_ATTEMPTS,
                 WINDOWS_ROLLBACK_RETRY_DELAY,
-                std::fs::rename,
+                |from, to| std::fs::rename(from, to),
             ) {
                 Ok(()) => return Err(swap_err).context("替换新可执行文件失败，已回滚旧版本"),
                 Err(rb_err) => {
@@ -909,6 +1037,35 @@ pub async fn apply_native_binary_update(
     checksums_url: &str,
     binary_name: &str,
 ) -> Result<String> {
+    apply_native_binary_update_with_cancel(
+        client,
+        policy,
+        BinaryUpdateSpec {
+            asset_name,
+            asset_url,
+            checksums_url,
+            binary_name,
+        },
+        None,
+    )
+    .await
+}
+
+pub async fn apply_native_binary_update_with_cancel(
+    client: &reqwest::Client,
+    policy: &OutboundPolicy,
+    spec: BinaryUpdateSpec<'_>,
+    mut shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<String> {
+    let BinaryUpdateSpec {
+        asset_name,
+        asset_url,
+        checksums_url,
+        binary_name,
+    } = spec;
+    if shutdown_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        bail!("服务正在关闭，已取消二进制自更新");
+    }
     let started = Instant::now();
     tracing::info!(
         component = "binary_updater",
@@ -926,24 +1083,40 @@ pub async fn apply_native_binary_update(
 
     let current_exe = resolve_canonical_current_exe()?;
 
-    let sums_resp = client
-        .get(validated_checksums_url)
-        .send()
-        .await
-        .map_err(|e| super::format_request_error("下载 SHA256SUMS.txt 失败", e))?;
+    let sums_resp = tokio::select! {
+        biased;
+        _ = wait_shutdown_signal(&mut shutdown_rx) => {
+            bail!("服务正在关闭，已取消二进制自更新");
+        }
+        res = client.get(validated_checksums_url).send() => {
+            res.map_err(|e| super::format_request_error("下载 SHA256SUMS.txt 失败", e))?
+        }
+    };
     if !sums_resp.status().is_success() {
         bail!(
             "下载 SHA256SUMS.txt 失败 (HTTP {})",
             sums_resp.status().as_u16()
         );
     }
-    let sums_text =
-        download_text_with_limit(sums_resp, MAX_CHECKSUMS_BYTES, "SHA256SUMS.txt").await?;
+    let sums_text = download_text_with_limit_cancellable(
+        sums_resp,
+        MAX_CHECKSUMS_BYTES,
+        "SHA256SUMS.txt",
+        &mut shutdown_rx,
+    )
+    .await?;
 
-    let asset_resp =
-        client.get(validated_asset_url).send().await.map_err(|e| {
-            super::format_request_error(&format!("下载更新包 {} 失败", asset_name), e)
-        })?;
+    let asset_resp = tokio::select! {
+        biased;
+        _ = wait_shutdown_signal(&mut shutdown_rx) => {
+            bail!("服务正在关闭，已取消二进制自更新");
+        }
+        res = client.get(validated_asset_url).send() => {
+            res.map_err(|e| {
+                super::format_request_error(&format!("下载更新包 {} 失败", asset_name), e)
+            })?
+        }
+    };
     if !asset_resp.status().is_success() {
         bail!(
             "下载更新包 {} 失败 (HTTP {})",
@@ -967,14 +1140,16 @@ pub async fn apply_native_binary_update(
     tokio::fs::create_dir_all(&tmp_dir)
         .await
         .with_context(|| format!("创建更新临时目录失败: {}", tmp_dir.display()))?;
+    let mut tmp_dir_guard = TempDirGuard::new(tmp_dir.clone());
 
     let archive_path = tmp_dir.join(&safe_asset_name);
     let download_and_verify = async {
-        let actual_hex = download_file_with_sha256(
+        let actual_hex = download_file_with_sha256_cancellable(
             asset_resp,
             &archive_path,
             MAX_ARCHIVE_BYTES,
             &format!("更新包 {}", asset_name),
+            &mut shutdown_rx,
         )
         .await?;
         verify_sha256_hex(&sums_text, asset_name, &actual_hex)?;
@@ -992,14 +1167,26 @@ pub async fn apply_native_binary_update(
             "Native binary download or SHA-256 verification failed"
         );
         let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        tmp_dir_guard.disarm();
         return Err(err);
     }
 
+    if shutdown_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        tmp_dir_guard.disarm();
+        bail!("服务正在关闭，已取消二进制自更新");
+    }
+
+    // Transfer temp-dir cleanup ownership into the blocking task so dropping the outer
+    // future cannot delete tmp_dir concurrently with extraction, smoke test, or swap.
+    let blocking_dir_guard = SyncTempDirGuard(tmp_dir.clone());
+    tmp_dir_guard.disarm();
+
     let binary_name_owned = binary_name.to_string();
     let exe_clone = current_exe.clone();
-    let tmp_dir_for_blocking = tmp_dir.clone();
     let swap_res = tokio::task::spawn_blocking(move || -> Result<()> {
-        let extract_dir = tmp_dir_for_blocking.join("extracted");
+        let _blocking_dir_guard = blocking_dir_guard;
+        let extract_dir = tmp_dir.join("extracted");
         let new_bin = extract_binary_from_archive(&archive_path, &extract_dir, &binary_name_owned)?;
         let version_line = smoke_test_binary(&new_bin)?;
         tracing::info!(
@@ -1015,7 +1202,6 @@ pub async fn apply_native_binary_update(
     .await
     .map_err(|e| anyhow!("二进制替换任务异常中断: {}", e))?;
 
-    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
     if let Err(err) = swap_res {
         tracing::warn!(
             component = "binary_updater",
@@ -1132,5 +1318,155 @@ mod tests {
             io::ErrorKind::NotFound,
             "missing",
         )));
+    }
+
+    #[test]
+    fn test_copy_reader_to_synced_file_unlinks_partial_dest_on_read_error() {
+        struct FailingReader {
+            wrote_once: bool,
+        }
+        impl Read for FailingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.wrote_once {
+                    self.wrote_once = true;
+                    let chunk = b"partial-binary-bytes";
+                    let n = chunk.len().min(buf.len());
+                    buf[..n].copy_from_slice(&chunk[..n]);
+                    return Ok(n);
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "injected read fault",
+                ))
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join(".strmflow.update.tmp");
+        let mut reader = FailingReader { wrote_once: false };
+        let err = copy_reader_to_synced_file(&mut reader, &dest)
+            .expect_err("failing reader must return an io error");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(
+            !dest.exists(),
+            "TempFileGuard must unlink partial destination file on copy failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_temp_dir_guard_drop_removes_dir_inside_tokio_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work_dir = tmp.path().join("strmflow-self-update-drop-test");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(work_dir.join("archive.tar.gz"), b"partial").unwrap();
+
+        {
+            let _guard = TempDirGuard::new(work_dir.clone());
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while work_dir.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            !work_dir.exists(),
+            "TempDirGuard drop must asynchronously clean up temp directory"
+        );
+    }
+
+    #[test]
+    fn test_sync_temp_dir_guard_removes_directory_on_drop() {
+        let root = tempfile::tempdir().unwrap();
+        let work_dir = root.path().join("strmflow-self-update-sync-drop-test");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(work_dir.join("archive.tar.gz"), b"payload").unwrap();
+
+        {
+            let _guard = SyncTempDirGuard(work_dir.clone());
+            assert!(work_dir.exists());
+        }
+
+        assert!(
+            !work_dir.exists(),
+            "SyncTempDirGuard drop must synchronously clean up temp directory"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_apply_native_binary_update_with_cancel_aborts_on_shutdown() {
+        use axum::body::Body;
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::Arc;
+
+        let asset_started = Arc::new(tokio::sync::Notify::new());
+        let asset_started_srv = Arc::clone(&asset_started);
+        let app = Router::new()
+            .route(
+                "/SHA256SUMS.txt",
+                get(|| async {
+                    "0000000000000000000000000000000000000000000000000000000000000000  strmflow-test.tar.gz\n"
+                }),
+            )
+            .route(
+                "/strmflow-test.tar.gz",
+                get(move || {
+                    let notify = Arc::clone(&asset_started_srv);
+                    async move {
+                        let (tx, rx) = tokio::sync::mpsc::channel::<
+                            std::result::Result<axum::body::Bytes, io::Error>,
+                        >(2);
+                        tokio::spawn(async move {
+                            let _ = tx.send(Ok(axum::body::Bytes::from_static(b"chunk-1"))).await;
+                            notify.notify_one();
+                            tokio::time::sleep(Duration::from_secs(30)).await;
+                            let _ = tx.send(Ok(axum::body::Bytes::from_static(b"chunk-2"))).await;
+                        });
+                        Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let asset_started_c = Arc::clone(&asset_started);
+        tokio::spawn(async move {
+            asset_started_c.notified().await;
+            let _ = shutdown_tx.send(true);
+        });
+
+        let client = reqwest::Client::new();
+        let policy = OutboundPolicy::from_options(false, &[]);
+        let asset_url = format!("http://{}/strmflow-test.tar.gz", addr);
+        let checksums_url = format!("http://{}/SHA256SUMS.txt", addr);
+        let started = Instant::now();
+        let err = apply_native_binary_update_with_cancel(
+            &client,
+            &policy,
+            BinaryUpdateSpec {
+                asset_name: "strmflow-test.tar.gz",
+                asset_url: &asset_url,
+                checksums_url: &checksums_url,
+                binary_name: "strmflow",
+            },
+            Some(shutdown_rx),
+        )
+        .await
+        .expect_err("shutdown signal must abort binary download");
+
+        assert!(
+            err.to_string().contains("服务正在关闭"),
+            "unexpected error: {}",
+            err
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "shutdown must abort stalled binary download promptly (elapsed {:?})",
+            started.elapsed()
+        );
     }
 }

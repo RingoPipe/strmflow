@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type {
+  AppConfig,
   EmbyServerConfig,
   EmbyTestResult,
   MoviePilotConfig,
@@ -11,10 +12,11 @@ import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { useConfirm } from '../UiPrimitives';
+import { notify } from '../../stores/toastStore';
+import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
-import type { EmbyPluginPanelProps, EmbyPluginTab } from './embyPluginTypes';
+import type { EmbyPluginTab } from './embyPluginTypes';
 import {
   buildEmbyServerWebhookUrls,
   buildEmbyWebhookUrl,
@@ -38,8 +40,10 @@ const DEFAULT_MOVIEPILOT_CONFIG: MoviePilotConfig = {
 export function useEmbyPluginState({
   config,
   onSaveConfig,
-  notify,
-}: Pick<EmbyPluginPanelProps, 'config' | 'onSaveConfig' | 'notify'>) {
+}: {
+  config: AppConfig;
+  onSaveConfig: (next: AppConfig) => Promise<void>;
+}) {
   const [tab, setTab] = useState<EmbyPluginTab>('servers');
   const confirmDialog = useConfirm();
 
@@ -114,9 +118,9 @@ export function useEmbyPluginState({
     runSave: runSaveMp,
   } = useConfigDraft(normalizedMp);
   const [savingMp, setSavingMp] = useState(false);
-  const [testingMp, setTestingMp] = useState(false);
+  const { loading: testingMp, run: runTestMpConnection } = useAbortableRequest();
   const { loading: syncingMp, run: runSyncMpTemplates } = useAbortableRequest();
-  const [testingParse, setTestingParse] = useState(false);
+  const { loading: testingParse, run: runTestMpParse } = useAbortableRequest();
   const [parseResult, setParseResult] = useState<MpTemplateParseResult | null>(null);
 
   const hasUnsavedChanges = isDirty || isMpDirty;
@@ -303,15 +307,15 @@ export function useEmbyPluginState({
   };
 
   const testMpConnection = async () => {
-    setTestingMp(true);
-    try {
-      const res = await integrationsApi.testMoviePilot(mpCfg);
-      notify('success', res.message);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    } finally {
-      setTestingMp(false);
-    }
+    const snapshot = mpCfg;
+    await runTestMpConnection((signal) => integrationsApi.testMoviePilot(snapshot, { signal }), {
+      onSuccess: (res) => {
+        notify('success', res.message);
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e));
+      },
+    });
   };
 
   const syncMpTemplates = async () => {
@@ -374,20 +378,20 @@ export function useEmbyPluginState({
   };
 
   const testMpParse = async (sample: string, mediaKind: string) => {
-    setTestingParse(true);
-    try {
-      const res = await integrationsApi.testMoviePilotParse({
-        sample,
-        media_kind: mediaKind,
-        movie_rename_format: mpCfg.movie_rename_format,
-        tv_rename_format: mpCfg.tv_rename_format,
-      });
-      setParseResult(res);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    } finally {
-      setTestingParse(false);
-    }
+    const payload = {
+      sample,
+      media_kind: mediaKind,
+      movie_rename_format: mpCfg.movie_rename_format,
+      tv_rename_format: mpCfg.tv_rename_format,
+    };
+    await runTestMpParse((signal) => integrationsApi.testMoviePilotParse(payload, { signal }), {
+      onSuccess: (res) => {
+        setParseResult(res);
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e));
+      },
+    });
   };
 
   const webhookUrlInfo = buildEmbyWebhookUrl(

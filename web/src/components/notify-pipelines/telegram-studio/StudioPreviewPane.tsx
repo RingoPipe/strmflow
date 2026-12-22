@@ -1,12 +1,9 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import { FilePlus2, FolderPlus, HelpCircle, RefreshCw } from 'lucide-react';
-import {
-  DisclosureButton,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnPrimaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { DisclosureButton } from '../../ui/DisclosureButton';
+import { DisclosureChevron } from '../../ui/CollapsiblePanel';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnPrimaryCls, inputCls } from '../../ui/styles';
 import { TelegramRichPreview, type TelegramPosterStyle } from '../TelegramRichPreview';
 import type {
   PreviewInlineButton,
@@ -135,6 +132,7 @@ export function StudioModeBar({
         >
           <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
           语法说明
+          <DisclosureChevron expanded={showSyntaxHelp} sizeCls="h-3.5 w-3.5" />
         </DisclosureButton>
       </div>
     </div>

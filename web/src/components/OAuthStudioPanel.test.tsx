@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeConfig, makeDrive, makePool } from '../test/fixtures';
@@ -25,23 +25,24 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
         },
       }));
 
-      const [{ OAuthStudioPanel }, { ConfirmProvider }] = await Promise.all([
-        import('./OAuthStudioPanel'),
-        import('./UiPrimitives'),
-      ]);
+      const [{ OAuthStudioPanel }, { ConfirmProvider }, { setAppDomainsStateForTest }] =
+        await Promise.all([
+          import('./OAuthStudioPanel'),
+          import('./ui/ConfirmDialog'),
+          import('../stores/appDomainsStore'),
+        ]);
+
+      setAppDomainsStateForTest({
+        config: makeConfig(),
+        accounts: [makeAccount({ id: 'acc-1', name: '主媒体库 OAuth-01' })],
+        pools: [makePool({ id: 'pool-1', name: '主力池' })],
+        accountHealth: [],
+        drives: [makeDrive()],
+      });
 
       render(
         <ConfirmProvider>
-          <OAuthStudioPanel
-            config={makeConfig()}
-            accounts={[makeAccount({ id: 'acc-1', name: '主媒体库 OAuth-01' })]}
-            pools={[makePool({ id: 'pool-1', name: '主力池' })]}
-            accountHealth={[]}
-            drives={[makeDrive()]}
-            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
-            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-            notify={vi.fn()}
-          />
+          <OAuthStudioPanel />
         </ConfirmProvider>
       );
 
@@ -106,29 +107,30 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
         },
       }));
 
-      const [{ OAuthStudioPanel }, { ConfirmProvider }] = await Promise.all([
-        import('./OAuthStudioPanel'),
-        import('./UiPrimitives'),
-      ]);
+      const [{ OAuthStudioPanel }, { ConfirmProvider }, { setAppDomainsStateForTest }] =
+        await Promise.all([
+          import('./OAuthStudioPanel'),
+          import('./ui/ConfirmDialog'),
+          import('../stores/appDomainsStore'),
+        ]);
+
+      setAppDomainsStateForTest({
+        config: makeConfig(),
+        accounts: [
+          makeAccount({
+            id: 'acc-1',
+            name: '主媒体库 OAuth-01',
+            email: 'media.primary@gmail.com',
+          }),
+        ],
+        pools: [],
+        accountHealth: [],
+        drives: [],
+      });
 
       render(
         <ConfirmProvider>
-          <OAuthStudioPanel
-            config={makeConfig()}
-            accounts={[
-              makeAccount({
-                id: 'acc-1',
-                name: '主媒体库 OAuth-01',
-                email: 'media.primary@gmail.com',
-              }),
-            ]}
-            pools={[]}
-            accountHealth={[]}
-            drives={[]}
-            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
-            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-            notify={vi.fn()}
-          />
+          <OAuthStudioPanel />
         </ConfirmProvider>
       );
 
@@ -166,6 +168,13 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
     const user = userEvent.setup();
     const { installFetchRouter } = await import('../test/fixtures');
     const calls = installFetchRouter({
+      'GET /api/config': () => makeConfig(),
+      'GET /api/accounts': () => [],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/drives': () => [],
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/overview': () => ({}),
       'POST /api/oauth/url': () => ({
         url: 'https://accounts.google.com/o/oauth2/v2/auth?state=add-state-99',
         state: 'add-state-99',
@@ -173,32 +182,38 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
       'POST /api/oauth/exchange': () =>
         makeAccount({ id: 'acc-new', name: 'Desktop OAuth', email: 'desk@example.com' }),
     });
-    const [{ OAuthStudioPanel }, { ConfirmProvider, TooltipProvider }] = await Promise.all([
+    const [
+      { OAuthStudioPanel },
+      { ConfirmProvider },
+      { TooltipProvider },
+      { setAppDomainsStateForTest },
+    ] = await Promise.all([
       import('./OAuthStudioPanel'),
-      import('./UiPrimitives'),
+      import('./ui/ConfirmDialog'),
+      import('./ui/Tooltip'),
+      import('../stores/appDomainsStore'),
     ]);
+
+    setAppDomainsStateForTest({
+      config: makeConfig({
+        oauth_draft: {
+          account_remark: '',
+          client_id: 'saved-client-id',
+          client_secret: '',
+          redirect_uri: 'http://localhost:8686/api/oauth/callback',
+          scope_mode: 'readonly',
+        },
+      }),
+      accounts: [],
+      pools: [],
+      accountHealth: [],
+      drives: [],
+    });
 
     render(
       <ConfirmProvider>
         <TooltipProvider>
-          <OAuthStudioPanel
-            config={makeConfig({
-              oauth_draft: {
-                account_remark: '',
-                client_id: 'saved-client-id',
-                client_secret: '',
-                redirect_uri: 'http://localhost:8686/api/oauth/callback',
-                scope_mode: 'readonly',
-              },
-            })}
-            accounts={[]}
-            pools={[]}
-            accountHealth={[]}
-            drives={[]}
-            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
-            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-            notify={vi.fn()}
-          />
+          <OAuthStudioPanel />
         </TooltipProvider>
       </ConfirmProvider>
     );
@@ -232,7 +247,20 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
   it('preserves EditAccountModal reauth session across close/reopen and resolves live account updates by ID', async () => {
     const user = userEvent.setup();
     const { installFetchRouter } = await import('../test/fixtures');
+    const initialAccount = makeAccount({
+      id: 'acc-1',
+      name: '主媒体库 OAuth-01',
+      read_only_lock: true,
+      oauth_scopes: 'https://www.googleapis.com/auth/drive.readonly',
+    });
     const calls = installFetchRouter({
+      'GET /api/config': () => makeConfig(),
+      'GET /api/accounts': () => [initialAccount],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/drives': () => [],
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/overview': () => ({}),
       'POST /api/accounts': () => makeAccount({ id: 'acc-1', read_only_lock: true }),
       'POST /api/oauth/url': () => ({
         url: 'https://accounts.google.com/o/oauth2/v2/auth?state=edit-state-42',
@@ -246,30 +274,29 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
           oauth_scopes: 'https://www.googleapis.com/auth/drive',
         }),
     });
-    const [{ OAuthStudioPanel }, { ConfirmProvider, TooltipProvider }] = await Promise.all([
+    const [
+      { OAuthStudioPanel },
+      { ConfirmProvider },
+      { TooltipProvider },
+      { setAppDomainsStateForTest },
+    ] = await Promise.all([
       import('./OAuthStudioPanel'),
-      import('./UiPrimitives'),
+      import('./ui/ConfirmDialog'),
+      import('./ui/Tooltip'),
+      import('../stores/appDomainsStore'),
     ]);
 
-    const initialAccount = makeAccount({
-      id: 'acc-1',
-      name: '主媒体库 OAuth-01',
-      read_only_lock: true,
-      oauth_scopes: 'https://www.googleapis.com/auth/drive.readonly',
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      accounts: [initialAccount],
+      pools: [],
+      accountHealth: [],
+      drives: [],
     });
-    const view = render(
+    render(
       <ConfirmProvider>
         <TooltipProvider>
-          <OAuthStudioPanel
-            config={makeConfig()}
-            accounts={[initialAccount]}
-            pools={[]}
-            accountHealth={[]}
-            drives={[]}
-            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
-            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-            notify={vi.fn()}
-          />
+          <OAuthStudioPanel />
         </TooltipProvider>
       </ConfirmProvider>
     );
@@ -302,22 +329,11 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
       read_only_lock: false,
       oauth_scopes: 'https://www.googleapis.com/auth/drive',
     });
-    view.rerender(
-      <ConfirmProvider>
-        <TooltipProvider>
-          <OAuthStudioPanel
-            config={makeConfig()}
-            accounts={[unlockedAccount]}
-            pools={[]}
-            accountHealth={[]}
-            drives={[]}
-            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
-            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-            notify={vi.fn()}
-          />
-        </TooltipProvider>
-      </ConfirmProvider>
-    );
+    act(() => {
+      setAppDomainsStateForTest({
+        accounts: [unlockedAccount],
+      });
+    });
 
     const roSwitch = screen.getByRole('switch', { name: /^只读保护/ });
     expect(roSwitch).toHaveAttribute('aria-checked', 'false');

@@ -1,5 +1,7 @@
+import { useId } from 'react';
 import { formatPerAccountLoad } from '../../utils/streamCalibration';
-import { FormRow } from '../UiPrimitives';
+import { CollapsiblePanel } from '../ui/CollapsiblePanel';
+import { FormRow } from '../ui/FormControls';
 import { ManualStreamInput, StreamModeHeader, StreamPolicyWarning } from './StreamPolicyControls';
 import { computeDedupeWritePolicy } from './streamPolicyHelpers';
 import type { DedupeWriteStreamPolicyProps } from './streamPolicyTypes';
@@ -37,6 +39,7 @@ export function DedupeWritePolicySection({
     concurrency,
     allowOverCap,
   });
+  const capPanelId = useId();
 
   return (
     <FormRow label={label} tip={tip} group>
@@ -48,6 +51,7 @@ export function DedupeWritePolicySection({
           onSelectAuto={() => onConcurrencyChange(0)}
           onSelectManual={() => onConcurrencyChange(isAuto ? autoWrite : concurrency)}
           capOpen={capOpen}
+          capControlsId={capPanelId}
           onToggleCap={onToggleCap}
         />
 
@@ -66,8 +70,8 @@ export function DedupeWritePolicySection({
           />
         )}
 
-        {capOpen && (
-          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-slate-600 dark:text-zinc-300">
+        <CollapsiblePanel open={capOpen} id={capPanelId} className="!mt-0">
+          <div className="flex flex-wrap items-center gap-2 pt-2.5 text-xs text-slate-600 dark:text-zinc-300">
             <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -78,7 +82,7 @@ export function DedupeWritePolicySection({
               <span>允许超过推荐上限（最高 {hardWriteCap} 流）</span>
             </label>
           </div>
-        )}
+        </CollapsiblePanel>
 
         <StreamPolicyWarning text={warningText} />
 

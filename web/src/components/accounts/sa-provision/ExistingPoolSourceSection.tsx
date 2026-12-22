@@ -1,6 +1,7 @@
 import { Copy, Loader2 } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import { FieldSelect, FormRow, btnSecondaryCls, selectCls } from '../../UiPrimitives';
+import { FieldSelect, FormRow } from '../../ui/FormControls';
+import { btnSecondaryCls, selectCls } from '../../ui/styles';
 import { CopySaEmailsBox } from '../CopySaEmailsBox';
 
 interface ExistingPoolSourceSectionProps {
@@ -12,7 +13,6 @@ interface ExistingPoolSourceSectionProps {
   loadingPoolEmails: boolean;
   onLoadExistingPoolEmails: (poolId: string) => void;
   groupEmail: string;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export function ExistingPoolSourceSection({
@@ -24,7 +24,6 @@ export function ExistingPoolSourceSection({
   loadingPoolEmails,
   onLoadExistingPoolEmails,
   groupEmail,
-  notify,
 }: ExistingPoolSourceSectionProps) {
   return (
     <div className="space-y-3">
@@ -58,12 +57,8 @@ export function ExistingPoolSourceSection({
         </div>
       </FormRow>
       {poolEmailsPreview && (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-white dark:bg-surface-canvas/60">
-          <CopySaEmailsBox
-            emails={poolEmailsPreview}
-            groupEmail={groupEmail.trim() || undefined}
-            notify={notify}
-          />
+        <div className="rounded-lg border border-border-default p-3 bg-white dark:bg-surface-canvas/60">
+          <CopySaEmailsBox emails={poolEmailsPreview} groupEmail={groupEmail.trim() || undefined} />
         </div>
       )}
     </div>

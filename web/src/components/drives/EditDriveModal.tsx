@@ -4,16 +4,9 @@ import { drivesApi } from '../../api/drives';
 import { formatNodeScale } from '../../utils/format';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
 import type { DriveTreeController } from './useDriveTree';
 import { getErrorMessage } from '../../utils/error';
 
@@ -159,11 +152,11 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       )}
     >
       <FormRow label="Drive ID / 类型" tip="唯一标识与盘类型不可直接修改，换盘请删除重加" group>
-        <div className="flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-subtle px-3 py-2 text-xs">
+        <div className="flex items-center gap-2 rounded-md border border-border-default bg-surface-subtle px-3 py-2 text-xs">
           <span className="font-mono text-slate-600 dark:text-zinc-300 break-all">
             {editDrive.original.drive_id}
           </span>
-          <span className="shrink-0 rounded bg-slate-200/80 dark:bg-zinc-800 px-1.5 py-0.5 text-[11px] text-slate-600 dark:text-zinc-300">
+          <span className="shrink-0 rounded bg-surface-subtle px-1.5 py-0.5 text-[11px] text-slate-600 dark:text-zinc-300">
             {editDrive.original.is_team_drive ? '共享盘' : '个人盘'}
           </span>
         </div>

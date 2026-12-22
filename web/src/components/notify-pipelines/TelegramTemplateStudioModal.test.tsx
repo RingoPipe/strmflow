@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { integrationsApi } from '../../api/integrations';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { btnPrimaryCls } from '../ui/styles';
 import { highlightTelegramTemplate } from './telegramCodeHighlight';
 import { TelegramRichPreview } from './TelegramRichPreview';
@@ -261,7 +261,6 @@ describe('TelegramTemplateStudioModal', () => {
     const user = userEvent.setup();
     const onApply = vi.fn();
     const onClose = vi.fn();
-    const notify = vi.fn();
 
     render(
       <TelegramTemplateStudioModal
@@ -271,7 +270,6 @@ describe('TelegramTemplateStudioModal', () => {
         telegramConfig={makeTelegramConfig()}
         onApply={onApply}
         onClose={onClose}
-        notify={notify}
       />
     );
 

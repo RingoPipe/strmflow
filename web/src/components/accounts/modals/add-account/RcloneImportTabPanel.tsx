@@ -1,4 +1,5 @@
-import { FieldTextarea, FormRow, Switch, btnPrimaryCls, textareaCls } from '../../../UiPrimitives';
+import { FieldTextarea, FormRow, Switch } from '../../../ui/FormControls';
+import { btnPrimaryCls, textareaCls } from '../../../ui/styles';
 
 interface RcloneImportTabPanelProps {
   rcloneConf: string;

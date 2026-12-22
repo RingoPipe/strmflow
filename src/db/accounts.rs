@@ -903,7 +903,7 @@ mod tests {
             .unwrap()
             .blocking();
 
-        // 1. save_pending_approval deduplicates and commits atomically under concurrency.
+        // save_pending_approval deduplicates and commits atomically under concurrency.
         let barrier = Arc::new(std::sync::Barrier::new(4));
         let mut handles = Vec::new();
         for i in 0..4 {
@@ -937,7 +937,7 @@ mod tests {
             "deduplicated save_pending_approval must leave exactly 1 batch"
         );
 
-        // 2. delete_account atomically removes account, drive roles, watch_account_id, and pool membership.
+        // delete_account atomically removes account, drive roles, watch_account_id, and pool membership.
         let acc = GoogleAccount {
             id: "acc_tx_1".into(),
             name: "Acc1".into(),
@@ -995,7 +995,7 @@ mod tests {
             vec!["acc_other".to_string()]
         );
 
-        // 3. delete_pool atomically removes pool and clears drive pool_id.
+        // delete_pool atomically removes pool and clears drive pool_id.
         db.delete_pool("pool_tx_1").unwrap();
         assert!(db.get_pool("pool_tx_1").unwrap().is_none());
         assert_eq!(db.get_drive("drv_tx").unwrap().unwrap().pool_id, "");

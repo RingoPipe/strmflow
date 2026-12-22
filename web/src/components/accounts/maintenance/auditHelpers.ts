@@ -23,7 +23,6 @@ export interface InvalidAccountAuditModalProps {
   poolName?: string;
   onClose: () => void;
   onCleaned: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export function auditStatusBadge(status: string): AuditStatusBadge {
@@ -46,12 +45,12 @@ export function auditStatusBadge(status: string): AuditStatusBadge {
     case 'transient_error':
       return {
         label: '临时异常',
-        cls: 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300',
+        cls: 'bg-surface-subtle text-ink-secondary',
       };
     default:
       return {
         label: status || '未知',
-        cls: 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300',
+        cls: 'bg-surface-subtle text-ink-secondary',
       };
   }
 }

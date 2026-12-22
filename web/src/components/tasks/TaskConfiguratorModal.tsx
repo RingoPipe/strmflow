@@ -7,14 +7,10 @@ import type {
   SyncTask,
   TaskFolderMapping,
 } from '../../types';
-import {
-  Modal,
-  Skeleton,
-  TabPanel,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-} from '../UiPrimitives';
+import { Modal } from '../ui/Modal';
+import { Skeleton } from '../ui/Status';
+import { TabPanel, UnderlineTabs } from '../ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyChunkBoundary } from '../ui/LazyChunkBoundary';
 import { TaskDirsTab } from './TaskDirsTab';

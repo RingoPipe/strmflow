@@ -451,6 +451,7 @@ async fn run_save_cloud_fault_case(fault: SaveFaultKind) {
 
     let snaps = coord
         .gdrive
+        .pool()
         .get_account_health_snapshots(&[acc_w1.clone(), acc_w2.clone()]);
     let s1 = snaps.iter().find(|s| s.account_id == acc_w1.id).unwrap();
     let s2 = snaps.iter().find(|s| s.account_id == acc_w2.id).unwrap();

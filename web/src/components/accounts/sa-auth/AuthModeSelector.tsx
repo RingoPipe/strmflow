@@ -1,15 +1,14 @@
-import type { SaProvisionAuthMode } from '../../../types';
-import { FormRow } from '../../UiPrimitives';
+import { FormRow } from '../../ui/FormControls';
 import { POOL_MODAL_AUTH_MODES, WIZARD_AUTH_MODES } from './saAuthHelpers';
-import type { SaAuthModeVariant } from './types';
+import { useSaAuthContext } from './saAuthContext';
 
-interface AuthModeSelectorProps {
-  variant: SaAuthModeVariant;
-  authMode: SaProvisionAuthMode;
-  onAuthModeChange: (mode: SaProvisionAuthMode) => void;
-}
-
-export function AuthModeSelector({ variant, authMode, onAuthModeChange }: AuthModeSelectorProps) {
+export function AuthModeSelector() {
+  const {
+    variant,
+    value: { authMode },
+    onChange,
+  } = useSaAuthContext();
+  const onAuthModeChange = (mode: typeof authMode) => onChange({ authMode: mode });
   if (variant === 'pool_modal') {
     return (
       <FormRow label="授权模式" group>

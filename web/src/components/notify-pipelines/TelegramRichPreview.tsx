@@ -8,7 +8,7 @@ import {
   Smartphone,
   Sun,
 } from 'lucide-react';
-import { ToggleButton, ToggleButtonGroup } from '../UiPrimitives';
+import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
 import type { PreviewInlineButton, TelegramRenderMode } from './telegram-templates/templateEngine';
 import {
   renderDomNode,

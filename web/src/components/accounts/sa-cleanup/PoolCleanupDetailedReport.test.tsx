@@ -195,7 +195,7 @@ describe('PoolCleanupDetailedReport', () => {
 
     render(<PoolCleanupDetailedReport report={report} resultRef={ref} />);
 
-    expect(screen.getByText('全链路清理完成！共执行 4 / 4 项 · 耗时 3.5s')).toBeInTheDocument();
+    expect(screen.getByText('清理完成，共执行 4 / 4 项 · 耗时 3.5s')).toBeInTheDocument();
     expect(screen.getByText('共享盘收回 1/1')).toBeInTheDocument();
     expect(screen.getByText(/\+ 已删群/)).toBeInTheDocument();
     expect(screen.getByText('GCP SA 2/2')).toBeInTheDocument();

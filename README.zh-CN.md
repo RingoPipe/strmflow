@@ -119,7 +119,7 @@ flowchart LR
 
 | 通道 | 标签 | 说明 |
 | :--- | :--- | :--- |
-| **稳定版** | `:latest`、`:0.2.0`、`:0.2` | 来自 `main` 正式发版 Tag（生产推荐） |
+| **稳定版** | `:latest`、`:0.3.3`、`:0.3` | 来自 `main` 正式发版 Tag（生产推荐） |
 | **测试版** | `:dev`、`:dev-<sha>` | 来自 `dev` 分支通过全量 CI 后的最新预览构建 |
 
 ```yaml
@@ -131,6 +131,11 @@ services:
     stop_grace_period: 30s
     security_opt:
       - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "8686:8686"
     environment:
@@ -164,12 +169,13 @@ docker run -d \
 
 启动后访问 `http://<服务器IP>:8686` 即可进入控制台。更多环境变量（`PUID`/`PGID`、`STRMFLOW_ADMIN_PASSWORD`、`STRMFLOW_METRICS_*`、`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` 等）请参阅 [USAGE.md](USAGE.md)。
 
-### 方式二：单文件二进制直接运行（Linux / Windows）
+### 方式二：单文件二进制直接运行（Linux / Windows / macOS）
 
-前往 [GitHub Releases](https://github.com/RingoPipe/strmflow/releases) 下载对应平台压缩包及 `SHA256SUMS.txt`（已静态内嵌前端资源与 SQLite，开箱即用）：
+前往 [GitHub Releases](https://github.com/RingoPipe/strmflow/releases) 下载对应平台压缩包（`linux-amd64`、`linux-arm64`、`windows-amd64`、`macos-arm64`、`macos-amd64`）及 `SHA256SUMS.txt`（已静态内嵌前端资源与 SQLite，开箱即用）：
 
 ```bash
-# Linux x86_64
+# Linux / macOS
+chmod +x ./strmflow
 ./strmflow --listen 0.0.0.0:8686 --data-dir ./data --log-level info
 ```
 
@@ -184,7 +190,11 @@ docker run -d \
 # 1. 构建前端静态产物（使用 pnpm 与 web/pnpm-lock.yaml）
 cd web && corepack enable && pnpm install --frozen-lockfile && pnpm run build && cd ..
 
-# 2. 编译 Rust Release 单文件（已开启 LTO 与内嵌 SQLite）
+# 2. 运行前端覆盖率与 E2E 测试（与 CI 一致）
+pnpm --dir web run test:coverage
+pnpm --dir web run test:e2e
+
+# 3. 编译 Rust Release 单文件（已开启 LTO 与内嵌 SQLite）
 cargo build --release --locked
 ```
 
@@ -194,18 +204,18 @@ cargo build --release --locked
 
 ## 可观测性与安全加固
 
-- **健康与就绪探针**：`GET /healthz`（存活）与 `GET /readyz`（SQLite 状态与优雅停机排空），容器内置 `strmflow --healthcheck` 自动健康检查。
-- **Prometheus 指标**：`GET /metrics`（默认仅限本机回环抓取，可配置 `STRMFLOW_METRICS_TOKEN`），涵盖 HTTP、Google Drive API、同步/工作流执行与 SQLite WAL 体积。
+- **健康探针、链路追踪与状态**：`GET /healthz`（存活）与 `GET /readyz`（SQLite 状态与优雅停机排空），容器内置 `strmflow --healthcheck` 自动健康检查；所有响应均校验并回传 `X-Request-Id`，`GET /api/system/status` 暴露异步磁盘日志健康字段 `dropped_log_events` 与 `disk_log_write_errors`。
+- **Prometheus 指标**：`GET /metrics`（默认仅限本机回环抓取，可配置 `STRMFLOW_METRICS_TOKEN`），涵盖 HTTP（`strmflow_http_*`）、Google Drive API（`strmflow_gdrive_*`）、同步与工作流（`strmflow_sync_*`、`strmflow_workflow_*`）、后台任务与 Push 续期（`strmflow_background_*`、`strmflow_watch_renewals_total`）、异步磁盘日志（`strmflow_log_*`：`strmflow_log_dropped_events_total`、`strmflow_log_write_errors_total`）、下游集成（`strmflow_integration_*`）、熔断器（`strmflow_circuit_breaker_triggers_total`）、SSE（`strmflow_sse_*`）、通知队列（`strmflow_notify_*`）、自更新（`strmflow_updater_*`）、归档下载（`strmflow_archive_*`）与 SQLite WAL 体积（`strmflow_sqlite_*`）。
 - **纵深安全防御**：
   - PBKDF2-HMAC-SHA256 密码哈希、`HttpOnly; SameSite=Lax` 会话 Cookie、CSRF 同源拦截与按 IP 登录限流。
   - 常量时间令牌校验、配置接口敏感字段脱敏 + 同源密文回填、出站 SSRF 防护（`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` + 白名单）。
-  - 容器默认非 root 降权运行（`PUID`/`PGID`）、本地允许根目录边界校验与安全软链接隔离。
+  - 容器默认非 root 降权运行（`PUID`/`PGID`，由 `docker-entrypoint.sh` 对齐并校验 `/app/data`、`/app/logs` 与 `/Media` 的属主与写权限）、本地允许根目录边界校验与安全软链接隔离。
 
 ---
 
 ## 分支规范与贡献指南
 
-- **`main`**：稳定发布分支，仅合并经 `dev` 验证通过的版本并打 `v*` Tag 自动触发双平台二进制与双架构 Docker 发布。
+- **`main`**：稳定发布分支，仅合并经 `dev` 验证通过的版本并打 `v*` Tag 自动触发五平台二进制（`linux-amd64`、`linux-arm64`、`windows-amd64`、`macos-arm64`、`macos-amd64`）与双架构 Docker 发布。
 - **`dev`**：默认开发与测试分支，所有功能开发与 Pull Request 请统一提交至 **`dev`**，并遵循 [CONTRIBUTING.md](CONTRIBUTING.md) 中的 Conventional Commits 与注释规范。
 
 ---

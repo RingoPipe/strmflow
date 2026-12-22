@@ -1,7 +1,9 @@
 import { useId } from 'react';
 import { LayoutTemplate, Plus } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
-import { SkeletonListRows, StatusDotLabel, btnSecondaryCls } from '../UiPrimitives';
+import { SkeletonListRows } from '../ui/Status';
+import { StatusDotLabel } from '../ui/PrecisionPrimitives';
+import { btnSecondaryCls } from '../ui/styles';
 import { buildStarterTemplate } from './starterTemplates';
 
 export function WorkflowListSidebar({
@@ -30,7 +32,7 @@ export function WorkflowListSidebar({
   return (
     <section
       aria-labelledby={headingId}
-      className="w-full lg:w-64 shrink-0 flex flex-col rounded-xl border border-border-subtle bg-surface-sidebar overflow-hidden"
+      className="w-full lg:w-64 flex-1 min-h-0 shrink-0 flex flex-col rounded-xl border border-border-subtle bg-surface-sidebar overflow-hidden"
     >
       <div className="p-3 border-b border-border-subtle flex items-center justify-between gap-2">
         <h2 id={headingId} className="text-xs font-semibold text-ink-primary">

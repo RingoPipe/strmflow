@@ -238,6 +238,22 @@ async fn test_update_manager_checks_mock_github_stable_and_dev() {
     assert_eq!(latest_stable.latest_version, "v9.9.9");
     assert!(latest_stable.has_update);
     assert!(latest_stable.checksums_url.is_some());
+    if let Some((suffixes, _)) = binary::current_release_asset_spec() {
+        let preferred = suffixes[0];
+        let expected_name = format!("strmflow-v9.9.9{}", preferred);
+        let expected_url = format!(
+            "https://example.invalid/{}",
+            preferred.trim_start_matches('-')
+        );
+        assert_eq!(
+            latest_stable.binary_asset_name.as_deref(),
+            Some(expected_name.as_str())
+        );
+        assert_eq!(
+            latest_stable.binary_asset_url.as_deref(),
+            Some(expected_url.as_str())
+        );
+    }
 
     let dev = mgr
         .check_for_updates(&cfg, Some("dev"))
@@ -2160,6 +2176,247 @@ mod docker_mock_socket_tests {
     }
 
     #[tokio::test]
+    async fn test_docker_self_update_future_drop_between_create_and_start_deletes_helper() {
+        let temp_dir = tempfile::tempdir().expect("create tempdir");
+        let socket_path = temp_dir.path().join("drop-between-create-start.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+        let sock_str = socket_path.to_string_lossy().to_string();
+        let requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let reqs_srv = Arc::clone(&requests);
+        let start_entered = Arc::new(tokio::sync::Notify::new());
+        let start_entered_srv = Arc::clone(&start_entered);
+        let delete_seen = Arc::new(tokio::sync::Notify::new());
+        let delete_seen_srv = Arc::clone(&delete_seen);
+
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let reqs = Arc::clone(&reqs_srv);
+                let start_entered = Arc::clone(&start_entered_srv);
+                let delete_seen = Arc::clone(&delete_seen_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req_text = String::from_utf8_lossy(&buf[..n]);
+                    let mut first = req_text.lines().next().unwrap_or("").split_whitespace();
+                    let method = first.next().unwrap_or("").to_string();
+                    let path = first.next().unwrap_or("").to_string();
+                    reqs.lock().unwrap().push((method.clone(), path.clone()));
+
+                    if method == "POST" && path == "/containers/helperdrop01/start" {
+                        start_entered.notify_one();
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        return;
+                    }
+
+                    let (status, body): (u16, Vec<u8>) = match (method.as_str(), path.as_str()) {
+                        ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                        ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                            200,
+                            serde_json::to_vec(&json!({ "Id": "sha256:newimage_drop" })).unwrap(),
+                        ),
+                        ("GET", "/containers/json?all=1") => (200, b"[]".to_vec()),
+                        ("POST", p)
+                            if p.starts_with("/containers/create?name=strmflow-updater-") =>
+                        {
+                            (
+                                201,
+                                serde_json::to_vec(&json!({ "Id": "helperdrop01" })).unwrap(),
+                            )
+                        }
+                        ("DELETE", "/containers/helperdrop01?force=true") => {
+                            delete_seen.notify_one();
+                            (204, Vec::new())
+                        }
+                        other => panic!("unexpected request: {:?}", other),
+                    };
+                    let resp = if status == 204 {
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                    } else {
+                        format!(
+                            "HTTP/1.1 {} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            status,
+                            body.len()
+                        )
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    if !body.is_empty() {
+                        let _ = stream.write_all(&body).await;
+                    }
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_drop".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let sock_task = sock_str.clone();
+        let update_task = tokio::spawn(async move {
+            docker::trigger_docker_socket_self_update_tracked_with_cancel(
+                &sock_task,
+                &runtime,
+                "ghcr.io/ringopipe/strmflow:dev",
+                None,
+            )
+            .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(3), start_entered.notified())
+            .await
+            .expect("update must reach /start");
+        update_task.abort();
+        let _ = update_task.await;
+
+        tokio::time::timeout(Duration::from_secs(3), delete_seen.notified())
+            .await
+            .expect("UnstartedHelperGuard drop must issue DELETE for unstarted helper");
+
+        let recorded = requests.lock().unwrap().clone();
+        assert!(
+            recorded
+                .iter()
+                .any(|(m, p)| m == "DELETE" && p == "/containers/helperdrop01?force=true"),
+            "expected DELETE for dropped unstarted helper; recorded={:?}",
+            recorded
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_docker_guard_prunes_stale_created_helper_and_allows_update() {
+        let stale_created_ts = chrono::Utc::now().timestamp() - 120;
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "Id": "sha256:newimage_stale_created" })).unwrap(),
+                ),
+                ("GET", "/containers/json?all=1") => (
+                    200,
+                    serde_json::to_vec(&json!([
+                        {
+                            "Id": "helperstalecreated01",
+                            "Names": ["/strmflow-updater-stale01"],
+                            "State": "created",
+                            "Created": stale_created_ts
+                        }
+                    ]))
+                    .unwrap(),
+                ),
+                ("DELETE", "/containers/helperstalecreated01?force=true") => (204, Vec::new()),
+                ("POST", p) if p.starts_with("/containers/create?name=strmflow-updater-") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "helper_fresh_02" })).unwrap(),
+                ),
+                ("POST", "/containers/helper_fresh_02/start") => (204, Vec::new()),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_stale".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let outcome = docker::trigger_docker_socket_self_update(
+            server.socket_path.to_str().unwrap(),
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+        )
+        .await
+        .expect("stale created helper must be pruned instead of blocking self-update");
+        assert!(matches!(
+            outcome,
+            docker::DockerSelfUpdateOutcome::Started(_)
+        ));
+
+        let recorded = server.requests.lock().unwrap().clone();
+        assert!(
+            recorded.iter().any(|r| {
+                r.method == "DELETE" && r.path == "/containers/helperstalecreated01?force=true"
+            }),
+            "stale created helper must be deleted; recorded={:?}",
+            recorded
+        );
+    }
+
+    #[tokio::test]
+    async fn test_docker_self_update_cancels_on_shutdown_signal() {
+        let temp_dir = tempfile::tempdir().expect("create tempdir");
+        let socket_path = temp_dir.path().join("shutdown-cancel.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+        let sock_str = socket_path.to_string_lossy().to_string();
+        let pull_entered = Arc::new(tokio::sync::Notify::new());
+        let pull_entered_srv = Arc::clone(&pull_entered);
+
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let pull_entered = Arc::clone(&pull_entered_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    pull_entered.notify_one();
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_shutdown".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let pull_entered_c = Arc::clone(&pull_entered);
+        tokio::spawn(async move {
+            pull_entered_c.notified().await;
+            let _ = shutdown_tx.send(true);
+        });
+
+        let started = Instant::now();
+        let err = docker::trigger_docker_socket_self_update_tracked_with_cancel(
+            &sock_str,
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+            Some(shutdown_rx),
+        )
+        .await
+        .expect_err("shutdown signal must cancel docker pull");
+        assert!(
+            err.to_string().contains("服务正在关闭"),
+            "unexpected error: {}",
+            err
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "docker self-update must cancel promptly on shutdown (elapsed {:?})",
+            started.elapsed()
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
     async fn test_helper_surfaces_rollback_delete_new_container_failure() {
         let server = MockDockerServer::start(Arc::new(|req| {
             match (req.method.as_str(), req.path.as_str()) {
@@ -3201,6 +3458,115 @@ mod docker_mock_socket_tests {
             msg.len()
         );
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_apply_update_docker_socket_dispatch_and_channel_switch() {
+        let gh_app = Router::new().route(
+            "/repos/RingoPipe/strmflow/commits/dev",
+            get(|| async {
+                Json(json!({
+                    "sha": "9999999abcdef1234567890abcdef1234567890",
+                    "html_url": "https://github.com/RingoPipe/strmflow/commit/9999999",
+                    "commit": {
+                        "message": "feat: dev snapshot",
+                        "committer": { "date": "2026-04-01T00:00:00Z" }
+                    }
+                }))
+            }),
+        );
+        let gh_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gh_addr = gh_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(gh_listener, gh_app).await;
+        });
+
+        let pulled_id = Arc::new(parking_lot::Mutex::new(
+            "sha256:pulleddevimage0002".to_string(),
+        ));
+        let pulled_id_srv = pulled_id.clone();
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "Id": pulled_id_srv.lock().clone() })).unwrap(),
+                ),
+                ("GET", "/containers/json?all=1") => (200, b"[]".to_vec()),
+                ("POST", p) if p.starts_with("/containers/create?name=strmflow-updater-") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "helper_cid_dispatch" })).unwrap(),
+                ),
+                ("POST", "/containers/helper_cid_dispatch/start") => (204, Vec::new()),
+                ("GET", "/containers/helper_cid_dispatch/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "State": { "Running": true, "ExitCode": 0 }
+                    }))
+                    .unwrap(),
+                ),
+                other => panic!("unexpected mock docker request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "self_cid_001".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:latest".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: Some("strmflow".to_string()),
+        };
+
+        let mut cfg = AppConfig::default();
+        cfg.server.block_private_outbound = false;
+
+        let mgr = UpdateManager::new()
+            .with_github_api_base(format!("http://{}", gh_addr))
+            .with_docker_socket_path(server.socket_str())
+            .with_docker_runtime_override(Some(runtime.clone()))
+            .with_helper_poll_interval(Duration::from_secs(60));
+
+        // Cross-channel update without explicit confirmation must be rejected before Docker calls.
+        let drift_err = mgr
+            .apply_update(&cfg, Some("dev"), false, false, false, || {})
+            .await
+            .expect_err("drift without allow_channel_switch must fail");
+        assert!(drift_err.to_string().contains("跨通道更新为 :dev"));
+        assert!(!mgr.is_applying());
+        assert!(server.recorded().is_empty());
+
+        // Enabling allow_channel_switch proceeds into DockerSocket recreation.
+        let res = mgr
+            .apply_update(&cfg, Some("dev"), true, false, false, || {})
+            .await
+            .expect("drift with allow_channel_switch=true should dispatch");
+        assert!(res.started);
+        assert!(res.will_restart);
+        assert_eq!(res.capability, UpdateCapability::DockerSocket);
+        assert_eq!(res.target_version, "dev-9999999");
+        assert!(mgr.is_applying());
+        assert!(server.recorded().iter().any(|r| r.method == "POST"
+            && r.path.starts_with("/images/create?")
+            && r.path.contains("dev")));
+
+        // Matching pulled digest and image tag returns AlreadyCurrentImage without locking for restart.
+        *pulled_id.lock() = runtime.current_image_id.clone();
+        let mut runtime_same_tag = runtime;
+        runtime_same_tag.current_image = "ghcr.io/ringopipe/strmflow:dev".to_string();
+        let mgr_noop = UpdateManager::new()
+            .with_github_api_base(format!("http://{}", gh_addr))
+            .with_docker_socket_path(server.socket_str())
+            .with_docker_runtime_override(Some(runtime_same_tag));
+        let noop = mgr_noop
+            .apply_update(&cfg, Some("dev"), false, false, false, || {})
+            .await
+            .expect("matching image digest should succeed as noop");
+        assert!(!noop.started);
+        assert!(!noop.will_restart);
+        assert_eq!(noop.capability, UpdateCapability::DockerSocket);
+        assert!(!mgr_noop.is_applying());
     }
 }
 
@@ -4296,5 +4662,638 @@ fn test_sync_coordinator_update_restart_shutdown_reason() {
     assert_eq!(
         coord2.shutdown_reason(),
         crate::engine::ShutdownReason::UpdateRestart
+    );
+}
+
+async fn spawn_mock_github_api(stable_body: Value, dev_body: Value) -> String {
+    let app = Router::new()
+        .route(
+            "/repos/RingoPipe/strmflow/releases/latest",
+            get(move || {
+                let body = stable_body.clone();
+                async move { Json(body) }
+            }),
+        )
+        .route(
+            "/repos/RingoPipe/strmflow/commits/dev",
+            get(move || {
+                let body = dev_body.clone();
+                async move { Json(body) }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{}", addr)
+}
+
+fn sample_docker_runtime(current_image: &str) -> docker::DockerRuntimeInfo {
+    docker::DockerRuntimeInfo {
+        container_id: "cid-test-001".to_string(),
+        container_name: "strmflow".to_string(),
+        current_image: current_image.to_string(),
+        current_image_id: "sha256:current0001".to_string(),
+        host_socket_path: "/var/run/docker.sock".to_string(),
+        compose_project: Some("strmflow".to_string()),
+    }
+}
+
+#[tokio::test]
+async fn test_apply_update_inner_compose_drift_guard_cross_platform() {
+    let gh_base = spawn_mock_github_api(
+        json!({
+            "tag_name": "v99.0.0",
+            "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v99.0.0",
+            "body": "",
+            "assets": []
+        }),
+        json!({
+            "sha": "abcdef1234567890abcdef1234567890abcdef12",
+            "html_url": "https://github.com/RingoPipe/strmflow/commit/abcdef1",
+            "commit": {
+                "message": "dev build",
+                "committer": { "date": "2026-04-01T00:00:00Z" }
+            }
+        }),
+    )
+    .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.server.block_private_outbound = false;
+    let mgr = UpdateManager::new()
+        .with_github_api_base(gh_base)
+        .with_docker_runtime_override(Some(sample_docker_runtime(
+            "ghcr.io/ringopipe/strmflow:latest",
+        )))
+        .with_docker_socket_path(tmp.path().join("nonexistent-docker.sock").to_string_lossy());
+
+    let err = mgr
+        .apply_update(&cfg, Some("dev"), false, false, false, || {})
+        .await
+        .expect_err("compose drift must be rejected when allow_channel_switch is false");
+    assert!(err.to_string().contains("跨通道更新为 :dev"));
+    assert!(!mgr.is_applying());
+
+    // Allowing channel switch must pass the drift guard and fail locally on the nonexistent socket.
+    let err = mgr
+        .apply_update(&cfg, Some("dev"), true, false, false, || {})
+        .await
+        .expect_err("nonexistent docker socket must fail locally without hitting host socket");
+    assert!(
+        !err.to_string().contains("跨通道更新"),
+        "allow_channel_switch=true must bypass drift guard, got: {}",
+        err
+    );
+    assert!(!mgr.is_applying());
+}
+
+#[tokio::test]
+async fn test_apply_update_watchtower_api_and_docker_manual_dispatch() {
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+
+    let gh_base = spawn_mock_github_api(
+        json!({
+            "tag_name": "v99.0.0",
+            "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v99.0.0",
+            "body": "release notes",
+            "assets": []
+        }),
+        json!({
+            "sha": "abcdef1234567890abcdef1234567890abcdef12",
+            "html_url": "https://github.com/RingoPipe/strmflow/commit/abcdef1",
+            "commit": { "message": "dev" }
+        }),
+    )
+    .await;
+
+    let captured_auth: Arc<parking_lot::Mutex<Option<String>>> =
+        Arc::new(parking_lot::Mutex::new(None));
+    let captured_auth_srv = captured_auth.clone();
+    let wt_app = Router::new().route(
+        "/v1/update",
+        post(move |headers: HeaderMap| {
+            let captured = captured_auth_srv.clone();
+            async move {
+                *captured.lock() = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                axum::http::StatusCode::OK
+            }
+        }),
+    );
+    let wt_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let wt_addr = wt_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(wt_listener, wt_app).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.server.block_private_outbound = false;
+    cfg.update.watchtower_url = format!("http://{}/v1/update", wt_addr);
+    cfg.update.watchtower_token = "wt-dispatch-token".to_string();
+
+    let wt_mgr = UpdateManager::new()
+        .with_github_api_base(gh_base.clone())
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(true);
+    let wt_res = wt_mgr
+        .apply_update(&cfg, Some("stable"), false, false, false, || {})
+        .await
+        .expect("watchtower dispatch should succeed");
+    assert!(wt_res.started);
+    assert!(wt_res.will_restart);
+    assert_eq!(wt_res.capability, UpdateCapability::WatchtowerApi);
+    assert_eq!(wt_res.target_version, "v99.0.0");
+    assert_eq!(
+        captured_auth.lock().as_deref(),
+        Some("Bearer wt-dispatch-token")
+    );
+    assert!(wt_mgr.is_applying());
+
+    // Without Watchtower URL or Docker socket, in-Docker mode must report manual guidance.
+    cfg.update.watchtower_url.clear();
+    let manual_mgr = UpdateManager::new()
+        .with_github_api_base(gh_base)
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(true);
+    let manual_err = manual_mgr
+        .apply_update(&cfg, Some("stable"), false, false, false, || {})
+        .await
+        .expect_err("DockerManual must return compose guidance error");
+    assert!(manual_err
+        .to_string()
+        .contains("docker compose pull && docker compose up -d"));
+    assert!(!manual_mgr.is_applying());
+}
+
+#[tokio::test]
+async fn test_apply_update_native_binary_guards_and_shutdown_callback() {
+    let mut cfg = AppConfig::default();
+    cfg.server.block_private_outbound = false;
+
+    let dev_payload = json!({
+        "sha": "1111111234567890abcdef1234567890abcdef12",
+        "html_url": "https://github.com/RingoPipe/strmflow/commit/1111111",
+        "commit": { "message": "dev commit" }
+    });
+
+    // Non-stable channel rejection on NativeBinary.
+    let gh_base = spawn_mock_github_api(
+        json!({
+            "tag_name": "v0.0.1",
+            "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v0.0.1",
+            "body": "",
+            "assets": []
+        }),
+        dev_payload.clone(),
+    )
+    .await;
+    let mgr = UpdateManager::new()
+        .with_github_api_base(gh_base)
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(false);
+
+    let dev_err = mgr
+        .apply_update(&cfg, Some("dev"), false, false, false, || {})
+        .await
+        .expect_err("native binary must reject dev channel");
+    assert!(dev_err
+        .to_string()
+        .contains("原生二进制部署仅支持稳定版 (stable)"));
+
+    // Up-to-date release short-circuits without restart.
+    let (noop_tx, mut noop_rx) = tokio::sync::oneshot::channel();
+    let noop_res = mgr
+        .apply_update(&cfg, Some("stable"), false, false, false, move || {
+            let _ = noop_tx.send(());
+        })
+        .await
+        .expect("up-to-date native binary check should succeed as noop");
+    assert!(!noop_res.started);
+    assert!(!noop_res.will_restart);
+    assert_eq!(noop_res.capability, UpdateCapability::NativeBinary);
+    assert!(noop_res.message.contains("当前已是最新版本"));
+    assert!(!mgr.is_applying());
+    assert!(noop_rx.try_recv().is_err());
+
+    // Newer release without platform asset fails cleanly.
+    let gh_missing_asset = spawn_mock_github_api(
+        json!({
+            "tag_name": "v99.0.0",
+            "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v99.0.0",
+            "body": "",
+            "assets": []
+        }),
+        dev_payload.clone(),
+    )
+    .await;
+    let mgr_no_asset = UpdateManager::new()
+        .with_github_api_base(gh_missing_asset)
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(false);
+    let asset_err = mgr_no_asset
+        .apply_update(&cfg, Some("stable"), false, false, false, || {})
+        .await
+        .expect_err("missing platform asset must fail");
+    assert!(asset_err.to_string().contains("未包含适配当前平台的安装包"));
+
+    let Some((suffixes, _)) = binary::current_release_asset_spec() else {
+        return;
+    };
+    let asset_name = format!("strmflow-v99.0.0{}", suffixes[0]);
+
+    // Newer release with platform asset but missing SHA256SUMS.txt fails cleanly.
+    let gh_no_sums = spawn_mock_github_api(
+        json!({
+            "tag_name": "v99.0.0",
+            "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v99.0.0",
+            "body": "",
+            "assets": [
+                {
+                    "name": asset_name,
+                    "browser_download_url": "https://example.invalid/strmflow.tar.gz"
+                }
+            ]
+        }),
+        dev_payload.clone(),
+    )
+    .await;
+    let mgr_no_sums = UpdateManager::new()
+        .with_github_api_base(gh_no_sums)
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(false);
+    let sums_err = mgr_no_sums
+        .apply_update(&cfg, Some("stable"), false, false, false, || {})
+        .await
+        .expect_err("missing SHA256SUMS.txt must fail");
+    assert!(sums_err.to_string().contains("缺少 SHA256SUMS.txt"));
+
+    // Successful native apply triggers the delayed shutdown callback.
+    let gh_complete = spawn_mock_github_api(
+        json!({
+            "tag_name": "v99.0.0",
+            "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v99.0.0",
+            "body": "",
+            "assets": [
+                {
+                    "name": asset_name,
+                    "browser_download_url": "https://example.invalid/strmflow.tar.gz"
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://example.invalid/SHA256SUMS.txt"
+                }
+            ]
+        }),
+        dev_payload,
+    )
+    .await;
+    let mgr_ok = UpdateManager::new()
+        .with_github_api_base(gh_complete)
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(false)
+        .with_native_apply_result("native binary swapped");
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let ok_res = mgr_ok
+        .apply_update(&cfg, Some("stable"), false, false, false, move || {
+            let _ = shutdown_tx.send(());
+        })
+        .await
+        .expect("native binary apply with valid metadata should succeed");
+    assert!(ok_res.started);
+    assert!(ok_res.will_restart);
+    assert_eq!(ok_res.capability, UpdateCapability::NativeBinary);
+    assert_eq!(ok_res.target_version, "v99.0.0");
+    assert_eq!(ok_res.message, "native binary swapped");
+    assert!(mgr_ok.is_applying());
+
+    tokio::time::timeout(Duration::from_secs(3), shutdown_rx)
+        .await
+        .expect("delayed shutdown callback must fire within timeout")
+        .expect("shutdown sender must deliver signal");
+}
+
+#[tokio::test]
+async fn test_trigger_watchtower_update_rejects_empty_and_ssrf_urls() {
+    use axum::response::Redirect;
+    use axum::routing::post;
+
+    let mut cfg = AppConfig::default();
+    for empty in ["", "   "] {
+        cfg.update.watchtower_url = empty.to_string();
+        let err = trigger_watchtower_update(&cfg)
+            .await
+            .expect_err("empty watchtower url must fail");
+        assert!(err.to_string().contains("未配置 Watchtower HTTP API 地址"));
+    }
+
+    cfg.server.block_private_outbound = true;
+    cfg.server.outbound_allowlist.clear();
+    for (blocked, expected_fragments) in [
+        (
+            "http://127.0.0.1:8080/v1/update",
+            &["Outbound request blocked"][..],
+        ),
+        (
+            "http://localhost:8080/v1/update",
+            &["Outbound request blocked"][..],
+        ),
+        (
+            "http://10.0.0.5:8080/v1/update",
+            &["Outbound request blocked"][..],
+        ),
+        (
+            "http://192.168.1.10:8080/v1/update",
+            &["Outbound request blocked"][..],
+        ),
+        (
+            "http://169.254.169.254/latest/meta-data/",
+            &["Outbound request blocked", "link-local/metadata"][..],
+        ),
+        ("file:///etc/passwd", &["scheme"][..]),
+    ] {
+        cfg.update.watchtower_url = blocked.to_string();
+        let err = trigger_watchtower_update(&cfg)
+            .await
+            .expect_err("SSRF or non-http watchtower url must be rejected");
+        let chain = format!("{:#}", err);
+        for expected in expected_fragments {
+            assert!(
+                chain.contains(expected),
+                "blocked URL {} error chain must contain {:?}, got: {}",
+                blocked,
+                expected,
+                chain
+            );
+        }
+    }
+
+    // Allow initial loopback hop so the redirect policy is exercised against a metadata target.
+    let redirect_app = Router::new().route(
+        "/v1/update",
+        post(|| async { Redirect::temporary("http://169.254.169.254/latest/meta-data/") }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, redirect_app).await;
+    });
+
+    cfg.server.block_private_outbound = true;
+    cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+    cfg.update.watchtower_url = format!("http://{}/v1/update", addr);
+    let redirect_err = trigger_watchtower_update(&cfg)
+        .await
+        .expect_err("redirect to metadata IP must be blocked by OutboundPolicy");
+    assert!(redirect_err
+        .to_string()
+        .contains("调用 Watchtower 更新接口失败"));
+    let redirect_chain = format!("{:#}", redirect_err);
+    assert!(
+        redirect_chain.contains("Outbound request blocked")
+            && redirect_chain.contains("link-local/metadata"),
+        "redirect error chain must confirm OutboundPolicy metadata block, got: {}",
+        redirect_chain
+    );
+}
+
+#[tokio::test]
+async fn test_trigger_watchtower_update_auth_header_and_status_handling() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post;
+
+    let observed_auths: Arc<parking_lot::Mutex<Vec<Option<String>>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let auths_ok = observed_auths.clone();
+    let auths_no_content = observed_auths.clone();
+
+    let app = Router::new()
+        .route(
+            "/ok",
+            post(move |headers: HeaderMap| {
+                let auths = auths_ok.clone();
+                async move {
+                    auths.lock().push(
+                        headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string),
+                    );
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/no-content",
+            post(move |headers: HeaderMap| {
+                let auths = auths_no_content.clone();
+                async move {
+                    auths.lock().push(
+                        headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string),
+                    );
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route("/fail", post(|| async { StatusCode::BAD_GATEWAY }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.server.block_private_outbound = false;
+
+    cfg.update.watchtower_url = format!("http://{}/ok", addr);
+    cfg.update.watchtower_token = "  wt-secret-123  ".to_string();
+    let ok_msg = trigger_watchtower_update(&cfg)
+        .await
+        .expect("200 OK watchtower response should succeed");
+    assert!(ok_msg.contains("Watchtower API"));
+
+    cfg.update.watchtower_url = format!("http://{}/no-content", addr);
+    cfg.update.watchtower_token = "   ".to_string();
+    let no_content_msg = trigger_watchtower_update(&cfg)
+        .await
+        .expect("204 No Content watchtower response should succeed");
+    assert!(no_content_msg.contains("Watchtower API"));
+
+    let recorded = observed_auths.lock().clone();
+    assert_eq!(
+        recorded,
+        vec![Some("Bearer wt-secret-123".to_string()), None]
+    );
+
+    cfg.update.watchtower_url = format!("http://{}/fail", addr);
+    let err = trigger_watchtower_update(&cfg)
+        .await
+        .expect_err("502 watchtower response must fail");
+    assert!(err.to_string().contains("HTTP 502"));
+}
+
+#[test]
+fn test_release_asset_spec_for_all_five_platforms_and_unsupported() {
+    let cases: &[(&str, &str, &[&str], &str)] = &[
+        (
+            "linux",
+            "x86_64",
+            &["-linux-amd64.tar.gz", "-x86_64-unknown-linux-gnu.tar.gz"],
+            "strmflow",
+        ),
+        (
+            "linux",
+            "aarch64",
+            &["-linux-arm64.tar.gz", "-aarch64-unknown-linux-gnu.tar.gz"],
+            "strmflow",
+        ),
+        (
+            "windows",
+            "x86_64",
+            &["-windows-amd64.zip", "-x86_64-pc-windows-msvc.zip"],
+            "strmflow.exe",
+        ),
+        (
+            "macos",
+            "aarch64",
+            &["-macos-arm64.tar.gz", "-aarch64-apple-darwin.tar.gz"],
+            "strmflow",
+        ),
+        (
+            "macos",
+            "x86_64",
+            &["-macos-amd64.tar.gz", "-x86_64-apple-darwin.tar.gz"],
+            "strmflow",
+        ),
+    ];
+
+    for &(os, arch, expected_suffixes, expected_bin) in cases {
+        let (suffixes, bin_name) = binary::release_asset_spec_for(os, arch)
+            .unwrap_or_else(|| panic!("expected asset spec for ({os}, {arch})"));
+        assert_eq!(suffixes, expected_suffixes);
+        assert_eq!(bin_name, expected_bin);
+        assert!(
+            !suffixes[0].contains("unknown"),
+            "preferred suffix for ({os}, {arch}) must not contain raw unknown triple"
+        );
+    }
+
+    assert_eq!(
+        binary::current_release_asset_spec(),
+        binary::release_asset_spec_for(std::env::consts::OS, std::env::consts::ARCH)
+    );
+
+    for &(os, arch) in &[
+        ("windows", "aarch64"),
+        ("freebsd", "x86_64"),
+        ("linux", "riscv64"),
+        ("macos", "arm"),
+    ] {
+        assert_eq!(binary::release_asset_spec_for(os, arch), None);
+    }
+}
+
+#[test]
+fn test_release_asset_spec_prefers_clean_suffix_over_legacy_fallback() {
+    let pick_best = |os: &str, arch: &str, names: &[&str]| -> Option<String> {
+        let (suffixes, _) = binary::release_asset_spec_for(os, arch)?;
+        let mut best_rank: Option<usize> = None;
+        let mut best_name: Option<String> = None;
+        for &name in names {
+            if let Some(rank) = suffixes.iter().position(|suffix| name.ends_with(suffix)) {
+                if best_rank.is_none_or(|best| rank < best) {
+                    best_rank = Some(rank);
+                    best_name = Some(name.to_string());
+                }
+            }
+        }
+        best_name
+    };
+
+    // Preferred clean archive name must win even when legacy target triple appears earlier.
+    assert_eq!(
+        pick_best(
+            "linux",
+            "x86_64",
+            &[
+                "strmflow-v0.3.3-x86_64-unknown-linux-gnu.tar.gz",
+                "strmflow-v0.3.3-linux-amd64.tar.gz",
+            ],
+        )
+        .as_deref(),
+        Some("strmflow-v0.3.3-linux-amd64.tar.gz")
+    );
+    assert_eq!(
+        pick_best(
+            "windows",
+            "x86_64",
+            &[
+                "strmflow-v0.3.3-x86_64-pc-windows-msvc.zip",
+                "strmflow-v0.3.3-windows-amd64.zip",
+            ],
+        )
+        .as_deref(),
+        Some("strmflow-v0.3.3-windows-amd64.zip")
+    );
+    assert_eq!(
+        pick_best(
+            "macos",
+            "aarch64",
+            &[
+                "strmflow-v0.3.3-aarch64-apple-darwin.tar.gz",
+                "strmflow-v0.3.3-macos-arm64.tar.gz",
+            ],
+        )
+        .as_deref(),
+        Some("strmflow-v0.3.3-macos-arm64.tar.gz")
+    );
+
+    // Legacy archive name remains selectable when clean name is absent.
+    assert_eq!(
+        pick_best(
+            "macos",
+            "x86_64",
+            &["strmflow-v0.3.3-x86_64-apple-darwin.tar.gz"],
+        )
+        .as_deref(),
+        Some("strmflow-v0.3.3-x86_64-apple-darwin.tar.gz")
+    );
+}
+
+#[test]
+fn test_sha256_sums_strips_leading_dot_slash_and_binary_marker() {
+    use sha2::Digest;
+
+    let data = b"strmflow-atomic-checksum-test-payload";
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(data);
+    let hex = format!("{:x}", hasher.finalize());
+
+    let filename = "strmflow-v0.3.4-macos-arm64.tar.gz";
+    let dot_slash_sums = format!("{hex}  ./{filename}\n");
+    binary::verify_sha256_sums(&dot_slash_sums, filename, data)
+        .expect("leading ./ prefix in SHA256SUMS.txt should be stripped");
+
+    let binary_dot_slash_sums = format!("{hex} *./{filename}\n");
+    binary::verify_sha256_sums(&binary_dot_slash_sums, filename, data)
+        .expect("leading *./ prefix in SHA256SUMS.txt should be stripped");
+
+    let star_sums = format!("{hex} *{filename}\n");
+    binary::verify_sha256_sums(&star_sums, filename, data)
+        .expect("leading * prefix in SHA256SUMS.txt should be stripped");
+
+    assert!(
+        binary::verify_sha256_sums(&dot_slash_sums, filename, b"corrupted").is_err(),
+        "corrupted payload must still fail verification"
     );
 }

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { accountsApi } from '../../../api/accounts';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
+import { notify } from '../../../stores/toastStore';
 import type {
   AccountPool,
   ActiveJob,
@@ -10,7 +11,7 @@ import type {
   OrgGroupBrief,
   SaCleanupReport,
 } from '../../../types';
-import { useConfirm } from '../../UiPrimitives';
+import { useConfirm } from '../../ui/confirmContext';
 import {
   filterGcpCapableAccounts,
   filterOAuthAccounts,
@@ -46,11 +47,9 @@ export interface SaCleanupFlowProps {
   pools?: AccountPool[];
   drives: DriveRecord[];
   activeJobs?: ActiveJob[];
-  onTriggerJobPoll?: () => void;
   onCleaned: () => Promise<void>;
   onPoolDeleted?: () => void;
   onBusyChange?: (busy: boolean) => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
   renderLayout?: (parts: SaCleanupFlowLayoutParts) => React.ReactNode;
 }
 
@@ -62,16 +61,12 @@ export function useSaCleanupState({
   pools = [],
   drives,
   activeJobs = [],
-  onTriggerJobPoll,
   onCleaned,
   onPoolDeleted,
   onBusyChange,
-  notify,
 }: SaCleanupFlowProps) {
   const confirmDialog = useConfirm();
   const isPoolMode = targetMode === 'pool';
-  const notifyRef = useRef(notify);
-  notifyRef.current = notify;
 
   const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
   const rwAdminAccounts = useMemo(() => filterRwAdminAccounts(accounts), [accounts]);
@@ -301,7 +296,7 @@ export function useSaCleanupState({
         const msg = getErrorMessage(e, '加载免费群组列表失败');
         setFreeGroups([]);
         setFreeGroupsError(msg);
-        notifyRef.current('error', msg);
+        notify('error', msg);
       });
     return () => {
       active = false;
@@ -311,7 +306,6 @@ export function useSaCleanupState({
   const { activeJob, elapsedSec } = useActiveJobPolling({
     enabled: isPoolMode ? Boolean(busy) : busy === 'execute',
     activeJobs,
-    onTriggerJobPoll,
     trackElapsed: isPoolMode,
     pollImmediately: true,
     preserveLastHit: !isPoolMode,

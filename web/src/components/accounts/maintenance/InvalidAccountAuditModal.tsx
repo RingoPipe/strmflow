@@ -1,10 +1,7 @@
-import {
-  Modal,
-  ScrollableTable,
-  SkeletonKpiCard,
-  SkeletonTableRows,
-  tableThCls,
-} from '../../UiPrimitives';
+import { Modal } from '../../ui/Modal';
+import { ScrollableTable } from '../../ui/ScrollableTable';
+import { SkeletonKpiCard, SkeletonTableRows } from '../../ui/Status';
+import { tableThCls } from '../../ui/styles';
 import { AuditModalFooter } from './AuditModalFooter';
 import { AuditResultsTable } from './AuditResultsTable';
 import { AuditSummaryCards } from './AuditSummaryCards';
@@ -18,7 +15,6 @@ export function InvalidAccountAuditModal({
   poolName = '',
   onClose,
   onCleaned,
-  notify,
 }: InvalidAccountAuditModalProps) {
   const {
     loading,
@@ -39,7 +35,7 @@ export function InvalidAccountAuditModal({
     clearSelection,
     toggleAccountSelection,
     handleExecuteCleanup,
-  } = useInvalidAccountAudit({ poolId, poolName, onCleaned, notify });
+  } = useInvalidAccountAudit({ poolId, poolName, onCleaned });
 
   return (
     <Modal

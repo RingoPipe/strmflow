@@ -157,16 +157,112 @@ struct ManualWorkflowRunReq {
     pub r#async: bool,
 }
 
+async fn spawn_async_manual_workflow(
+    st: &ApiState,
+    wf: WorkflowDefinition,
+    req: ManualWorkflowRunReq,
+    run_id: String,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    wf_guard: crate::engine::WorkflowRunGuard,
+) -> ApiResult<WorkflowRunRecord> {
+    let now = Utc::now();
+    let initial_record = WorkflowRunRecord {
+        id: run_id.clone(),
+        workflow_id: wf.id.clone(),
+        workflow_name: wf.name.clone(),
+        trigger_source: "ManualRun".to_string(),
+        status: "running".to_string(),
+        started_at: now,
+        duration_ms: 0,
+        summary: "工作流已在后台启动，关闭页面也不会中断".to_string(),
+        node_runs: Vec::new(),
+    };
+    let persisted = st
+        .coord
+        .db
+        .checkpoint_workflow_run(&initial_record, true)
+        .await
+        .map_err(internal_err)?;
+    if !persisted {
+        return Err(err_resp(StatusCode::NOT_FOUND, "工作流不存在"));
+    }
+
+    let coord = st.coord.clone();
+    let shutdown_rx = st.shutdown_rx.clone();
+    let wf_bg = wf.clone();
+    let entry_ids = req.entry_node_ids;
+    let payload = req.payload;
+    let run_id_bg = run_id.clone();
+    let spawned = st.spawn_background_task(async move {
+        let _permit = permit;
+        if *shutdown_rx.borrow() || coord.is_shutting_down() {
+            drop(wf_guard);
+            crate::workflow::cancel_prepersisted_run_record(
+                &coord,
+                &wf_bg,
+                run_id_bg,
+                "ManualRun",
+                now,
+            )
+            .await;
+            return;
+        }
+        if let Err(err) = crate::workflow::execute_reserved_workflow_with_started_at(
+            &coord,
+            &wf_bg,
+            "ManualRun",
+            entry_ids,
+            payload,
+            crate::workflow::ReservedWorkflowRun {
+                run_id: run_id_bg.clone(),
+                started_at: now,
+                wf_guard,
+            },
+        )
+        .await
+        {
+            let msg = err.to_string();
+            if coord.is_shutting_down() || msg.contains("服务正在关闭") {
+                crate::workflow::cancel_prepersisted_run_record(
+                    &coord,
+                    &wf_bg,
+                    run_id_bg,
+                    "ManualRun",
+                    now,
+                )
+                .await;
+            } else {
+                crate::workflow::fail_prepersisted_run_record(
+                    &coord,
+                    &wf_bg,
+                    run_id_bg,
+                    "ManualRun",
+                    now,
+                    &msg,
+                )
+                .await;
+                coord.emit_log(
+                    "ERROR",
+                    "Workflow",
+                    format!("工作流 '{}' 后台执行失败: {}", wf_bg.name, err),
+                );
+            }
+        }
+    });
+    if !spawned {
+        let _ = st.coord.db.delete_workflow_run(&run_id).await;
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
+    }
+    Ok(Json(initial_record))
+}
+
 async fn run_workflow_manual(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
     body: Option<Json<ManualWorkflowRunReq>>,
 ) -> ApiResult<WorkflowRunRecord> {
     if st.is_shutting_down() {
-        return Err(err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Server is shutting down",
-        ));
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
     let wf = st
         .coord
@@ -182,7 +278,7 @@ async fn run_workflow_manual(
         .map_err(|_| {
             err_resp(
                 StatusCode::TOO_MANY_REQUESTS,
-                "Too many concurrent workflow runs",
+                "并发运行的工作流数量过多，请稍后再试",
             )
         })?;
     let Some(wf_guard) = st.coord.try_reserve_workflow_run(&wf.id) else {
@@ -194,98 +290,7 @@ async fn run_workflow_manual(
     let run_id = Uuid::new_v4().to_string();
 
     if req.r#async {
-        let now = Utc::now();
-        let initial_record = WorkflowRunRecord {
-            id: run_id.clone(),
-            workflow_id: wf.id.clone(),
-            workflow_name: wf.name.clone(),
-            trigger_source: "ManualRun".to_string(),
-            status: "running".to_string(),
-            started_at: now,
-            duration_ms: 0,
-            summary: "工作流已在后台启动，关闭页面也不会中断".to_string(),
-            node_runs: Vec::new(),
-        };
-        let persisted = st
-            .coord
-            .db
-            .checkpoint_workflow_run(&initial_record, true)
-            .await
-            .map_err(internal_err)?;
-        if !persisted {
-            return Err(err_resp(StatusCode::NOT_FOUND, "工作流不存在"));
-        }
-
-        let coord = st.coord.clone();
-        let shutdown_rx = st.shutdown_rx.clone();
-        let wf_bg = wf.clone();
-        let entry_ids = req.entry_node_ids;
-        let payload = req.payload;
-        let run_id_bg = run_id.clone();
-        let spawned = st.spawn_background_task(async move {
-            let _permit = permit;
-            if *shutdown_rx.borrow() || coord.is_shutting_down() {
-                drop(wf_guard);
-                crate::workflow::cancel_prepersisted_run_record(
-                    &coord,
-                    &wf_bg,
-                    run_id_bg,
-                    "ManualRun",
-                    now,
-                )
-                .await;
-                return;
-            }
-            if let Err(err) = crate::workflow::execute_reserved_workflow_with_started_at(
-                &coord,
-                &wf_bg,
-                "ManualRun",
-                entry_ids,
-                payload,
-                crate::workflow::ReservedWorkflowRun {
-                    run_id: run_id_bg.clone(),
-                    started_at: now,
-                    wf_guard,
-                },
-            )
-            .await
-            {
-                let msg = err.to_string();
-                if coord.is_shutting_down() || msg.contains("服务正在关闭") {
-                    crate::workflow::cancel_prepersisted_run_record(
-                        &coord,
-                        &wf_bg,
-                        run_id_bg,
-                        "ManualRun",
-                        now,
-                    )
-                    .await;
-                } else {
-                    crate::workflow::fail_prepersisted_run_record(
-                        &coord,
-                        &wf_bg,
-                        run_id_bg,
-                        "ManualRun",
-                        now,
-                        &msg,
-                    )
-                    .await;
-                    coord.emit_log(
-                        "ERROR",
-                        "Workflow",
-                        format!("工作流 '{}' 后台执行失败: {}", wf_bg.name, err),
-                    );
-                }
-            }
-        });
-        if !spawned {
-            let _ = st.coord.db.delete_workflow_run(&run_id).await;
-            return Err(err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Server is shutting down",
-            ));
-        }
-        return Ok(Json(initial_record));
+        return spawn_async_manual_workflow(&st, wf, req, run_id, permit, wf_guard).await;
     }
 
     // Spawn detached from the HTTP request future so reverse-proxy timeouts (e.g. Nginx 60s 504)
@@ -297,7 +302,7 @@ async fn run_workflow_manual(
         let _permit = permit;
         if *shutdown_rx.borrow() || coord.is_shutting_down() {
             drop(wf_guard);
-            let _ = tx.send(Err(anyhow::anyhow!("Server is shutting down")));
+            let _ = tx.send(Err(anyhow::anyhow!("服务正在关闭")));
             return;
         }
         let res = crate::workflow::execute_reserved_workflow(
@@ -314,17 +319,14 @@ async fn run_workflow_manual(
         let _ = tx.send(res);
     });
     if !spawned {
-        return Err(err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Server is shutting down",
-        ));
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
     let rec = rx
         .await
         .map_err(|_| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "工作流后台任务异常中断"))?
         .map_err(|err| {
             if st.is_shutting_down() || err.to_string().contains("服务正在关闭") {
-                err_resp(StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down")
+                err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭")
             } else {
                 internal_err(err)
             }
@@ -361,10 +363,7 @@ async fn trigger_workflow_webhook(
     raw_body: axum::body::Bytes,
 ) -> ApiResult<serde_json::Value> {
     if st.is_shutting_down() {
-        return Err(err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Server is shutting down",
-        ));
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
     let wf = st
         .coord
@@ -372,9 +371,9 @@ async fn trigger_workflow_webhook(
         .get_workflow(&id)
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Workflow not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
     if !wf.enabled {
-        return Err(err_resp(StatusCode::FORBIDDEN, "Workflow is disabled"));
+        return Err(err_resp(StatusCode::FORBIDDEN, "工作流已禁用"));
     }
 
     let hdr_tok = headers
@@ -391,7 +390,7 @@ async fn trigger_workflow_webhook(
     if expected.is_empty() || !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
         return Err(err_resp(
             StatusCode::FORBIDDEN,
-            "Invalid workflow webhook token",
+            "无效的工作流 Webhook Token",
         ));
     }
 
@@ -414,7 +413,7 @@ async fn trigger_workflow_webhook(
         .map_err(|_| {
             err_resp(
                 StatusCode::TOO_MANY_REQUESTS,
-                "Too many concurrent workflow runs",
+                "并发运行的工作流数量过多，请稍后再试",
             )
         })?;
 
@@ -457,10 +456,7 @@ async fn trigger_workflow_webhook(
             }
         });
         if !spawned {
-            return Err(err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Server is shutting down",
-            ));
+            return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
         }
         return Ok(Json(json!({ "accepted": true, "mode": "async" })));
     }
@@ -472,7 +468,7 @@ async fn trigger_workflow_webhook(
     let spawned = st.spawn_background_task(async move {
         let _permit = permit;
         if *shutdown_rx.borrow() || coord.is_shutting_down() {
-            let _ = tx.send(Err(anyhow::anyhow!("Server is shutting down")));
+            let _ = tx.send(Err(anyhow::anyhow!("服务正在关闭")));
             return;
         }
         let res =
@@ -482,17 +478,14 @@ async fn trigger_workflow_webhook(
         let _ = tx.send(res);
     });
     if !spawned {
-        return Err(err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Server is shutting down",
-        ));
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
     let rec = rx
         .await
         .map_err(|_| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "工作流后台任务异常中断"))?
         .map_err(|err| {
             if st.is_shutting_down() || err.to_string().contains("服务正在关闭") {
-                err_resp(StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down")
+                err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭")
             } else {
                 internal_err(err)
             }
@@ -501,5 +494,6 @@ async fn trigger_workflow_webhook(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/workflows.rs"]
 mod tests;

@@ -1,11 +1,7 @@
 import { useId } from 'react';
-import {
-  AlertBanner,
-  FormRow,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-} from '../../../UiPrimitives';
+import { AlertBanner } from '../../../ui/AlertBanner';
+import { FormRow, Switch } from '../../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../../ui/ToggleButtonGroup';
 import { buildCustomOAuthScopes, type OAuthPermSelection } from '../../oauthScopeHelpers';
 import { DRIVE_SCOPE_OPTIONS } from './addAccountHelpers';
 
@@ -28,14 +24,14 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
       extra="拉树选只读，加人或去重选读写，建号开启 GCP 权限。"
       group
     >
-      <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-2.5">
+      <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
             Google Drive 访问
           </span>
           <ToggleButtonGroup
             ariaLabel="Google Drive 访问权限"
-            className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5 text-xs"
+            className="inline-flex items-center rounded-lg border border-border-default bg-surface-card p-0.5 text-xs"
           >
             {DRIVE_SCOPE_OPTIONS.map((opt) => {
               const active = perms.driveScope === opt.key;
@@ -57,7 +53,7 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
           </ToggleButtonGroup>
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-zinc-800 pt-2">
+        <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
           <div>
             <div id={gcpLabelId} className="text-xs font-medium text-slate-700 dark:text-zinc-300">
               GCP 自动建 SA 权限{' '}
@@ -75,7 +71,7 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-zinc-800 pt-2">
+        <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
           <div>
             <div id={orgLabelId} className="text-xs font-medium text-slate-700 dark:text-zinc-300">
               域名组织群组管理{' '}

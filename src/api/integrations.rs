@@ -7,9 +7,8 @@ use super::{
 use crate::engine::SyncCoordinator;
 use crate::filemanager;
 use crate::integrations::{
-    reverse_map_emby_path, transpile_standard_to_rich_html, validate_telegram_template_draft,
-    EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher, MoviePilotTestResult,
-    TelegramTemplateValidationResult,
+    transpile_standard_to_rich_html, validate_telegram_template_draft, EmbyManualRefreshOptions,
+    EmbyTestResult, IntegrationDispatcher, MoviePilotTestResult, TelegramTemplateValidationResult,
 };
 use crate::models::*;
 use crate::strm::CloudUrlCodec;
@@ -25,7 +24,9 @@ use chrono::Local;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(super) fn router() -> Router<ApiState> {
@@ -450,6 +451,105 @@ fn resolve_cloud_url_to_strm(
     best.map(|(_, _, target)| target)
 }
 
+fn match_manual_emby_mount_path(
+    norm_input: &str,
+    tasks: &[SyncTask],
+    drive_names: &HashMap<&str, &str>,
+) -> Option<String> {
+    let mut best_mount: Option<(usize, bool, String)> = None;
+    for task in tasks {
+        if task.strm_output_dir.trim().is_empty() {
+            continue;
+        }
+        let drive_name = drive_names
+            .get(task.drive_id.as_str())
+            .copied()
+            .unwrap_or("");
+        for mapping in task.effective_mappings() {
+            let mount_root =
+                SyncCoordinator::resolve_mapping_mount_root(task, drive_name, &mapping);
+            let norm_mount = normalize_match_path(&mount_root);
+            if norm_mount.is_empty() || norm_mount == "/" {
+                continue;
+            }
+            let strm_root = SyncCoordinator::resolve_mapping_strm_root(
+                Path::new(task.strm_output_dir.trim()),
+                &mapping.strm_sub_dir,
+            );
+            let norm_strm = normalize_match_path(&strm_root.to_string_lossy());
+            if norm_strm.is_empty() || norm_strm == norm_mount {
+                continue;
+            }
+            if let Some(rel) = strip_normalized_prefix(norm_input, &norm_mount) {
+                let score = norm_mount.len();
+                let replace = match &best_mount {
+                    None => true,
+                    Some((best_score, best_enabled, _)) => {
+                        score > *best_score
+                            || (score == *best_score && task.enabled && !*best_enabled)
+                    }
+                };
+                if replace {
+                    best_mount = Some((
+                        score,
+                        task.enabled,
+                        join_strm_target(&strm_root, &task.strm_output_dir, rel, &task.strm_exts),
+                    ));
+                }
+            }
+        }
+    }
+    best_mount.map(|(_, _, target)| target)
+}
+
+fn match_manual_emby_cloud_path(
+    norm_input: &str,
+    tasks: &[SyncTask],
+    drive_names: &HashMap<&str, &str>,
+) -> Option<String> {
+    let mut best_cloud: Option<(usize, bool, String)> = None;
+    for task in tasks {
+        if task.strm_output_dir.trim().is_empty() {
+            continue;
+        }
+        let drive_name = drive_names
+            .get(task.drive_id.as_str())
+            .copied()
+            .unwrap_or("");
+        for mapping in task.effective_mappings() {
+            let strm_root = SyncCoordinator::resolve_mapping_strm_root(
+                Path::new(task.strm_output_dir.trim()),
+                &mapping.strm_sub_dir,
+            );
+            for prefix in collect_cloud_prefixes_for_mapping(drive_name, &mapping, false) {
+                if let Some(rel) = strip_normalized_prefix(norm_input, &prefix) {
+                    let score = prefix.len();
+                    let replace = match &best_cloud {
+                        None => true,
+                        Some((best_score, best_enabled, _)) => {
+                            score > *best_score
+                                || (score == *best_score && task.enabled && !*best_enabled)
+                        }
+                    };
+                    if replace {
+                        best_cloud = Some((
+                            score,
+                            task.enabled,
+                            join_strm_target(
+                                &strm_root,
+                                &task.strm_output_dir,
+                                rel,
+                                &task.strm_exts,
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    best_cloud.map(|(_, _, target)| target)
+}
+
 fn resolve_manual_emby_refresh_path(
     raw_path: &str,
     tasks: &[SyncTask],
@@ -507,101 +607,15 @@ fn resolve_manual_emby_refresh_path(
         }
     }
 
-    // Match STRM-internal local mount paths using the longest configured mount root.
-    let mut best_mount: Option<(usize, bool, String)> = None;
-    for task in tasks {
-        if task.strm_output_dir.trim().is_empty() {
-            continue;
-        }
-        let drive_name = drive_names
-            .get(task.drive_id.as_str())
-            .copied()
-            .unwrap_or("");
-        for mapping in task.effective_mappings() {
-            let mount_root =
-                SyncCoordinator::resolve_mapping_mount_root(task, drive_name, &mapping);
-            let norm_mount = normalize_match_path(&mount_root);
-            if norm_mount.is_empty() || norm_mount == "/" {
-                continue;
-            }
-            let strm_root = SyncCoordinator::resolve_mapping_strm_root(
-                Path::new(task.strm_output_dir.trim()),
-                &mapping.strm_sub_dir,
-            );
-            let norm_strm = normalize_match_path(&strm_root.to_string_lossy());
-            if norm_strm.is_empty() || norm_strm == norm_mount {
-                continue;
-            }
-            if let Some(rel) = strip_normalized_prefix(&norm_input, &norm_mount) {
-                let score = norm_mount.len();
-                let replace = match &best_mount {
-                    None => true,
-                    Some((best_score, best_enabled, _)) => {
-                        score > *best_score
-                            || (score == *best_score && task.enabled && !*best_enabled)
-                    }
-                };
-                if replace {
-                    best_mount = Some((
-                        score,
-                        task.enabled,
-                        join_strm_target(&strm_root, &task.strm_output_dir, rel, &task.strm_exts),
-                    ));
-                }
-            }
-        }
-    }
-    if let Some((_, _, target)) = best_mount {
+    if let Some(target) = match_manual_emby_mount_path(&norm_input, tasks, &drive_names) {
         return ResolvedManualEmbyPath {
             effective_path: target,
             rewritten_from: Some("挂载路径"),
         };
     }
 
-    // Match non-root cloud paths against configured monitor prefixes.
     if norm_input.starts_with('/') {
-        let mut best_cloud: Option<(usize, bool, String)> = None;
-        for task in tasks {
-            if task.strm_output_dir.trim().is_empty() {
-                continue;
-            }
-            let drive_name = drive_names
-                .get(task.drive_id.as_str())
-                .copied()
-                .unwrap_or("");
-            for mapping in task.effective_mappings() {
-                let strm_root = SyncCoordinator::resolve_mapping_strm_root(
-                    Path::new(task.strm_output_dir.trim()),
-                    &mapping.strm_sub_dir,
-                );
-                let prefixes = collect_cloud_prefixes_for_mapping(drive_name, &mapping, false);
-                for prefix in prefixes {
-                    if let Some(rel) = strip_normalized_prefix(&norm_input, &prefix) {
-                        let score = prefix.len();
-                        let replace = match &best_cloud {
-                            None => true,
-                            Some((best_score, best_enabled, _)) => {
-                                score > *best_score
-                                    || (score == *best_score && task.enabled && !*best_enabled)
-                            }
-                        };
-                        if replace {
-                            best_cloud = Some((
-                                score,
-                                task.enabled,
-                                join_strm_target(
-                                    &strm_root,
-                                    &task.strm_output_dir,
-                                    rel,
-                                    &task.strm_exts,
-                                ),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((_, _, target)) = best_cloud {
+        if let Some(target) = match_manual_emby_cloud_path(&norm_input, tasks, &drive_names) {
             return ResolvedManualEmbyPath {
                 effective_path: target,
                 rewritten_from: Some("云端路径"),
@@ -680,13 +694,9 @@ struct EmbyWebhookQuery {
     server_id: String,
 }
 
-fn verify_emby_webhook_secret(configured_secret: &str, provided_token: &str) -> bool {
-    let expected = configured_secret.trim();
-    if expected.is_empty() || provided_token.is_empty() {
-        return false;
-    }
-    constant_time_eq(provided_token.as_bytes(), expected.as_bytes())
-}
+#[cfg(test)]
+use super::services::webhooks::is_emby_delete_excluded_with_case;
+use super::services::webhooks::{handle_emby_inbound_webhook_service, verify_emby_webhook_secret};
 
 #[cfg(test)]
 fn collect_canonical_strm_roots(cfg: &AppConfig, tasks: &[SyncTask]) -> Vec<PathBuf> {
@@ -842,236 +852,9 @@ async fn handle_emby_inbound_webhook(
         Err(status) => return status,
     };
 
-    let event_name = payload
-        .get("Event")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let item_name = payload
-        .pointer("/Item/Name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("未知媒体");
-    let item_path = payload
-        .pointer("/Item/Path")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-
-    st.coord.emit_log(
-        "INFO",
-        "EmbyWebhook",
-        format!(
-            "收到 Emby 回调事件 '{}'：{} ({})",
-            event_name, item_name, item_path
-        ),
-    );
-
-    let server_id_hint = Some(q.server_id.trim()).filter(|s| !s.is_empty());
-
-    if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
-        let public_link = crate::integrations::select_emby_public_link_for_webhook(
-            &cfg.emby_servers,
-            &payload,
-            server_id_hint,
-        );
-        let (base_card, _, _) = crate::integrations::parse_emby_media_card_from_payload_with_mp(
-            &payload,
-            public_link,
-            None,
-            Some(&cfg.moviepilot),
-        );
-        let should_debounce = cfg.telegram.enabled
-            && cfg.telegram.notify_emby_event
-            && cfg.telegram.emby_aggregate_window_secs > 0
-            && base_card.media_kind == "episode"
-            && base_card.season_number.is_some()
-            && !base_card.episode_numbers.is_empty();
-        if should_debounce {
-            st.coord
-                .dispatcher
-                .enqueue_deferred_emby_media_notification(
-                    crate::integrations::DeferredEmbyBatchInput {
-                        cfg: cfg.clone(),
-                        proxy_client: st.coord.gdrive.get_client(),
-                        card: base_card,
-                        payload,
-                        uploaded_image,
-                        db: Some(st.coord.db.clone()),
-                        blocking_fs_semaphore: Some(Arc::clone(&st.blocking_fs_semaphore)),
-                        local_cover_timeout: None,
-                        server_id_hint: server_id_hint.map(str::to_string),
-                    },
-                );
-            st.coord.emit_log(
-                "INFO",
-                "EmbyWebhook",
-                format!(
-                    "Emby 入库通知已进入同季防抖聚合队列（窗口 {}s）",
-                    cfg.telegram.emby_aggregate_window_secs.min(30)
-                ),
-            );
-        } else {
-            let local_roots =
-                crate::integrations::resolve_emby_local_roots(Some(&st.coord.db), &cfg).await;
-            let cover_opts = crate::integrations::EmbyCoverFetchOptions {
-                poster_style: &cfg.telegram.emby_poster_style,
-                tmdb_api_key: &cfg.telegram.tmdb_api_key,
-                local_roots: &local_roots,
-                moviepilot: Some(&cfg.moviepilot),
-                blocking_fs_semaphore: Some(Arc::clone(&st.blocking_fs_semaphore)),
-                local_cover_timeout: None,
-            };
-            let http_cli = if cfg.telegram.use_google_proxy {
-                st.coord.gdrive.get_client()
-            } else {
-                st.coord.dispatcher.lan_client.clone()
-            };
-            let card = st
-                .coord
-                .dispatcher
-                .enrich_emby_media_card_with_options(
-                    &cfg.emby_servers,
-                    &payload,
-                    uploaded_image,
-                    Some(&http_cli),
-                    Some(&cover_opts),
-                    server_id_hint,
-                )
-                .await;
-            let results = st
-                .coord
-                .dispatcher
-                .broadcast_emby_media_notification(&cfg, &st.coord.gdrive.get_client(), &card)
-                .await;
-            if !results.is_empty() {
-                st.coord.emit_log(
-                    "INFO",
-                    "EmbyWebhook",
-                    format!("Emby 入库通知派发结果：{}", results.join(" | ")),
-                );
-            }
-        }
-    } else if event_name.contains("deleted")
-        && cfg.emby_webhook.sync_delete_enabled
-        && !item_path.is_empty()
-    {
-        // Reverse map Emby path back to StrmFlow local STRM path across all enabled Emby servers.
-        let hints =
-            crate::integrations::extract_emby_webhook_server_hints(&payload, server_id_hint);
-        if matches!(
-            crate::integrations::resolve_emby_webhook_server(&cfg.emby_servers, hints),
-            crate::integrations::EmbyServerResolution::ExplicitServerUnknown
-        ) {
-            st.coord.emit_log(
-                "WARN",
-                "EmbyDeleteSync",
-                format!(
-                    "已忽略未知或已停用服务器 '{}' 的 Emby 删除事件：{}",
-                    server_id_hint.unwrap_or_default(),
-                    item_path
-                ),
-            );
-            return StatusCode::OK;
-        }
-        let local_p = reverse_map_emby_path(
-            item_path,
-            &cfg.emby_servers,
-            hints.server_id_hint,
-            hints.payload_server_id,
-            hints.payload_server_name,
-        );
-        let excluded = cfg
-            .emby_webhook
-            .sync_delete_exclude_dirs
-            .replace('；', ";")
-            .split(';')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .any(|kw| local_p.contains(kw));
-        if !excluded {
-            let pb = PathBuf::from(&local_p);
-            let is_strm_candidate = pb
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("strm"))
-                .unwrap_or(false);
-            if is_strm_candidate {
-                match st
-                    .coord
-                    .handle_emby_strm_delete(&cfg, &pb, &st.blocking_fs_semaphore)
-                    .await
-                {
-                    Ok(crate::engine::EmbyDeleteOutcome::Deleted(canonical_strm)) => {
-                        st.coord.emit_log(
-                            "INFO",
-                            "EmbyDeleteSync",
-                            format!(
-                                "已响应 Emby 删除事件清理本地 STRM：{}",
-                                canonical_strm.display()
-                            ),
-                        );
-                    }
-                    Ok(crate::engine::EmbyDeleteOutcome::Rejected) => {
-                        st.coord.emit_log(
-                            "WARN",
-                            "EmbyDeleteSync",
-                            format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
-                        );
-                    }
-                    Ok(crate::engine::EmbyDeleteOutcome::SemaphoreClosed) => {
-                        st.coord.emit_log(
-                            "WARN",
-                            "EmbyDeleteSync",
-                            format!(
-                                "文件系统并发队列已关闭，无法处理 Emby 删除事件：{}",
-                                local_p
-                            ),
-                        );
-                        return StatusCode::SERVICE_UNAVAILABLE;
-                    }
-                    Ok(crate::engine::EmbyDeleteOutcome::TimedOut { stage }) => {
-                        st.coord.emit_log(
-                            "WARN",
-                            "EmbyDeleteSync",
-                            format!("处理 Emby 删除事件超时（阶段 {}）：{}", stage, local_p),
-                        );
-                        return StatusCode::SERVICE_UNAVAILABLE;
-                    }
-                    Ok(crate::engine::EmbyDeleteOutcome::ShuttingDown) => {
-                        st.coord.emit_log(
-                            "WARN",
-                            "EmbyDeleteSync",
-                            format!("服务正在关闭，已中止 Emby 删除事件：{}", local_p),
-                        );
-                        return StatusCode::SERVICE_UNAVAILABLE;
-                    }
-                    Ok(crate::engine::EmbyDeleteOutcome::IoError { operation, message }) => {
-                        st.coord.emit_log(
-                            "ERROR",
-                            "EmbyDeleteSync",
-                            format!(
-                                "处理 Emby 删除事件时发生文件系统 I/O 错误（{}，{}）：{}",
-                                operation, local_p, message
-                            ),
-                        );
-                        return StatusCode::INTERNAL_SERVER_ERROR;
-                    }
-                    Ok(
-                        crate::engine::EmbyDeleteOutcome::CircuitBreakerTriggered { .. }
-                        | crate::engine::EmbyDeleteOutcome::NotFound,
-                    ) => {}
-                    Err(err) => {
-                        st.coord.emit_log(
-                            "ERROR",
-                            "EmbyDeleteSync",
-                            format!("处理 Emby 删除事件失败（{}）：{}", local_p, err),
-                        );
-                        return StatusCode::SERVICE_UNAVAILABLE;
-                    }
-                }
-            }
-        }
-    }
-
-    StatusCode::OK
+    let outcome =
+        handle_emby_inbound_webhook_service(&st, &cfg, payload, uploaded_image, &q.server_id).await;
+    super::webhook_status(outcome)
 }
 
 async fn test_rclone_target(
@@ -1120,17 +903,11 @@ async fn action_rclone_full_refresh(State(st): State<ApiState>) -> ApiResult<ser
 
 async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     if st.is_shutting_down() {
-        return Err(err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Server is shutting down",
-        ));
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
     let drives = st.coord.db.list_drives().await.map_err(internal_err)?;
     if st.is_shutting_down() {
-        return Err(err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Server is shutting down",
-        ));
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
     let drives_to_sync: Vec<String> = drives
         .into_iter()
@@ -1188,10 +965,7 @@ async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<se
             }
         });
         if !spawned {
-            return Err(err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Server is shutting down",
-            ));
+            return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
         }
     }
     Ok(Json(json!({
@@ -1781,5 +1555,6 @@ mod moviepilot_parse_tests {
 }
 
 #[cfg(test)]
-#[path = "tests/integrations.rs"]
+#[allow(clippy::too_many_lines)]
+#[path = "tests/integrations/mod.rs"]
 mod tests;

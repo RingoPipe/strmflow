@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { useId, useState } from 'react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
-import { RingGauge } from '../../UiPrimitives';
+import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
+import { RingGauge } from '../../ui/RingGauge';
 import { resolveGdriveAccountSummary } from './toolbarHelpers';
 
 interface ToolbarGdriveAccountBarProps {
@@ -16,6 +16,7 @@ export function ToolbarGdriveAccountBar({
   readOnly,
 }: ToolbarGdriveAccountBarProps) {
   const [expanded, setExpanded] = useState(false);
+  const detailsPanelId = useId();
   const { accountEmail, accountName, readStreamSummary, writeStreamSummary } =
     resolveGdriveAccountSummary(activeMedium, listing, readOnly);
 
@@ -28,6 +29,7 @@ export function ToolbarGdriveAccountBar({
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
+          aria-controls={expanded ? detailsPanelId : undefined}
           title={accountEmail}
           className="inline-flex items-center gap-2 rounded-md border border-border-default bg-surface-card hover:bg-surface-subtle px-2 py-0.5 text-[11.5px] font-mono text-ink-secondary hover:text-ink-primary transition-colors"
         >
@@ -50,24 +52,19 @@ export function ToolbarGdriveAccountBar({
             strokeWidth={2}
             tone={readOnly ? 'warn' : 'good'}
           />
-          <ChevronDown
-            aria-hidden="true"
-            className={`h-3 w-3 text-ink-muted transition-transform duration-150 ${
-              expanded ? 'rotate-180' : ''
-            }`}
-          />
+          <DisclosureChevron expanded={expanded} sizeCls="h-3 w-3" className="text-ink-muted" />
         </button>
 
         <span className="font-mono text-[11px] text-ink-muted truncate">{writeStreamSummary}</span>
       </div>
 
-      {expanded && (
+      <CollapsiblePanel open={expanded} id={detailsPanelId}>
         <div className="mt-2 pt-2 border-t border-border-subtle flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-ink-muted font-mono">
           <span>凭证：{accountEmail || accountName}</span>
           <span>读流策略：{readStreamSummary}</span>
           <span>写流载体：{writeStreamSummary}</span>
         </div>
-      )}
+      </CollapsiblePanel>
     </div>
   );
 }

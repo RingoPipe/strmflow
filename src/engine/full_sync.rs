@@ -394,7 +394,8 @@ fn move_staged_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Result
         bail!("任务已取消");
     }
     if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(crate::path_utils::to_windows_io_path(parent))?;
+        crate::path_utils::create_dir_all_inheriting_perms(parent)?;
+        crate::path_utils::sync_file_path_perms_from_parent(src, parent);
     }
     let io_src = crate::path_utils::to_windows_io_path(src);
     let io_dst = crate::path_utils::to_windows_io_path(dst);
@@ -1216,7 +1217,7 @@ impl SyncCoordinator {
                 .db
                 .get_task(task_id)
                 .await?
-                .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+                .ok_or_else(|| anyhow!("同步任务 '{}' 不存在", task_id))?;
             let drive_id = task_meta.drive_id.clone();
 
             let friendly_action = if dry_run {
@@ -1527,7 +1528,7 @@ impl SyncCoordinator {
             .db
             .get_task(task_id)
             .await?
-            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+            .ok_or_else(|| anyhow!("同步任务 '{}' 不存在", task_id))?;
 
         let cfg = self.db.load_config()?;
         if !dry_run {
@@ -1717,6 +1718,7 @@ impl SyncCoordinator {
                     if let Some(acc) = peek_acc {
                         match self
                             .gdrive
+                            .drive()
                             .fetch_incremental_changes_with_progress(
                                 &acc,
                                 &drv.drive_id,
@@ -1919,7 +1921,7 @@ impl SyncCoordinator {
         Ok((stats, was_cancelled))
     }
 
-    /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty!
+    /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty.
     /// Performs SQLite/local STRM/metadata reconciliation and returns any downstream notifications
     /// to be dispatched AFTER `drive_locks` is dropped.
     #[allow(clippy::too_many_arguments, dead_code)]
@@ -2111,9 +2113,7 @@ impl SyncCoordinator {
                 .unwrap_or_else(std::env::temp_dir)
         };
         let stage_dir = stage_parent.join(compact_meta_stage_dir_name());
-        if let Err(e) =
-            tokio::fs::create_dir_all(crate::path_utils::to_windows_io_path(&stage_dir)).await
-        {
+        if let Err(e) = crate::path_utils::create_dir_all_inheriting_perms_async(&stage_dir).await {
             return StagedMetaDownloadBatch {
                 stage_guard: None,
                 orig_len,
@@ -2721,18 +2721,15 @@ impl SyncCoordinator {
         batch_id: &str,
         selected_keys: Option<Vec<String>>,
     ) -> Result<SyncExecutionStats> {
-        let _claim_guard = self.try_claim_pending_approval(batch_id).ok_or_else(|| {
-            anyhow!(
-                "Pending approval batch '{}' is already being executed",
-                batch_id
-            )
-        })?;
+        let _claim_guard = self
+            .try_claim_pending_approval(batch_id)
+            .ok_or_else(|| anyhow!("待审批批次 '{}' 正在执行中", batch_id))?;
         let t0 = Instant::now();
         let batch = self
             .db
             .get_pending_approval(batch_id)
             .await?
-            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+            .ok_or_else(|| anyhow!("待审批批次 '{}' 不存在", batch_id))?;
         if batch.kind == ApprovalBatchKind::OversizedMeta {
             return self
                 .execute_oversized_meta_approval_batch(batch, selected_keys, t0)
@@ -2789,7 +2786,7 @@ impl SyncCoordinator {
             .db
             .get_pending_approval(batch_id)
             .await?
-            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+            .ok_or_else(|| anyhow!("待审批批次 '{}' 不存在", batch_id))?;
         let cfg = self.db.load_config()?;
         let (live_task, effective_roots) =
             self.resolve_delete_approval_target(&batch, &cfg).await?;
@@ -3642,5 +3639,26 @@ mod startup_cleanup_tests {
         );
         remove_stage_dir_with_retry(&stage_dir);
         assert!(!crate::path_utils::to_windows_io_path(&stage_dir).exists());
+    }
+
+    #[tokio::test]
+    async fn test_stage_dir_guard_drop_inside_tokio_runtime_cleans_dir_async() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage_dir = tmp.path().join(compact_meta_stage_dir_name());
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        std::fs::write(stage_dir.join("000001.stage"), b"staged-payload").unwrap();
+
+        {
+            let _guard = StageDirGuard::new(stage_dir.clone());
+        }
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while stage_dir.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert!(
+            !stage_dir.exists(),
+            "StageDirGuard drop inside Tokio runtime must offload and remove staging dir"
+        );
     }
 }

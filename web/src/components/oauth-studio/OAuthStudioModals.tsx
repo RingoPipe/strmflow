@@ -1,4 +1,4 @@
-import { LazyModalPresence } from '../UiPrimitives';
+import { LazyModalPresence } from '../ui/LazyModalPresence';
 import type {
   AccountDriveRole,
   AccountPool,
@@ -13,7 +13,7 @@ import type { AddOAuthSessionState } from '../accounts/modals/add-account/types'
 import type { EditReauthSessionState } from '../accounts/modals/edit-account/editAccountTypes';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyModalSlot } from '../ui/LazyModalSlot';
-import type { NotifyFn } from './types';
+import { refreshAccountsDomain } from '../../stores/appDomainsStore';
 
 const addAccountModalLoader = createRetryableLazy(() =>
   import('../accounts/modals/AddAccountModal').then((m) => ({ default: m.AddAccountModal }))
@@ -58,7 +58,6 @@ interface OAuthStudioModalsState {
 }
 
 interface OAuthStudioModalsActions {
-  onTriggerJobPoll?: () => void;
   onCloseDiscovered: () => void;
   onCloseEdit: () => void;
   onCloseAdd: () => void;
@@ -69,9 +68,6 @@ interface OAuthStudioModalsActions {
   onCloseAudit: () => void;
   onCloseDirectCleanup: () => void;
   onDirectCleanupCompleted: () => Promise<void>;
-  onRefreshConfig?: () => Promise<void>;
-  onRefreshAll: () => Promise<void>;
-  notify: NotifyFn;
 }
 
 interface OAuthStudioModalsProps {
@@ -93,7 +89,6 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
     directCleanupSas,
   } = modalState;
   const {
-    onTriggerJobPoll,
     onCloseDiscovered,
     onCloseEdit,
     onCloseAdd,
@@ -104,9 +99,6 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
     onCloseAudit,
     onCloseDirectCleanup,
     onDirectCleanupCompleted,
-    onRefreshConfig,
-    onRefreshAll,
-    notify,
   } = actions;
   return (
     <>
@@ -124,8 +116,6 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
                 discovered={activeDiscovered}
                 drives={drives}
                 onClose={onCloseDiscovered}
-                onRefreshAll={onRefreshAll}
-                notify={notify}
               />
             )}
           />
@@ -155,8 +145,6 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
                 onReauthSessionChange={onEditReauthSessionChange}
                 onClearReauthSession={onClearEditReauthSession}
                 onClose={onCloseEdit}
-                onRefreshAll={onRefreshAll}
-                notify={notify}
               />
             )}
           />
@@ -181,9 +169,6 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
                 onOAuthSessionChange={onAddOAuthSessionChange}
                 onClearOAuthSession={onClearAddOAuthSession}
                 onClose={onCloseAdd}
-                onRefreshConfig={onRefreshConfig}
-                onRefreshAll={onRefreshAll}
-                notify={notify}
               />
             )}
           />
@@ -202,8 +187,7 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
               <InvalidAccountAuditModal
                 open={open}
                 onClose={onCloseAudit}
-                onCleaned={onRefreshAll}
-                notify={notify}
+                onCleaned={refreshAccountsDomain}
               />
             )}
           />
@@ -228,10 +212,8 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
                 pools={pools}
                 drives={drives}
                 activeJobs={activeJobs}
-                onTriggerJobPoll={onTriggerJobPoll}
                 onClose={onCloseDirectCleanup}
                 onCleaned={onDirectCleanupCompleted}
-                notify={notify}
               />
             )}
           />

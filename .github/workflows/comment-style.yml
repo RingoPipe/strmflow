@@ -6,17 +6,21 @@ on:
       - opened
       - reopened
       - synchronize
+  push:
+    branches:
+      - main
+      - dev
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
 
 jobs:
   comment-style:
-    name: Check PR Comment Style
+    name: Check Comment Style
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -29,7 +33,38 @@ jobs:
         run: sh scripts/check-comment-style.sh --self-test
 
       - name: Check added lines in PR diff
+        if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: sh scripts/check-comment-style.sh --range "${BASE_SHA}...${HEAD_SHA}"
+
+      - name: Check added lines in push diff
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          RANGE=""
+          if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$ZERO_SHA" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            RANGE="${BEFORE_SHA}..${AFTER_SHA}"
+          elif git rev-parse --verify "${AFTER_SHA}^" >/dev/null 2>&1; then
+            RANGE="${AFTER_SHA}^..${AFTER_SHA}"
+          fi
+
+          if [ -n "$RANGE" ]; then
+            echo "Checking comment style in range: ${RANGE}"
+            sh scripts/check-comment-style.sh --range "$RANGE"
+          else
+            echo "Checking comment style in root commit: ${AFTER_SHA}"
+            git show --format= --unified=0 --no-color --no-ext-diff --diff-filter=AMCR "$AFTER_SHA" -- src web/src tests \
+              | sh scripts/check-comment-style.sh
+          fi
+
+      - name: Check all production source files (0 violations)
+        run: sh scripts/check-comment-style.sh --prod
+
+      - name: Check full-repository baseline ratchet
+        run: sh scripts/check-comment-style.sh --all --max-violations 686

@@ -1,6 +1,5 @@
 use super::SyncCoordinator;
 use crate::db::WatchChannelCas;
-use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use anyhow::{anyhow, Result};
 use futures::stream::{self, StreamExt};
@@ -330,7 +329,7 @@ pub fn prune_watch_renewal_throttles<'a>(
 }
 
 fn classify_register_watch_error(err: &anyhow::Error) -> WatchErrorClass {
-    match GoogleDriveHub::watch_register_http_error(err) {
+    match crate::gdrive::watch_register_http_error(err) {
         Some((401, _, retry_after)) => WatchErrorClass::Transient { retry_after },
         Some((403, true, retry_after)) => WatchErrorClass::Transient { retry_after },
         Some((429 | 503, _, retry_after)) => WatchErrorClass::Transient { retry_after },
@@ -349,10 +348,11 @@ async fn stop_watch_channel_interruptible(
         return Some(Ok(()));
     }
     let mut shutdown_rx = coord.shutdown_rx();
+    let gdrive_drive = coord.gdrive.drive();
     tokio::select! {
         biased;
         _ = super::wait_for_shutdown(&mut shutdown_rx) => None,
-        res = coord.gdrive.stop_watch_channel(acc, channel_id, resource_id) => Some(res),
+        res = gdrive_drive.stop_watch_channel(acc, channel_id, resource_id) => Some(res),
     }
 }
 
@@ -507,7 +507,7 @@ async fn try_renew_drive_watch_channel_inner(
                 "WatchRenew",
                 format!("网盘 '{}' 不存在，无法续期 Webhook 通道", drive_id),
             );
-            return Err(anyhow!("drive '{}' not found", drive_id));
+            return Err(anyhow!("网盘 '{}' 不存在", drive_id));
         }
         LoadedWatchTarget::MissingAccount { drive, account_id } => {
             if !mode.matches_target(&drive, fresh_now_ms) {
@@ -550,9 +550,9 @@ async fn try_renew_drive_watch_channel_inner(
                 ),
             );
             return Err(anyhow!(
-                "watch account '{}' for drive '{}' not found",
-                account_id,
-                drive_id
+                "网盘 '{}' 绑定的 Watch 账号 '{}' 不存在",
+                drive_id,
+                account_id
             ));
         }
     };
@@ -594,7 +594,7 @@ async fn try_renew_drive_watch_channel_inner(
             ),
         );
         return Err(anyhow!(
-            "drive '{}' has empty start_page_token",
+            "网盘 '{}' 缺少有效变更游标 (start_page_token)",
             fresh_drive.drive_id
         ));
     }
@@ -619,14 +619,33 @@ async fn try_renew_drive_watch_channel_inner(
             );
             return Ok(WatchRenewalAttemptOutcome::Skipped);
         }
-        res = coord.gdrive.register_watch_channel(
-            &acc,
-            &fresh_drive.drive_id,
-            fresh_drive.is_team_drive,
-            &fresh_drive.start_page_token,
-            &cb,
-            gd_webhook_secret,
-        ) => match res {
+        res = async {
+            if enforce_throttle {
+                coord
+                    .gdrive
+                    .drive().register_watch_channel_for_scheduler(
+                        &acc,
+                        &fresh_drive.drive_id,
+                        fresh_drive.is_team_drive,
+                        &fresh_drive.start_page_token,
+                        &cb,
+                        gd_webhook_secret,
+                    )
+                    .await
+            } else {
+                coord
+                    .gdrive
+                    .drive().register_watch_channel(
+                        &acc,
+                        &fresh_drive.drive_id,
+                        fresh_drive.is_team_drive,
+                        &fresh_drive.start_page_token,
+                        &cb,
+                        gd_webhook_secret,
+                    )
+                    .await
+            }
+        } => match res {
             Ok(reg) => reg,
             Err(err) => {
                 record_register_watch_failure(
@@ -1256,6 +1275,7 @@ pub fn schedule_watch_reconciliation(coord: &SyncCoordinator) -> bool {
 mod tests {
     use super::*;
     use crate::db::Database;
+    use crate::gdrive::GoogleDriveHub;
     use crate::integrations::IntegrationDispatcher;
     use tempfile::TempDir;
 

@@ -41,7 +41,7 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
       ? 'border-border-success bg-surface-success text-ink-success'
       : status === 'error'
         ? 'border-border-danger bg-surface-danger text-ink-danger'
-        : 'border-control-border bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 hover:border-control-border-hover text-slate-600 dark:text-zinc-300';
+        : 'border-control-border bg-surface-subtle hover:bg-surface-card dark:hover:bg-surface-elevated hover:border-control-border-hover text-ink-secondary hover:text-ink-primary';
 
   return (
     <span className="inline-flex shrink-0">

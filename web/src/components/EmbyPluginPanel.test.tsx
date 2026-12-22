@@ -1,11 +1,19 @@
-import { useState } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { authApi } from '../api/auth';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
 import { EmbyPluginPanel } from './EmbyPluginPanel';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import type { AppConfig, EmbyServerConfig, SyncTask } from '../types';
-import { installFetchRouter, jsonResponse, makeConfig, makeTask } from '../test/fixtures';
+import {
+  installFetchRouter,
+  jsonResponse,
+  makeConfig,
+  makeOverview,
+  makeTask,
+} from '../test/fixtures';
 
 function makeEmbyServer(overrides: Partial<EmbyServerConfig> = {}): EmbyServerConfig {
   return {
@@ -28,38 +36,34 @@ function renderEmbyPanel(options?: {
   config?: AppConfig;
   tasks?: SyncTask[];
   onSaveConfig?: (next: AppConfig) => Promise<void>;
-  notify?: ReturnType<typeof vi.fn>;
 }) {
-  const notify = options?.notify ?? vi.fn();
   const initialConfig = options?.config ?? makeConfig();
   const tasks = options?.tasks ?? [makeTask()];
   const onSaveConfig = options?.onSaveConfig ?? vi.fn(async () => {});
 
-  function Harness() {
-    const [cfg, setCfg] = useState<AppConfig>(initialConfig);
-    return (
-      <ConfirmProvider>
-        <EmbyPluginPanel
-          config={cfg}
-          tasks={tasks}
-          onSaveConfig={async (next) => {
-            await onSaveConfig(next);
-            setCfg(structuredClone(next));
-          }}
-          notify={notify}
-        />
-      </ConfirmProvider>
-    );
-  }
+  setAppDomainsStateForTest({ config: initialConfig, tasks });
+  vi.spyOn(authApi, 'saveConfig').mockImplementation(async (next) => {
+    await onSaveConfig(next);
+    return structuredClone(next);
+  });
+  vi.spyOn(authApi, 'getOverview').mockResolvedValue(makeOverview());
 
-  const view = render(<Harness />);
-  return { ...view, notify, onSaveConfig };
+  const view = render(
+    <ConfirmProvider>
+      <EmbyPluginPanel />
+    </ConfirmProvider>
+  );
+  return { ...view, onSaveConfig };
 }
 
 describe('EmbyPluginPanel', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('renders empty state, validates required server fields, generates path mapping from task, and saves a server', async () => {
     const user = userEvent.setup();
-    const { notify, onSaveConfig } = renderEmbyPanel({
+    const { onSaveConfig } = renderEmbyPanel({
       config: makeConfig({ emby_servers: [] }),
       tasks: [
         makeTask({ id: 'task-1', name: 'Movies Sync', strm_output_dir: '/data/strm/Movies' }),
@@ -74,7 +78,9 @@ describe('EmbyPluginPanel', () => {
 
     // Saving without API Key triggers validation error
     await user.click(within(dialog).getByRole('button', { name: '保存' }));
-    expect(notify).toHaveBeenCalledWith('error', '请填写名称、内网地址与 API Key');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请填写名称、内网地址与 API Key' })
+    );
     expect(onSaveConfig).not.toHaveBeenCalled();
 
     // Fill API Key and generate path mapping from task helper
@@ -88,7 +94,9 @@ describe('EmbyPluginPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    expect(notify).toHaveBeenCalledWith('success', 'Emby 服务器已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Emby 服务器已保存' })
+    );
     expect(await screen.findByText('主 Emby')).toBeInTheDocument();
     expect(screen.getByText('主服')).toBeInTheDocument();
   });
@@ -107,14 +115,16 @@ describe('EmbyPluginPanel', () => {
       }),
     });
 
-    const { notify, onSaveConfig } = renderEmbyPanel({
+    const { onSaveConfig } = renderEmbyPanel({
       config: makeConfig({ emby_servers: [makeEmbyServer()] }),
     });
 
     // Inline test connection
     await user.click(screen.getByRole('button', { name: '测试连接' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', 'Home Emby v4.8.10 (1 个媒体库)');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: 'Home Emby v4.8.10 (1 个媒体库)' })
+      );
     });
 
     // Toggle server enabled switch via accessible aria-label, then re-enable before force refresh
@@ -161,7 +171,9 @@ describe('EmbyPluginPanel', () => {
       sync_external_subtitles: true,
       extract_missing_media_info: true,
     });
-    expect(notify).toHaveBeenCalledWith('success', '已下发刷新指令');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已下发刷新指令' })
+    );
 
     // Switch back to servers tab and test destructive deletion cancel + confirm
     await user.click(screen.getByRole('tab', { name: /服务器列表/ }));
@@ -185,7 +197,7 @@ describe('EmbyPluginPanel', () => {
       'POST /api/emby/force-refresh': () => jsonResponse({ error: 'Emby 连接拒绝' }, 502),
     });
 
-    const { notify } = renderEmbyPanel({
+    renderEmbyPanel({
       config: makeConfig({ emby_servers: [makeEmbyServer()] }),
     });
 
@@ -193,19 +205,23 @@ describe('EmbyPluginPanel', () => {
 
     // Empty path blocked with validation message
     await user.click(screen.getByRole('button', { name: /立即刷新/ }));
-    expect(notify).toHaveBeenCalledWith('error', '请填写刷新路径');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请填写刷新路径' })
+    );
 
     // Fill path and trigger error response
     await user.type(screen.getByRole('textbox', { name: /目录或文件路径/ }), '/mnt/strm/Anime');
     await user.click(screen.getByRole('button', { name: /立即刷新/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'Emby 连接拒绝');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'Emby 连接拒绝' })
+      );
     });
   });
 
   it('manages Emby webhook secret reset, sync-delete options, and save flow', async () => {
     const user = userEvent.setup();
-    const { notify, onSaveConfig } = renderEmbyPanel({
+    const { onSaveConfig } = renderEmbyPanel({
       config: makeConfig({
         server: { ...makeConfig().server, public_url: 'https://strm.example.com' },
       }),
@@ -242,12 +258,14 @@ describe('EmbyPluginPanel', () => {
     expect(saved.emby_webhook.sync_delete_enabled).toBe(true);
     expect(saved.emby_webhook.sync_delete_exclude_dirs).toBe('收藏;纪录片');
     expect(saved.emby_webhook.callback_secret).toMatch(/^[0-9a-f]{32}$/);
-    expect(notify).toHaveBeenCalledWith('success', 'Emby Webhook 配置已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Emby Webhook 配置已保存' })
+    );
   });
 
   it('keeps UnsavedChangesBar aligned across all four tabs when MoviePilot or Webhook drafts are dirty', async () => {
     const user = userEvent.setup();
-    const { notify, onSaveConfig } = renderEmbyPanel({
+    const { onSaveConfig } = renderEmbyPanel({
       config: makeConfig({ emby_servers: [makeEmbyServer()] }),
     });
 
@@ -286,7 +304,9 @@ describe('EmbyPluginPanel', () => {
     const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
     expect(saved.moviepilot?.host).toBe('http://mp.lan:3000');
     expect(saved.emby_webhook.callback_secret).toMatch(/^[0-9a-f]{32}$/);
-    expect(notify).toHaveBeenCalledWith('success', 'Webhook 与 MoviePilot 配置已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Webhook 与 MoviePilot 配置已保存' })
+    );
     expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
 
     // Dirty MoviePilot again, switch to refresh tab, and discard

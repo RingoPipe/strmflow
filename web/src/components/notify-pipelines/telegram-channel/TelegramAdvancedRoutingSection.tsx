@@ -1,14 +1,10 @@
 import { memo, useId, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
-import {
-  DisclosureButton,
-  FieldInput,
-  FormRow,
-  Panel,
-  SecretInput,
-  Switch,
-  inputCls,
-} from '../../UiPrimitives';
+import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
+import { DisclosureButton } from '../../ui/DisclosureButton';
+import { FieldInput, FormRow, Switch } from '../../ui/FormControls';
+import { Panel } from '../../ui/Layout';
+import { SecretInput } from '../../ui/SecretInput';
+import { inputCls } from '../../ui/styles';
 import {
   TELEGRAM_TEMPLATE_EVENTS,
   type TelegramTemplateEventKey,
@@ -70,18 +66,11 @@ export const TelegramAdvancedRoutingSection = memo(function TelegramAdvancedRout
             自建 API 代理、超级群 Topic 线程分流、静默推送、内容保护与 Emby 同季连发合并
           </div>
         </div>
-        {showAdvanced ? (
-          <ChevronDown className="h-4 w-4 text-ink-muted" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="h-4 w-4 text-ink-muted" aria-hidden="true" />
-        )}
+        <DisclosureChevron expanded={showAdvanced} className="text-ink-muted" />
       </DisclosureButton>
 
-      {showAdvanced && (
-        <div
-          id={advancedPanelId}
-          className="mt-4 pt-4 border-t border-border-subtle max-w-2xl space-y-1"
-        >
+      <CollapsiblePanel open={showAdvanced} id={advancedPanelId}>
+        <div className="mt-4 pt-4 border-t border-border-subtle max-w-2xl space-y-1">
           <FormRow
             label="API 代理地址"
             tip="留空默认 https://api.telegram.org；切换域名时须重新填写 Bot Token"
@@ -219,7 +208,7 @@ export const TelegramAdvancedRoutingSection = memo(function TelegramAdvancedRout
             </div>
           </div>
         </div>
-      )}
+      </CollapsiblePanel>
     </Panel>
   );
 });

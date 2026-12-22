@@ -114,7 +114,7 @@ fn plan_folder_download_jobs(
     else {
         return Ok(());
     };
-    std::fs::create_dir_all(&folder_dst)?;
+    crate::path_utils::create_dir_all_inheriting_perms(&folder_dst)?;
     let mut folder_validator = ScopedRootValidator::with_guards(
         &folder_dst,
         Some(allowed_roots.to_vec()),
@@ -145,7 +145,7 @@ fn plan_folder_download_jobs(
             continue;
         };
         if let Some(p) = target.parent() {
-            let _ = std::fs::create_dir_all(p);
+            let _ = crate::path_utils::create_dir_all_inheriting_perms(p);
         }
         plan.jobs.push(PendingFmDownload {
             file_id: child.id,
@@ -178,7 +178,7 @@ async fn plan_cloud_download_jobs(
                 dst_path_raw.trim(),
                 &allowed_roots,
             )?;
-            std::fs::create_dir_all(&dst_dir)?;
+            crate::path_utils::create_dir_all_inheriting_perms(&dst_dir)?;
             let data_dir = coord_plan.db.data_dir().map(Path::to_path_buf);
             let mut dst_validator = ScopedRootValidator::with_guards(
                 &dst_dir,

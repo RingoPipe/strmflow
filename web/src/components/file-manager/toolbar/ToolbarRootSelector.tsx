@@ -1,43 +1,25 @@
 import { Cloud, HardDrive, Lock, Radio, X } from 'lucide-react';
-import type { FmListResp, FmStorageMedium } from '../../../types';
-import { FilterSelect, MetaTag, btnGhostCls, selectInlineCls } from '../../UiPrimitives';
+import { FilterSelect } from '../../ui/FormControls';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
+import { btnGhostCls, selectInlineCls } from '../../ui/styles';
+import { useFilePaneMeta, useFilePaneNavigation } from '../context/filePaneContext';
 import { formatMediumOptionLabel } from './toolbarHelpers';
 
-interface ToolbarRootSelectorProps {
-  paneLabel?: string;
-  isActivePane: boolean;
-  isGdrive: boolean;
-  readOnly: boolean;
-  activeMedium: FmStorageMedium | null;
-  localMedia: FmStorageMedium[];
-  mountMedia: FmStorageMedium[];
-  gdriveMedia: FmStorageMedium[];
-  listing: FmListResp | null;
-  loading: boolean;
-  liveMode: boolean;
-  onSelectMedium: (mediumId: string) => void;
-  onRemoveCustomRoot: () => void;
-  onLiveRefresh: () => void;
-  onLiveModeChange: (live: boolean) => void;
-}
+export function ToolbarRootSelector() {
+  const {
+    paneLabel,
+    isActivePane,
+    isGdrive,
+    readOnly,
+    activeMedium,
+    localMedia,
+    mountMedia,
+    gdriveMedia,
+    setSelectedMediumId,
+    handleRemoveCustomRoot,
+  } = useFilePaneMeta();
+  const { listing, loading, liveMode, setLiveMode, refreshCurrent } = useFilePaneNavigation();
 
-export function ToolbarRootSelector({
-  paneLabel,
-  isActivePane,
-  isGdrive,
-  readOnly,
-  activeMedium,
-  localMedia,
-  mountMedia,
-  gdriveMedia,
-  listing,
-  loading,
-  liveMode,
-  onSelectMedium,
-  onRemoveCustomRoot,
-  onLiveRefresh,
-  onLiveModeChange,
-}: ToolbarRootSelectorProps) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-border-subtle bg-surface-subtle/60">
       <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -61,7 +43,7 @@ export function ToolbarRootSelector({
           <FilterSelect
             label="选择网盘或目录"
             value={activeMedium?.id || ''}
-            onChange={(e) => onSelectMedium(e.target.value)}
+            onChange={(e) => setSelectedMediumId(e.target.value)}
             className={`${selectInlineCls} lg:h-8 text-xs flex-1 min-w-0`}
           >
             {localMedia.length > 0 && (
@@ -97,7 +79,7 @@ export function ToolbarRootSelector({
               type="button"
               title="移除该自定义快捷目录"
               aria-label="移除该自定义快捷目录"
-              onClick={onRemoveCustomRoot}
+              onClick={() => void handleRemoveCustomRoot()}
               className="h-11 w-11 lg:h-8 lg:w-8 inline-flex items-center justify-center rounded-md border border-border-default bg-surface-card text-ink-muted hover:text-ink-danger hover:border-border-danger transition-colors shrink-0"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -120,7 +102,7 @@ export function ToolbarRootSelector({
             <button
               type="button"
               disabled={loading}
-              onClick={onLiveRefresh}
+              onClick={() => void refreshCurrent(true)}
               title="实时拉取当前目录并同步本地树"
               className={`${btnGhostCls} lg:h-7 text-[11px]`}
             >
@@ -134,7 +116,7 @@ export function ToolbarRootSelector({
               <input
                 type="checkbox"
                 checked={liveMode}
-                onChange={(e) => onLiveModeChange(e.target.checked)}
+                onChange={(e) => setLiveMode(e.target.checked)}
                 className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400 h-3.5 w-3.5"
               />
               实时模式

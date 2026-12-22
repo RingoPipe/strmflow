@@ -1,6 +1,8 @@
 import { ArrowRight, Loader2, Trash2 } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import { FieldGroup, Modal, btnDangerCls, btnSecondaryCls } from '../../UiPrimitives';
+import { FieldGroup } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';
 
 export function PoolDeleteModal({
   open = true,
@@ -50,11 +52,11 @@ export function PoolDeleteModal({
     >
       <div className="space-y-3 text-xs">
         <FieldGroup
-          legend="删除号池后，已绑定此号池的共享盘会自动回落到网盘主账号，不会影响任何云端文件。请选择对池内本地账号的处理方式："
+          legend="删除后，绑定共享盘将回落到主账号，不影响云端文件。选择本地账号处理方式："
           legendClassName="block w-full p-0 mb-3 text-slate-600 dark:text-zinc-300"
         >
           <div className="space-y-2">
-            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5 cursor-pointer">
+            <label className="flex items-start gap-2.5 rounded-lg border border-border-default p-2.5 cursor-pointer">
               <input
                 type="radio"
                 name="deletePoolScope"
@@ -71,7 +73,7 @@ export function PoolDeleteModal({
                 </div>
               </div>
             </label>
-            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card p-2.5 cursor-pointer">
+            <label className="flex items-start gap-2.5 rounded-lg border border-border-default bg-surface-card p-2.5 cursor-pointer">
               <input
                 type="radio"
                 name="deletePoolScope"
@@ -91,7 +93,7 @@ export function PoolDeleteModal({
             </label>
           </div>
         </FieldGroup>
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-2.5 flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-ink-muted">
             需要连同共享盘权限、域名群组或 GCP 云端 SA 一起彻底清理？
           </span>
@@ -101,9 +103,9 @@ export function PoolDeleteModal({
               onClose();
               onOpenFullCleanup(pool);
             }}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-surface-card px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded border border-control-border bg-surface-card px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-surface-subtle"
           >
-            <span>打开全链路清理</span>
+            <span>打开云端与本地清理</span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0" />
           </button>
         </div>

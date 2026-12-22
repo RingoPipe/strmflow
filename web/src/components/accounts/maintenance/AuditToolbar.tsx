@@ -1,5 +1,5 @@
 import type { AccountAuditResp } from '../../../types';
-import { ToggleButton, ToggleButtonGroup } from '../../UiPrimitives';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { getAuditFilterTabs, type AuditCleanupMode, type AuditFilterMode } from './auditHelpers';
 
 interface AuditToolbarProps {
@@ -30,7 +30,7 @@ export function AuditToolbar({
       <div className="flex flex-wrap items-center gap-2">
         <ToggleButtonGroup
           ariaLabel="体检结果筛选"
-          className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5"
+          className="inline-flex items-center rounded-lg border border-border-default bg-surface-card p-0.5"
         >
           {tabs.map((tab) => (
             <ToggleButton

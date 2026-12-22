@@ -4,8 +4,11 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../../../types';
-import { MetaTag, ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
-import { DriveRoleBadge, HealthBadge } from '../poolScalePresets';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
+import { ScrollableTable } from '../../ui/ScrollableTable';
+import { tableTdCls, tableThCls } from '../../ui/styles';
+import { DriveRoleBadge } from '../../accounts/DriveRoleBadge';
+import { HealthBadge } from '../HealthBadge';
 
 interface PoolMemberTableProps {
   members: GoogleAccount[];

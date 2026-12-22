@@ -1,14 +1,12 @@
 import { useId } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
-import {
-  AlertBanner,
-  CopyButton,
-  DisclosureButton,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-  inputCls,
-} from '../../../UiPrimitives';
+import { ExternalLink } from 'lucide-react';
+import { AlertBanner } from '../../../ui/AlertBanner';
+import { CollapsiblePanel, DisclosureChevron } from '../../../ui/CollapsiblePanel';
+import { CopyButton } from '../../../ui/CopyButton';
+import { DisclosureButton } from '../../../ui/DisclosureButton';
+import { Switch } from '../../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../../ui/ToggleButtonGroup';
+import { inputCls } from '../../../ui/styles';
 import type { DriveScopeChoice } from '../../oauthScopeHelpers';
 import { DRIVE_SCOPE_OPTIONS, RCLONE_LOCAL_REDIRECT_URI } from './editAccountHelpers';
 import type { EditAccountBusyAction, EditingAccountState } from './editAccountTypes';
@@ -37,7 +35,7 @@ export function OAuthScopeReauthSection({
   const advancedReauthId = useId();
 
   return (
-    <div className="mt-3 border-t border-slate-200 dark:border-zinc-800 pt-3 space-y-3">
+    <div className="mt-3 border-t border-border-default pt-3 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
@@ -60,7 +58,7 @@ export function OAuthScopeReauthSection({
         </span>
         <ToggleButtonGroup
           ariaLabel="Google Drive 访问权限"
-          className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5 text-xs"
+          className="inline-flex items-center rounded-lg border border-border-default bg-surface-card p-0.5 text-xs"
         >
           {DRIVE_SCOPE_OPTIONS.map((opt) => {
             const active = editingAcc.driveScope === opt.key;
@@ -82,7 +80,7 @@ export function OAuthScopeReauthSection({
         </ToggleButtonGroup>
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-zinc-800 pt-2.5">
+      <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
         <div>
           <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
             GCP 自动建 SA 权限 <code className="text-[11px] text-ink-muted">(cloud-platform)</code>
@@ -98,7 +96,7 @@ export function OAuthScopeReauthSection({
         />
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-zinc-800 pt-2.5">
+      <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
         <div>
           <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
             域名组织群组管理{' '}
@@ -122,7 +120,7 @@ export function OAuthScopeReauthSection({
       )}
 
       {editingAcc.reauthUrl && (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-2.5">
+        <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
               重新授权链接已生成（完成后将自动原位更新当前账号）
@@ -140,7 +138,7 @@ export function OAuthScopeReauthSection({
               <CopyButton text={editingAcc.reauthUrl} label="复制链接" />
             </div>
           </div>
-          <div className="truncate rounded bg-surface-card border border-slate-200 dark:border-zinc-800 px-2 py-1 font-mono text-[11px] text-slate-600 dark:text-zinc-300">
+          <div className="truncate rounded bg-surface-card border border-border-default px-2 py-1 font-mono text-[11px] text-slate-600 dark:text-zinc-300">
             {editingAcc.reauthUrl}
           </div>
           <div className="text-[11px] text-ink-muted">
@@ -153,30 +151,22 @@ export function OAuthScopeReauthSection({
         </div>
       )}
 
-      <div className="border-t border-slate-200/70 dark:border-zinc-800 pt-2">
+      <div className="border-t border-border-subtle pt-2">
         <DisclosureButton
           expanded={editingAcc.showAdvancedReauth}
           controlsId={advancedReauthId}
           onClick={() => onPatch({ showAdvancedReauth: !editingAcc.showAdvancedReauth })}
           className="inline-flex items-center gap-1 rounded text-[11px] font-medium text-ink-muted hover:text-ink-primary transition-colors"
         >
-          {editingAcc.showAdvancedReauth ? (
-            <>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>收起自定义回调 / 桌面端手动换取</span>
-            </>
-          ) : (
-            <>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>桌面端 / rclone 客户端（localhost 回调）？展开手动回调设置</span>
-            </>
-          )}
+          <DisclosureChevron expanded={editingAcc.showAdvancedReauth} sizeCls="h-3.5 w-3.5" />
+          <span>
+            {editingAcc.showAdvancedReauth
+              ? '收起自定义回调 / 桌面端手动换取'
+              : '桌面端 / rclone 客户端（localhost 回调）？展开手动回调设置'}
+          </span>
         </DisclosureButton>
-        {editingAcc.showAdvancedReauth && (
-          <div
-            id={advancedReauthId}
-            className="mt-2 space-y-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card p-2.5"
-          >
+        <CollapsiblePanel open={editingAcc.showAdvancedReauth} id={advancedReauthId}>
+          <div className="mt-2 space-y-2 rounded-md border border-border-default bg-surface-card p-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-ink-muted">回调 URI：</span>
               <input
@@ -194,14 +184,14 @@ export function OAuthScopeReauthSection({
                     reauthUrl: '',
                   })
                 }
-                className="h-7 rounded border border-slate-200 dark:border-zinc-700 px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
+                className="h-7 rounded border border-border-default px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle"
               >
                 默认回调
               </button>
               <button
                 type="button"
                 onClick={() => onPatch({ reauthRedirectUri: 'http://127.0.0.1', reauthUrl: '' })}
-                className="h-7 rounded border border-slate-200 dark:border-zinc-700 px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
+                className="h-7 rounded border border-border-default px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle"
               >
                 127.0.0.1 本地回调
               </button>
@@ -210,7 +200,7 @@ export function OAuthScopeReauthSection({
                 onClick={() =>
                   onPatch({ reauthRedirectUri: RCLONE_LOCAL_REDIRECT_URI, reauthUrl: '' })
                 }
-                className="h-7 rounded border border-slate-200 dark:border-zinc-700 px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
+                className="h-7 rounded border border-border-default px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle"
               >
                 rclone 本地回调
               </button>
@@ -233,7 +223,7 @@ export function OAuthScopeReauthSection({
               </button>
             </div>
           </div>
-        )}
+        </CollapsiblePanel>
       </div>
     </div>
   );

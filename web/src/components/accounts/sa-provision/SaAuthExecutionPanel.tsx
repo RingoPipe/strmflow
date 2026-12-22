@@ -1,14 +1,40 @@
 import { Loader2, Play } from 'lucide-react';
-import { Panel, btnPrimaryCls } from '../../UiPrimitives';
-import { SaAuthModeConfigurator } from '../SaAuthModeConfigurator';
+import { Panel } from '../../ui/Layout';
+import { btnPrimaryCls } from '../../ui/styles';
+import { SaAuthModeConfigurator, type SaAuthFormValue } from '../SaAuthModeConfigurator';
 import type { SaAutoProvisionController } from './useSaAutoProvision';
 
 interface SaAuthExecutionPanelProps {
   ctrl: SaAutoProvisionController;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
-export function SaAuthExecutionPanel({ ctrl, notify }: SaAuthExecutionPanelProps) {
+export function SaAuthExecutionPanel({ ctrl }: SaAuthExecutionPanelProps) {
+  const authFormValue: SaAuthFormValue = {
+    authMode: ctrl.authMode,
+    orgGroupAccountId: ctrl.orgGroupAccountId,
+    groupEmail: ctrl.groupEmail,
+    groupName: ctrl.groupName,
+    createGroupIfMissing: ctrl.createGroupIfMissing,
+    driveAdminAccountId: ctrl.driveAdminAccountId,
+    driveRole: ctrl.driveRole,
+    selectedDriveIds: ctrl.selectedDriveIds,
+  };
+
+  const handleAuthFormChange = (patch: Partial<SaAuthFormValue>) => {
+    if (patch.authMode !== undefined) ctrl.setAuthMode(patch.authMode);
+    if (patch.orgGroupAccountId !== undefined) ctrl.setOrgGroupAccountId(patch.orgGroupAccountId);
+    if (patch.groupEmail !== undefined) ctrl.setGroupEmail(patch.groupEmail);
+    if (patch.groupName !== undefined) ctrl.setGroupName(patch.groupName);
+    if (patch.createGroupIfMissing !== undefined) {
+      ctrl.setCreateGroupIfMissing(patch.createGroupIfMissing);
+    }
+    if (patch.driveAdminAccountId !== undefined) {
+      ctrl.setDriveAdminAccountId(patch.driveAdminAccountId);
+    }
+    if (patch.driveRole !== undefined) ctrl.setDriveRole(patch.driveRole);
+    if (patch.selectedDriveIds !== undefined) ctrl.setSelectedDriveIds(patch.selectedDriveIds);
+  };
+
   return (
     <Panel title="共享盘授权方式">
       <div className="space-y-4">
@@ -16,22 +42,8 @@ export function SaAuthExecutionPanel({ ctrl, notify }: SaAuthExecutionPanelProps
           variant="wizard"
           oauthAccounts={ctrl.oauthAccounts}
           teamDrives={ctrl.teamDrives}
-          authMode={ctrl.authMode}
-          onAuthModeChange={ctrl.setAuthMode}
-          orgGroupAccountId={ctrl.orgGroupAccountId}
-          onOrgGroupAccountIdChange={ctrl.setOrgGroupAccountId}
-          groupEmail={ctrl.groupEmail}
-          onGroupEmailChange={ctrl.setGroupEmail}
-          groupName={ctrl.groupName}
-          onGroupNameChange={ctrl.setGroupName}
-          createGroupIfMissing={ctrl.createGroupIfMissing}
-          onCreateGroupIfMissingChange={ctrl.setCreateGroupIfMissing}
-          driveAdminAccountId={ctrl.driveAdminAccountId}
-          onDriveAdminAccountIdChange={ctrl.setDriveAdminAccountId}
-          driveRole={ctrl.driveRole}
-          onDriveRoleChange={ctrl.setDriveRole}
-          selectedDriveIds={ctrl.selectedDriveIds}
-          onSelectedDriveIdsChange={ctrl.setSelectedDriveIds}
+          value={authFormValue}
+          onChange={handleAuthFormChange}
           fallbackFreeGroupScanAccountId={ctrl.gcpAccountId}
           checkPoolId={
             ctrl.sourceMode === 'existing_pool'
@@ -39,7 +51,6 @@ export function SaAuthExecutionPanel({ ctrl, notify }: SaAuthExecutionPanelProps
               : ctrl.targetPoolId || undefined
           }
           fieldErrors={ctrl.fieldErrors}
-          notify={notify}
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

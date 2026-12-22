@@ -3,14 +3,11 @@ import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } 
 import type { FmEntry, FmPreviewResp } from '../../../types';
 import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
-import {
-  AlertBanner,
-  Modal,
-  SkeletonTextBlock,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  textareaCls,
-} from '../../UiPrimitives';
+import { notify } from '../../../stores/toastStore';
+import { AlertBanner } from '../../ui/AlertBanner';
+import { Modal } from '../../ui/Modal';
+import { SkeletonTextBlock } from '../../ui/Status';
+import { btnPrimaryCls, btnSecondaryCls, textareaCls } from '../../ui/styles';
 import { formatBytes } from '../../../utils/format';
 import { getErrorMessage } from '../../../utils/error';
 
@@ -22,7 +19,6 @@ export function PreviewEditModal({
   readOnly,
   onClose,
   onSaved,
-  notify,
 }: {
   open?: boolean;
   medium: string;
@@ -31,7 +27,6 @@ export function PreviewEditModal({
   readOnly: boolean;
   onClose: () => void;
   onSaved: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const [data, setData] = useState<FmPreviewResp | null>(null);
   const [content, setContent] = useState('');
@@ -152,7 +147,7 @@ export function PreviewEditModal({
         </AlertBanner>
       ) : data?.preview_kind === 'image' ? (
         <div className="flex flex-col items-center gap-3">
-          <div className="w-full rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-surface-canvas/60 p-3 flex items-center justify-center min-h-[260px]">
+          <div className="w-full rounded-lg border border-border-default bg-slate-100/70 dark:bg-surface-canvas/60 p-3 flex items-center justify-center min-h-[260px]">
             <img
               src={fileManagerApi.fmRawUrl({ medium, drive_id: driveId, item_id: item.id })}
               alt={data.name}
@@ -174,7 +169,7 @@ export function PreviewEditModal({
                   ? 'border-border-success bg-surface-success/70 text-ink-success'
                   : data.strm_target_exists === false
                     ? 'border-border-warning bg-surface-warning/70 text-ink-warning'
-                    : 'border-slate-200 dark:border-zinc-800 bg-surface-subtle text-slate-600 dark:text-zinc-300'
+                    : 'border-border-default bg-surface-subtle text-slate-600 dark:text-zinc-300'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
@@ -207,7 +202,7 @@ export function PreviewEditModal({
           )}
         </div>
       ) : (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/50 p-6 text-center space-y-2">
+        <div className="rounded-lg border border-border-default bg-surface-subtle/50 p-6 text-center space-y-2">
           <FileText className="h-8 w-8 mx-auto text-ink-muted" />
           <div className="text-sm font-medium text-slate-800 dark:text-zinc-200">{data?.name}</div>
           <div className="text-xs text-ink-muted">

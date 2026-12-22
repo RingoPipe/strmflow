@@ -77,7 +77,7 @@ describe('StreamPolicyControls', () => {
 
       const capBtn = screen.getByRole('button', { name: /高级上限/ });
       expect(capBtn).toHaveTextContent('高级上限');
-      expect(capBtn.querySelector('svg.lucide-chevron-down')).toBeInTheDocument();
+      expect(capBtn.querySelector('svg.lucide-chevron-right')).toHaveClass('rotate-90');
     });
   });
 

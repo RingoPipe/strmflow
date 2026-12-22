@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { WorkflowsPanel } from './workflows';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
 import {
   installFetchRouter,
   makeConfig,
@@ -11,10 +13,22 @@ import {
   makeWorkflow,
 } from '../test/fixtures';
 
+function renderWorkflowsPanel() {
+  setAppDomainsStateForTest({
+    config: makeConfig(),
+    drives: [makeDrive()],
+    tasks: [makeTask()],
+  });
+  return render(
+    <ConfirmProvider>
+      <WorkflowsPanel />
+    </ConfirmProvider>
+  );
+}
+
 describe('WorkflowsPanel DAG interactions and trigger editors', () => {
   it('prevents duplicate edges, supports node/edge deletion, auto-layout, cron/webhook updates, and persists via PUT', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const wf = makeWorkflow({
       id: 'wf-1',
       name: 'Nightly Sync',
@@ -56,24 +70,16 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'PUT /api/workflows/wf-1': (req) => req.body,
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={notify}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     // Wait for workflow to load and display webhook URL in default inspector
     const webhookCopyBtn = await screen.findByTitle('复制 URL');
     const webhookInput = screen.getByDisplayValue(/\/api\/workflows\/wf-1\/trigger/);
     expect(webhookInput).toBeInTheDocument();
     await user.click(webhookCopyBtn);
-    expect(notify).toHaveBeenCalledWith('success', '已复制 Webhook 触发 URL');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已复制 Webhook 触发 URL' })
+    );
 
     // Select cron trigger node on canvas
     await user.click(screen.getByText('定时触发'));
@@ -151,17 +157,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-undo/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     const undoBtn = await screen.findByRole('button', { name: '撤销' });
     const redoBtn = screen.getByRole('button', { name: '重做' });
@@ -218,17 +214,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-pop/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     const trigger = await screen.findByRole('button', { name: /添加节点/ });
     await user.click(trigger);
@@ -309,17 +295,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-a11y/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     // Wait for canvas to load
     const deleteNodeBtn = await screen.findByRole('button', { name: '删除节点 条件判断' });
@@ -407,17 +383,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-b/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     await screen.findByDisplayValue('Workflow A');
 
@@ -457,17 +423,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-meta/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     const nameInput = await screen.findByLabelText('工作流名称');
     const undoBtn = screen.getByRole('button', { name: '撤销' });
@@ -540,17 +496,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-layout/runs': () => [],
     });
 
-    const { container } = render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    const { container } = renderWorkflowsPanel();
 
     await screen.findByDisplayValue('Responsive Flow');
 
@@ -579,7 +525,10 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'relative'
     );
 
-    const inspectorRoot = editorBody?.lastElementChild;
+    const inspectorWrapper = editorBody?.lastElementChild;
+    expect(inspectorWrapper).toHaveAttribute('data-testid', 'workflow-right-sidebar');
+    expect(inspectorWrapper).toHaveAttribute('data-state', 'open');
+    const inspectorRoot = inspectorWrapper?.firstElementChild;
     expect(inspectorRoot).toHaveClass(
       'w-full',
       'xl:w-80',
@@ -594,6 +543,103 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
     expect(inspectorBody).not.toHaveClass('overflow-y-auto');
   });
 
+  it('toggles left and right sidebar collapsed states with inert, aria-hidden, and width classes', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-sidebar', name: 'Sidebar Flow' });
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-sidebar/runs': () => [],
+    });
+
+    renderWorkflowsPanel();
+
+    await screen.findByDisplayValue('Sidebar Flow');
+
+    const leftSidebar = screen.getByTestId('workflow-left-sidebar');
+    const rightSidebar = screen.getByTestId('workflow-right-sidebar');
+
+    expect(leftSidebar).toHaveAttribute('data-state', 'open');
+    expect(leftSidebar).not.toHaveAttribute('aria-hidden');
+    expect(leftSidebar).not.toHaveAttribute('inert');
+    expect(leftSidebar).toHaveClass('lg:w-64', 'opacity-100');
+
+    expect(rightSidebar).toHaveAttribute('data-state', 'open');
+    expect(rightSidebar).not.toHaveAttribute('aria-hidden');
+    expect(rightSidebar).not.toHaveAttribute('inert');
+    expect(rightSidebar).toHaveClass('xl:w-80', 'opacity-100');
+
+    await user.click(screen.getByRole('button', { name: '折叠工作流列表' }));
+    expect(leftSidebar).toHaveAttribute('data-state', 'closed');
+    expect(leftSidebar).toHaveAttribute('aria-hidden', 'true');
+    expect(leftSidebar).toHaveAttribute('inert');
+    expect(leftSidebar).toHaveClass('lg:w-0', 'opacity-0', 'pointer-events-none');
+
+    await user.click(screen.getByRole('button', { name: '折叠右侧配置栏' }));
+    expect(rightSidebar).toHaveAttribute('data-state', 'closed');
+    expect(rightSidebar).toHaveAttribute('aria-hidden', 'true');
+    expect(rightSidebar).toHaveAttribute('inert');
+    expect(rightSidebar).toHaveClass('xl:w-0', 'opacity-0', 'pointer-events-none');
+
+    await user.click(screen.getByRole('button', { name: '展开工作流列表' }));
+    expect(leftSidebar).toHaveAttribute('data-state', 'open');
+    expect(leftSidebar).not.toHaveAttribute('aria-hidden');
+    expect(leftSidebar).not.toHaveAttribute('inert');
+
+    await user.click(screen.getByRole('button', { name: '展开右侧配置栏' }));
+    expect(rightSidebar).toHaveAttribute('data-state', 'open');
+    expect(rightSidebar).not.toHaveAttribute('aria-hidden');
+    expect(rightSidebar).not.toHaveAttribute('inert');
+  });
+
+  it('re-applies inert to a collapsed right sidebar after draft unmounts and remounts', async () => {
+    const user = userEvent.setup();
+    const wf1 = makeWorkflow({ id: 'wf-1', name: 'First Flow' });
+    const wf2 = makeWorkflow({ id: 'wf-2', name: 'Second Flow' });
+    let currentWorkflows = [wf1];
+
+    installFetchRouter({
+      'GET /api/workflows': () => currentWorkflows,
+      'GET /api/workflows/wf-1/runs': () => [],
+      'GET /api/workflows/wf-2/runs': () => [],
+      'DELETE /api/workflows/wf-1': () => {
+        currentWorkflows = [];
+        return { ok: true };
+      },
+      'POST /api/workflows': () => {
+        currentWorkflows = [wf2];
+        return wf2;
+      },
+    });
+
+    renderWorkflowsPanel();
+
+    await screen.findByDisplayValue('First Flow');
+
+    await user.click(screen.getByRole('button', { name: '折叠右侧配置栏' }));
+    const initialRight = screen.getByTestId('workflow-right-sidebar');
+    expect(initialRight).toHaveAttribute('data-state', 'closed');
+    expect(initialRight).toHaveAttribute('aria-hidden', 'true');
+    expect(initialRight).toHaveAttribute('inert');
+    expect(initialRight.inert).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: '删除此工作流' }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+
+    const createBlankBtn = await screen.findByRole('button', { name: /新建空白画布/ });
+    expect(screen.queryByTestId('workflow-right-sidebar')).not.toBeInTheDocument();
+
+    await user.click(createBlankBtn);
+    await screen.findByDisplayValue('Second Flow');
+
+    const remountedRight = screen.getByTestId('workflow-right-sidebar');
+    expect(remountedRight).not.toBe(initialRight);
+    expect(remountedRight).toHaveAttribute('data-state', 'closed');
+    expect(remountedRight).toHaveAttribute('aria-hidden', 'true');
+    expect(remountedRight).toHaveAttribute('inert');
+    expect(remountedRight.inert).toBe(true);
+    expect(remountedRight).toHaveClass('xl:w-0', 'opacity-0', 'pointer-events-none');
+  });
+
   it('renders sidebar and workspace skeletons while listWorkflows is pending and shows empty state after empty resolution', async () => {
     let resolveWorkflows!: (value: ReturnType<typeof makeWorkflow>[]) => void;
     installFetchRouter({
@@ -603,17 +649,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
         }),
     });
 
-    const { container } = render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    const { container } = renderWorkflowsPanel();
 
     const statuses = screen.getAllByRole('status');
     expect(statuses.length).toBeGreaterThanOrEqual(2);
@@ -639,17 +675,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
         }),
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     await screen.findByDisplayValue('Runs Flow');
     await user.click(screen.getByRole('tab', { name: /运行记录/ }));

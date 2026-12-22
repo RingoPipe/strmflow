@@ -1,8 +1,10 @@
 use super::config::redact_account;
-use super::services::{audit_accounts_service, update_account_drive_roles_service};
-use super::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
-use crate::db::DriveMetadataUpsert;
-use crate::gdrive::GoogleDriveHub;
+use super::services::accounts::{
+    audit_accounts_service, import_rclone_conf_service, import_service_accounts_service,
+    update_account_drive_roles_service, upsert_account_service, ImportRcloneConfInput,
+    ImportServiceAccountsInput, UpsertAccountInput,
+};
+use super::{bad_request_err, err_resp, internal_err, service_err, ApiResult, ApiState};
 use crate::models::*;
 use axum::{
     extract::{Path as AxumPath, State},
@@ -10,11 +12,8 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
-use uuid::Uuid;
 
 pub(super) fn router() -> Router<ApiState> {
     Router::new()
@@ -49,109 +48,20 @@ async fn import_rclone_conf(
     State(st): State<ApiState>,
     Json(req): Json<ImportRcloneConfReq>,
 ) -> ApiResult<serde_json::Value> {
-    let mut sections: Vec<(String, HashMap<String, String>)> = Vec::new();
-    let mut cur_name = String::new();
-    let mut cur_map: HashMap<String, String> = HashMap::new();
-
-    for line in req.rclone_conf.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if !cur_name.is_empty() {
-                sections.push((cur_name.clone(), cur_map.clone()));
-                cur_map.clear();
-            }
-            cur_name = trimmed[1..trimmed.len() - 1].trim().to_string();
-        } else if let Some((k, v)) = trimmed.split_once('=') {
-            cur_map.insert(k.trim().to_string(), v.trim().to_string());
-        }
-    }
-    if !cur_name.is_empty() {
-        sections.push((cur_name, cur_map));
-    }
-    if sections.is_empty() {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            "未解析到有效的 [remote] 配置段",
-        ));
-    }
-
-    let mut accounts_added = 0usize;
-    let mut drives_added = 0usize;
-    let mut reuse_by_refresh: HashMap<String, String> = HashMap::new();
-
-    for (sec_name, kv) in sections {
-        let cid = kv.get("client_id").cloned().unwrap_or_default();
-        let csec = kv.get("client_secret").cloned().unwrap_or_default();
-        let tok_raw = kv.get("token").cloned().unwrap_or_default();
-        if cid.is_empty() || csec.is_empty() || tok_raw.is_empty() {
-            continue;
-        }
-        let Ok(tok_json) = serde_json::from_str::<serde_json::Value>(&tok_raw) else {
-            continue;
-        };
-        let Some(rt) = tok_json.get("refresh_token").and_then(|v| v.as_str()) else {
-            continue;
-        };
-
-        let acc_id = if let Some(existing_id) = reuse_by_refresh.get(rt) {
-            existing_id.clone()
-        } else {
-            let mut acc = GoogleAccount {
-                id: Uuid::new_v4().to_string(),
-                name: format!("Rclone导入 ({})", sec_name),
-                email: String::new(),
-                auth_type: GoogleAuthType::OAuth,
-                client_id: cid,
-                client_secret: csec,
-                refresh_token: rt.to_string(),
-                sa_private_key: String::new(),
-                sa_project_id: String::new(),
-                sa_token_uri: String::new(),
-                oauth_scopes: String::new(),
-                qps_limit: None,
-                enabled: true,
-                read_only_lock: req.read_only_lock,
-                created_at: Utc::now(),
-            };
-            if let Ok(email) = st.coord.gdrive.fetch_account_email(&acc).await {
-                acc.email = email;
-            }
-            st.coord
-                .db
-                .upsert_account(&acc)
-                .await
-                .map_err(internal_err)?;
-            reuse_by_refresh.insert(rt.to_string(), acc.id.clone());
-            accounts_added += 1;
-            acc.id
-        };
-
-        if req.auto_add_team_drives {
-            if let Some(td) = kv.get("team_drive").filter(|s| !s.is_empty()) {
-                st.coord
-                    .db
-                    .upsert_drive_metadata(DriveMetadataUpsert {
-                        drive_id: td.clone(),
-                        account_id: acc_id,
-                        watch_account_id: String::new(),
-                        pool_id: String::new(),
-                        drive_name: sec_name.clone(),
-                        remark: format!("来自 rclone [{}]", sec_name),
-                        is_team_drive: true,
-                    })
-                    .await
-                    .map_err(internal_err)?;
-                drives_added += 1;
-            }
-        }
-    }
+    let outcome = import_rclone_conf_service(
+        &st.coord,
+        ImportRcloneConfInput {
+            rclone_conf: req.rclone_conf,
+            read_only_lock: req.read_only_lock,
+            auto_add_team_drives: req.auto_add_team_drives,
+        },
+    )
+    .await
+    .map_err(service_err)?;
 
     Ok(Json(json!({
-        "accounts_added": accounts_added,
-        "drives_added": drives_added
+        "accounts_added": outcome.accounts_added,
+        "drives_added": outcome.drives_added
     })))
 }
 
@@ -197,128 +107,23 @@ async fn upsert_account(
     State(st): State<ApiState>,
     Json(req): Json<UpsertAccountReq>,
 ) -> ApiResult<GoogleAccount> {
-    let existing = if let Some(id) = req.id.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        st.coord.db.get_account(id).await.map_err(internal_err)?
-    } else {
-        None
-    };
-
-    let auth_type = req
-        .auth_type
-        .or_else(|| existing.as_ref().map(|e| e.auth_type))
-        .unwrap_or(GoogleAuthType::OAuth);
-
-    let (client_id, client_secret, refresh_token, sa_private_key, sa_project_id, sa_token_uri) =
-        if auth_type == GoogleAuthType::ServiceAccount {
-            let pk = if !req.sa_private_key.trim().is_empty() {
-                req.sa_private_key.trim().to_string()
-            } else if let Some(ref ex) = existing {
-                ex.sa_private_key.clone()
-            } else {
-                return Err(err_resp(
-                    StatusCode::BAD_REQUEST,
-                    "请通过批量导入 SA 或提供私钥",
-                ));
-            };
-            (
-                existing
-                    .as_ref()
-                    .map(|e| e.client_id.clone())
-                    .unwrap_or_default(),
-                String::new(),
-                String::new(),
-                pk,
-                existing
-                    .as_ref()
-                    .map(|e| e.sa_project_id.clone())
-                    .unwrap_or_default(),
-                existing
-                    .as_ref()
-                    .map(|e| e.sa_token_uri.clone())
-                    .unwrap_or_default(),
-            )
-        } else {
-            let cid = if !req.client_id.trim().is_empty() {
-                req.client_id.trim().to_string()
-            } else if let Some(ref ex) = existing {
-                ex.client_id.clone()
-            } else {
-                return Err(err_resp(StatusCode::BAD_REQUEST, "请填写 Client ID"));
-            };
-            let csec = if !req.client_secret.trim().is_empty() {
-                req.client_secret.trim().to_string()
-            } else if let Some(ref ex) = existing {
-                ex.client_secret.clone()
-            } else {
-                return Err(err_resp(StatusCode::BAD_REQUEST, "请填写 Client Secret"));
-            };
-            let rtok = if !req.refresh_token.trim().is_empty() {
-                req.refresh_token.trim().to_string()
-            } else if let Some(ref ex) = existing {
-                ex.refresh_token.clone()
-            } else {
-                return Err(err_resp(StatusCode::BAD_REQUEST, "请填写 Refresh Token"));
-            };
-            (cid, csec, rtok, String::new(), String::new(), String::new())
-        };
-
-    let mut acc = GoogleAccount {
-        id: existing
-            .as_ref()
-            .map(|e| e.id.clone())
-            .or_else(|| {
-                req.id
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or_else(|| Uuid::new_v4().to_string()),
-        name: req.name.trim().to_string(),
-        email: existing
-            .as_ref()
-            .map(|e| e.email.clone())
-            .unwrap_or_default(),
-        auth_type,
-        client_id,
-        client_secret,
-        refresh_token,
-        sa_private_key,
-        sa_project_id,
-        sa_token_uri,
-        oauth_scopes: existing
-            .as_ref()
-            .map(|e| e.oauth_scopes.clone())
-            .unwrap_or_default(),
-        qps_limit: req.qps_limit.filter(|q| *q > 0.0),
-        enabled: req.enabled,
-        read_only_lock: req
-            .read_only_lock
-            .or_else(|| existing.as_ref().map(|e| e.read_only_lock))
-            .unwrap_or(true),
-        created_at: existing
-            .as_ref()
-            .map(|e| e.created_at)
-            .unwrap_or_else(Utc::now),
-    };
-    st.coord.gdrive.invalidate_account_cache(&acc.id);
-    if !acc.is_service_account() {
-        if let Ok(email) = st.coord.gdrive.fetch_account_email(&acc).await {
-            acc.email = email;
-        }
-    }
-    st.coord
-        .db
-        .upsert_account(&acc)
-        .await
-        .map_err(internal_err)?;
-    st.coord.emit_log(
-        "SUCCESS",
-        "Account",
-        format!(
-            "已保存 Google 凭证 '{}' ({})",
-            acc.name,
-            mask_email(&acc.email)
-        ),
-    );
+    let acc = upsert_account_service(
+        &st.coord,
+        UpsertAccountInput {
+            id: req.id,
+            name: req.name,
+            auth_type: req.auth_type,
+            client_id: req.client_id,
+            client_secret: req.client_secret,
+            refresh_token: req.refresh_token,
+            sa_private_key: req.sa_private_key,
+            qps_limit: req.qps_limit,
+            enabled: req.enabled,
+            read_only_lock: req.read_only_lock,
+        },
+    )
+    .await
+    .map_err(service_err)?;
     Ok(Json(redact_account(acc)))
 }
 
@@ -341,111 +146,33 @@ async fn import_service_accounts(
     State(st): State<ApiState>,
     Json(req): Json<ImportSaReq>,
 ) -> ApiResult<serde_json::Value> {
-    let parsed =
-        GoogleDriveHub::parse_service_account_jsons(&req.sa_json_text).map_err(bad_request_err)?;
-    for item in &parsed {
-        crate::models::validate_google_token_uri(&item.token_uri)
-            .map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
-    }
-    let prefix = req.name_prefix.trim().to_string();
-    let qps_limit = req.qps_limit.filter(|q| *q > 0.0);
-    let read_only_lock = req.read_only_lock;
-
-    let items: Vec<crate::db::ServiceAccountImportItem> = parsed
-        .iter()
-        .enumerate()
-        .map(|(idx, item)| {
-            let email = item.client_email.trim().to_string();
-            let default_label = if !prefix.is_empty() {
-                format!("{} #{}", prefix, idx + 1)
-            } else if !item.project_id.trim().is_empty() {
-                let short = email.split('@').next().unwrap_or("sa");
-                format!("SA · {} ({})", short, item.project_id.trim())
-            } else {
-                format!("SA · {}", email.split('@').next().unwrap_or("account"))
-            };
-            crate::db::ServiceAccountImportItem {
-                email,
-                default_label,
-                client_id: item.client_id.trim().to_string(),
-                sa_private_key: item.private_key.trim().to_string(),
-                sa_project_id: item.project_id.trim().to_string(),
-                sa_token_uri: item.token_uri.trim().to_string(),
-                qps_limit,
-                read_only_lock,
-            }
-        })
-        .collect();
-
-    // Validate every PKCS#8 private key on the blocking pool before writing anything to SQLite.
-    let items_to_validate = items.clone();
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        let now_ts = Utc::now().timestamp();
-        for item in &items_to_validate {
-            let dry_acc = GoogleAccount {
-                id: String::new(),
-                name: String::new(),
-                email: item.email.clone(),
-                auth_type: GoogleAuthType::ServiceAccount,
-                client_id: item.client_id.clone(),
-                client_secret: String::new(),
-                refresh_token: String::new(),
-                sa_private_key: item.sa_private_key.clone(),
-                sa_project_id: item.sa_project_id.clone(),
-                sa_token_uri: item.sa_token_uri.clone(),
-                oauth_scopes: String::new(),
-                qps_limit: item.qps_limit,
-                enabled: true,
-                read_only_lock: item.read_only_lock,
-                created_at: Utc::now(),
-            };
-            GoogleDriveHub::sign_service_account_jwt(&dry_acc, now_ts)?;
-        }
-        Ok(())
-    })
+    let outcome = import_service_accounts_service(
+        &st.coord,
+        ImportServiceAccountsInput {
+            sa_json_text: req.sa_json_text,
+            name_prefix: req.name_prefix,
+            read_only_lock: req.read_only_lock,
+            qps_limit: req.qps_limit,
+            pool_id: req.pool_id,
+            new_pool_name: req.new_pool_name,
+        },
+    )
     .await
-    .map_err(|e| {
-        internal_err(anyhow::anyhow!(
-            "Service Account key validation task failed: {}",
-            e
-        ))
-    })?
-    .map_err(bad_request_err)?;
+    .map_err(service_err)?;
 
-    let pool_id = req.pool_id.trim().to_string();
-    let new_pool_name = req.new_pool_name.trim().to_string();
-    let (created_count, updated_count, added_ids, attached_pool_id) = st
-        .coord
-        .db
-        .run_blocking_write(move |db| {
-            db.import_service_accounts_tx(&items, &pool_id, &new_pool_name)
-        })
-        .await
-        .map_err(internal_err)?;
-
-    for aid in &added_ids {
-        st.coord.gdrive.invalidate_account_cache(aid);
-    }
-
-    st.coord.emit_log(
-        "SUCCESS",
-        "Account",
-        format!(
-            "批量导入 Service Account 完成：新增 {}，更新 {}",
-            created_count, updated_count
-        ),
-    );
     Ok(Json(json!({
-        "created": created_count,
-        "updated": updated_count,
-        "account_ids": added_ids,
-        "pool_id": attached_pool_id,
+        "created": outcome.created,
+        "updated": outcome.updated,
+        "account_ids": outcome.account_ids,
+        "pool_id": outcome.pool_id,
     })))
 }
 
 async fn list_account_health(State(st): State<ApiState>) -> ApiResult<Vec<AccountHealthSnapshot>> {
     let accts = st.coord.db.list_accounts().await.map_err(internal_err)?;
-    Ok(Json(st.coord.gdrive.get_account_health_snapshots(&accts)))
+    Ok(Json(
+        st.coord.gdrive.pool().get_account_health_snapshots(&accts),
+    ))
 }
 
 async fn reset_single_account_health(
@@ -477,7 +204,7 @@ async fn update_account_drive_roles(
         &req.role,
     )
     .await
-    .map_err(|e| e.into_api_error())?;
+    .map_err(service_err)?;
 
     Ok(Json(json!({
         "target_account_id": outcome.target_account_id,
@@ -499,7 +226,7 @@ async fn audit_accounts(
 ) -> ApiResult<serde_json::Value> {
     let outcome = audit_accounts_service(&st.coord, &req.pool_id)
         .await
-        .map_err(|e| e.into_api_error())?;
+        .map_err(service_err)?;
 
     Ok(Json(json!({
         "pool_id": outcome.pool_id,
@@ -654,16 +381,18 @@ async fn discover_drives(
         .get_account(&id)
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Account not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "账号不存在"))?;
     let email = st
         .coord
         .gdrive
+        .auth()
         .fetch_account_email(&acc)
         .await
         .map_err(bad_request_err)?;
     let shared_drives = st
         .coord
         .gdrive
+        .drive()
         .list_accessible_shared_drives(&acc)
         .await
         .map_err(bad_request_err)?;
@@ -674,5 +403,6 @@ async fn discover_drives(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/accounts.rs"]
 mod tests;

@@ -62,19 +62,14 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     let hub = GoogleDriveHub::new("", 50.0).unwrap();
     hub.set_test_retry_backoff_ms(5);
     let acc = make_acc("dl-acc", true);
-    hub.inner.tokens.write().insert(
-        acc.id.clone(),
-        CachedToken {
-            access_token: "test-tok".into(),
-            obtained_at: Instant::now(),
-        },
-    );
+    hub.seed_test_access_token(&acc.id, "test-tok");
 
     let tmp = tempfile::tempdir().unwrap();
 
     // 1. Successful multi-chunk streaming download with atomic rename and zero leftover .part files
     let ok_target = tmp.path().join("nested").join("movie.bin");
     let written = hub
+        .drive()
         .download_file_to_path_from_url(&acc, &format!("http://{}/ok", addr), "f-ok", &ok_target)
         .await
         .unwrap();
@@ -94,6 +89,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     let sentinel = b"pre-existing-good-content-must-survive";
     std::fs::write(&trunc_target, sentinel).unwrap();
     let err = hub
+        .drive()
         .download_file_to_path_from_url(
             &acc,
             &format!("http://{}/truncated", addr),
@@ -103,7 +99,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
         .await
         .expect_err("truncated stream must fail");
     assert!(
-        GoogleDriveHub::classify_error(&format!("{:#}", err)) == PoolErrorKind::Transient,
+        crate::gdrive::classify_error(&format!("{:#}", err)) == PoolErrorKind::Transient,
         "mid-stream truncation must classify as Transient, got: {:#}",
         err
     );
@@ -127,6 +123,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     // 3. HTTP error fails before creating target or .part
     let err_target = tmp.path().join("err_case").join("fail.bin");
     let http_err = hub
+        .drive()
         .download_file_to_path_from_url(
             &acc,
             &format!("http://{}/http_error", addr),
@@ -147,6 +144,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     let cancel_target_c = cancel_target.clone();
     let handle = tokio::spawn(async move {
         let _ = hub_c
+            .drive()
             .download_file_to_path_from_url(&acc_c, &url_c, "f-cancel", &cancel_target_c)
             .await;
     });
@@ -288,6 +286,7 @@ async fn test_streaming_download_401_refresh_and_range_resume() {
     let tmp = tempfile::tempdir().unwrap();
     let target = tmp.path().join("resumed.bin");
     let written = hub
+        .drive()
         .download_file_to_path_from_url(&acc, &format!("http://{}/file", addr), "f-resume", &target)
         .await
         .unwrap();
@@ -487,6 +486,7 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
 
     // 1. Initiation 401 refresh + chunk 503 offset recovery via `Content-Range: bytes */total`
     let node = hub
+        .drive()
         .upload_file_resumable_to_url(
             &rw_acc,
             ResumableUploadRequest {
@@ -497,6 +497,7 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
                 file_name: "recover.bin",
                 source_path: &src_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -516,6 +517,7 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
 
     // 2. 308 without Range header must treat committed offset as 0 and bail on stall limit
     let stall_err = hub
+        .drive()
         .upload_file_resumable_to_url(
             &rw_acc,
             ResumableUploadRequest {
@@ -526,6 +528,7 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
                 file_name: "recover.bin",
                 source_path: &src_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -653,13 +656,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     let hub = GoogleDriveHub::new("", 50.0).unwrap();
     let rw_acc = make_acc("up-rw", false);
     let ro_acc = make_acc("up-ro", true);
-    hub.inner.tokens.write().insert(
-        rw_acc.id.clone(),
-        CachedToken {
-            access_token: "test-tok".into(),
-            obtained_at: Instant::now(),
-        },
-    );
+    hub.seed_test_access_token(&rw_acc.id, "test-tok");
 
     let tmp = tempfile::tempdir().unwrap();
     let src_path = tmp.path().join("large.bin");
@@ -669,6 +666,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
 
     // 1. Read-only account is rejected before any network call
     let ro_err = hub
+        .drive()
         .upload_file_resumable_to_url(
             &ro_acc,
             ResumableUploadRequest {
@@ -679,6 +677,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
                 file_name: "large.bin",
                 source_path: &src_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -688,6 +687,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
 
     // 2. Multi-chunk POST resumable upload reassembles exact bytes
     let node = hub
+        .drive()
         .upload_file_resumable_to_url(
             &rw_acc,
             ResumableUploadRequest {
@@ -698,6 +698,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
                 file_name: "large.bin",
                 source_path: &src_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -720,6 +721,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     state.received.lock().clear();
     state.ranges.lock().clear();
     let updated = hub
+        .drive()
         .upload_file_resumable_to_url(
             &rw_acc,
             ResumableUploadRequest {
@@ -730,6 +732,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
                 file_name: "large.bin",
                 source_path: &src_path,
                 chunk_size: 64 * 1024,
+                control: None,
             },
         )
         .await
@@ -747,6 +750,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     std::fs::write(&empty_path, b"").unwrap();
     state.ranges.lock().clear();
     let empty_node = hub
+        .drive()
         .upload_file_resumable_to_url(
             &rw_acc,
             ResumableUploadRequest {
@@ -757,6 +761,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
                 file_name: "empty.txt",
                 source_path: &empty_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -837,6 +842,7 @@ async fn test_download_and_metadata_upload_honor_retry_after_and_update_cooldown
     hub.seed_test_access_token(&acc.id, "tok");
 
     let resp = hub
+        .drive()
         .download_file_stream_from_url(&acc, &format!("{}/dl-stream", base_url), "f-stream")
         .await
         .expect("stream download should recover after Retry-After");
@@ -861,6 +867,7 @@ async fn test_download_and_metadata_upload_honor_retry_after_and_update_cooldown
     hub_single.seed_test_access_token(&acc_meta.id, "tok");
 
     let _ = hub_single
+        .drive()
         .download_file_bytes(&acc_bytes, "f-bytes")
         .await
         .expect_err("429 download_file_bytes must error after exhausting retries");
@@ -870,6 +877,7 @@ async fn test_download_and_metadata_upload_honor_retry_after_and_update_cooldown
     );
 
     let _ = hub_single
+        .drive()
         .upload_metadata_file(&acc_meta, "drv1", "p1", None, "movie.nfo", b"<movie/>")
         .await
         .expect_err("429 upload_metadata_file must error after exhausting retries");
@@ -1057,6 +1065,7 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
 
     // Initiation 429 and empty-file upload 429 both honor Retry-After
     let empty_node = hub
+        .drive()
         .upload_file_resumable_to_url(
             &rw_acc,
             ResumableUploadRequest {
@@ -1067,6 +1076,7 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
                 file_name: "empty.txt",
                 source_path: &empty_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -1081,6 +1091,7 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
 
     // Chunk 429 honors Retry-After and does NOT issue a status query
     let chunk_node = hub
+        .drive()
         .upload_file_resumable_to_url(
             &rw_acc,
             ResumableUploadRequest {
@@ -1091,6 +1102,7 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -1107,6 +1119,7 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
 
     // Status query 429 after 503 sleeps for Retry-After instead of zero-sleep retrying
     let rec_node = hub
+        .drive()
         .upload_file_resumable_to_url(
             &rw_acc,
             ResumableUploadRequest {
@@ -1117,6 +1130,7 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -1219,6 +1233,7 @@ async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
 
     // Read-only lock rejects immediately before any network call
     let ro_err = hub
+        .drive()
         .upload_metadata_file(&ro_acc, "drv1", "p1", None, "movie.nfo", b"<movie/>")
         .await
         .expect_err("read_only_lock must reject metadata upload");
@@ -1229,15 +1244,20 @@ async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
     *state.mode.lock() = "401_refresh".to_string();
     hub.seed_test_access_token(&rw_acc.id, "stale-meta-tok");
     let node = hub
+        .pool()
         .upload_metadata_file_pooled(
-            std::slice::from_ref(&rw_acc),
-            "pool-meta-401",
-            crate::models::PoolScheduleStrategy::Failover,
-            10,
-            "drv1",
-            "p1",
-            None,
-            "movie.nfo",
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&rw_acc),
+                pool_key: "pool-meta-401",
+                strategy: crate::models::PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+            },
+            UploadFileRequest {
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "movie.nfo",
+            },
             b"<movie/>",
         )
         .await
@@ -1245,6 +1265,7 @@ async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
     assert_eq!(node.id, "meta-1");
     assert_eq!(state.token_hits.load(Ordering::SeqCst), 1);
     let snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&rw_acc))
         .pop()
         .unwrap();
@@ -1256,6 +1277,7 @@ async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
     *state.mode.lock() = "retry_429_403_503".to_string();
     let payload = b"<movie><title>RetryTest</title></movie>";
     let retried = hub
+        .drive()
         .upload_metadata_file(&rw_acc, "drv1", "p1", None, "movie.nfo", payload)
         .await
         .expect("upload_metadata_file should succeed on 4th attempt after 429/403/503");
@@ -1274,6 +1296,7 @@ async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
     state.upload_hits.store(0, Ordering::SeqCst);
     *state.mode.lock() = "exhaust_503".to_string();
     let err = hub
+        .drive()
         .upload_metadata_file(&rw_acc, "drv1", "p1", None, "movie.nfo", payload)
         .await
         .expect_err("persistent 503 must fail after TRANSFER_MAX_RETRIES");
@@ -1311,6 +1334,7 @@ async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
     net_hub.set_test_retry_backoff_ms(1);
     net_hub.seed_test_access_token(&rw_acc.id, "tok");
     let net_node = net_hub
+        .drive()
         .upload_metadata_file(&rw_acc, "drv1", "p1", None, "movie.nfo", b"<movie/>")
         .await
         .expect("upload_metadata_file must recover from transport reset");
@@ -1401,6 +1425,7 @@ async fn test_download_file_bytes_401_refresh_retries_and_size_limit() {
     *state.mode.lock() = "401_refresh".to_string();
     hub.seed_test_access_token(&acc.id, "stale-dl-tok");
     let data = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&acc),
             "pool-dl-401",
@@ -1414,6 +1439,7 @@ async fn test_download_file_bytes_401_refresh_retries_and_size_limit() {
     assert_eq!(data, b"subtitle-preview-ok");
     assert_eq!(state.token_hits.load(Ordering::SeqCst), 1);
     let snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc))
         .pop()
         .unwrap();
@@ -1424,6 +1450,7 @@ async fn test_download_file_bytes_401_refresh_retries_and_size_limit() {
     state.dl_hits.store(0, Ordering::SeqCst);
     *state.mode.lock() = "retry_429_403_503".to_string();
     let retried = hub
+        .drive()
         .download_file_bytes(&acc, "f-preview")
         .await
         .expect("download_file_bytes should recover after 429/403/503");
@@ -1476,6 +1503,7 @@ async fn test_download_file_bytes_401_refresh_retries_and_size_limit() {
     raw_hub.seed_test_access_token(&acc.id, "tok");
 
     let net_data = raw_hub
+        .drive()
         .download_file_bytes(&acc, "f-reset")
         .await
         .expect("download_file_bytes must recover from transport reset");
@@ -1483,6 +1511,7 @@ async fn test_download_file_bytes_401_refresh_retries_and_size_limit() {
     assert_eq!(raw_hits.load(Ordering::SeqCst), 2);
 
     let size_err = raw_hub
+        .drive()
         .download_file_bytes(&acc, "f-oversize")
         .await
         .expect_err("oversized file must fail MAX_DOWNLOAD_FILE_BYTES check");
@@ -1537,7 +1566,8 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     hub.set_test_retry_backoff_ms(1);
     hub.set_test_token_uri_override(format!("{}/token", base_url));
     hub.set_test_rate_limit_cooldown(Duration::from_secs(60));
-    hub.set_max_pool_cooldown_wait(Duration::from_millis(50));
+    hub.pool()
+        .set_max_pool_cooldown_wait(Duration::from_millis(50));
 
     let acc_dl = make_sa_account_with_token_uri("oauth-503-dl", true, String::new());
     let acc_up = make_sa_account_with_token_uri("oauth-503-up", false, String::new());
@@ -1545,6 +1575,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     // HTTP 503 from OAuth token endpoint must classify as Transient, not AuthDead
     hub.seed_test_access_token(&acc_dl.id, "stale-tok");
     let dl_err = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&acc_dl),
             "pool-oauth-503-dl",
@@ -1556,10 +1587,11 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         .await
         .expect_err("503 OAuth refresh failure must surface error");
     assert_eq!(
-        GoogleDriveHub::classify_error(&format!("{:#}", dl_err)),
+        crate::gdrive::classify_error(&format!("{:#}", dl_err)),
         PoolErrorKind::Transient
     );
     let dl_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_dl))
         .pop()
         .unwrap();
@@ -1568,24 +1600,30 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
 
     hub.seed_test_access_token(&acc_up.id, "stale-tok");
     let up_err = hub
+        .pool()
         .upload_metadata_file_pooled(
-            std::slice::from_ref(&acc_up),
-            "pool-oauth-503-up",
-            crate::models::PoolScheduleStrategy::Failover,
-            10,
-            "drv1",
-            "p1",
-            None,
-            "movie.nfo",
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&acc_up),
+                pool_key: "pool-oauth-503-up",
+                strategy: crate::models::PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+            },
+            UploadFileRequest {
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "movie.nfo",
+            },
             b"<movie/>",
         )
         .await
         .expect_err("503 OAuth refresh failure must surface error on upload");
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(&format!("{:#}", up_err), true),
+        crate::gdrive::classify_error_for_op(&format!("{:#}", up_err), true),
         PoolErrorKind::Transient
     );
     let up_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_up))
         .pop()
         .unwrap();
@@ -1598,6 +1636,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     let acc_rl = make_sa_account_with_token_uri("oauth-429-dl", true, String::new());
     hub.seed_test_access_token(&acc_rl.id, "stale-tok");
     let rl_err = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&acc_rl),
             "pool-oauth-429-dl",
@@ -1609,10 +1648,11 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         .await
         .expect_err("429 OAuth refresh failure must surface error");
     assert_eq!(
-        GoogleDriveHub::classify_error(&format!("{:#}", rl_err)),
+        crate::gdrive::classify_error(&format!("{:#}", rl_err)),
         PoolErrorKind::RateLimited
     );
     let rl_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_rl))
         .pop()
         .unwrap();
@@ -1631,24 +1671,30 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     let acc_net = make_sa_account_with_token_uri("oauth-net-up", false, String::new());
     hub.seed_test_access_token(&acc_net.id, "stale-tok");
     let net_err = hub
+        .pool()
         .upload_metadata_file_pooled(
-            std::slice::from_ref(&acc_net),
-            "pool-oauth-net-up",
-            crate::models::PoolScheduleStrategy::Failover,
-            10,
-            "drv1",
-            "p1",
-            None,
-            "movie.nfo",
+            PoolCallCtx {
+                candidates: std::slice::from_ref(&acc_net),
+                pool_key: "pool-oauth-net-up",
+                strategy: crate::models::PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+            },
+            UploadFileRequest {
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "movie.nfo",
+            },
             b"<movie/>",
         )
         .await
         .expect_err("transport reset during OAuth refresh must surface error");
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(&format!("{:#}", net_err), true),
+        crate::gdrive::classify_error_for_op(&format!("{:#}", net_err), true),
         PoolErrorKind::Transient
     );
     let net_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_net))
         .pop()
         .unwrap();
@@ -1662,6 +1708,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     let acc_dead = make_sa_account_with_token_uri("oauth-400-dl", true, String::new());
     hub.seed_test_access_token(&acc_dead.id, "stale-tok");
     let dead_err = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&acc_dead),
             "pool-oauth-400-dl",
@@ -1673,15 +1720,357 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         .await
         .expect_err("400 OAuth refresh failure must fail");
     assert_eq!(
-        GoogleDriveHub::classify_error(&format!("{:#}", dead_err)),
+        crate::gdrive::classify_error(&format!("{:#}", dead_err)),
         PoolErrorKind::AuthDead
     );
     let dead_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_dead))
         .pop()
         .unwrap();
     assert_eq!(dead_snap.status, "dead");
     assert!(dead_snap.dead_reason.is_some());
+}
+
+#[tokio::test]
+async fn test_watch_channel_register_and_stop_retries_readonly_and_errors() {
+    use axum::extract::State as AxState;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+
+    #[derive(Clone, Default)]
+    struct WatchState {
+        token_hits: Arc<AtomicUsize>,
+        watch_hits: Arc<AtomicUsize>,
+        stop_hits: Arc<AtomicUsize>,
+        watch_channel_ids: Arc<Mutex<Vec<String>>>,
+        watch_mode: Arc<Mutex<String>>,
+        stop_mode: Arc<Mutex<String>>,
+    }
+
+    async fn handle_token(AxState(st): AxState<WatchState>) -> impl IntoResponse {
+        st.token_hits.fetch_add(1, Ordering::SeqCst);
+        axum::Json(serde_json::json!({ "access_token": "fresh-watch-tok", "expires_in": 3600 }))
+    }
+
+    async fn handle_watch(
+        AxState(st): AxState<WatchState>,
+        headers: HeaderMap,
+        axum::Json(payload): axum::Json<serde_json::Value>,
+    ) -> impl IntoResponse {
+        let hit = st.watch_hits.fetch_add(1, Ordering::SeqCst);
+        if let Some(cid) = payload.get("id").and_then(|v| v.as_str()) {
+            st.watch_channel_ids.lock().push(cid.to_string());
+        }
+        let mode = st.watch_mode.lock().clone();
+        let auth = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        match mode.as_str() {
+            "retry_401_429_503" => {
+                if hit == 0 && auth != "Bearer fresh-watch-tok" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        HeaderMap::new(),
+                        r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#.to_string(),
+                    );
+                }
+                if hit == 1 {
+                    let mut h = HeaderMap::new();
+                    h.insert(
+                        axum::http::header::RETRY_AFTER,
+                        HeaderValue::from_static("1"),
+                    );
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        h,
+                        r#"{"error":{"code":429,"message":"rateLimitExceeded"}}"#.to_string(),
+                    );
+                }
+                if hit == 2 {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        HeaderMap::new(),
+                        r#"{"error":{"code":503,"message":"backend unavailable"}}"#.to_string(),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    HeaderMap::new(),
+                    r#"{"resourceId":"res-watch-ok","expiration":"1893456000000"}"#.to_string(),
+                )
+            }
+            "truncated_200" => (
+                StatusCode::OK,
+                HeaderMap::new(),
+                r#"{"resourceId":"res-partial""#.to_string(),
+            ),
+            "interactive_401_then_ok" => {
+                if hit == 0 && auth != "Bearer fresh-watch-tok" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        HeaderMap::new(),
+                        r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#.to_string(),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    HeaderMap::new(),
+                    r#"{"resourceId":"res-interactive-ok","expiration":"1893456000000"}"#
+                        .to_string(),
+                )
+            }
+            "always_500" => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                HeaderMap::new(),
+                r#"{"error":{"code":500,"message":"watch backend failure"}}"#.to_string(),
+            ),
+            "always_429" => {
+                let mut h = HeaderMap::new();
+                h.insert(
+                    axum::http::header::RETRY_AFTER,
+                    HeaderValue::from_static("60"),
+                );
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    h,
+                    r#"{"error":{"code":429,"message":"rateLimitExceeded"}}"#.to_string(),
+                )
+            }
+            _ => (
+                StatusCode::OK,
+                HeaderMap::new(),
+                r#"{"expiration":"1893456000000"}"#.to_string(),
+            ),
+        }
+    }
+
+    async fn handle_stop(
+        AxState(st): AxState<WatchState>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let hit = st.stop_hits.fetch_add(1, Ordering::SeqCst);
+        let mode = st.stop_mode.lock().clone();
+        let auth = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        match mode.as_str() {
+            "retry_then_204" => {
+                if hit == 0 && auth != "Bearer fresh-watch-tok" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":"expired"}"#.to_string(),
+                    );
+                }
+                if hit == 1 {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        r#"{"error":"rateLimitExceeded"}"#.to_string(),
+                    );
+                }
+                (StatusCode::NO_CONTENT, String::new())
+            }
+            "interactive_401_then_204" => {
+                if hit == 0 && auth != "Bearer fresh-watch-tok" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":"expired"}"#.to_string(),
+                    );
+                }
+                (StatusCode::NO_CONTENT, String::new())
+            }
+            "not_found" => (
+                StatusCode::NOT_FOUND,
+                r#"{"error":"channel not found"}"#.to_string(),
+            ),
+            _ => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"error":{"code":500,"message":"stop backend failure"}}"#.to_string(),
+            ),
+        }
+    }
+
+    let state = WatchState::default();
+    let router = axum::Router::new()
+        .route("/token", post(handle_token))
+        .route("/drive/v3/changes/watch", post(handle_watch))
+        .route("/drive/v3/channels/stop", post(handle_stop))
+        .with_state(state.clone());
+    let base_url = spawn_axum_mock_server(router).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    hub.set_retry_after_cap(Duration::from_millis(10));
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+
+    let ro_acc = make_sa_account_with_token_uri("watch-ro-sa", true, String::new());
+    hub.seed_test_access_token(&ro_acc.id, "stale-watch-tok");
+
+    // register_watch_channel retries 401/429/503 with fresh channel_id per attempt and works when read_only_lock = true.
+    *state.watch_mode.lock() = "retry_401_429_503".to_string();
+    let reg = hub
+        .drive()
+        .register_watch_channel(
+            &ro_acc,
+            "drv-watch",
+            true,
+            "page-1",
+            "https://example.com/webhook",
+            "secret",
+        )
+        .await
+        .expect("register_watch_channel must recover from 401/429/503 with read_only_lock=true");
+    assert_eq!(reg.resource_id, "res-watch-ok");
+    assert_eq!(state.token_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(state.watch_hits.load(Ordering::SeqCst), 4);
+    {
+        let ids = state.watch_channel_ids.lock();
+        assert_eq!(ids.len(), 4);
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(
+            unique.len(),
+            4,
+            "each watch registration retry must use a fresh channel_id"
+        );
+        assert_eq!(
+            ids.last().map(String::as_str),
+            Some(reg.channel_id.as_str())
+        );
+    }
+
+    // Truncated 200 OK body must NOT be retried after headers arrive.
+    state.watch_hits.store(0, Ordering::SeqCst);
+    *state.watch_mode.lock() = "truncated_200".to_string();
+    hub.drive()
+        .register_watch_channel(
+            &ro_acc,
+            "drv-watch",
+            true,
+            "page-1",
+            "https://example.com/webhook",
+            "secret",
+        )
+        .await
+        .expect_err("truncated 200 body must fail without retrying");
+    assert_eq!(state.watch_hits.load(Ordering::SeqCst), 1);
+
+    // register_watch_channel rejects responses missing resourceId.
+    *state.watch_mode.lock() = "missing_resource_id".to_string();
+    let missing_err = hub
+        .drive()
+        .register_watch_channel(
+            &ro_acc,
+            "drv-watch",
+            true,
+            "page-1",
+            "https://example.com/webhook",
+            "secret",
+        )
+        .await
+        .expect_err("missing resourceId must fail");
+    assert!(missing_err.to_string().contains("resourceId"));
+
+    // Interactive watch registration refreshes once on 401, but fails in 1 attempt on 500 or 429.
+    hub.seed_test_access_token(&ro_acc.id, "stale-interactive-watch-tok");
+    state.watch_hits.store(0, Ordering::SeqCst);
+    *state.watch_mode.lock() = "interactive_401_then_ok".to_string();
+    let interactive_reg = hub
+        .drive()
+        .register_watch_channel_interactive(
+            &ro_acc,
+            "drv-watch",
+            true,
+            "page-1",
+            "https://example.com/webhook",
+            "secret",
+        )
+        .await
+        .expect("interactive watch register should recover from a single 401");
+    assert_eq!(interactive_reg.resource_id, "res-interactive-ok");
+    assert_eq!(state.watch_hits.load(Ordering::SeqCst), 2);
+
+    state.watch_hits.store(0, Ordering::SeqCst);
+    *state.watch_mode.lock() = "always_500".to_string();
+    hub.drive()
+        .register_watch_channel_interactive(
+            &ro_acc,
+            "drv-watch",
+            true,
+            "page-1",
+            "https://example.com/webhook",
+            "secret",
+        )
+        .await
+        .expect_err("interactive watch register must fail immediately on 500");
+    assert_eq!(state.watch_hits.load(Ordering::SeqCst), 1);
+
+    state.watch_hits.store(0, Ordering::SeqCst);
+    *state.watch_mode.lock() = "always_429".to_string();
+    hub.drive()
+        .register_watch_channel_interactive(
+            &ro_acc,
+            "drv-watch",
+            true,
+            "page-1",
+            "https://example.com/webhook",
+            "secret",
+        )
+        .await
+        .expect_err("interactive watch register must fail immediately on 429");
+    assert_eq!(state.watch_hits.load(Ordering::SeqCst), 1);
+
+    // stop_watch_channel retries 401/429 and accepts 204 with read_only_lock = true.
+    hub.seed_test_access_token(&ro_acc.id, "stale-stop-tok");
+    state.stop_hits.store(0, Ordering::SeqCst);
+    *state.stop_mode.lock() = "retry_then_204".to_string();
+    hub.drive()
+        .stop_watch_channel(&ro_acc, "ch-1", "res-1")
+        .await
+        .expect("stop_watch_channel must retry transient errors and succeed on 204");
+    assert_eq!(state.stop_hits.load(Ordering::SeqCst), 3);
+
+    // stop_watch_channel treats HTTP 404 as Ok(()).
+    state.stop_hits.store(0, Ordering::SeqCst);
+    *state.stop_mode.lock() = "not_found".to_string();
+    hub.drive()
+        .stop_watch_channel(&ro_acc, "ch-1", "res-1")
+        .await
+        .expect("stop_watch_channel must treat 404 as Ok(())");
+    assert_eq!(state.stop_hits.load(Ordering::SeqCst), 1);
+
+    // stop_watch_channel propagates persistent HTTP 500 errors with bounded attempts.
+    state.stop_hits.store(0, Ordering::SeqCst);
+    *state.stop_mode.lock() = "always_500".to_string();
+    let stop_err = hub
+        .drive()
+        .stop_watch_channel(&ro_acc, "ch-1", "res-1")
+        .await
+        .expect_err("stop_watch_channel must propagate persistent HTTP 500");
+    assert!(stop_err.to_string().contains("500"));
+    assert_eq!(state.stop_hits.load(Ordering::SeqCst), 3);
+
+    // Interactive watch stop refreshes once on 401, and fails in 1 attempt on 500.
+    hub.seed_test_access_token(&ro_acc.id, "stale-interactive-stop-tok");
+    state.stop_hits.store(0, Ordering::SeqCst);
+    *state.stop_mode.lock() = "interactive_401_then_204".to_string();
+    hub.drive()
+        .stop_watch_channel_interactive(&ro_acc, "ch-1", "res-1")
+        .await
+        .expect("interactive watch stop should recover from a single 401");
+    assert_eq!(state.stop_hits.load(Ordering::SeqCst), 2);
+
+    state.stop_hits.store(0, Ordering::SeqCst);
+    *state.stop_mode.lock() = "always_500".to_string();
+    let interactive_stop_err = hub
+        .drive()
+        .stop_watch_channel_interactive(&ro_acc, "ch-1", "res-1")
+        .await
+        .expect_err("interactive watch stop must fail immediately on 500");
+    assert!(interactive_stop_err.to_string().contains("500"));
+    assert_eq!(state.stop_hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -1751,6 +2140,7 @@ async fn test_download_file_bytes_size_limit_content_length_and_stream_overflow(
     hub.seed_test_access_token(&acc.id, "tok-limit");
 
     let cl_err = hub
+        .drive()
         .download_file_bytes_with_limit(&acc, "f-cl-over", 64)
         .await
         .expect_err("Content-Length above max_bytes must be rejected");
@@ -1762,6 +2152,7 @@ async fn test_download_file_bytes_size_limit_content_length_and_stream_overflow(
     );
 
     let stream_err = hub
+        .drive()
         .download_file_bytes_with_limit(&acc, "f-stream-over", 64)
         .await
         .expect_err("chunked stream exceeding max_bytes must abort");
@@ -1773,6 +2164,7 @@ async fn test_download_file_bytes_size_limit_content_length_and_stream_overflow(
     );
 
     let exact_bytes = hub
+        .drive()
         .download_file_bytes_with_limit(&acc, "f-exact", 64)
         .await
         .expect("chunked payload at exact max_bytes boundary must succeed");
@@ -1877,6 +2269,7 @@ async fn test_streaming_download_non_206_and_416_reset_part_writer_recovery() {
 
     let non206_target = tmp.path().join("non206").join("full.bin");
     let non206_written = hub
+        .drive()
         .download_file_to_path_from_url(
             &acc,
             &format!("http://{}/non206", addr),
@@ -1896,6 +2289,7 @@ async fn test_streaming_download_non_206_and_416_reset_part_writer_recovery() {
 
     let r416_target = tmp.path().join("http416").join("full.bin");
     let r416_written = hub
+        .drive()
         .download_file_to_path_from_url(
             &acc,
             &format!("http://{}/http416", addr),

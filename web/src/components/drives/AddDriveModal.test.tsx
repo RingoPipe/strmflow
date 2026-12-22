@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DriveRecord, GoogleAccount } from '../../types';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import type { DriveTreeController } from './useDriveTree';
 import { AddDriveModal } from './AddDriveModal';
 
