@@ -1029,8 +1029,12 @@ async fn test_fm_sync_readonly_primary_with_writable_pool_uploads_metadata() {
         crate::gdrive::GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
     let primary_ro = make_test_google_account("acc-primary-ro", true, true);
     let pool_writer = make_test_google_account("acc-pool-writer", true, false);
-    gdrive.seed_access_token(&primary_ro.id, "tok_primary_ro");
-    gdrive.seed_access_token(&pool_writer.id, "tok_pool_writer");
+    gdrive
+        .auth()
+        .seed_access_token(&primary_ro.id, "tok_primary_ro");
+    gdrive
+        .auth()
+        .seed_access_token(&pool_writer.id, "tok_pool_writer");
 
     db.upsert_account(&primary_ro).await.unwrap();
     db.upsert_account(&pool_writer).await.unwrap();
@@ -1197,9 +1201,15 @@ async fn test_fm_sync_truly_readonly_drive_skips_metadata_uploads() {
     let primary_ro = make_test_google_account("acc-primary-ro", true, true);
     let pool_disabled = make_test_google_account("acc-pool-disabled", false, false);
     let pool_viewer = make_test_google_account("acc-pool-viewer", true, false);
-    gdrive.seed_access_token(&primary_ro.id, "tok_primary_ro");
-    gdrive.seed_access_token(&pool_disabled.id, "tok_pool_disabled");
-    gdrive.seed_access_token(&pool_viewer.id, "tok_pool_viewer");
+    gdrive
+        .auth()
+        .seed_access_token(&primary_ro.id, "tok_primary_ro");
+    gdrive
+        .auth()
+        .seed_access_token(&pool_disabled.id, "tok_pool_disabled");
+    gdrive
+        .auth()
+        .seed_access_token(&pool_viewer.id, "tok_pool_viewer");
 
     db.upsert_account(&primary_ro).await.unwrap();
     db.upsert_account(&pool_disabled).await.unwrap();
@@ -1672,7 +1682,7 @@ async fn test_fm_sync_selected_untokenized_meta_upload_refreshes_drive_node_coun
     let gdrive =
         crate::gdrive::GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
     let acc = make_test_google_account("acc-untok", true, false);
-    gdrive.seed_access_token(&acc.id, "tok_untok");
+    gdrive.auth().seed_access_token(&acc.id, "tok_untok");
     db.upsert_account(&acc).await.unwrap();
 
     let mut drive = DriveRecord {
@@ -1945,7 +1955,7 @@ async fn test_fm_sync_selected_releases_locks_before_tokenized_reconcile() {
 
     let gdrive =
         crate::gdrive::GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
-    gdrive.seed_access_token(&acc.id, "tok_ord");
+    gdrive.auth().seed_access_token(&acc.id, "tok_ord");
     let coord = SyncCoordinator::new(
         db.clone(),
         gdrive,

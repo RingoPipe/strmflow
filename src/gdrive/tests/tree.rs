@@ -1,5 +1,5 @@
 use super::helpers::*;
-use crate::gdrive::tree::{ShardPullOutcome, ShardedPullRuntime};
+use crate::gdrive::tree::{ShardExecCtx, ShardPullOutcome, ShardedPullRuntime};
 use crate::gdrive::*;
 use crate::models::{CloudNode, PoolScheduleStrategy};
 use anyhow::anyhow;
@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn test_build_time_shards_half_open_coverage() {
-    let shards = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_400_000, 4);
+    let shards = crate::gdrive::build_time_shards(1_700_000_000, 1_700_400_000, 4);
     assert_eq!(shards.len(), 4);
     assert!(shards[0].start_iso.is_none());
     assert_eq!(shards[0].end_iso, shards[1].start_iso);
@@ -17,13 +17,13 @@ fn test_build_time_shards_half_open_coverage() {
     assert!(shards[3].end_iso.is_none());
 
     // Degenerate range collapses cleanly to single full shard
-    let single = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_000_010, 6);
+    let single = crate::gdrive::build_time_shards(1_700_000_000, 1_700_000_010, 6);
     assert_eq!(single.len(), 1);
     assert!(single[0].start_iso.is_none() && single[0].end_iso.is_none());
 
     // Dynamic work-stealing bisection of a hot shard (newest-first, lossless half-open)
     let hot = TimeShard::new(Some(1_700_000_000), None, 0);
-    let subs = GoogleDriveHub::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
+    let subs = crate::gdrive::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
         .expect("should split hot shard");
     assert_eq!(subs.len(), 3);
     // Returned newest-first: subs[0] is top [b1, cursor+1), subs[2] is bottom [start, b0)
@@ -36,7 +36,7 @@ fn test_build_time_shards_half_open_coverage() {
     // Open-bottom shard keeps start_ts = None on its bottommost sub-shard
     let open_bottom = TimeShard::new(None, Some(1_700_400_000), 0);
     let subs_open =
-        GoogleDriveHub::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
+        crate::gdrive::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
             .expect("should split open-bottom shard");
     assert_eq!(subs_open.len(), 2);
     assert!(subs_open[1].start_ts.is_none());
@@ -45,41 +45,40 @@ fn test_build_time_shards_half_open_coverage() {
     // Strict upper-bound progress guard prevents infinite split when cursor didn't move below orig_end
     let tight = TimeShard::new(Some(1_700_000_000), Some(1_700_100_000), 0);
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_099_999, 2)
+        crate::gdrive::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_099_999, 2)
             .is_none()
     );
 
     // Max depth guard stops splitting at depth 16
     let deep = TimeShard::new(Some(1_700_000_000), None, 16);
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
-            .is_none()
+        crate::gdrive::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2).is_none()
     );
 
     // Adaptive stream recommendations by drive scale (cold drives stay uncapped)
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(0), None);
+    assert_eq!(crate::gdrive::recommended_workers_for_nodes(0), None);
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(15_800),
+        crate::gdrive::recommended_workers_for_nodes(15_800),
         Some(8)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(58_149),
+        crate::gdrive::recommended_workers_for_nodes(58_149),
         Some(20)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(200_000),
+        crate::gdrive::recommended_workers_for_nodes(200_000),
         Some(40)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(418_210),
+        crate::gdrive::recommended_workers_for_nodes(418_210),
         Some(120)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(800_000),
+        crate::gdrive::recommended_workers_for_nodes(800_000),
         Some(160)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(1_500_000),
+        crate::gdrive::recommended_workers_for_nodes(1_500_000),
         Some(200)
     );
 }
@@ -201,33 +200,34 @@ fn test_stream_carrier_calibration_formulas() {
 #[test]
 fn test_incomplete_search_and_drive_change_scope_guards() {
     let complete = serde_json::json!({"incompleteSearch": false, "files": []});
-    assert!(GoogleDriveHub::check_incomplete_search(&complete, "test", 1).is_ok());
+    assert!(crate::gdrive::drive::check_incomplete_search(&complete, "test", 1).is_ok());
 
     let partial = serde_json::json!({"incompleteSearch": true, "files": []});
-    let err = GoogleDriveHub::check_incomplete_search(&partial, "分片全量拉树", 3).unwrap_err();
+    let err =
+        crate::gdrive::drive::check_incomplete_search(&partial, "分片全量拉树", 3).unwrap_err();
     assert!(err.to_string().contains("incompleteSearch=true"));
 
     // Personal My Drive ("root") must reject items carrying a Shared Drive driveId
     let team_file = serde_json::json!({"id": "f1", "driveId": "0APC_SHARED"});
     let my_file = serde_json::json!({"id": "f2"});
-    assert!(!GoogleDriveHub::should_include_change_for_drive(
+    assert!(!crate::gdrive::drive::should_include_change_for_drive(
         "root",
         false,
         Some(&team_file)
     ));
-    assert!(GoogleDriveHub::should_include_change_for_drive(
+    assert!(crate::gdrive::drive::should_include_change_for_drive(
         "root",
         false,
         Some(&my_file)
     ));
     // Shared Drive accepts matching driveId and rejects another driveId
-    assert!(GoogleDriveHub::should_include_change_for_drive(
+    assert!(crate::gdrive::drive::should_include_change_for_drive(
         "0APC_SHARED",
         true,
         Some(&team_file)
     ));
     let other_team_file = serde_json::json!({"id": "f3", "driveId": "0APC_OTHER"});
-    assert!(!GoogleDriveHub::should_include_change_for_drive(
+    assert!(!crate::gdrive::drive::should_include_change_for_drive(
         "0APC_SHARED",
         true,
         Some(&other_team_file)
@@ -248,21 +248,17 @@ async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_fla
     let first_err: Mutex<Option<anyhow::Error>> =
         Mutex::new(Some(anyhow!("sibling shard fatal error")));
 
+    let exec_ctx = ShardExecCtx {
+        abort_ctx: RequestAbortCtx::new(Some(&ctrl), Some(&done_flag), Some(&done_notify)),
+        pages_counter: &pages_counter,
+        nodes_counter: &nodes_counter,
+        split_ctx: None,
+        on_progress: &|_, _| {},
+    };
     // Sibling shard sees done_flag=true while JobControl is NOT cancelled
     let outcome = hub
-        .pull_single_time_shard(
-            &acc,
-            "drv1",
-            true,
-            &shard,
-            Some(&ctrl),
-            Some(&done_flag),
-            Some(&done_notify),
-            &pages_counter,
-            &nodes_counter,
-            None,
-            &|_, _| {},
-        )
+        .tree()
+        .pull_single_time_shard(&acc, "drv1", true, &shard, &exec_ctx)
         .await
         .unwrap();
 
@@ -296,19 +292,8 @@ async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_fla
     // When JobControl IS cancelled, pull_single_time_shard must return Cancelled even if done_flag is also set
     ctrl.cancel();
     let cancel_outcome = hub
-        .pull_single_time_shard(
-            &acc,
-            "drv1",
-            true,
-            &shard,
-            Some(&ctrl),
-            Some(&done_flag),
-            Some(&done_notify),
-            &pages_counter,
-            &nodes_counter,
-            None,
-            &|_, _| {},
-        )
+        .tree()
+        .pull_single_time_shard(&acc, "drv1", true, &shard, &exec_ctx)
         .await
         .unwrap();
     assert!(matches!(cancel_outcome, ShardPullOutcome::Cancelled));
@@ -338,16 +323,24 @@ fn build_runtime() -> Arc<ShardedPullRuntime> {
         Vec::new(),
         Vec::new(),
         2,
-        false,
-        "pool-test".to_string(),
-        "drv-zero-clone".to_string(),
-        true,
-        PoolScheduleStrategy::LeastInflight,
-        30,
         0,
-        None,
-        Arc::new(|_, _, _, _| {}),
-        Arc::new(|_| {}),
+        ShardedPullConfig {
+            pool_key: "pool-test".to_string(),
+            drive_id: "drv-zero-clone".to_string(),
+            is_team_drive: true,
+            strategy: PoolScheduleStrategy::LeastInflight,
+            plan: PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 2,
+                calibrate: false,
+            },
+            cooldown_base_secs: 30,
+            control: None,
+        },
+        ShardedPullCallbacks {
+            on_progress: Arc::new(|_, _, _, _| {}),
+            on_calibration_log: Arc::new(|_| {}),
+        },
     ))
 }
 
@@ -511,22 +504,27 @@ async fn test_single_account_tree_pull_requeues_transient_shard_without_aborting
     hub.seed_test_access_token(&acc.id, "tok");
 
     let res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
-            "pool-tree-requeue",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 4,
-                max_streams: 4,
-                calibrate: false,
+            ShardedPullConfig {
+                pool_key: "pool-tree-requeue".to_string(),
+                drive_id: "drv-requeue".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 4,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 5,
+                control: None,
             },
-            5,
-            "drv-requeue",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("single-account tree pull should re-queue transiently failed shard and succeed")
@@ -602,6 +600,7 @@ async fn test_pull_full_drive_tree_enforces_list_delay_and_aborts_interruptibly(
     hub.set_list_delay_ms(120);
     let started = Instant::now();
     let res = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv-d", true, None, |_, _| {})
         .await
         .unwrap()
@@ -626,6 +625,7 @@ async fn test_pull_full_drive_tree_enforces_list_delay_and_aborts_interruptibly(
 
     let cancel_started = Instant::now();
     let cancelled = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv-d", true, Some(&control), |_, _| {})
         .await
         .unwrap();

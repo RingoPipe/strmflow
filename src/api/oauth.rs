@@ -1,6 +1,5 @@
 use super::config::{redact_account, resolve_oauth_draft_secrets};
 use super::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
-use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use axum::{
     extract::{Query, State},
@@ -124,8 +123,8 @@ async fn generate_oauth_url(
     }
 
     let resolved_scope =
-        GoogleDriveHub::resolve_oauth_scopes(&draft.scope_mode, &draft.custom_scopes);
-    let url = GoogleDriveHub::build_oauth_authorize_url_with_options(
+        crate::gdrive::resolve_oauth_scopes(&draft.scope_mode, &draft.custom_scopes);
+    let url = crate::gdrive::build_oauth_authorize_url_with_options(
         &draft.client_id,
         &draft.redirect_uri,
         &draft.scope_mode,
@@ -518,7 +517,7 @@ fn apply_oauth_exchange_to_account(
     granted_scope: String,
 ) -> GoogleAccount {
     let effective_scope = if granted_scope.trim().is_empty() && !draft.custom_scopes.is_empty() {
-        GoogleDriveHub::resolve_oauth_scopes(&draft.scope_mode, &draft.custom_scopes)
+        crate::gdrive::resolve_oauth_scopes(&draft.scope_mode, &draft.custom_scopes)
     } else {
         granted_scope
     };
@@ -589,6 +588,7 @@ async fn finish_oauth_exchange(
     let (_access, refresh, granted_scope) = st
         .coord
         .gdrive
+        .auth()
         .exchange_oauth_code(
             &draft.client_id,
             &draft.client_secret,
@@ -612,7 +612,7 @@ async fn finish_oauth_exchange(
     let is_reauth = existing.is_some();
 
     let mut acc = apply_oauth_exchange_to_account(existing, draft, refresh, granted_scope);
-    if let Ok(email) = st.coord.gdrive.fetch_account_email(&acc).await {
+    if let Ok(email) = st.coord.gdrive.auth().fetch_account_email(&acc).await {
         if !email.trim().is_empty() {
             acc.email = email;
         }

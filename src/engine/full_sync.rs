@@ -1605,6 +1605,7 @@ impl SyncCoordinator {
                     if let Some(acc) = peek_acc {
                         match self
                             .gdrive
+                            .drive()
                             .fetch_incremental_changes_with_progress(
                                 &acc,
                                 &drv.drive_id,

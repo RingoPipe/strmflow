@@ -517,7 +517,7 @@ impl TestEnv {
 
         let (mock, base_url, srv) = StatefulDriveMock::start().await;
         let gdrive = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
-        gdrive.seed_access_token(&acc.id, "tok_rw");
+        gdrive.auth().seed_access_token(&acc.id, "tok_rw");
         let dispatcher = IntegrationDispatcher::new().unwrap();
         let coord =
             SyncCoordinator::new(db.clone(), gdrive, dispatcher).with_disk_logging_disabled();

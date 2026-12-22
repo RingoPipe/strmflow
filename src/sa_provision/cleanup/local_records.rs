@@ -190,6 +190,7 @@ impl SaProvisionService {
                         if let Some(acc) = target.account.as_ref() {
                             if let Err(err) = self
                                 .gdrive
+                                .drive()
                                 .stop_watch_channel_interactive(
                                     acc,
                                     &target.watch.channel_id,

@@ -1217,7 +1217,9 @@ impl GatedDriveFixture {
         let db = Database::open(&tmp_dir.join("test.db")).unwrap();
         let gdrive = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
         let acc_id = format!("acc_{}", drive_id);
-        gdrive.seed_access_token(&acc_id, "mock_wf_lock_token");
+        gdrive
+            .auth()
+            .seed_access_token(&acc_id, "mock_wf_lock_token");
         let dispatcher = IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db, gdrive, dispatcher).with_disk_logging_disabled();
 
