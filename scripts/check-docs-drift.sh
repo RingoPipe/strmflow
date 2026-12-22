@@ -217,8 +217,9 @@ else
   pass "Cargo.toml and web/package.json match version $CARGO_VERSION"
 
   MAJOR_MINOR="${CARGO_VERSION%.*}"
+  MAJOR_MINOR_RE="$(printf '%s\n' "$MAJOR_MINOR" | sed 's/\./\\./g')"
 
-  if grep -Fq -- "$CARGO_VERSION" "$USAGE_MD" && grep -Fq -- ":$MAJOR_MINOR" "$USAGE_MD"; then
+  if grep -Fq -- "$CARGO_VERSION" "$USAGE_MD" && grep -Eq -- ":${MAJOR_MINOR_RE}([^0-9.]|\$)" "$USAGE_MD"; then
     pass "USAGE.md references version $CARGO_VERSION and :$MAJOR_MINOR"
   else
     fail "USAGE.md must reference current version $CARGO_VERSION and container tag :$MAJOR_MINOR"
@@ -226,7 +227,7 @@ else
 
   for readme in "$README_MD" "$README_ZH_MD" "$README_JA_MD"; do
     rel_readme="${readme#"$ROOT_DIR/"}"
-    if grep -Fq -- ":$CARGO_VERSION" "$readme" && grep -Fq -- ":$MAJOR_MINOR" "$readme"; then
+    if grep -Fq -- ":$CARGO_VERSION" "$readme" && grep -Eq -- ":${MAJOR_MINOR_RE}([^0-9.]|\$)" "$readme"; then
       pass "$rel_readme documents container tags :$CARGO_VERSION and :$MAJOR_MINOR"
     else
       fail "$rel_readme is missing container tag :$CARGO_VERSION or :$MAJOR_MINOR"
@@ -265,7 +266,7 @@ fi
 
 EMOJI_LINES="$(
   LC_ALL=C awk '
-    /\xf0\x9f|\xe2[\x98-\x9e]|\xef\xb8\x8f/ {
+    /\360\237|\342[\230-\236]|\357\270\217/ {
       printf "%d:%s\n", NR, $0
     }
   ' "$CHANGELOG_MD"

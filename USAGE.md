@@ -138,7 +138,7 @@ services:
 1. **Google OAuth 在线授权**：
    - 在 Google Cloud Console 启用 `Google Drive API`，创建 **Web 应用** 类型的 OAuth 客户端，将面板显示的 `Redirect URI`（如 `http://127.0.0.1:8686/api/oauth/callback`）加入「已获授权的重定向 URI」。
    - 选择授权范围：日常监控与下载元数据选 **`drive.readonly`（只读安全锁）** 即可；仅在需要将本地刮削元数据反向上传回网盘时选择 `drive`。
-   - **全局默认回调地址（`server.oauth_redirect_uri`）**：可在「系统 ➔ 系统设置 ➔ 公网域名与 Webhook」中配置全局默认 `server.oauth_redirect_uri`；新建 OAuth 账号或对已有账号原位重新授权时会自动继承该地址，也支持单次覆盖，同时后端会动态接管已配置的同域名回调路径完成自动回跳。
+   - **全局默认回调地址（`server.oauth_redirect_uri`）**：可在「系统 ➔ 系统设置 ➔ Google Push 监听」中配置全局默认 `server.oauth_redirect_uri`；新建 OAuth 账号或对已有账号原位重新授权时会自动继承该地址，也支持单次覆盖，同时后端会动态接管已配置的同域名回调路径完成自动回跳。
    - **远程 NAS 换取技巧**：若服务部署在无浏览器的远程 Linux 服务器，点击「打开 Google 授权页」同意授权后，浏览器跳转到 `127.0.0.1` 提示无法访问属正常现象，直接复制浏览器地址栏完整 URL（含 `?code=...`）粘贴到「步骤 2」点击「换取 Token」即可完成绑定。
 2. **导入 `rclone.conf`**：粘贴已有 Rclone 配置文件内容，自动批量提取账号凭证与 `team_drive` 共享盘。
 3. **手动录入 Token**：直接填入已有的 `Client ID`、`Client Secret` 与 `Refresh Token`。
@@ -255,7 +255,7 @@ services:
 ---
 
 ### 7. 系统 ➔ 系统设置
-通过左侧六大子项分别管理：
+通过左侧七大子项分别管理：
 - **常规与访问鉴权**：开启面板登录密码保护、修改管理员密码与重置外部调用 `API Bearer Token`。
   - **安全加固与 HTTPS 运维说明**：
     - **鉴权与会话**：受保护 API 由 `auth_guard_middleware` 保护，支持 `Authorization: Bearer <token>` 请求头或登录后签发的 `HttpOnly` 会话 Cookie（Cookie 鉴权下的状态变更请求强制执行 Same-Origin CSRF 校验，登录接口内置速率限制与并发控制）；外部触发工作流 Webhook 单独通过 `/api/workflows/:id/trigger` 的 `?token=<密钥>` 或 `X-Workflow-Token` 请求头校验。
