@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 pub const DEFAULT_ARCHIVE_TOKEN_TTL: Duration = Duration::from_secs(1800);
 pub const DEFAULT_ARCHIVE_TOKEN_CAPACITY: usize = 256;
+const ARCHIVE_RETRY_AFTER_SECS: u64 = 5;
 
 struct PendingArchiveToken {
     plan: Arc<filemanager::PreparedArchivePlan>,
@@ -56,6 +57,10 @@ impl ArchiveTokenStore {
         self.get_at(token, Instant::now())
     }
 
+    pub fn acquire_for_stream(&self, token: &str) -> Option<Arc<filemanager::PreparedArchivePlan>> {
+        self.acquire_for_stream_at(token, Instant::now())
+    }
+
     fn insert_at(&self, token: String, plan: Arc<filemanager::PreparedArchivePlan>, now: Instant) {
         let mut inner = self.inner.lock();
         inner.entries.retain(|_, v| v.expires_at > now);
@@ -86,6 +91,24 @@ impl ArchiveTokenStore {
         let mut inner = self.inner.lock();
         inner.entries.retain(|_, v| v.expires_at > now);
         inner.entries.get(token).map(|p| Arc::clone(&p.plan))
+    }
+
+    fn acquire_for_stream_at(
+        &self,
+        token: &str,
+        now: Instant,
+    ) -> Option<Arc<filemanager::PreparedArchivePlan>> {
+        let mut inner = self.inner.lock();
+        inner.entries.retain(|_, v| v.expires_at > now);
+        let reusable = inner
+            .entries
+            .get(token)
+            .map(|p| p.plan.format == filemanager::FmArchiveFormat::Tar)?;
+        if reusable {
+            inner.entries.get(token).map(|p| Arc::clone(&p.plan))
+        } else {
+            inner.entries.remove(token).map(|p| p.plan)
+        }
     }
 
     #[cfg(test)]
@@ -483,6 +506,22 @@ async fn fm_prepare_archive(
     Ok(Json(resp))
 }
 
+fn archive_rate_limited_response(retry_after_secs: u64) -> Response {
+    let retry_after = retry_after_secs.max(1);
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "error": "并发归档下载任务已达上限，请稍后重试",
+            "retry_after_seconds": retry_after
+        })),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
+
 async fn fm_download_archive(
     State(st): State<ApiState>,
     Extension(archive_tokens): Extension<Arc<ArchiveTokenStore>>,
@@ -490,15 +529,44 @@ async fn fm_download_archive(
     headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
 ) -> Response {
-    let Some(plan) = archive_tokens.get(&token) else {
+    if st.is_shutting_down() {
         return err_resp(
-            StatusCode::NOT_FOUND,
-            "下载链接已失效或已使用，请重新发起打包",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，暂不接受新的归档下载",
         )
         .into_response();
-    };
+    }
     let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let head_only = method == Method::HEAD;
+    let (plan, permit) = if head_only {
+        let Some(plan) = archive_tokens.get(&token) else {
+            return err_resp(
+                StatusCode::NOT_FOUND,
+                "下载链接已失效或已使用，请重新发起打包",
+            )
+            .into_response();
+        };
+        (plan, None)
+    } else {
+        if archive_tokens.get(&token).is_none() {
+            return err_resp(
+                StatusCode::NOT_FOUND,
+                "下载链接已失效或已使用，请重新发起打包",
+            )
+            .into_response();
+        }
+        let Ok(permit) = Arc::clone(&st.archive_download_semaphore).try_acquire_owned() else {
+            return archive_rate_limited_response(ARCHIVE_RETRY_AFTER_SECS);
+        };
+        let Some(plan) = archive_tokens.acquire_for_stream(&token) else {
+            return err_resp(
+                StatusCode::NOT_FOUND,
+                "下载链接已失效或已使用，请重新发起打包",
+            )
+            .into_response();
+        };
+        (plan, Some(permit))
+    };
     st.coord.emit_log(
         "DEBUG",
         "FileManagerDownload",
@@ -511,7 +579,15 @@ async fn fm_download_archive(
             range_hdr.unwrap_or("none")
         ),
     );
-    let dl = filemanager::stream_prepared_archive(st.coord.clone(), plan, range_hdr, head_only);
+    let Some(dl) =
+        filemanager::stream_prepared_archive(st.coord.clone(), plan, range_hdr, head_only, permit)
+    else {
+        return err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，暂不接受新的归档下载",
+        )
+        .into_response();
+    };
     let mut resp = (
         dl.status,
         [

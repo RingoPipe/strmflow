@@ -225,6 +225,9 @@ async fn test_run_healthcheck_against_live_server_and_shutdown() {
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
             strmflow::api::BLOCKING_FS_CONCURRENCY,
         )),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx: shutdown_rx.clone(),
     };
     let app = build_router(api_state);

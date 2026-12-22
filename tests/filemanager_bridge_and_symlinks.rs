@@ -1513,7 +1513,9 @@ async fn test_stream_prepared_archive_cloud_truncation_aborts_without_footer() {
                 std::sync::Arc::new(plan),
                 range_hdr,
                 false,
-            );
+                None,
+            )
+            .expect("archive stream should spawn");
             let mut body_stream = dl.body.into_data_stream();
             let mut emitted = Vec::new();
             let mut saw_err = false;
