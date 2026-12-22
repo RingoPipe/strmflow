@@ -542,7 +542,7 @@ async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::
                 Json(json!({
                     "status": "degraded",
                     "db_ok": false,
-                    "error": "Database unavailable",
+                    "error": "数据库不可用",
                     "version": env!("CARGO_PKG_VERSION"),
                     "uptime_seconds": up_secs,
                     "uptime_display": format_uptime(up_secs),
@@ -639,12 +639,10 @@ async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Va
     let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
     let coord_bg = st.coord.clone();
     let validated_dir = match tokio::time::timeout(Duration::from_secs(12), async move {
-        let fs_permit = sem.acquire_owned().await.map_err(|_| {
-            err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "blocking fs semaphore closed",
-            )
-        })?;
+        let fs_permit = sem
+            .acquire_owned()
+            .await
+            .map_err(|_| err_resp(StatusCode::SERVICE_UNAVAILABLE, "文件系统并发队列已关闭"))?;
         match tokio::task::spawn_blocking(move || {
             let _permit = fs_permit;
             filemanager::validate_log_dir(&coord_bg, &raw_log_dir)

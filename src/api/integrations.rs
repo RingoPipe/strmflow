@@ -1120,17 +1120,11 @@ async fn action_rclone_full_refresh(State(st): State<ApiState>) -> ApiResult<ser
 
 async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     if st.is_shutting_down() {
-        return Err(err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Server is shutting down",
-        ));
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
     let drives = st.coord.db.list_drives().await.map_err(internal_err)?;
     if st.is_shutting_down() {
-        return Err(err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Server is shutting down",
-        ));
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
     let drives_to_sync: Vec<String> = drives
         .into_iter()
@@ -1188,10 +1182,7 @@ async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<se
             }
         });
         if !spawned {
-            return Err(err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Server is shutting down",
-            ));
+            return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
         }
     }
     Ok(Json(json!({

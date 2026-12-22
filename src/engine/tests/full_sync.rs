@@ -1217,7 +1217,7 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
         .await
         .expect_err("second concurrent approve_pending_batch must fail with conflict error");
     assert!(
-        dup_err.to_string().contains("already being executed"),
+        dup_err.to_string().contains("正在执行中"),
         "unexpected conflict error: {}",
         dup_err
     );

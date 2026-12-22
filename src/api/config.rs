@@ -514,15 +514,15 @@ fn validate_http_url_optional(field: &str, raw: &str) -> Result<(), String> {
         return Ok(());
     }
     if trimmed.chars().any(|c| c.is_control()) {
-        return Err(format!("{} contains invalid control characters", field));
+        return Err(format!("{} 包含非法控制字符", field));
     }
     let parsed = url::Url::parse(trimmed)
-        .map_err(|_| format!("{} must be a valid http:// or https:// URL", field))?;
+        .map_err(|_| format!("{} 必须是有效的 http:// 或 https:// URL", field))?;
     match parsed.scheme() {
         "http" | "https" => {}
         scheme => {
             return Err(format!(
-                "{} has unsupported URL scheme '{}' (only http and https are permitted)",
+                "{} 使用了不支持的 URL 协议 '{}'（仅支持 http 和 https）",
                 field, scheme
             ));
         }
@@ -532,7 +532,7 @@ fn validate_http_url_optional(field: &str, raw: &str) -> Result<(), String> {
         .map(|h| h.trim().is_empty())
         .unwrap_or(true)
     {
-        return Err(format!("{} must include a valid host", field));
+        return Err(format!("{} 必须包含有效的主机名", field));
     }
     Ok(())
 }
@@ -562,15 +562,15 @@ fn validate_safe_path_no_traversal(
         if allow_empty {
             return Ok(());
         }
-        return Err(format!("{} must not be empty", field));
+        return Err(format!("{} 不能为空", field));
     }
     if trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
-        return Err(format!("{} contains invalid control characters", field));
+        return Err(format!("{} 包含非法控制字符", field));
     }
     let normalized = trimmed.replace('\\', "/");
     for comp in Path::new(&normalized).components() {
         if matches!(comp, std::path::Component::ParentDir) {
-            return Err(format!("{} must not contain '..' path traversal", field));
+            return Err(format!("{} 不能包含 '..' 路径遍历", field));
         }
     }
     Ok(())
@@ -581,45 +581,41 @@ fn validate_strm_base_url_optional(field: &str, raw: &str) -> Result<(), String>
         return Ok(());
     }
     if raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
-        return Err(format!("{} contains invalid control characters", field));
+        return Err(format!("{} 包含非法控制字符", field));
     }
     Ok(())
 }
 
 fn validate_gd_webhook_path(raw: &str) -> Result<(), String> {
     if !raw.starts_with('/') {
-        return Err("server.gd_webhook_path must start with '/'".to_string());
+        return Err("server.gd_webhook_path 必须以 '/' 开头".to_string());
     }
     if raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
-        return Err("server.gd_webhook_path contains invalid control characters".to_string());
+        return Err("server.gd_webhook_path 包含非法控制字符".to_string());
     }
     if raw.chars().any(|c| c.is_whitespace()) {
-        return Err("server.gd_webhook_path must not contain whitespace".to_string());
+        return Err("server.gd_webhook_path 不能包含空白字符".to_string());
     }
     if raw.contains('?') || raw.contains('#') {
-        return Err("server.gd_webhook_path must not contain '?' or '#'".to_string());
+        return Err("server.gd_webhook_path 不能包含 '?' 或 '#'".to_string());
     }
     if raw.contains('\\') {
-        return Err("server.gd_webhook_path must not contain backslashes".to_string());
+        return Err("server.gd_webhook_path 不能包含反斜杠".to_string());
     }
     if raw.contains('%') {
-        return Err(
-            "server.gd_webhook_path must not contain percent-encoded sequences".to_string(),
-        );
+        return Err("server.gd_webhook_path 不能包含百分号编码序列".to_string());
     }
     let rest = &raw[1..];
     if rest.is_empty() {
-        return Err("server.gd_webhook_path must contain at least one path segment".to_string());
+        return Err("server.gd_webhook_path 必须至少包含一个路径段".to_string());
     }
     let mut first_seg = None;
     for seg in rest.split('/') {
         if seg.is_empty() {
-            return Err("server.gd_webhook_path must not contain empty path segments".to_string());
+            return Err("server.gd_webhook_path 不能包含空路径段".to_string());
         }
         if seg == "." || seg == ".." {
-            return Err(
-                "server.gd_webhook_path must not contain '.' or '..' path segments".to_string(),
-            );
+            return Err("server.gd_webhook_path 不能包含 '.' 或 '..' 路径段".to_string());
         }
         if first_seg.is_none() {
             first_seg = Some(seg);
@@ -633,7 +629,7 @@ fn validate_gd_webhook_path(raw: &str) -> Result<(), String> {
             .any(|prefix| first.eq_ignore_ascii_case(prefix))
         {
             return Err(format!(
-                "server.gd_webhook_path must not use reserved prefix '/{}'",
+                "server.gd_webhook_path 不能使用保留前缀 '/{}'",
                 first.to_ascii_lowercase()
             ));
         }
@@ -648,51 +644,45 @@ fn validate_oauth_redirect_uri_optional(raw: &str) -> Result<(), String> {
     }
     validate_http_url_optional("server.oauth_redirect_uri", trimmed)?;
     let parsed = url::Url::parse(trimmed)
-        .map_err(|_| "server.oauth_redirect_uri must be a valid http(s) URL".to_string())?;
+        .map_err(|_| "server.oauth_redirect_uri 必须是有效的 http(s) URL".to_string())?;
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err("server.oauth_redirect_uri must not contain '?' or '#'".to_string());
+        return Err("server.oauth_redirect_uri 不能包含 '?' 或 '#'".to_string());
     }
     Ok(())
 }
 
 pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
     if cfg.auth.username.trim().is_empty() {
-        return Err("auth.username must not be empty".to_string());
+        return Err("auth.username 不能为空".to_string());
     }
     validate_gd_webhook_path(&cfg.server.gd_webhook_path)?;
     if !cfg.google.qps_limit.is_finite()
         || cfg.google.qps_limit < 0.1
         || cfg.google.qps_limit > 1000.0
     {
-        return Err("google.qps_limit must be between 0.1 and 1000.0".to_string());
+        return Err("google.qps_limit 必须在 0.1 到 1000.0 之间".to_string());
     }
     if cfg.google.list_delay_ms > 60_000 {
-        return Err("google.list_delay_ms must be <= 60000".to_string());
+        return Err("google.list_delay_ms 不能超过 60000".to_string());
     }
     if cfg.server.debounce_seconds > 86_400 {
-        return Err("server.debounce_seconds must be <= 86400".to_string());
+        return Err("server.debounce_seconds 不能超过 86400".to_string());
     }
     if cfg.server.rclone_wait_seconds > 3_600 {
-        return Err("server.rclone_wait_seconds must be <= 3600".to_string());
+        return Err("server.rclone_wait_seconds 不能超过 3600".to_string());
     }
     if cfg.server.fallback_poll_minutes > 43_200 {
-        return Err("server.fallback_poll_minutes must be <= 43200".to_string());
+        return Err("server.fallback_poll_minutes 不能超过 43200".to_string());
     }
     if cfg.logging.log_max_size_mb > 10_240
         || (cfg.logging.log_save_enabled && cfg.logging.log_max_size_mb == 0)
     {
-        return Err(
-            "logging.log_max_size_mb must be between 1 and 10240 when log_save_enabled is true"
-                .to_string(),
-        );
+        return Err("启用日志保存时，logging.log_max_size_mb 必须在 1 到 10240 之间".to_string());
     }
     if cfg.logging.retention_days > 3_650
         || (cfg.logging.cleanup_enabled && cfg.logging.retention_days == 0)
     {
-        return Err(
-            "logging.retention_days must be between 1 and 3650 when cleanup_enabled is true"
-                .to_string(),
-        );
+        return Err("启用日志清理时，logging.retention_days 必须在 1 到 3650 之间".to_string());
     }
     crate::logging::try_env_filter_from_log_level(&cfg.logging.log_level)?;
     let cleanup_cron = cfg.logging.cleanup_cron.trim();
@@ -701,7 +691,7 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
             .map_err(|e| format!("日志清理 Cron 表达式无效: {}", e))?;
     }
     if cfg.strm_defaults.default_min_video_size_mb > 1_048_576 {
-        return Err("strm_defaults.default_min_video_size_mb must be <= 1048576".to_string());
+        return Err("strm_defaults.default_min_video_size_mb 不能超过 1048576".to_string());
     }
 
     let outbound_policy = crate::outbound::OutboundPolicy::from_config_and_env(
@@ -711,7 +701,7 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
     validate_http_url_optional("server.public_url", &cfg.server.public_url)?;
     if cfg.server.restrict_to_domain && cfg.server.public_url.trim().is_empty() {
         return Err(
-            "server.public_url must be configured with a valid http(s) host when server.restrict_to_domain is enabled"
+            "启用 server.restrict_to_domain 时，server.public_url 必须配置有效的 http(s) 主机地址"
                 .to_string(),
         );
     }
@@ -728,7 +718,7 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
     validate_http_url_optional("custom_notify.url", &cfg.custom_notify.url)?;
     validate_http_url_optional("moviepilot.host", &cfg.moviepilot.host)?;
     if !(1..=15).contains(&cfg.moviepilot.timeout_seconds) {
-        return Err("moviepilot.timeout_seconds must be between 1 and 15".to_string());
+        return Err("moviepilot.timeout_seconds 必须在 1 到 15 之间".to_string());
     }
 
     for (idx, srv) in cfg.emby_servers.iter().enumerate() {
@@ -781,31 +771,31 @@ pub(super) fn validate_sync_task(task: &SyncTask) -> Result<(), String> {
         || task.max_delete_ratio < 0.0
         || task.max_delete_ratio > 1.0
     {
-        return Err("max_delete_ratio must be between 0.0 and 1.0".to_string());
+        return Err("max_delete_ratio 必须在 0.0 到 1.0 之间".to_string());
     }
     if task.max_delete_count > 1_000_000 {
-        return Err("max_delete_count must be <= 1000000".to_string());
+        return Err("max_delete_count 不能超过 1000000".to_string());
     }
     if task.num_threads > 512 {
-        return Err("num_threads must be <= 512".to_string());
+        return Err("num_threads 不能超过 512".to_string());
     }
     if task.meta_download_cap > 512 {
-        return Err("meta_download_cap must be <= 512".to_string());
+        return Err("meta_download_cap 不能超过 512".to_string());
     }
     if task.meta_upload_streams > 512 {
-        return Err("meta_upload_streams must be <= 512".to_string());
+        return Err("meta_upload_streams 不能超过 512".to_string());
     }
     if task.meta_upload_cap > 512 {
-        return Err("meta_upload_cap must be <= 512".to_string());
+        return Err("meta_upload_cap 不能超过 512".to_string());
     }
     if task.poll_interval_seconds > 2_592_000 {
-        return Err("poll_interval_seconds must be <= 2592000".to_string());
+        return Err("poll_interval_seconds 不能超过 2592000".to_string());
     }
     if task.full_sync_interval_hours > 8_760 {
-        return Err("full_sync_interval_hours must be <= 8760".to_string());
+        return Err("full_sync_interval_hours 不能超过 8760".to_string());
     }
     if task.min_video_size_mb > 1_048_576 {
-        return Err("min_video_size_mb must be <= 1048576".to_string());
+        return Err("min_video_size_mb 不能超过 1048576".to_string());
     }
 
     validate_safe_path_no_traversal("strm_output_dir", &task.strm_output_dir, false)?;
@@ -1764,12 +1754,10 @@ async fn put_config_with_query(
         let coord_bg = st.coord.clone();
         let policy_bg = mount_policy.clone();
         let validation_res = tokio::time::timeout(std::time::Duration::from_secs(12), async move {
-            let fs_permit = sem.acquire_owned().await.map_err(|_| {
-                err_resp(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "blocking fs semaphore closed",
-                )
-            })?;
+            let fs_permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|_| err_resp(StatusCode::SERVICE_UNAVAILABLE, "文件系统并发队列已关闭"))?;
             match tokio::task::spawn_blocking(
                 move || -> anyhow::Result<Result<std::path::PathBuf, String>> {
                     let _permit = fs_permit;
