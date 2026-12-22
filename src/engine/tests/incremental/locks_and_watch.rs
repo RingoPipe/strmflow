@@ -222,14 +222,16 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
     let mut cached_pool = None;
     let (stats, _, maybe_batch, _) = coord
         .apply_changes_to_task_with_pool(
-            &task,
-            &acc,
-            &drive,
-            &changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "RealtimeWebhook",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "RealtimeWebhook",
-            false,
             &mut cached_pool,
         )
         .await

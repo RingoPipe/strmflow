@@ -12,10 +12,21 @@ pub(super) struct LoggingRuntimeState {
 }
 
 impl SyncCoordinator {
+    fn validate_log_dir_for_self(&self, raw_log_dir: &str) -> anyhow::Result<PathBuf> {
+        let policy = crate::path_confinement::LocalConfinementPolicy::from_coordinator(self);
+        let default_log_dir = crate::path_confinement::default_log_dir_canonical();
+        crate::path_confinement::validate_log_dir_with_policy(
+            &policy,
+            raw_log_dir,
+            default_log_dir.as_deref(),
+        )
+    }
+
     pub fn refresh_validated_log_dir(&self) {
         let raw_log_dir = self.logging_state.read().config.log_dir.clone();
-        let validated =
-            crate::filemanager::validate_log_dir(self, &raw_log_dir).map_err(|e| e.to_string());
+        let validated = self
+            .validate_log_dir_for_self(&raw_log_dir)
+            .map_err(|e| e.to_string());
         {
             let mut guard = self.logging_state.write();
             if guard.config.log_dir == raw_log_dir {
@@ -135,8 +146,9 @@ impl SyncCoordinator {
     }
 
     pub fn update_logging_config(&self, logging: LoggingConfig) {
-        let validated =
-            crate::filemanager::validate_log_dir(self, &logging.log_dir).map_err(|e| e.to_string());
+        let validated = self
+            .validate_log_dir_for_self(&logging.log_dir)
+            .map_err(|e| e.to_string());
         self.update_logging_config_with_validated(logging, validated);
     }
 
@@ -286,21 +298,20 @@ impl SyncCoordinator {
         let raw = log_dir.to_string_lossy().into_owned();
         let coord = self.clone();
         let raw_bg = raw.clone();
-        let validated = match tokio::task::spawn_blocking(move || {
-            crate::filemanager::validate_log_dir(&coord, &raw_bg)
-        })
-        .await
-        {
-            Ok(res) => res,
-            Err(err) => {
-                tracing::warn!(
-                    log_dir = %raw,
-                    error = %err,
-                    "Skipping clear_file_logs because log_dir validation task failed"
-                );
-                return 0;
-            }
-        };
+        let validated =
+            match tokio::task::spawn_blocking(move || coord.validate_log_dir_for_self(&raw_bg))
+                .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    tracing::warn!(
+                        log_dir = %raw,
+                        error = %err,
+                        "Skipping clear_file_logs because log_dir validation task failed"
+                    );
+                    return 0;
+                }
+            };
         match validated {
             Ok(validated_dir) => self.log_writer.clear_files(validated_dir).await,
             Err(err) => {
@@ -318,21 +329,20 @@ impl SyncCoordinator {
         let raw = log_dir.to_string_lossy().into_owned();
         let coord = self.clone();
         let raw_bg = raw.clone();
-        let validated = match tokio::task::spawn_blocking(move || {
-            crate::filemanager::validate_log_dir(&coord, &raw_bg)
-        })
-        .await
-        {
-            Ok(res) => res,
-            Err(err) => {
-                tracing::warn!(
-                    log_dir = %raw,
-                    error = %err,
-                    "Skipping cleanup_expired_logs because log_dir validation task failed"
-                );
-                return 0;
-            }
-        };
+        let validated =
+            match tokio::task::spawn_blocking(move || coord.validate_log_dir_for_self(&raw_bg))
+                .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    tracing::warn!(
+                        log_dir = %raw,
+                        error = %err,
+                        "Skipping cleanup_expired_logs because log_dir validation task failed"
+                    );
+                    return 0;
+                }
+            };
         match validated {
             Ok(validated_dir) => {
                 self.log_writer

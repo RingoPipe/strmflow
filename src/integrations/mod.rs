@@ -444,7 +444,7 @@ impl IntegrationDispatcher {
     pub async fn check_mount_rule_with_policy(
         &self,
         rule: &CloudStatusRule,
-        policy: crate::filemanager::MountSignFilePolicy,
+        policy: crate::path_confinement::MountSignFilePolicy,
     ) -> Result<String> {
         self.check_mount_rule_with_policy_and_timeout(rule, policy, Duration::from_secs(12))
             .await
@@ -461,7 +461,7 @@ impl IntegrationDispatcher {
     pub(crate) async fn check_mount_rule_with_policy_and_timeout(
         &self,
         rule: &CloudStatusRule,
-        policy: crate::filemanager::MountSignFilePolicy,
+        policy: crate::path_confinement::MountSignFilePolicy,
         local_timeout: Duration,
     ) -> Result<String> {
         mapping::check_mount_rule_with_policy_and_timeout(self, rule, Some(policy), local_timeout)

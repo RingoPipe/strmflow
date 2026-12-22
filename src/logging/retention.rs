@@ -44,7 +44,7 @@ pub(crate) fn clear_log_files_in_dir_with_tracker(
     tracker: Option<&DiskLogErrorTracker>,
 ) -> usize {
     let mut removed = 0usize;
-    let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
+    let clean_dir = crate::path_confinement::strip_trailing_separators(log_dir);
     let Ok(dir_meta) = std::fs::symlink_metadata(&clean_dir) else {
         return 0;
     };
@@ -90,7 +90,7 @@ pub(crate) fn cleanup_expired_logs_in_dir_with_tracker(
     tracker: Option<&DiskLogErrorTracker>,
 ) -> usize {
     let mut removed = 0usize;
-    let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
+    let clean_dir = crate::path_confinement::strip_trailing_separators(log_dir);
     let Ok(dir_meta) = std::fs::symlink_metadata(&clean_dir) else {
         return 0;
     };

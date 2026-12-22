@@ -141,14 +141,16 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
     };
     let (stats, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &[add_change],
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &[add_change],
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -171,14 +173,16 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
     };
     let _ = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            std::slice::from_ref(&del_change),
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: std::slice::from_ref(&del_change),
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: true,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            true,
         )
         .await
         .unwrap();
@@ -187,14 +191,16 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
     // Single-file delete under default-like limits cannot trigger circuit breaker and skips disk scan.
     let (del_stats, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            std::slice::from_ref(&del_change),
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: std::slice::from_ref(&del_change),
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -218,14 +224,16 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
     };
     let (del_stats2, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &[del_new],
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &[del_new],
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -387,14 +395,16 @@ async fn test_apply_changes_to_task_bounded_delete_guard_scans_when_threshold_re
 
     let (stats, _) = coord
         .apply_changes_to_task(
-            &task,
-            &acc,
-            &drive,
-            &del_changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &del_changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
