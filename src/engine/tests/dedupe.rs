@@ -1704,9 +1704,11 @@ async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
 
     let ready = Arc::new(tokio::sync::Notify::new());
     let stop = Arc::new(tokio::sync::Notify::new());
+    let tick_notify = Arc::new(tokio::sync::Notify::new());
     let ticks = Arc::new(AtomicUsize::new(0));
     let ready_bg = Arc::clone(&ready);
     let stop_bg = Arc::clone(&stop);
+    let tick_notify_bg = Arc::clone(&tick_notify);
     let ticks_bg = Arc::clone(&ticks);
     let heartbeat = tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(15));
@@ -1719,6 +1721,7 @@ async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
                 _ = stop_bg.notified() => break,
                 _ = interval.tick() => {
                     ticks_bg.fetch_add(1, Ordering::Relaxed);
+                    tick_notify_bg.notify_waiters();
                 }
             }
         }
@@ -1749,6 +1752,16 @@ async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
         })
         .await
         .unwrap();
+
+    while ticks.load(Ordering::Relaxed) <= ticks_before {
+        let notified = tick_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if ticks.load(Ordering::Relaxed) > ticks_before {
+            break;
+        }
+        notified.await;
+    }
 
     stop.notify_one();
     heartbeat.await.unwrap();
