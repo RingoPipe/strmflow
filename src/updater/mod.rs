@@ -138,6 +138,12 @@ pub struct UpdateManager {
     apply_state: Arc<Mutex<ApplyLockState>>,
     restart_lease: Duration,
     helper_poll_interval: Duration,
+    #[cfg(test)]
+    test_in_docker: Option<bool>,
+    #[cfg(test)]
+    test_docker_runtime: Option<Option<docker::DockerRuntimeInfo>>,
+    #[cfg(test)]
+    test_native_apply_result: Option<String>,
 }
 
 impl Default for UpdateManager {
@@ -168,6 +174,12 @@ impl UpdateManager {
             apply_state: Arc::new(Mutex::new(ApplyLockState::Idle)),
             restart_lease: DEFAULT_RESTART_LEASE,
             helper_poll_interval: DEFAULT_HELPER_POLL_INTERVAL,
+            #[cfg(test)]
+            test_in_docker: None,
+            #[cfg(test)]
+            test_docker_runtime: None,
+            #[cfg(test)]
+            test_native_apply_result: None,
         }
     }
 
@@ -183,7 +195,28 @@ impl UpdateManager {
         self
     }
 
-    #[cfg(all(unix, test))]
+    #[cfg(test)]
+    pub(crate) fn with_in_docker_override(mut self, in_docker: bool) -> Self {
+        self.test_in_docker = Some(in_docker);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_docker_runtime_override(
+        mut self,
+        runtime: Option<docker::DockerRuntimeInfo>,
+    ) -> Self {
+        self.test_docker_runtime = Some(runtime);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_native_apply_result(mut self, msg: impl Into<String>) -> Self {
+        self.test_native_apply_result = Some(msg.into());
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_docker_socket_path(mut self, path: impl Into<String>) -> Self {
         self.docker_socket_path = path.into();
         self
@@ -360,11 +393,27 @@ impl UpdateManager {
         applying
     }
 
+    async fn probe_docker_runtime(&self) -> Option<docker::DockerRuntimeInfo> {
+        #[cfg(test)]
+        if let Some(ref override_runtime) = self.test_docker_runtime {
+            return override_runtime.clone();
+        }
+        docker::probe_docker_runtime(&self.docker_socket_path).await
+    }
+
+    fn is_running_in_docker(&self) -> bool {
+        #[cfg(test)]
+        if let Some(override_in_docker) = self.test_in_docker {
+            return override_in_docker;
+        }
+        docker::is_running_in_docker()
+    }
+
     async fn detect_capability(&self, cfg: &AppConfig) -> UpdateCapability {
-        let docker_runtime = docker::probe_docker_runtime(&self.docker_socket_path).await;
+        let docker_runtime = self.probe_docker_runtime().await;
         if docker_runtime.is_some() {
             UpdateCapability::DockerSocket
-        } else if docker::is_running_in_docker() {
+        } else if self.is_running_in_docker() {
             if !cfg.update.watchtower_url.trim().is_empty() {
                 UpdateCapability::WatchtowerApi
             } else {
@@ -393,8 +442,8 @@ impl UpdateManager {
         cfg: &AppConfig,
         override_channel: Option<&str>,
     ) -> UpdateStatusSnapshot {
-        let docker_runtime = docker::probe_docker_runtime(&self.docker_socket_path).await;
-        let in_docker = docker_runtime.is_some() || docker::is_running_in_docker();
+        let docker_runtime = self.probe_docker_runtime().await;
+        let in_docker = docker_runtime.is_some() || self.is_running_in_docker();
 
         let runtime_channel = docker_runtime
             .as_ref()
@@ -655,7 +704,8 @@ impl UpdateManager {
 
         match capability {
             UpdateCapability::DockerSocket => {
-                let runtime = docker::probe_docker_runtime(&self.docker_socket_path)
+                let runtime = self
+                    .probe_docker_runtime()
                     .await
                     .ok_or_else(|| fail_error(anyhow!("Docker Socket 不可用，请检查挂载权限")))?;
                 let target_image = snap
@@ -734,16 +784,36 @@ impl UpdateManager {
                 );
                 let client =
                     build_binary_download_client_with_policy(cfg, policy.clone()).map_err(fail_error)?;
-                let msg = binary::apply_native_binary_update(
-                    &client,
-                    &policy,
-                    asset_name,
-                    asset_url,
-                    checksums_url,
-                    binary_name,
-                )
-                .await
-                .map_err(fail_error)?;
+                let msg = {
+                    #[cfg(test)]
+                    if let Some(ref stub_msg) = self.test_native_apply_result {
+                        stub_msg.clone()
+                    } else {
+                        binary::apply_native_binary_update(
+                            &client,
+                            &policy,
+                            asset_name,
+                            asset_url,
+                            checksums_url,
+                            binary_name,
+                        )
+                        .await
+                        .map_err(fail_error)?
+                    }
+                    #[cfg(not(test))]
+                    {
+                        binary::apply_native_binary_update(
+                            &client,
+                            &policy,
+                            asset_name,
+                            asset_url,
+                            checksums_url,
+                            binary_name,
+                        )
+                        .await
+                        .map_err(fail_error)?
+                    }
+                };
 
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(800)).await;
