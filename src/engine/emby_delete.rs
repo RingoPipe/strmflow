@@ -1,6 +1,8 @@
 use super::{CircuitBreakerScanRequirement, SyncCoordinator};
 use crate::db::EMBY_DELETE_APPROVAL_REASON_PREFIX;
-use crate::metadata::gc_after_strm_deleted;
+use crate::metadata::{
+    count_surviving_main_strms, count_surviving_main_strms_up_to, gc_after_strm_deleted,
+};
 use crate::models::{
     AppConfig, ApprovalBatchKind, PendingApprovalBatch, SyncTask, DEFAULT_MAX_DELETE_COUNT,
     DEFAULT_MAX_DELETE_RATIO,
@@ -9,6 +11,7 @@ use anyhow::{anyhow, Result};
 use chrono::Utc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub(super) const EMBY_DEFAULT_ROOT_TASK_ID: &str = "__emby_default_strm_root__";
@@ -51,7 +54,7 @@ enum EmbyTargetResolution {
     },
 }
 
-enum BoundedWait<T> {
+pub(super) enum BoundedWait<T> {
     Ready(T),
     Outcome(EmbyDeleteOutcome),
 }
@@ -145,13 +148,13 @@ fn resolve_emby_delete_target(
     }
 }
 
-struct EmbyBreakerScope {
-    task_id: String,
-    task_name: String,
-    circuit_breaker_enabled: bool,
-    max_delete_count: usize,
-    max_delete_ratio: f64,
-    strm_roots: Vec<PathBuf>,
+pub(super) struct EmbyBreakerScope {
+    pub(super) task_id: String,
+    pub(super) task_name: String,
+    pub(super) circuit_breaker_enabled: bool,
+    pub(super) max_delete_count: usize,
+    pub(super) max_delete_ratio: f64,
+    pub(super) strm_roots: Vec<PathBuf>,
 }
 
 impl EmbyBreakerScope {
@@ -203,9 +206,10 @@ impl SyncCoordinator {
         }
     }
 
-    async fn run_emby_blocking<T, F>(
+    pub(super) async fn run_emby_blocking_with_timeout<T, F>(
         &self,
         blocking_fs_semaphore: &Arc<tokio::sync::Semaphore>,
+        timeout: Duration,
         permit_stage: &'static str,
         exec_stage: &'static str,
         join_err_label: &'static str,
@@ -215,7 +219,7 @@ impl SyncCoordinator {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let deadline = tokio::time::Instant::now() + self.blocking_fs_interactive_timeout();
+        let deadline = tokio::time::Instant::now() + timeout;
         let permit = match self
             .acquire_emby_fs_permit_until(blocking_fs_semaphore, deadline, permit_stage)
             .await
@@ -223,6 +227,10 @@ impl SyncCoordinator {
             BoundedWait::Ready(permit) => permit,
             BoundedWait::Outcome(outcome) => return Ok(BoundedWait::Outcome(outcome)),
         };
+
+        if self.is_shutting_down() {
+            return Ok(BoundedWait::Outcome(EmbyDeleteOutcome::ShuttingDown));
+        }
 
         let mut shutdown_rx = self.shutdown_rx();
         // Move the semaphore permit into the blocking task so it stays held if awaiting times out.
@@ -246,6 +254,29 @@ impl SyncCoordinator {
                 }
             }
         }
+    }
+
+    async fn run_emby_blocking<T, F>(
+        &self,
+        blocking_fs_semaphore: &Arc<tokio::sync::Semaphore>,
+        permit_stage: &'static str,
+        exec_stage: &'static str,
+        join_err_label: &'static str,
+        f: F,
+    ) -> Result<BoundedWait<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        self.run_emby_blocking_with_timeout(
+            blocking_fs_semaphore,
+            self.blocking_fs_interactive_timeout(),
+            permit_stage,
+            exec_stage,
+            join_err_label,
+            f,
+        )
+        .await
     }
 
     async fn lock_emby_strm_dirs_bounded(
@@ -275,7 +306,7 @@ impl SyncCoordinator {
         }
     }
 
-    async fn check_emby_circuit_breaker(
+    pub(super) async fn check_emby_circuit_breaker(
         &self,
         scope: &EmbyBreakerScope,
         canonical_strm: &Path,
@@ -306,40 +337,48 @@ impl SyncCoordinator {
             effective_deletes,
             0,
         );
-        let disk_existing_strms = if matches!(scan_req, CircuitBreakerScanRequirement::NotNeeded) {
-            0
-        } else {
-            let deadline = tokio::time::Instant::now() + self.blocking_fs_interactive_timeout();
-            let permit = match self
-                .acquire_emby_fs_permit_until(
-                    blocking_fs_semaphore,
-                    deadline,
-                    "circuit_breaker_scan_permit",
-                )
-                .await
-            {
-                BoundedWait::Ready(permit) => permit,
-                BoundedWait::Outcome(early) => return Ok(Some(early)),
-            };
-            let mut shutdown_rx = self.shutdown_rx();
-            let scan_fut = async move {
-                let _fs_permit = permit;
-                Self::count_existing_strms_for_breaker(scan_req, recent, scope.strm_roots.clone())
-                    .await
-            };
-            tokio::select! {
-                biased;
-                _ = super::wait_for_shutdown(&mut shutdown_rx) => {
-                    return Ok(Some(EmbyDeleteOutcome::ShuttingDown));
-                }
-                res = tokio::time::timeout_at(deadline, scan_fut) => match res {
-                    Ok(Ok(count)) => count,
-                    Ok(Err(err)) => return Err(err),
-                    Err(_) => {
-                        return Ok(Some(EmbyDeleteOutcome::TimedOut {
-                            stage: "circuit_breaker_scan",
-                        }));
-                    }
+        let disk_existing_strms = match scan_req {
+            CircuitBreakerScanRequirement::NotNeeded => 0,
+            CircuitBreakerScanRequirement::Bounded(limit) if limit.saturating_sub(recent) == 0 => 0,
+            scan_req => {
+                let strm_roots = Self::dedupe_and_prune_strm_roots(scope.strm_roots.clone());
+                match self
+                    .run_emby_blocking_with_timeout(
+                        blocking_fs_semaphore,
+                        self.blocking_fs_bulk_timeout(),
+                        "circuit_breaker_scan_permit",
+                        "circuit_breaker_scan",
+                        "统计存量 STRM 数量任务异常",
+                        move || match scan_req {
+                            CircuitBreakerScanRequirement::NotNeeded => 0,
+                            CircuitBreakerScanRequirement::Bounded(limit) => {
+                                let disk_limit = limit.saturating_sub(recent);
+                                let mut total = 0usize;
+                                for root in &strm_roots {
+                                    let remaining = disk_limit.saturating_sub(total);
+                                    if remaining == 0 {
+                                        break;
+                                    }
+                                    total = total.saturating_add(count_surviving_main_strms_up_to(
+                                        root,
+                                        Some(remaining),
+                                    ));
+                                    if total >= disk_limit {
+                                        break;
+                                    }
+                                }
+                                total
+                            }
+                            CircuitBreakerScanRequirement::Unbounded => strm_roots
+                                .iter()
+                                .map(|r| count_surviving_main_strms(r))
+                                .sum::<usize>(),
+                        },
+                    )
+                    .await?
+                {
+                    BoundedWait::Ready(count) => count,
+                    BoundedWait::Outcome(early) => return Ok(Some(early)),
                 }
             }
         };
@@ -439,8 +478,8 @@ impl SyncCoordinator {
         if !crate::path_utils::path_eq(&matched.raw_root, &matched.canonical_root) {
             lock_dirs.push(matched.canonical_root.clone());
         }
-        let _fs_guard = match self.lock_emby_strm_dirs_bounded(&lock_dirs).await? {
-            BoundedWait::Ready(guard) => guard,
+        let fs_guard = match self.lock_emby_strm_dirs_bounded(&lock_dirs).await? {
+            BoundedWait::Ready(guard) => Arc::new(guard),
             BoundedWait::Outcome(early) => return Ok(early),
         };
 
@@ -466,6 +505,7 @@ impl SyncCoordinator {
         };
         let candidate_exec = candidate.to_path_buf();
         let canonical_root = matched.canonical_root.clone();
+        let delete_fs_guard = Arc::clone(&fs_guard);
         let (outcome, gc_err) = match self
             .run_emby_blocking(
                 blocking_fs_semaphore,
@@ -473,6 +513,8 @@ impl SyncCoordinator {
                 "delete_strm",
                 "执行 Emby 删除本地 STRM 任务异常",
                 move || {
+                    // Retain the directory lock until remove_file and GC complete even if awaiting times out.
+                    let _delete_fs_guard = delete_fs_guard;
                     let meta = match std::fs::symlink_metadata(&candidate_exec) {
                         Ok(m) => m,
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
