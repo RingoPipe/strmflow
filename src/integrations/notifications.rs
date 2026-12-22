@@ -1248,7 +1248,14 @@ pub(super) async fn send_custom_notify(
             "{{content}}",
             &url::form_urlencoded::byte_serialize(content.as_bytes()).collect::<String>(),
         );
-    validate_target_url(dispatcher, IntegrationTarget::CustomNotify, &escaped_url)?;
+    if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::CustomNotify, &escaped_url) {
+        tracing::warn!(
+            channel_name = %cm.name,
+            error = %e,
+            "Custom notify target URL validation failed"
+        );
+        return Err(e);
+    }
 
     let req = if cm.method.eq_ignore_ascii_case("GET") {
         dispatcher.lan_client.get(&escaped_url)
@@ -1269,7 +1276,15 @@ pub(super) async fn send_custom_notify(
     let req = attach_custom_headers(req, &cm.headers).timeout(Duration::from_secs(15));
     let r = send_measured(IntegrationTarget::CustomNotify, req)
         .await
-        .map_err(|e| e.without_url())?;
+        .map_err(|e| {
+            let safe_err = e.without_url();
+            tracing::warn!(
+                channel_name = %cm.name,
+                error = %safe_err,
+                "Custom notify request failed"
+            );
+            safe_err
+        })?;
     let status = r.status();
     if !status.is_success() {
         let body = read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES)
