@@ -836,3 +836,671 @@ fn test_staged_overlay_list_subtree_nested_moves_trashed_and_cycles() {
     assert!(!files_by_id.contains_key("file_deleted"));
     assert_eq!(files_by_id.len(), 4);
 }
+
+#[test]
+fn test_staged_overlay_upserted_by_parent_index_and_folder_lookup() {
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&_tmp_dir_guard.path().join("ov_parent_idx.db")).unwrap();
+    let bdb = db.blocking();
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "a1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "gd".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    bdb.upsert_drive(&drive).unwrap();
+    let make_node =
+        |id: &str, parent_id: &str, name: &str, is_dir: bool, trashed: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: 100,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed,
+        };
+    bdb.replace_drive_tree(
+        &drive,
+        &[
+            make_node("dir_a", "drv1", "DirA", true, false),
+            make_node("dir_b", "drv1", "DirB", true, false),
+        ],
+    )
+    .unwrap();
+
+    let mut overlay = StagedTreeOverlay::default();
+
+    // Upsert child folder under dir_a
+    overlay.upsert(make_node("sub1", "dir_a", "SubOld", true, false));
+    assert!(overlay
+        .upserted_by_parent
+        .get(&("drv1".into(), "dir_a".into()))
+        .is_some_and(|s| s.contains("sub1")));
+    assert_eq!(
+        overlay
+            .find_folder_id_by_path(&bdb, "drv1", "/gd/DirA/SubOld")
+            .unwrap()
+            .as_deref(),
+        Some("sub1")
+    );
+
+    // Rename in same parent keeps sub1 indexed under dir_a and updates path lookup
+    overlay.upsert(make_node("sub1", "dir_a", "SubNew", true, false));
+    assert!(overlay
+        .upserted_by_parent
+        .get(&("drv1".into(), "dir_a".into()))
+        .is_some_and(|s| s.contains("sub1")));
+    assert_eq!(
+        overlay
+            .find_folder_id_by_path(&bdb, "drv1", "/gd/DirA/SubOld")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        overlay
+            .find_folder_id_by_path(&bdb, "drv1", "/gd/DirA/SubNew")
+            .unwrap()
+            .as_deref(),
+        Some("sub1")
+    );
+
+    // Move sub1 from dir_a to dir_b removes old parent bucket and populates new parent bucket
+    overlay.upsert(make_node("sub1", "dir_b", "SubNew", true, false));
+    assert!(!overlay
+        .upserted_by_parent
+        .contains_key(&("drv1".into(), "dir_a".into())));
+    assert!(overlay
+        .upserted_by_parent
+        .get(&("drv1".into(), "dir_b".into()))
+        .is_some_and(|s| s.contains("sub1")));
+    assert_eq!(
+        overlay
+            .find_folder_id_by_path(&bdb, "drv1", "/gd/DirB/SubNew")
+            .unwrap()
+            .as_deref(),
+        Some("sub1")
+    );
+
+    // Trashing removes sub1 from upserted_by_parent; un-trashing restores it
+    overlay.upsert(make_node("sub1", "dir_b", "SubNew", true, true));
+    assert!(!overlay
+        .upserted_by_parent
+        .contains_key(&("drv1".into(), "dir_b".into())));
+    assert_eq!(
+        overlay
+            .find_folder_id_by_path(&bdb, "drv1", "/gd/DirB/SubNew")
+            .unwrap(),
+        None
+    );
+    overlay.upsert(make_node("sub1", "dir_b", "SubNew", true, false));
+    assert!(overlay
+        .upserted_by_parent
+        .get(&("drv1".into(), "dir_b".into()))
+        .is_some_and(|s| s.contains("sub1")));
+
+    // Deleting file and directory removes them from upserted_by_parent
+    overlay.upsert(make_node("ep1", "dir_b", "E01.mkv", false, false));
+    assert!(overlay
+        .upserted_by_parent
+        .get(&("drv1".into(), "dir_b".into()))
+        .is_some_and(|s| s.contains("ep1") && s.contains("sub1")));
+    overlay.mark_deleted_file("ep1".into());
+    assert!(overlay
+        .upserted_by_parent
+        .get(&("drv1".into(), "dir_b".into()))
+        .is_some_and(|s| !s.contains("ep1") && s.contains("sub1")));
+    overlay.mark_deleted_dir("sub1".into());
+    assert!(!overlay
+        .upserted_by_parent
+        .contains_key(&("drv1".into(), "dir_b".into())));
+}
+
+#[test]
+fn test_staged_overlay_backfill_targeted_invalidation_and_cached_ancestor_walk() {
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&_tmp_dir_guard.path().join("ov_bf_cache.db")).unwrap();
+    let bdb = db.blocking();
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "a1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "gd".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    bdb.upsert_drive(&drive).unwrap();
+    let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
+        id: id.into(),
+        drive_id: "drv1".into(),
+        parent_id: parent_id.into(),
+        name: name.into(),
+        mime_type: if is_dir {
+            "application/vnd.google-apps.folder".into()
+        } else {
+            "video/x-matroska".into()
+        },
+        is_dir,
+        size: 100,
+        md5_checksum: String::new(),
+        modified_time: 10,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    bdb.replace_drive_tree(&drive, &[make_node("dir_ok", "drv1", "OkDir", true)])
+        .unwrap();
+
+    let mut overlay = StagedTreeOverlay::default();
+    overlay.upsert(make_node("file_ok", "dir_ok", "ok.mkv", false));
+    overlay.upsert(make_node("file_orphan", "dir_missing", "orphan.mkv", false));
+
+    let paths = overlay
+        .resolve_node_paths_batch_cached(
+            &bdb,
+            &[Some("file_ok".into()), Some("file_orphan".into())],
+        )
+        .unwrap();
+    assert_eq!(paths, vec![Some("/gd/OkDir/ok.mkv".into()), None]);
+    assert!(overlay.unresolved_path_ids.contains("file_orphan"));
+    assert!(overlay.unresolved_path_ids.contains("dir_missing"));
+    assert!(!overlay.unresolved_path_ids.contains("file_ok"));
+    assert!(!overlay.unresolved_path_ids.contains("dir_ok"));
+
+    // find_first_missing_ancestor must short-circuit immediately on resolved_paths
+    let failed = std::collections::HashSet::new();
+    let (missing_for_ok, hops_for_ok) = overlay
+        .find_first_missing_ancestor(&bdb, "drv1", "dir_ok", 32, &failed)
+        .unwrap();
+    assert_eq!(missing_for_ok, None);
+    assert_eq!(
+        hops_for_ok, 0,
+        "cached resolved ancestor must return immediately without walking SQLite"
+    );
+
+    // Backfill invalidates only unresolved entries and leaves resolved Some entries intact
+    overlay.upsert_backfilled_ancestor(make_node("dir_missing", "drv1", "Recovered", true));
+    assert!(overlay.unresolved_path_ids.is_empty());
+    assert_eq!(
+        overlay.resolved_paths.get("file_ok"),
+        Some(&Some("/gd/OkDir/ok.mkv".into()))
+    );
+    assert_eq!(
+        overlay.resolved_paths.get("dir_ok"),
+        Some(&Some("/gd/OkDir".into()))
+    );
+    assert!(!overlay.resolved_paths.contains_key("file_orphan"));
+    assert!(!overlay.resolved_paths.contains_key("dir_missing"));
+    assert_eq!(
+        overlay
+            .resolve_node_path_cached(&bdb, "file_orphan")
+            .unwrap()
+            .as_deref(),
+        Some("/gd/Recovered/orphan.mkv")
+    );
+}
+
+#[test]
+fn test_incremental_apply_snapshot_nested_dir_pruning_respects_monitor_prefixes() {
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&_tmp_dir_guard.path().join("ov_prune.db")).unwrap();
+    let bdb = db.blocking();
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "a1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "Drive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    bdb.upsert_drive(&drive).unwrap();
+    let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
+        id: id.into(),
+        drive_id: "drv1".into(),
+        parent_id: parent_id.into(),
+        name: name.into(),
+        mime_type: if is_dir {
+            "application/vnd.google-apps.folder".into()
+        } else {
+            "video/x-matroska".into()
+        },
+        is_dir,
+        size: 100,
+        md5_checksum: String::new(),
+        modified_time: 10,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let dir_anime = make_node("dir_anime", "drv1", "Anime", true);
+    let dir_s2 = make_node("dir_s2", "dir_anime", "Season2", true);
+    bdb.replace_drive_tree(
+        &drive,
+        &[
+            dir_anime.clone(),
+            dir_s2.clone(),
+            make_node("ep1", "dir_anime", "E01.mkv", false),
+            make_node("ep2", "dir_s2", "E02.mkv", false),
+        ],
+    )
+    .unwrap();
+
+    let changes = vec![
+        ResolvedCloudChange {
+            file_id: "dir_s2".into(),
+            is_dir: true,
+            old_path: None,
+            new_path: Some("/Drive/Anime/Season2".into()),
+            old_parent_id: String::new(),
+            old_name: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(dir_s2),
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "dir_anime".into(),
+            is_dir: true,
+            old_path: None,
+            new_path: Some("/Drive/Anime".into()),
+            old_parent_id: String::new(),
+            old_name: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(dir_anime),
+            deleted_subtree_files: 0,
+        },
+    ];
+
+    // When monitor prefix covers the ancestor, nested child dir_s2 is pruned to avoid duplicate subtrees
+    let mut overlay_pruned = StagedTreeOverlay::default();
+    let root_prefixes = vec!["/Drive".to_string()];
+    let snap_pruned = SyncCoordinator::build_incremental_apply_snapshot_with_prefixes(
+        &bdb,
+        "drv1",
+        &changes,
+        &mut overlay_pruned,
+        Some(&root_prefixes),
+    );
+    assert!(snap_pruned.dir_subtrees.contains_key("dir_anime"));
+    assert!(
+        !snap_pruned.dir_subtrees.contains_key("dir_s2"),
+        "nested dir_s2 should be pruned when no monitor prefix starts strictly inside /Drive/Anime"
+    );
+    let anime_files: std::collections::HashSet<&str> = snap_pruned.dir_subtrees["dir_anime"]
+        .iter()
+        .filter(|(n, _)| !n.is_dir)
+        .map(|(n, _)| n.id.as_str())
+        .collect();
+    assert!(anime_files.contains("ep1"));
+    assert!(anime_files.contains("ep2"));
+
+    // When a task monitor prefix starts at the nested child directory, dir_s2 must be retained
+    let mut overlay_retained = StagedTreeOverlay::default();
+    let nested_prefixes = vec!["/Drive/Anime/Season2".to_string()];
+    let snap_retained = SyncCoordinator::build_incremental_apply_snapshot_with_prefixes(
+        &bdb,
+        "drv1",
+        &changes,
+        &mut overlay_retained,
+        Some(&nested_prefixes),
+    );
+    assert!(snap_retained.dir_subtrees.contains_key("dir_anime"));
+    assert!(
+        snap_retained.dir_subtrees.contains_key("dir_s2"),
+        "nested dir_s2 must be retained when a task monitor prefix starts at /Drive/Anime/Season2"
+    );
+    let s2_files: std::collections::HashMap<&str, &str> = snap_retained.dir_subtrees["dir_s2"]
+        .iter()
+        .filter(|(n, _)| !n.is_dir)
+        .map(|(n, rel)| (n.id.as_str(), rel.as_str()))
+        .collect();
+    assert_eq!(s2_files.get("ep2").copied(), Some("E02.mkv"));
+    let anime_files_retained: std::collections::HashSet<&str> = snap_retained.dir_subtrees
+        ["dir_anime"]
+        .iter()
+        .filter(|(n, _)| !n.is_dir)
+        .map(|(n, _)| n.id.as_str())
+        .collect();
+    assert!(anime_files_retained.contains("ep1"));
+    assert!(anime_files_retained.contains("ep2"));
+}
+
+#[test]
+fn test_staged_overlay_batched_surviving_siblings_matches_single_node_semantics() {
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&_tmp_dir_guard.path().join("ov_batch_sib.db")).unwrap();
+    let bdb = db.blocking();
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "a1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "gd".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    bdb.upsert_drive(&drive).unwrap();
+    let make_node =
+        |id: &str, parent_id: &str, name: &str, is_dir: bool, trashed: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: 100,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed,
+        };
+    bdb.replace_drive_tree(
+        &drive,
+        &[
+            make_node("dir_live", "drv1", "Live", true, false),
+            make_node("dir_dead", "drv1", "Dead", true, false),
+            make_node("db_sib_a", "dir_live", "dup.mkv", false, false),
+            make_node("db_sib_b", "dir_live", "dup.mkv", false, false),
+            make_node("db_only", "dir_live", "solo.mkv", false, false),
+            make_node("db_moved_a", "dir_live", "moved.mkv", false, false),
+            make_node("db_moved_b", "dir_live", "moved.mkv", false, false),
+            make_node("dead_a", "dir_dead", "ghost.mkv", false, false),
+            make_node("dead_b", "dir_dead", "ghost.mkv", false, false),
+        ],
+    )
+    .unwrap();
+
+    let mut overlay = StagedTreeOverlay::default();
+    // Overlay-upserted surviving sibling for solo.mkv
+    overlay.upsert(make_node(
+        "ov_new_solo",
+        "dir_live",
+        "solo.mkv",
+        false,
+        false,
+    ));
+    // Rename db_moved_b away so db_moved_a has no surviving sibling at moved.mkv
+    overlay.upsert(make_node(
+        "db_moved_b",
+        "dir_live",
+        "moved_elsewhere.mkv",
+        false,
+        false,
+    ));
+    // Delete dir_dead so dead_b cannot count as a surviving sibling for dead_a
+    overlay.mark_deleted_dir("dir_dead".into());
+
+    let queries: Vec<(String, String, String)> = vec![
+        ("dir_live".into(), "solo.mkv".into(), "db_only".into()),
+        ("dir_live".into(), "dup.mkv".into(), "db_sib_a".into()),
+        ("dir_live".into(), "moved.mkv".into(), "db_moved_a".into()),
+        ("dir_dead".into(), "ghost.mkv".into(), "dead_a".into()),
+        (String::new(), "empty_parent.mkv".into(), "x".into()),
+        ("dir_live".into(), String::new(), "x".into()),
+    ];
+
+    let expected: std::collections::HashMap<(String, String, String), bool> = queries
+        .iter()
+        .map(|(p, n, ex)| {
+            let v = overlay
+                .find_surviving_sibling(&bdb, "drv1", p, n, ex)
+                .unwrap();
+            ((p.clone(), n.clone(), ex.clone()), v)
+        })
+        .collect();
+
+    let batched = overlay
+        .find_surviving_siblings_batch(&bdb, "drv1", &queries)
+        .unwrap();
+
+    assert_eq!(batched, expected);
+    assert_eq!(
+        batched.get(&("dir_live".into(), "solo.mkv".into(), "db_only".into())),
+        Some(&true)
+    );
+    assert_eq!(
+        batched.get(&("dir_live".into(), "dup.mkv".into(), "db_sib_a".into())),
+        Some(&true)
+    );
+    assert_eq!(
+        batched.get(&("dir_live".into(), "moved.mkv".into(), "db_moved_a".into())),
+        Some(&false)
+    );
+    assert_eq!(
+        batched.get(&("dir_dead".into(), "ghost.mkv".into(), "dead_a".into())),
+        Some(&false)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_backfill_missing_ancestors_deduplicates_shared_missing_parent() {
+    use axum::extract::{Path as AxumPath, State};
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Clone, Default)]
+    struct BackfillMockState {
+        parent_fetches: Arc<AtomicUsize>,
+        grandparent_fetches: Arc<AtomicUsize>,
+    }
+
+    let state = BackfillMockState::default();
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:file_id",
+            get(
+                |State(st): State<BackfillMockState>, AxumPath(file_id): AxumPath<String>| async move {
+                    match file_id.as_str() {
+                        "missing_parent" => {
+                            st.parent_fetches.fetch_add(1, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": "missing_parent",
+                                    "driveId": "drv_bf",
+                                    "name": "Season1",
+                                    "parents": ["missing_grandparent"],
+                                    "mimeType": "application/vnd.google-apps.folder",
+                                    "trashed": false
+                                })),
+                            )
+                        }
+                        "missing_grandparent" => {
+                            st.grandparent_fetches.fetch_add(1, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": "missing_grandparent",
+                                    "driveId": "drv_bf",
+                                    "name": "ShowA",
+                                    "parents": ["drv_bf"],
+                                    "mimeType": "application/vnd.google-apps.folder",
+                                    "trashed": false
+                                })),
+                            )
+                        }
+                        _ => (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({ "error": { "code": 404 } })),
+                        ),
+                    }
+                },
+            ),
+        )
+        .with_state(state.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{}", addr);
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _srv_guard = AbortOnDrop(srv_handle);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("bf_dedup.db")).unwrap();
+    let acc = make_test_sa_account_with_token_uri("acc_bf", String::new());
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_bf".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "DriveBF".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 1,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(&drive, &[]).await.unwrap();
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.seed_test_access_token(&acc.id, "test-bf-token");
+    let coord = SyncCoordinator::new(db.clone(), hub, IntegrationDispatcher::new().unwrap());
+
+    let staged_alive: Vec<crate::engine::incremental::StagedChange> = (1..=5)
+        .map(|i| {
+            let fid = format!("orphan_ep_{}", i);
+            let node = CloudNode {
+                id: fid.clone(),
+                drive_id: "drv_bf".into(),
+                parent_id: "missing_parent".into(),
+                name: format!("E0{}.mkv", i),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: String::new(),
+                modified_time: 10,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            };
+            crate::engine::incremental::StagedChange {
+                entry: crate::gdrive::DriveChangeEntry {
+                    file_id: fid,
+                    removed_or_trashed: false,
+                    node: Some(node),
+                },
+                is_dir: false,
+                old_path: None,
+                old_parent_id: String::new(),
+                old_name: String::new(),
+                old_md5: String::new(),
+                old_size: 0,
+            }
+        })
+        .collect();
+
+    let (mut overlay, node_ids) = coord
+        .backfill_missing_ancestors(&drive, &acc, &staged_alive, true, None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        state.parent_fetches.load(Ordering::SeqCst),
+        1,
+        "shared missing parent must be fetched exactly once across all sibling orphans"
+    );
+    assert_eq!(
+        state.grandparent_fetches.load(Ordering::SeqCst),
+        1,
+        "shared missing grandparent must be fetched exactly once across all sibling orphans"
+    );
+
+    let bdb = db.blocking();
+    let resolved = overlay
+        .resolve_node_paths_batch_cached(&bdb, &node_ids)
+        .unwrap();
+    assert_eq!(
+        resolved,
+        vec![
+            Some("/DriveBF/ShowA/Season1/E01.mkv".into()),
+            Some("/DriveBF/ShowA/Season1/E02.mkv".into()),
+            Some("/DriveBF/ShowA/Season1/E03.mkv".into()),
+            Some("/DriveBF/ShowA/Season1/E04.mkv".into()),
+            Some("/DriveBF/ShowA/Season1/E05.mkv".into()),
+        ]
+    );
+}
