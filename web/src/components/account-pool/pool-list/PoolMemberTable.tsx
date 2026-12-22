@@ -11,6 +11,7 @@ interface PoolMemberTableProps {
   members: GoogleAccount[];
   activeRoleDriveId: string;
   activeRoleDrive: DriveRecord | undefined;
+  driveNamesById?: Map<string, string>;
   healthMap: Map<string, AccountHealthSnapshot>;
   roleMap: Map<string, AccountDriveRole>;
 }
@@ -19,6 +20,7 @@ export function PoolMemberTable({
   members,
   activeRoleDriveId,
   activeRoleDrive,
+  driveNamesById,
   healthMap,
   roleMap,
 }: PoolMemberTableProps) {
@@ -78,7 +80,11 @@ export function PoolMemberTable({
                   <DriveRoleBadge role={roleRec} readOnlyLock={m.read_only_lock} />
                 </td>
                 <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
-                  <HealthBadge health={h} />
+                  <HealthBadge
+                    health={h}
+                    activeDriveId={activeRoleDriveId}
+                    driveNamesById={driveNamesById}
+                  />
                 </td>
                 <td
                   className={`${tableTdCls} border-b-0 font-mono tabular-nums text-xs whitespace-nowrap`}

@@ -307,7 +307,12 @@ describe('WorkflowCanvas', () => {
     // Start click-to-connect from False branch -> banner appears and port is aria-pressed="true"
     await user.click(condFalsePort);
     expect(condFalsePort).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText(/正在从「变更判断」 \(False 分支\)连线/)).toBeInTheDocument();
+    const pendingText = screen.getByText(/正在从「变更判断」 \(False 分支\)连线/);
+    expect(pendingText).toBeInTheDocument();
+    const bannerClassTokens = (pendingText.parentElement?.className ?? '').split(/\s+/);
+    expect(bannerClassTokens).toContain('bottom-3');
+    expect(bannerClassTokens).toContain('sm:bottom-auto');
+    expect(bannerClassTokens).toContain('sm:top-14');
 
     // Self-connection is rejected
     await user.click(condInPort);

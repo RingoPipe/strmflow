@@ -1,7 +1,14 @@
 /// <reference types="vite/client" />
 import React, { createContext, forwardRef, useContext, useEffect, useId, useRef } from 'react';
 import { AlertCircle, Search, X } from 'lucide-react';
-import { inputCls, selectCls, selectInlineCls, textareaCls } from './styles';
+import {
+  inputCls,
+  inputCompactCls,
+  selectCls,
+  selectCompactCls,
+  selectInlineCls,
+  textareaCls,
+} from './styles';
 import { Tooltip } from './Tooltip';
 
 export interface FormFieldContextValue {
@@ -139,19 +146,28 @@ export const FieldTextarea = forwardRef<
 
 export interface FilterSelectProps extends Omit<
   React.SelectHTMLAttributes<HTMLSelectElement>,
-  'aria-label'
+  'aria-label' | 'size'
 > {
   label: string;
+  size?: 'default' | 'compact';
 }
 
 export function FilterSelect({
   label,
-  className = selectInlineCls,
+  size = 'default',
+  className,
   children,
   ...rest
 }: FilterSelectProps) {
+  const baseCls = size === 'compact' ? selectCompactCls : selectInlineCls;
+  const resolvedClassName = className
+    ? className.includes('border-control-border')
+      ? className
+      : `${baseCls} ${className}`
+    : baseCls;
+
   return (
-    <select aria-label={label} className={className} {...rest}>
+    <select aria-label={label} className={resolvedClassName} {...rest}>
       {children}
     </select>
   );
@@ -162,6 +178,7 @@ export interface SearchFieldProps {
   onChange: (value: string) => void;
   label: string;
   placeholder?: string;
+  size?: 'default' | 'compact';
   className?: string;
   inputClassName?: string;
   clearLabel?: string;
@@ -173,11 +190,19 @@ export function SearchField({
   onChange,
   label,
   placeholder,
+  size = 'default',
   className = 'w-56',
   inputClassName,
   clearLabel = '清空搜索',
   onClear,
 }: SearchFieldProps) {
+  const baseInputCls = size === 'compact' ? inputCompactCls : inputCls;
+  const leftPadCls = size === 'compact' ? 'pl-7' : 'pl-8';
+  const defaultInputCls = `${baseInputCls} ${leftPadCls}${value ? ' pr-11 lg:pr-8' : ''}`;
+  const resolvedInputCls = inputClassName
+    ? `${defaultInputCls} ${inputClassName}`
+    : defaultInputCls;
+
   return (
     <div className={`relative ${className}`}>
       <Search
@@ -189,7 +214,7 @@ export function SearchField({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         aria-label={label}
-        className={inputClassName ?? `${inputCls} pl-8 ${value ? 'pr-11 lg:pr-8' : ''}`}
+        className={resolvedInputCls}
       />
       {value && (
         <button

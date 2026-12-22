@@ -385,4 +385,56 @@ describe('FormControls', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('preserves border-control-border and hover:border-control-border-hover on compact FilterSelect and SearchField', () => {
+    render(
+      <div>
+        <FilterSelect
+          label="紧凑筛选"
+          size="compact"
+          value="all"
+          onChange={vi.fn()}
+          className="w-28 text-ink-secondary"
+        >
+          <option value="all">全部</option>
+        </FilterSelect>
+        <SearchField
+          value="query"
+          onChange={vi.fn()}
+          label="紧凑搜索"
+          size="compact"
+          className="w-full"
+          inputClassName="font-mono"
+        />
+      </div>
+    );
+
+    const select = screen.getByRole('combobox', { name: '紧凑筛选' });
+    expect(select).toHaveClass(
+      'border-control-border',
+      'hover:border-control-border-hover',
+      'focus:border-ink-success',
+      'h-11',
+      'lg:h-7',
+      'w-28',
+      'text-ink-secondary'
+    );
+    expect(select.className).not.toContain('border-border-default');
+    expect(select.className).not.toContain('hover:border-border-strong');
+
+    const input = screen.getByRole('textbox', { name: '紧凑搜索' });
+    expect(input).toHaveClass(
+      'border-control-border',
+      'hover:border-control-border-hover',
+      'focus:border-ink-success',
+      'h-11',
+      'lg:h-7',
+      'pl-7',
+      'pr-11',
+      'lg:pr-8',
+      'font-mono'
+    );
+    expect(input.className).not.toContain('border-border-default');
+    expect(input.className).not.toContain('hover:border-border-strong');
+  });
 });

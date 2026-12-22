@@ -111,6 +111,7 @@ async fn test_api_fm_root_confinement_and_add_root_policy() {
         coord,
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: vec![allow_base.clone()],
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),

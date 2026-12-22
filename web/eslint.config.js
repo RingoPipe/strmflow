@@ -256,6 +256,62 @@ function isInsideMenuItemClassName(node) {
   return false;
 }
 
+const FORM_CONTROL_COMPONENTS = new Set([
+  'input',
+  'select',
+  'textarea',
+  'FieldInput',
+  'FieldSelect',
+  'FieldTextarea',
+  'FilterSelect',
+  'SearchField',
+]);
+
+const FORM_CONTROL_CLASS_PROPS = new Set(['className', 'inputClassName']);
+
+const FORBIDDEN_FORM_CONTROL_BORDER_CHECKS = [
+  {
+    regex: /(?<![a-zA-Z0-9:-])(?:[a-z-]+:)*border-border-default(?:\/\d+)?\b/g,
+    replacement: 'border-control-border',
+  },
+  {
+    regex: /(?<![a-zA-Z0-9:-])(?:[a-z-]+:)*border-border-subtle(?:\/\d+)?\b/g,
+    replacement: 'border-control-border',
+  },
+  {
+    regex: /(?<![a-zA-Z0-9:-])(?:[a-z-]+:)*hover:border-border-strong(?:\/\d+)?\b/g,
+    replacement: 'hover:border-control-border-hover',
+  },
+];
+
+function isInsideFormControlClassProp(node) {
+  let current = node.parent;
+  while (current) {
+    if (current.type === 'JSXAttribute') {
+      if (
+        current.name?.type !== 'JSXIdentifier' ||
+        !FORM_CONTROL_CLASS_PROPS.has(current.name.name)
+      ) {
+        return false;
+      }
+      const opening = current.parent;
+      if (!opening || opening.type !== 'JSXOpeningElement') return false;
+      const tagName = getJsxTagName(opening);
+      return Boolean(tagName && FORM_CONTROL_COMPONENTS.has(tagName));
+    }
+    if (
+      current.type === 'VariableDeclarator' ||
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'ArrowFunctionExpression' ||
+      current.type === 'Program'
+    ) {
+      return false;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
 const strmflowTokensPlugin = {
   rules: {
     'no-hardcoded-dark-tokens': {
@@ -407,6 +463,44 @@ const strmflowTokensPlugin = {
         };
       },
     },
+    'no-hairline-form-control-border': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            'Disallow hairline border-border-default, border-border-subtle, and hover:border-border-strong on form controls in favor of WCAG 2.2 AA border-control-border and hover:border-control-border-hover tokens',
+        },
+        schema: [],
+      },
+      create(context) {
+        function checkText(node, text) {
+          if (!isInsideFormControlClassProp(node)) return;
+          for (const check of FORBIDDEN_FORM_CONTROL_BORDER_CHECKS) {
+            check.regex.lastIndex = 0;
+            let match;
+            while ((match = check.regex.exec(text)) !== null) {
+              context.report({
+                node,
+                message: `Avoid hairline form control border "${match[0]}". Use "${check.replacement}" (border-control-border and hover:border-control-border-hover) instead.`,
+              });
+            }
+          }
+        }
+
+        return {
+          Literal(node) {
+            if (typeof node.value === 'string') {
+              checkText(node, node.value);
+            }
+          },
+          TemplateElement(node) {
+            if (typeof node.value?.raw === 'string') {
+              checkText(node, node.value.raw);
+            }
+          },
+        };
+      },
+    },
   },
 };
 
@@ -449,6 +543,7 @@ export default tseslint.config(
       'strmflow-tokens/no-low-contrast-status-text': 'error',
       'strmflow-tokens/no-low-contrast-indicator-fill': 'error',
       'strmflow-tokens/no-menuitem-outline-none': 'error',
+      'strmflow-tokens/no-hairline-form-control-border': 'error',
     },
   },
   eslintConfigPrettier,

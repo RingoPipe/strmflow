@@ -366,8 +366,14 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
         );
         assert_eq!(
             GoogleDriveHub::classify_error_for_op(msg, false),
+            PoolErrorKind::NotFound,
+            "item-scoped read 404 must classify as NotFound: {}",
+            msg
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_drive_scoped_error(msg),
             PoolErrorKind::DriveDenied,
-            "read 404 must remain DriveDenied: {}",
+            "drive-scoped 404 must classify as DriveDenied: {}",
             msg
         );
     }
@@ -416,6 +422,8 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
         snap_a1.denied_drives.is_empty(),
         "WriteDenied must not populate AccountHealthSnapshot::denied_drives"
     );
+    assert_eq!(snap_a1.write_denied_drives, vec!["d1".to_string()]);
+    assert_eq!(snap_a1.status, "healthy");
 
     assert_eq!(
         hub.select_from_pool(
@@ -2142,4 +2150,265 @@ async fn test_pooled_single_shot_transfers_recover_from_401_without_marking_auth
         .unwrap();
     assert_eq!(snap.status, "healthy");
     assert!(snap.dead_reason.is_none());
+}
+
+#[tokio::test]
+async fn test_pooled_read_wrappers_missing_item_404_caps_at_two_attempts_and_does_not_poison() {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_files = hits.clone();
+    let hits_item = hits.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/drive/v3/files",
+            get(move || {
+                let h = hits_files.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::NOT_FOUND,
+                        r#"{"error":{"code":404,"message":"File not found"}}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/files/:id",
+            get(move || {
+                let h = hits_item.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::NOT_FOUND,
+                        r#"{"error":{"code":404,"message":"File not found"}}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let accounts: Vec<GoogleAccount> = (1..=5)
+        .map(|i| make_acc(&format!("sa-404-{}", i), true))
+        .collect();
+    let tmp = tempfile::tempdir().unwrap();
+
+    for op_name in [
+        "download_bytes",
+        "download_to_path",
+        "download_stream_range",
+        "list_live_children",
+        "has_any_live_child",
+    ] {
+        hits.store(0, Ordering::SeqCst);
+        let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+        for acc in &accounts {
+            hub.seed_test_access_token(&acc.id, &format!("tok-{}", acc.id));
+        }
+        let ctx = PoolCallCtx {
+            candidates: &accounts,
+            pool_key: "pool-read-404",
+            strategy: PoolScheduleStrategy::Failover,
+            cooldown_base_secs: 15,
+        };
+        let target = tmp.path().join(format!("{}.bin", op_name));
+        let is_err = match op_name {
+            "download_bytes" => hub
+                .download_file_bytes_pooled(
+                    &accounts,
+                    "pool-read-404",
+                    PoolScheduleStrategy::Failover,
+                    15,
+                    "drv-1",
+                    "missing-file",
+                )
+                .await
+                .is_err(),
+            "download_to_path" => hub
+                .download_file_to_path_pooled(
+                    &accounts,
+                    "pool-read-404",
+                    PoolScheduleStrategy::Failover,
+                    15,
+                    "drv-1",
+                    "missing-file",
+                    &target,
+                )
+                .await
+                .is_err(),
+            "download_stream_range" => hub
+                .download_file_stream_pooled_range(
+                    &accounts,
+                    "pool-read-404",
+                    PoolScheduleStrategy::Failover,
+                    15,
+                    "drv-1",
+                    "missing-file",
+                    Some("bytes=0-15"),
+                )
+                .await
+                .is_err(),
+            "list_live_children" => hub
+                .list_live_folder_children_pooled(ctx, "drv-1", true, "missing-folder")
+                .await
+                .is_err(),
+            "has_any_live_child" => hub
+                .has_any_live_child_pooled(ctx, "drv-1", true, "missing-folder")
+                .await
+                .is_err(),
+            _ => unreachable!(),
+        };
+        assert!(is_err, "op {} must fail on missing item 404", op_name);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "op {} must try at most 2 accounts to confirm missing item 404",
+            op_name
+        );
+        let snaps = hub.get_account_health_snapshots(&accounts);
+        for snap in snaps {
+            assert!(
+                snap.denied_drives.is_empty(),
+                "op {} must not populate denied_drives for {}",
+                op_name,
+                snap.account_id
+            );
+            assert_eq!(
+                snap.status, "healthy",
+                "op {} must leave {} healthy",
+                op_name, snap.account_id
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until_expiry_or_reset() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let router = axum::Router::new().route(
+        "/drive/v3/files/:id",
+        get(|headers: HeaderMap| async move {
+            let auth = headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            if auth == "Bearer tok-a1" {
+                return (
+                    StatusCode::NOT_FOUND,
+                    r#"{"error":{"code":404,"message":"File not found"}}"#,
+                )
+                    .into_response();
+            }
+            (StatusCode::OK, b"peer-confirmed-bytes".to_vec()).into_response()
+        }),
+    );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    let a1 = make_acc("a1", true);
+    let a2 = make_acc("a2", true);
+    let a3 = make_acc("a3", true);
+    let accounts = vec![a1.clone(), a2.clone(), a3.clone()];
+    for acc in &accounts {
+        hub.seed_test_access_token(&acc.id, &format!("tok-{}", acc.id));
+    }
+
+    let bytes = hub
+        .download_file_bytes_pooled(
+            &accounts,
+            "pool-peer-confirm",
+            PoolScheduleStrategy::Failover,
+            15,
+            "drv-shared",
+            "existing-file",
+        )
+        .await
+        .expect("peer account must succeed after first account 404");
+    assert_eq!(bytes, b"peer-confirmed-bytes");
+
+    let snaps = hub.get_account_health_snapshots(&accounts);
+    let s1 = snaps.iter().find(|s| s.account_id == "a1").unwrap();
+    let s2 = snaps.iter().find(|s| s.account_id == "a2").unwrap();
+    let s3 = snaps.iter().find(|s| s.account_id == "a3").unwrap();
+    assert_eq!(s1.status, "restricted");
+    assert_eq!(s1.denied_drives, vec!["drv-shared".to_string()]);
+    assert_eq!(s2.status, "healthy");
+    assert!(s2.denied_drives.is_empty());
+    assert_eq!(s3.status, "healthy");
+    assert!(s3.denied_drives.is_empty());
+
+    // Manual reset clears denied_drives and restores healthy status immediately.
+    hub.reset_accounts_health(&["a1".to_string()]);
+    let snaps_after_reset = hub.get_account_health_snapshots(&accounts);
+    let s1_reset = snaps_after_reset
+        .iter()
+        .find(|s| s.account_id == "a1")
+        .unwrap();
+    assert_eq!(s1_reset.status, "healthy");
+    assert!(s1_reset.denied_drives.is_empty());
+
+    // TTL expiry also restores status from restricted back to healthy.
+    hub.seed_test_access_token(&a1.id, "tok-a1");
+    hub.set_drive_denial_ttl(Duration::from_millis(40));
+    let _ = hub
+        .download_file_bytes_pooled(
+            &accounts,
+            "pool-peer-confirm",
+            PoolScheduleStrategy::Failover,
+            15,
+            "drv-shared",
+            "existing-file",
+        )
+        .await
+        .unwrap();
+    let s1_restricted = hub
+        .get_account_health_snapshots(std::slice::from_ref(&a1))
+        .pop()
+        .unwrap();
+    assert_eq!(s1_restricted.status, "restricted");
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let s1_expired = hub
+        .get_account_health_snapshots(std::slice::from_ref(&a1))
+        .pop()
+        .unwrap();
+    assert_eq!(s1_expired.status, "healthy");
+    assert!(s1_expired.denied_drives.is_empty());
+}
+
+#[tokio::test]
+async fn test_probe_account_drive_role_treats_drive_404_as_no_access() {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let router = axum::Router::new().route(
+        "/drive/v3/drives/:id",
+        get(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                r#"{"error":{"code":404,"message":"Shared drive not found: teamDriveFileNotFound"}}"#,
+            )
+                .into_response()
+        }),
+    );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    let acc = make_acc("probe-404", true);
+    hub.seed_test_access_token(&acc.id, "tok-probe");
+
+    let role = hub
+        .probe_account_drive_role(&acc, "drv-removed", true)
+        .await;
+    assert_eq!(role.role, "no_access");
+    assert!(!role.can_read);
 }

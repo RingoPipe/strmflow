@@ -44,7 +44,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
       open={props.open ?? true}
       title="添加 Google 账号凭证"
       widthCls="max-w-2xl"
-      heightCls="sm:h-[min(580px,82dvh)]"
+      heightCls="sm:sf-modal-h-580"
       dirty={isDirty}
       busy={isBusy}
       error={submitError || undefined}

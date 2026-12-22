@@ -44,7 +44,6 @@ export function PoolCard({ pool, ctrl }: PoolCardProps) {
   } = ctrl;
 
   const members = resolvePoolMembers(pool, accountMap);
-  const healthyCount = countHealthyMembers(members, healthMap);
   const report = testReports[pool.id];
   const {
     boundDrives,
@@ -54,6 +53,8 @@ export function PoolCard({ pool, ctrl }: PoolCardProps) {
     maxBoundNodes,
     poolRec,
   } = resolvePoolDrives(pool, drives, selectedRoleDriveByPool[pool.id]);
+  const healthyCount = countHealthyMembers(members, healthMap, activeRoleDriveId);
+  const driveNamesById = new Map(drives.map((d) => [d.drive_id, d.drive_name]));
   const roleBreakdown = computeRoleBreakdown(members, activeRoleDriveId, roleMap);
   const isCollapsed = Boolean(collapsedPools[pool.id]);
 
@@ -116,6 +117,7 @@ export function PoolCard({ pool, ctrl }: PoolCardProps) {
         members={members}
         activeRoleDriveId={activeRoleDriveId}
         activeRoleDrive={activeRoleDrive}
+        driveNamesById={driveNamesById}
         healthMap={healthMap}
         roleMap={roleMap}
       />

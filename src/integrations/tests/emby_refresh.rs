@@ -496,3 +496,246 @@ async fn test_strm_assistant_external_subtitle_sync_manual_and_auto() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn test_manual_force_refresh_reverse_maps_emby_container_subtitle_path() {
+    use axum::{
+        extract::Query,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let local_root = tmp.path().join("local_strm");
+    let season_dir = local_root.join("Show (2026)").join("Season 1");
+    std::fs::create_dir_all(&season_dir).unwrap();
+    std::fs::write(
+        season_dir.join("Show - S01E01.strm"),
+        "http://example.com/ep1.mkv",
+    )
+    .unwrap();
+    std::fs::write(
+        season_dir.join("Show - S01E01.zh.srt"),
+        "1\n00:00:01,000 --> 00:00:02,000\nhi\n",
+    )
+    .unwrap();
+
+    let local_prefix = local_root.to_string_lossy().replace('\\', "/");
+    let emby_prefix = "/emby/media";
+    let emby_strm_path = format!("{}/Show (2026)/Season 1/Show - S01E01.strm", emby_prefix);
+    let emby_sub_path = format!("{}/Show (2026)/Season 1/Show - S01E01.zh.srt", emby_prefix);
+
+    let queried_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sync_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let qp_clone = queried_paths.clone();
+    let sc_clone = sync_calls.clone();
+    let expected_strm = emby_strm_path.clone();
+
+    let app = Router::new()
+        .route(
+            "/emby/Items",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let qp = qp_clone.clone();
+                let exp = expected_strm.clone();
+                async move {
+                    if let Some(p) = q.get("Path") {
+                        qp.lock().unwrap().push(p.clone());
+                        if p == &exp {
+                            return Json(json!({
+                                "Items": [{
+                                    "Id": "ep-container-1",
+                                    "Type": "Episode",
+                                    "Path": exp,
+                                    "MediaSources": [{
+                                        "MediaStreams": [
+                                            { "Type": "Video", "IsExternal": false },
+                                            { "Type": "Audio", "IsExternal": false }
+                                        ]
+                                    }]
+                                }]
+                            }));
+                        }
+                    }
+                    Json(json!({ "Items": [] }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/SyncMediaInfo",
+            post(
+                move |Query(q): Query<HashMap<String, String>>,
+                      Json(body): Json<serde_json::Value>| {
+                    let sc = sc_clone.clone();
+                    async move {
+                        let id = q.get("Id").cloned().unwrap_or_default();
+                        let is_empty = body.as_array().is_some_and(|a| a.is_empty());
+                        sc.lock()
+                            .unwrap()
+                            .push((id, if is_empty { "read" } else { "write" }.to_string()));
+                        if is_empty {
+                            Json(json!([{ "MediaInfo": { "Streams": [] } }]))
+                        } else {
+                            Json(body)
+                        }
+                    }
+                },
+            ),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let srv = EmbyServerConfig {
+        id: "emby-container".into(),
+        name: "ContainerEmby".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: true,
+        time_delay: 0,
+        path_mappings: vec![PathRule {
+            from_prefix: local_prefix,
+            to_prefix: emby_prefix.to_string(),
+        }],
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let logs = dispatcher
+        .manual_force_refresh_emby_with_options(
+            std::slice::from_ref(&srv),
+            Some("emby-container"),
+            &emby_sub_path,
+            EmbyManualRefreshOptions {
+                replace_all_metadata: false,
+                replace_all_images: false,
+                sync_external_subtitles: true,
+                extract_missing_media_info: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(logs[0].contains("外挂字幕更新 1 条"), "got: {:?}", logs);
+    assert!(
+        queried_paths.lock().unwrap().contains(&emby_strm_path),
+        "expected Emby query for paired strm {}, got {:?}",
+        emby_strm_path,
+        *queried_paths.lock().unwrap()
+    );
+    assert_eq!(
+        *sync_calls.lock().unwrap(),
+        vec![
+            ("ep-container-1".to_string(), "read".to_string()),
+            ("ep-container-1".to_string(), "write".to_string()),
+        ]
+    );
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn test_manual_force_refresh_preserves_partial_logs_and_errors_when_all_fail() {
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+
+    let ok_app = Router::new()
+        .route(
+            "/emby/Items",
+            get(|| async { Json(json!({ "Items": [{ "Id": "ok-item" }] })) }),
+        )
+        .route(
+            "/emby/Items/:id/Refresh",
+            post(|| async { StatusCode::NO_CONTENT }),
+        );
+    let ok_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ok_addr = ok_listener.local_addr().unwrap();
+    let ok_handle = tokio::spawn(async move {
+        let _ = axum::serve(ok_listener, ok_app).await;
+    });
+
+    let fail_app = Router::new().route(
+        "/emby/Items",
+        get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+    );
+    let fail_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fail_addr = fail_listener.local_addr().unwrap();
+    let fail_handle = tokio::spawn(async move {
+        let _ = axum::serve(fail_listener, fail_app).await;
+    });
+
+    let ok_srv = EmbyServerConfig {
+        id: "srv-ok".into(),
+        name: "EmbyOK".into(),
+        enabled: true,
+        host: format!("http://{}", ok_addr),
+        public_host: String::new(),
+        api_key: "key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        time_delay: 0,
+        path_mappings: vec![],
+    };
+    let fail_srv = EmbyServerConfig {
+        id: "srv-fail".into(),
+        name: "EmbyFail".into(),
+        enabled: true,
+        host: format!("http://{}", fail_addr),
+        public_host: String::new(),
+        api_key: "key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        time_delay: 0,
+        path_mappings: vec![],
+    };
+    let opts = EmbyManualRefreshOptions {
+        replace_all_metadata: false,
+        replace_all_images: true,
+        sync_external_subtitles: false,
+        extract_missing_media_info: false,
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let mixed = vec![ok_srv, fail_srv.clone()];
+    let report = dispatcher
+        .manual_force_refresh_emby_report(&mixed, None, "/strm/Movies/Demo.strm", opts)
+        .await
+        .expect("partial success must preserve succeeded server log");
+    assert_eq!(report.entries.len(), 2);
+    assert_eq!(report.failed_count, 1);
+    assert!(!report.entries[0].failed);
+    assert!(report.entries[0].message.contains("Emby [EmbyOK]"));
+    assert!(report.entries[1].failed);
+    assert!(report.entries[1]
+        .message
+        .contains("Emby [EmbyFail] 刷新失败"));
+
+    let all_fail = vec![fail_srv];
+    let err = dispatcher
+        .manual_force_refresh_emby_with_options(&all_fail, None, "/strm/Movies/Demo.strm", opts)
+        .await
+        .expect_err("all-server failure must return Err");
+    assert!(
+        err.to_string().contains("Emby [EmbyFail] 刷新失败"),
+        "unexpected error: {}",
+        err
+    );
+
+    ok_handle.abort();
+    fail_handle.abort();
+}

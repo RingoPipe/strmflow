@@ -38,7 +38,7 @@ export function TelegramTemplateStudioModal(props: UseTelegramTemplateStudioPara
       }
       closeLabel="关闭模板工作台"
       widthCls="max-w-[1240px]"
-      heightCls="h-[100dvh] sm:h-[90dvh] sm:max-h-[860px]"
+      heightCls="sf-h-viewport sm:sf-h-90vh sm:max-h-[860px]"
       radiusCls="rounded-none sm:rounded-2xl"
       bodyClassName="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
       footerClassName="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/40 px-4 py-3 sm:px-5"

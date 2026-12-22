@@ -753,15 +753,6 @@ impl GoogleDriveHub {
                     .map(|d| d.as_secs().max(1))
                     .unwrap_or(0);
                 let dead_reason = st.and_then(|s| s.dead_reason.clone());
-                let status = if !acc.enabled {
-                    "disabled".to_string()
-                } else if dead_reason.is_some() {
-                    "dead".to_string()
-                } else if cooldown_remaining_secs > 0 {
-                    "cooling".to_string()
-                } else {
-                    "healthy".to_string()
-                };
                 let mut denied: Vec<String> = st
                     .map(|s| {
                         s.read_denied_drives
@@ -772,6 +763,27 @@ impl GoogleDriveHub {
                     })
                     .unwrap_or_default();
                 denied.sort();
+                let mut write_denied: Vec<String> = st
+                    .map(|s| {
+                        s.write_denied_drives
+                            .iter()
+                            .filter(|(_, &until)| until > now)
+                            .map(|(drive_id, _)| drive_id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                write_denied.sort();
+                let status = if !acc.enabled {
+                    "disabled".to_string()
+                } else if dead_reason.is_some() {
+                    "dead".to_string()
+                } else if cooldown_remaining_secs > 0 {
+                    "cooling".to_string()
+                } else if !denied.is_empty() {
+                    "restricted".to_string()
+                } else {
+                    "healthy".to_string()
+                };
                 AccountHealthSnapshot {
                     account_id: acc.id.clone(),
                     status,
@@ -783,6 +795,7 @@ impl GoogleDriveHub {
                     cooldown_remaining_secs,
                     dead_reason,
                     denied_drives: denied,
+                    write_denied_drives: write_denied,
                 }
             })
             .collect()

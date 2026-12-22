@@ -205,6 +205,7 @@ async fn test_run_healthcheck_against_live_server_and_shutdown() {
         coord,
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: Vec::new(),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),

@@ -1,6 +1,6 @@
 import { AlertTriangle, Check } from 'lucide-react';
 import type { DriveRecord } from '../../../types';
-import { MetaTag } from '../../UiPrimitives';
+import { FilterSelect, MetaTag } from '../../UiPrimitives';
 import type { RoleBreakdown } from './poolListHelpers';
 
 interface PoolRoleSummaryBarProps {
@@ -33,18 +33,19 @@ export function PoolRoleSummaryBar({
     <div className="px-4 py-2.5 bg-surface-subtle/60 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[11px] font-medium text-ink-muted">权限视图</span>
-        <select
-          aria-label="权限视图网盘"
+        <FilterSelect
+          label="权限视图网盘"
+          size="compact"
           value={activeRoleDriveId}
           onChange={(e) => onSelectDrive(e.target.value)}
-          className="rounded-md border border-border-default bg-surface-card px-2 py-0.5 text-[11px] text-ink-secondary"
+          className="lg:text-[11px] text-ink-secondary"
         >
           {selectableDrives.map((d) => (
             <option key={d.drive_id} value={d.drive_id}>
               {d.drive_name}
             </option>
           ))}
-        </select>
+        </FilterSelect>
         {roleMgr > 0 && <MetaTag>管理员 {roleMgr}</MetaTag>}
         <MetaTag className={roleCm > 0 ? 'text-ink-primary' : 'text-ink-muted'}>
           内容管理员 {roleCm}

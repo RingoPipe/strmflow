@@ -68,8 +68,8 @@ export function ToolbarSearchFilter({
         onClear={onSearchClear}
         label={label}
         placeholder={placeholder}
+        size="compact"
         className="w-full sm:flex-1 sm:min-w-[140px]"
-        inputClassName="w-full h-11 lg:h-7 rounded-md border border-border-default hover:border-border-strong bg-surface-card pl-7 pr-9 lg:pr-8 text-base lg:text-xs text-ink-primary placeholder:text-ink-subtle focus:border-ink-success"
       />
 
       {searchMode === 'global' && (
@@ -84,9 +84,10 @@ export function ToolbarSearchFilter({
 
       <FilterSelect
         label="按文件类型筛选"
+        size="compact"
         value={kindFilter}
         onChange={(e) => onKindFilterChange(e.target.value)}
-        className="w-full sm:w-auto h-11 lg:h-7 rounded-md border border-border-default hover:border-border-strong bg-surface-card px-2 text-base lg:text-xs text-ink-secondary"
+        className="w-full sm:w-auto text-ink-secondary"
       >
         {KIND_FILTER_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>

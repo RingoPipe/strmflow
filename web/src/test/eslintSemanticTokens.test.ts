@@ -187,3 +187,85 @@ describe('strmflow-tokens/no-menuitem-outline-none ESLint guardrail', () => {
     expect(messages).toHaveLength(0);
   });
 });
+
+describe('strmflow-tokens/no-hairline-form-control-border ESLint guardrail', () => {
+  const ruleId = 'strmflow-tokens/no-hairline-form-control-border';
+
+  it('flags border-border-default, border-border-subtle, and hover:border-border-strong on form controls', async () => {
+    const code = `
+      import {
+        FieldInput,
+        FieldSelect,
+        FieldTextarea,
+        FilterSelect,
+        SearchField,
+      } from './UiPrimitives';
+      export function BadFormControls({ compact }: { compact: boolean }) {
+        return (
+          <div>
+            <input className="border border-border-default bg-surface-card" />
+            <select className="border border-border-subtle hover:border-border-strong" />
+            <textarea className={\`border \${compact ? 'border-border-default' : ''}\`} />
+            <FieldInput className="border border-border-default" />
+            <FieldSelect className="border border-border-subtle" />
+            <FieldTextarea className="border hover:border-border-strong" />
+            <FilterSelect label="Level" className="border border-border-default" />
+            <SearchField
+              label="Search"
+              value=""
+              onChange={() => {}}
+              inputClassName="border border-border-default hover:border-border-strong"
+            />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(10);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('hover:border-control-border-hover'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('hover:border-control-border-hover'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('hover:border-control-border-hover'),
+    ]);
+  });
+
+  it('allows calibrated control borders on form controls and hairline borders on containers', async () => {
+    const code = `
+      import {
+        FieldInput,
+        FieldSelect,
+        FieldTextarea,
+        FilterSelect,
+        SearchField,
+      } from './UiPrimitives';
+      export function GoodFormControls() {
+        return (
+          <div className="rounded-lg border border-border-default bg-surface-card">
+            <div className="border-b border-border-subtle">
+              <button type="button" className="border border-border-default hover:border-border-strong">
+                Action
+              </button>
+            </div>
+            <input className="border border-control-border hover:border-control-border-hover" />
+            <select className="border border-control-border hover:border-control-border-hover" />
+            <textarea className="border border-control-border hover:border-control-border-hover" />
+            <FieldInput className="border border-control-border hover:border-control-border-hover" />
+            <FieldSelect className="border border-control-border hover:border-control-border-hover" />
+            <FieldTextarea className="border border-control-border hover:border-control-border-hover" />
+            <FilterSelect label="Level" size="compact" className="w-28" />
+            <SearchField label="Search" size="compact" value="" onChange={() => {}} />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(0);
+  });
+});
