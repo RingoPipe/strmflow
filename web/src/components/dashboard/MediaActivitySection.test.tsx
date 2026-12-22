@@ -195,18 +195,24 @@ describe('MediaActivitySection', () => {
     expect(taskNameEl).toHaveClass('min-w-0', 'truncate');
     expect(taskNameEl).not.toHaveClass('shrink-0');
 
-    expect(
-      screen.queryByText('新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv')
-    ).not.toBeInTheDocument();
+    const fullPathPanel = screen
+      .getByText('新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv')
+      .closest('[data-state]');
+    expect(fullPathPanel).toHaveAttribute('data-state', 'closed');
+    expect(fullPathPanel).toHaveAttribute('aria-hidden', 'true');
+    expect(fullPathPanel).toHaveAttribute('inert');
 
     await user.click(summaryBtn);
     expect(summaryBtn).toHaveAttribute('aria-expanded', 'true');
-    expect(
-      screen.getByText('新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv')
-    ).toBeInTheDocument();
+    expect(fullPathPanel).toHaveAttribute('data-state', 'open');
+    expect(fullPathPanel).not.toHaveAttribute('aria-hidden');
+    expect(fullPathPanel).not.toHaveAttribute('inert');
 
     await user.click(summaryBtn);
     expect(summaryBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(fullPathPanel).toHaveAttribute('data-state', 'closed');
+    expect(fullPathPanel).toHaveAttribute('aria-hidden', 'true');
+    expect(fullPathPanel).toHaveAttribute('inert');
   });
 
   it('omits leading and trailing middle-dot separators when metadata segments are empty', () => {

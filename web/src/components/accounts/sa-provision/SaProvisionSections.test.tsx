@@ -166,7 +166,15 @@ describe('SaProvisionSections', () => {
           onOpenAddOAuth={onOpenAddOAuth}
         />
       );
-      expect(screen.queryByText(/宿主 GCP 项目 API 检查（123456）/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /宿主 GCP 项目 API 检查（123456）/ })
+      ).not.toBeInTheDocument();
+      const collapsedWrapper = screen
+        .getByText(/宿主 GCP 项目 API 检查（123456）/)
+        .closest('[data-state]');
+      expect(collapsedWrapper).toHaveAttribute('data-state', 'closed');
+      expect(collapsedWrapper).toHaveAttribute('aria-hidden', 'true');
+      expect(collapsedWrapper).toHaveAttribute('inert');
     });
   });
 

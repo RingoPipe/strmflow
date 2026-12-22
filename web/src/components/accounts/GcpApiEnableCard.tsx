@@ -1,13 +1,11 @@
 import { useEffect, useId, useState } from 'react';
+import { AlertTriangle, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  Loader2,
-  RefreshCw,
-} from 'lucide-react';
-import { DisclosureButton, btnPrimaryCls } from '../UiPrimitives';
+  CollapsiblePanel,
+  DisclosureButton,
+  DisclosureChevron,
+  btnPrimaryCls,
+} from '../UiPrimitives';
 
 export const GCP_REQUIRED_APIS: {
   id: string;
@@ -120,11 +118,7 @@ export function GcpApiEnableCard({
           onClick={() => setExpanded((v) => !v)}
           className="flex items-center gap-1.5 text-left font-medium min-w-0 flex-1 rounded"
         >
-          {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
-          )}
+          <DisclosureChevron expanded={expanded} sizeCls="h-3.5 w-3.5" className="text-ink-muted" />
           {mode === 'error' && (
             <AlertTriangle
               className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
@@ -148,11 +142,8 @@ export function GcpApiEnableCard({
         )}
       </div>
 
-      {expanded && (
-        <div
-          id={contentId}
-          className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5"
-        >
+      <CollapsiblePanel open={expanded} id={contentId}>
+        <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5">
           <div className="text-[11px] text-ink-muted leading-relaxed">
             {mode === 'error'
               ? '请先在客户端宿主项目控制台开启下列 API（无需重新 OAuth 授权，开启后约 1 分钟可重试）：'
@@ -211,7 +202,7 @@ export function GcpApiEnableCard({
             </div>
           )}
         </div>
-      )}
+      </CollapsiblePanel>
     </div>
   );
 }
