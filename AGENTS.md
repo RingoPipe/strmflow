@@ -3,7 +3,7 @@
 All AI agents (including Antigravity, Stitch Loop, and contributors) working in this repository MUST follow these rules.
 
 ## 1. Branching & Integration Model
-- **`dev`** is the default development, PR, and Stitch Loop integration branch. All feature work, bug fixes, refactors, and automated PRs target `dev` (PR CI enforces Linux Rust + 76% line coverage + Frontend + E2E; direct `dev` pushes run fast Linux-only CI without redundant coverage or Windows runs).
+- **`dev`** is the default development, PR, and Stitch Loop integration branch. All feature work, bug fixes, refactors, and automated PRs target `dev` (PR CI enforces Linux Rust + 76% line coverage + path-filtered Windows `clippy` when Rust, Cargo, or CI workflow files change + Frontend + E2E; direct `dev` pushes run full Linux + Windows `rust-check-windows` without redundant coverage).
 - **`main`** is the stable release branch. Only promote commits from `dev` to `main` via a promotion PR after `dev` CI and the promotion PR checks (Linux + 76% Rust coverage + Windows `rust-check-windows` + Frontend + E2E) are green and live/staging verification passes.
 - Never mix untested experimental commits directly onto `main`.
 
@@ -55,9 +55,9 @@ Before creating and pushing any release tag `vX.Y.Z`:
 
 ## 5. CI Efficiency & Fast-Iteration Guardrails
 - Keep `rust-check` parallel with `frontend` in `.github/workflows/ci-checks.yml` (debug builds use `build.rs` fallback UI assets).
-- Use a two-tier policy in `.github/workflows/ci.yml`: run `cargo-llvm-cov` (`run_coverage`, 76% Rust line coverage floor) on all pull requests, `main` pushes, and `workflow_dispatch`; run `rust-check-windows` (`run_windows`) on pull requests targeting `main` (`dev -> main` promotion PRs), `main` pushes, and `workflow_dispatch`; keep direct pushes to `dev` fast on Linux (`run_coverage: false`, `run_windows: false`) with `cancel-in-progress: true` on pull requests and `dev` pushes so superseded runs never queue behind stale runs.
+- Use a tiered policy in `.github/workflows/ci.yml`: run `cargo-llvm-cov` (`run_coverage`, 76% Rust line coverage floor) on all pull requests, `main` pushes, and `workflow_dispatch`; pass `windows_mode: clippy` to `rust-check-windows` on pull requests targeting `dev` when Rust, Cargo, or CI workflow files change (`windows_mode: none` for non-Rust PRs), and `windows_mode: full` (`clippy`, `test`, and `build`) on pull requests targeting `main`, pushes to `dev` and `main`, and `workflow_dispatch`; keep `run_coverage: false` on direct `dev` pushes with `cancel-in-progress: true` on pull requests and `dev` pushes so superseded runs never queue behind stale runs.
 - Ignore non-runtime metadata/workflow files (`CHANGELOG.md`, `AGENTS.md`, `release.yml`, `docker.yml`) on `ci.yml` pushes so doc/workflow tweaks never trigger full Rust/Frontend builds.
-- Ship `release.yml` Linux-first (`linux-amd64` + `linux-arm64` in parallel with Linux CI, ~6–7 min to live Release), with `windows-amd64` and single-runner `macos (arm64 + amd64)` backfilling asynchronously (`continue-on-error: true`) followed by `refresh-checksums`.
+- Gate `release.yml` on full `ci-checks` (`windows_mode: full`) and `security-audit`, ship Linux archives (`linux-amd64` + `linux-arm64`) first, then run strict `build-windows-backfill` and `build-macos-backfill` (without `continue-on-error: true`) followed by atomic `refresh-checksums` publishing all 5 platform archives and `SHA256SUMS.txt`.
 - Narrow `docker.yml` `pull_request.paths` to container/dependency files, enable `cancel-in-progress: true` on `dev`, and never duplicate `docker-smoke-test` when `publish` runs.
 - **Agent Fast-Loop Discipline**: During feature coding, run targeted inner-loop checks (`cargo clippy --lib --bins` + `cargo test --lib <module>`, ~15s; targeted `vitest run <file>`, ~4s) instead of repeated full-repo test runs. Run full verification + `comment-style` hygiene check once right before pushing a cohesive batch; never push half-verified 1-line fix loops.
 

@@ -260,6 +260,7 @@ async fn test_local_to_cloud_move_reports_unlink_failure_and_preserves_uploaded_
     {
         if local_file.exists() {
             let mut perms = std::fs::metadata(&local_file).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
             let _ = std::fs::set_permissions(&local_file, perms);
         }
