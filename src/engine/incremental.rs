@@ -2231,18 +2231,20 @@ impl SyncCoordinator {
             bail!("任务已取消");
         }
         let rclone_fut = async {
-            let rc_logs = self
+            let rc_report = self
                 .dispatcher
-                .notify_rclone(
+                .notify_rclone_report_with_control(
                     &cfg.rclone_shared_mappings,
                     &cfg.rclone_targets,
                     rclone_hints,
                     sync_barrier,
+                    ctrl,
                 )
                 .await;
-            let did_rclone = !rc_logs.is_empty();
-            for msg in rc_logs {
-                self.emit_log("INFO", "Rclone", msg);
+            let did_rclone = !rc_report.is_empty();
+            for (is_failure, msg) in rc_report.into_classified_logs() {
+                let level = if is_failure { "WARN" } else { "INFO" };
+                self.emit_log(level, "Rclone", msg);
             }
             if sync_barrier && did_rclone && cfg.server.rclone_wait_seconds > 0 {
                 sleep_cancellable(

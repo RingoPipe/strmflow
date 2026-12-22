@@ -212,17 +212,18 @@ pub(super) async fn emit_sync_notifications(
     out_root: &Path,
 ) {
     if !req.dry_run && req.notify_rclone && !rclone_hints.is_empty() {
-        let rc_logs = coord
+        let rc_report = coord
             .dispatcher
-            .notify_rclone(
+            .notify_rclone_report(
                 &cfg.rclone_shared_mappings,
                 &cfg.rclone_targets,
                 rclone_hints,
                 false,
             )
             .await;
-        for msg in rc_logs {
-            coord.emit_log("INFO", "Rclone", msg);
+        for (is_failure, msg) in rc_report.into_classified_logs() {
+            let level = if is_failure { "WARN" } else { "INFO" };
+            coord.emit_log(level, "Rclone", msg);
         }
     }
     if !req.dry_run && req.notify_emby && !events.is_empty() {
@@ -246,7 +247,7 @@ mod tests {
     use crate::db::Database;
     use crate::gdrive::GoogleDriveHub;
     use crate::integrations::IntegrationDispatcher;
-    use crate::models::{CloudNode, GoogleAuthType, PoolScheduleStrategy};
+    use crate::models::{CloudNode, GoogleAuthType, PoolScheduleStrategy, RcloneTarget};
     use axum::{
         http::{header, StatusCode},
         routing::{get, post, put},
@@ -255,6 +256,98 @@ mod tests {
     use chrono::Utc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn test_emit_sync_notifications_logs_rclone_failures_at_warn() {
+        let app = Router::new()
+            .route("/ok/vfs/refresh", post(|| async { StatusCode::OK }))
+            .route(
+                "/fail/vfs/refresh",
+                post(|| async { StatusCode::FORBIDDEN }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!(
+            "strmflow_fm_cloud_transfer_warn_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let db = Database::open(&tmp.join("test.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.rclone_targets = vec![
+            RcloneTarget {
+                id: "rc-ok".into(),
+                name: "SyncRcloneOK".into(),
+                enabled: true,
+                host: format!("http://{}/ok", addr),
+                endpoint: "/vfs/refresh".into(),
+                username: String::new(),
+                password: String::new(),
+                clear_password: false,
+                timeout_seconds: 5,
+                wait_sync: true,
+                regex_mappings: vec![],
+                mappings: vec![],
+            },
+            RcloneTarget {
+                id: "rc-fail".into(),
+                name: "SyncRcloneFail".into(),
+                enabled: true,
+                host: format!("http://{}/fail", addr),
+                endpoint: "/vfs/refresh".into(),
+                username: String::new(),
+                password: String::new(),
+                clear_password: false,
+                timeout_seconds: 5,
+                wait_sync: true,
+                regex_mappings: vec![],
+                mappings: vec![],
+            },
+        ];
+
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        let req: FmSyncSelectedReq = serde_json::from_value(serde_json::json!({
+            "drive_id": "",
+            "item_ids": [],
+            "dry_run": false,
+            "notify_rclone": true,
+            "notify_emby": false
+        }))
+        .unwrap();
+        let hints = vec![RcloneRefreshHint {
+            path: "/Movies/Demo/movie.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        }];
+
+        emit_sync_notifications(&coord, &cfg, &req, &hints, &[], &tmp).await;
+
+        let logs = coord.get_buffered_logs();
+        assert!(
+            logs.iter().any(|ev| ev.scope == "Rclone"
+                && ev.level == "WARN"
+                && ev.message.contains("SyncRcloneFail")),
+            "expected WARN log for failed Rclone sync notification, got: {:?}",
+            logs
+        );
+        assert!(
+            logs.iter().any(|ev| ev.scope == "Rclone"
+                && ev.level == "INFO"
+                && ev.message.contains("SyncRcloneOK")),
+            "expected INFO log for succeeded Rclone sync notification, got: {:?}",
+            logs
+        );
+
+        server.abort();
+        coord.shutdown_log_writer().await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     fn make_test_account(id: &str) -> GoogleAccount {
         GoogleAccount {

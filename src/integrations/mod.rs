@@ -92,6 +92,29 @@ impl DispatchReport {
     pub fn into_logs(self) -> Vec<String> {
         self.logs
     }
+
+    pub fn into_classified_logs(self) -> Vec<(bool, String)> {
+        let mut failed_counts: HashMap<String, usize> = HashMap::new();
+        for msg in self.failed {
+            *failed_counts.entry(msg).or_insert(0) += 1;
+        }
+        self.logs
+            .into_iter()
+            .map(|msg| {
+                let is_failure = if let Some(count) = failed_counts.get_mut(&msg) {
+                    if *count > 0 {
+                        *count -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                (is_failure, msg)
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone)]
@@ -99,6 +122,7 @@ pub struct IntegrationDispatcher {
     pub lan_client: Client,
     in_flight_local_probes: InFlightLocalProbes,
     outbound_policy: Arc<RwLock<OutboundPolicy>>,
+    circuit_breakers: Arc<http::CircuitBreakerRegistry>,
     wechat_token_cache: Arc<RwLock<HashMap<WeChatTokenKey, CachedWeChatToken>>>,
     wechat_token_locks: Arc<Mutex<HashMap<WeChatTokenKey, Arc<tokio::sync::Mutex<()>>>>>,
     emby_library_folders_cache:
@@ -165,6 +189,7 @@ impl IntegrationDispatcher {
             lan_client,
             in_flight_local_probes: Arc::new(Mutex::new(HashMap::new())),
             outbound_policy,
+            circuit_breakers: Arc::new(http::CircuitBreakerRegistry::new()),
             wechat_token_cache: Arc::new(RwLock::new(HashMap::new())),
             wechat_token_locks: Arc::new(Mutex::new(HashMap::new())),
             emby_library_folders_cache: Arc::new(RwLock::new(HashMap::new())),
@@ -218,6 +243,7 @@ impl IntegrationDispatcher {
             lan_client: self.lan_client.clone(),
             in_flight_local_probes: Arc::clone(&self.in_flight_local_probes),
             outbound_policy: Arc::clone(&self.outbound_policy),
+            circuit_breakers: Arc::clone(&self.circuit_breakers),
             wechat_token_cache: Arc::clone(&self.wechat_token_cache),
             wechat_token_locks: Arc::clone(&self.wechat_token_locks),
             emby_library_folders_cache: Arc::clone(&self.emby_library_folders_cache),
@@ -302,6 +328,7 @@ impl IntegrationDispatcher {
         self.dashboard_snapshot_cache.lock().clear();
         self.emby_library_folders_cache.write().clear();
         self.moviepilot_recognize_cache.write().clear();
+        self.circuit_breakers.clear();
     }
 
     pub fn validate_outbound_url(&self, raw_url: &str) -> Result<url::Url> {
@@ -449,7 +476,34 @@ impl IntegrationDispatcher {
         hints: &[RcloneRefreshHint],
         force_sync_wait: bool,
     ) -> DispatchReport {
-        rclone::notify_rclone_report(self, shared_regex, targets, hints, force_sync_wait).await
+        rclone::notify_rclone_report_with_control(
+            self,
+            shared_regex,
+            targets,
+            hints,
+            force_sync_wait,
+            None,
+        )
+        .await
+    }
+
+    pub async fn notify_rclone_report_with_control(
+        &self,
+        shared_regex: &[RegexMappingRule],
+        targets: &[RcloneTarget],
+        hints: &[RcloneRefreshHint],
+        force_sync_wait: bool,
+        ctrl: Option<&crate::job_control::JobControl>,
+    ) -> DispatchReport {
+        rclone::notify_rclone_report_with_control(
+            self,
+            shared_regex,
+            targets,
+            hints,
+            force_sync_wait,
+            ctrl,
+        )
+        .await
     }
 
     pub async fn notify_rclone(
