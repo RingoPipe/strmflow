@@ -1,20 +1,49 @@
 use super::super::types::FmOpResult;
-use super::cloud::{CloudTransferContext, WritablePool};
+use super::super::CloudWritePool;
+use super::cloud::CloudTransferContext;
 use crate::db::CloudTransferDbBatch;
-use crate::engine::SyncCoordinator;
+use crate::engine::{ReconcileOutcome, SyncCoordinator};
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use futures::stream::{self, StreamExt};
 use std::collections::HashMap;
+use std::fmt;
 
-struct FolderCopyPool<'a> {
-    dst_drive_id: &'a str,
-    write_accts: &'a [GoogleAccount],
-    pool_key: &'a str,
-    strategy: PoolScheduleStrategy,
-    cooldown_secs: u64,
-    persist_to_db: bool,
+pub(super) struct FolderCopyError {
+    pub(super) error: anyhow::Error,
+    pub(super) new_root_id: Option<String>,
+    pub(super) mutated_count: usize,
+    pub(super) rolled_back: bool,
+}
+
+impl fmt::Display for FolderCopyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.error)
+    }
+}
+
+struct TrashCandidate {
+    node: CloudNode,
+    old_path: Option<String>,
+    success_msg: String,
+}
+
+struct SourceTrashOutcome {
+    deleted_dir_ids: Vec<String>,
+    deleted_file_ids: Vec<String>,
+    deleted_hints: Vec<RcloneRefreshHint>,
+    succeeded_messages: Vec<String>,
+    errors: Vec<String>,
+}
+
+pub(super) struct FolderCopyPool<'a> {
+    pub(super) dst_drive_id: &'a str,
+    pub(super) write_accts: &'a [GoogleAccount],
+    pub(super) pool_key: &'a str,
+    pub(super) strategy: PoolScheduleStrategy,
+    pub(super) cooldown_secs: u64,
+    pub(super) persist_to_db: bool,
 }
 
 pub(super) fn filter_accounts_by_source_roles(
@@ -65,24 +94,24 @@ pub(super) fn partition_ready_folder_level(
     (ready, next_round)
 }
 
-async fn create_cloud_folder_levels(
+pub(super) async fn create_cloud_folder_levels(
     coord: &SyncCoordinator,
     pool: &FolderCopyPool<'_>,
     mut remaining_dirs: Vec<CloudNode>,
     max_streams: usize,
     id_map: &mut HashMap<String, String>,
-) -> Result<usize> {
-    let mut created_count = 0usize;
+    mutated_count: &mut usize,
+) -> Result<()> {
     // Create dirs top-down, parallelizing sibling folders within each level while preserving
     // parent-before-child ordering and safely updating SQLite + id_map on the driver task.
-    for _ in 0..32 {
-        if remaining_dirs.is_empty() {
-            break;
-        }
+    while !remaining_dirs.is_empty() {
         let (ready, next_round) = partition_ready_folder_level(remaining_dirs, id_map);
         remaining_dirs = next_round;
         if ready.is_empty() {
-            break;
+            bail!(
+                "目录层级解析停滞：剩余 {} 个子目录缺少已创建的父目录映射",
+                remaining_dirs.len()
+            );
         }
 
         let level_concurrency = max_streams.min(ready.len()).max(1);
@@ -114,6 +143,7 @@ async fn create_cloud_folder_levels(
             }
         }
         if !level_created.is_empty() {
+            *mutated_count += level_created.len();
             if pool.persist_to_db {
                 let nodes_to_upsert: Vec<CloudNode> =
                     level_created.iter().map(|(_, n)| n.clone()).collect();
@@ -124,7 +154,6 @@ async fn create_cloud_folder_levels(
                 };
                 match db_res {
                     Ok(()) => {
-                        created_count += level_created.len();
                         for (src_id, created) in level_created {
                             id_map.insert(src_id, created.id);
                         }
@@ -133,7 +162,6 @@ async fn create_cloud_folder_levels(
                     Err(_) => {}
                 }
             } else {
-                created_count += level_created.len();
                 for (src_id, created) in level_created {
                     id_map.insert(src_id, created.id);
                 }
@@ -143,16 +171,36 @@ async fn create_cloud_folder_levels(
             return Err(err);
         }
     }
-    Ok(created_count)
+    Ok(())
+}
+
+pub(super) fn build_folder_file_jobs(
+    files: Vec<CloudNode>,
+    id_map: &HashMap<String, String>,
+) -> Result<Vec<(CloudNode, String)>> {
+    let mut file_jobs = Vec::with_capacity(files.len());
+    for f in files {
+        let Some(mapped_parent) = id_map.get(&f.parent_id).cloned() else {
+            return Err(anyhow!(
+                "文件 '{}' ({}) 的父目录 ({}) 缺少目标目录映射，已中止复制",
+                f.name,
+                f.id,
+                f.parent_id
+            ));
+        };
+        file_jobs.push((f, mapped_parent));
+    }
+    Ok(file_jobs)
 }
 
 async fn copy_cloud_folder_files(
     coord: &SyncCoordinator,
     pool: &FolderCopyPool<'_>,
     file_jobs: Vec<(CloudNode, String)>,
-) -> Result<usize> {
+    mutated_count: &mut usize,
+) -> Result<()> {
     if file_jobs.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
     let file_max_streams =
         crate::gdrive::auto_cloud_write_streams(pool.write_accts.len(), 0).max(1);
@@ -184,43 +232,134 @@ async fn copy_cloud_folder_files(
             Err(_) => {}
         }
     }
-    let mut copied = 0usize;
     if !copied_nodes.is_empty() {
+        *mutated_count += copied_nodes.len();
         if pool.persist_to_db {
             let db_res = {
                 let drive_lock = coord.lock_for_drive(pool.dst_drive_id);
                 let _guard = drive_lock.lock().await;
                 coord.db.upsert_nodes_batch(&copied_nodes).await
             };
-            match db_res {
-                Ok(()) => copied = copied_nodes.len(),
-                Err(e) if first_err.is_none() => first_err = Some(e),
-                Err(_) => {}
+            if let Err(e) = db_res {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
             }
-        } else {
-            copied = copied_nodes.len();
         }
     }
     if let Some(err) = first_err {
         return Err(err);
     }
-    Ok(copied)
+    Ok(())
+}
+
+async fn rollback_partial_folder_copy(
+    coord: &SyncCoordinator,
+    dst_drive_id: &str,
+    new_root_id: &str,
+    persist_to_db: bool,
+) -> bool {
+    let dst_drive_id_q = dst_drive_id.to_string();
+    let drive_and_acc = coord
+        .db
+        .run_blocking(move |db| {
+            let Some(drive) = db.get_drive(&dst_drive_id_q)? else {
+                return Ok(None);
+            };
+            let Some(acc) = db.get_account(&drive.account_id)? else {
+                return Ok(None);
+            };
+            Ok(Some((drive, acc)))
+        })
+        .await;
+    let Ok(Some((dst_drive, dst_acc))) = drive_and_acc else {
+        return false;
+    };
+
+    let (trash_accts, pool_key, strategy, cooldown_secs) = coord
+        .resolve_drive_write_pool(&dst_drive, &dst_acc, None, true)
+        .await;
+    if trash_accts.is_empty() {
+        coord.emit_log(
+            "WARN",
+            "FileManagerTransfer",
+            format!(
+                "目录复制中断，目标网盘 '{}' 无可回收权限账号，跳过回滚临时目录 {}",
+                dst_drive.drive_name, new_root_id
+            ),
+        );
+        return false;
+    }
+
+    match coord
+        .gdrive
+        .trash_file_pooled(
+            &trash_accts,
+            &pool_key,
+            strategy,
+            cooldown_secs,
+            dst_drive_id,
+            new_root_id,
+        )
+        .await
+    {
+        Ok(()) => {
+            if persist_to_db {
+                let db_batch = CloudTransferDbBatch {
+                    deleted_dir_ids: vec![new_root_id.to_string()],
+                    refresh_drive_ids: vec![dst_drive_id.to_string()],
+                    ..Default::default()
+                };
+                let drive_lock = coord.lock_for_drive(dst_drive_id);
+                let _guard = drive_lock.lock().await;
+                if let Err(e) = coord.db.commit_cloud_transfer_batch(db_batch).await {
+                    coord.emit_log(
+                        "WARN",
+                        "FileManagerTransfer",
+                        format!("回滚后清理本地目录树 {} 失败: {}", new_root_id, e),
+                    );
+                }
+            }
+            true
+        }
+        Err(e) => {
+            coord.emit_log(
+                "WARN",
+                "FileManagerTransfer",
+                format!(
+                    "目录复制中断后回滚目标目录 {} 失败，保留已写入状态等待同步追平: {}",
+                    new_root_id, e
+                ),
+            );
+            false
+        }
+    }
 }
 
 pub(super) async fn copy_cloud_folder_recursive_with_pool(
     coord: &SyncCoordinator,
-    dst_pool: &WritablePool,
+    dst_pool: &CloudWritePool,
     src_folder: &CloudNode,
     dst_parent_id: &str,
-) -> Result<(usize, CloudNode)> {
+) -> std::result::Result<(usize, CloudNode), FolderCopyError> {
+    let pre_root_err = |error: anyhow::Error| FolderCopyError {
+        error,
+        new_root_id: None,
+        mutated_count: 0,
+        rolled_back: false,
+    };
+
     if dst_pool.accts.is_empty() {
-        bail!("目标网盘无可用可写账号（主账号已开启只读保护且号池无可用可写账号），无法复制目录");
+        return Err(pre_root_err(anyhow!(
+            "目标网盘无可用可写账号（主账号已开启只读保护且号池无可用可写账号），无法复制目录"
+        )));
     }
 
     let sub = coord
         .db
         .list_subtree_files_with_rel_path(&src_folder.drive_id, &src_folder.id)
-        .await?;
+        .await
+        .map_err(pre_root_err)?;
     let (dirs, files): (Vec<_>, Vec<_>) = sub.into_iter().map(|(n, _)| n).partition(|n| n.is_dir);
 
     let file_copy_accts = filter_cross_drive_copy_accounts(
@@ -229,18 +368,20 @@ pub(super) async fn copy_cloud_folder_recursive_with_pool(
         &dst_pool.drive_id,
         &dst_pool.accts,
     )
-    .await?;
+    .await
+    .map_err(pre_root_err)?;
     if !files.is_empty() && file_copy_accts.is_empty() {
-        bail!(
+        return Err(pre_root_err(anyhow!(
             "目标网盘写号池中无可用账号具备源网盘 ({}) 读取权限，无法跨盘复制文件",
             src_folder.drive_id
-        );
+        )));
     }
 
     let persist_to_db = coord
         .db
         .get_drive(&dst_pool.drive_id)
-        .await?
+        .await
+        .map_err(pre_root_err)?
         .map(|d| d.start_page_token.trim().is_empty())
         .unwrap_or(false);
 
@@ -263,40 +404,61 @@ pub(super) async fn copy_cloud_folder_recursive_with_pool(
             dst_parent_id,
             &src_folder.name,
         )
+        .await
+        .map_err(pre_root_err)?;
+
+    let mut mutated_count = 1usize;
+    let copy_body: Result<()> = async {
+        if persist_to_db {
+            let drive_lock = coord.lock_for_drive(&dst_pool.drive_id);
+            let _guard = drive_lock.lock().await;
+            coord
+                .db
+                .upsert_nodes_batch(std::slice::from_ref(&new_root))
+                .await?;
+        }
+
+        let mut id_map: HashMap<String, String> = HashMap::new();
+        id_map.insert(src_folder.id.clone(), new_root.id.clone());
+
+        let max_streams = crate::gdrive::auto_cloud_write_streams(dst_pool.accts.len(), 0).max(1);
+        create_cloud_folder_levels(
+            coord,
+            &dir_pool,
+            dirs,
+            max_streams,
+            &mut id_map,
+            &mut mutated_count,
+        )
         .await?;
-    if persist_to_db {
-        let drive_lock = coord.lock_for_drive(&dst_pool.drive_id);
-        let _guard = drive_lock.lock().await;
-        coord
-            .db
-            .upsert_nodes_batch(std::slice::from_ref(&new_root))
-            .await?;
+
+        let file_jobs = build_folder_file_jobs(files, &id_map)?;
+        let file_pool = FolderCopyPool {
+            write_accts: &file_copy_accts,
+            ..dir_pool
+        };
+        copy_cloud_folder_files(coord, &file_pool, file_jobs, &mut mutated_count).await
     }
+    .await;
 
-    let mut id_map: HashMap<String, String> = HashMap::new();
-    id_map.insert(src_folder.id.clone(), new_root.id.clone());
-
-    let max_streams = crate::gdrive::auto_cloud_write_streams(dst_pool.accts.len(), 0).max(1);
-    let mut copied = 1usize;
-    copied += create_cloud_folder_levels(coord, &dir_pool, dirs, max_streams, &mut id_map).await?;
-
-    let file_jobs: Vec<(CloudNode, String)> = files
-        .into_iter()
-        .take(300)
-        .filter_map(|f| {
-            id_map
-                .get(&f.parent_id)
-                .cloned()
-                .map(|mapped_parent| (f, mapped_parent))
-        })
-        .collect();
-    let file_pool = FolderCopyPool {
-        write_accts: &file_copy_accts,
-        ..dir_pool
-    };
-    copied += copy_cloud_folder_files(coord, &file_pool, file_jobs).await?;
-
-    Ok((copied, new_root))
+    match copy_body {
+        Ok(()) => Ok((mutated_count, new_root)),
+        Err(error) => {
+            let rolled_back = rollback_partial_folder_copy(
+                coord,
+                &dst_pool.drive_id,
+                &new_root.id,
+                persist_to_db,
+            )
+            .await;
+            Err(FolderCopyError {
+                error,
+                new_root_id: Some(new_root.id),
+                mutated_count,
+                rolled_back,
+            })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -310,14 +472,16 @@ pub(super) async fn copy_cloud_folder_recursive(
     let (w_accts, w_pkey, w_strat, w_cd) = coord
         .resolve_drive_write_pool(dst_drive, dst_acc, None, false)
         .await;
-    let dst_pool = WritablePool {
+    let dst_pool = CloudWritePool {
         drive_id: dst_drive.drive_id.clone(),
         accts: w_accts,
         pool_key: w_pkey,
         strategy: w_strat,
         cooldown_secs: w_cd,
     };
-    copy_cloud_folder_recursive_with_pool(coord, &dst_pool, src_folder, dst_parent_id).await
+    copy_cloud_folder_recursive_with_pool(coord, &dst_pool, src_folder, dst_parent_id)
+        .await
+        .map_err(|e| e.error)
 }
 
 async fn copy_top_level_files_pooled(
@@ -418,17 +582,23 @@ async fn copy_top_level_files_pooled(
 
 async fn trash_copied_sources_pooled(
     coord: &SyncCoordinator,
-    trash_pool: &WritablePool,
-    candidates: Vec<(CloudNode, Option<String>)>,
-) -> (Vec<String>, Vec<String>, Vec<RcloneRefreshHint>) {
+    trash_pool: &CloudWritePool,
+    candidates: Vec<TrashCandidate>,
+) -> SourceTrashOutcome {
     if candidates.is_empty() {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return SourceTrashOutcome {
+            deleted_dir_ids: Vec::new(),
+            deleted_file_ids: Vec::new(),
+            deleted_hints: Vec::new(),
+            succeeded_messages: Vec::new(),
+            errors: Vec::new(),
+        };
     }
     let max_streams = crate::gdrive::auto_cloud_write_streams(trash_pool.accts.len(), 0).max(1);
     let concurrency = max_streams.min(candidates.len()).max(1);
     let mut trash_stream = stream::iter(candidates)
-        .map(|(node, old_p)| async move {
-            let ok = coord
+        .map(|candidate| async move {
+            let res = coord
                 .gdrive
                 .trash_file_pooled(
                     &trash_pool.accts,
@@ -436,35 +606,50 @@ async fn trash_copied_sources_pooled(
                     trash_pool.strategy,
                     trash_pool.cooldown_secs,
                     &trash_pool.drive_id,
-                    &node.id,
+                    &candidate.node.id,
                 )
-                .await
-                .is_ok();
-            (ok, node, old_p)
+                .await;
+            (res, candidate)
         })
         .buffer_unordered(concurrency);
 
     let mut deleted_dir_ids = Vec::new();
     let mut deleted_file_ids = Vec::new();
     let mut deleted_hints = Vec::new();
-    while let Some((ok, node, old_p)) = trash_stream.next().await {
-        if !ok {
-            continue;
-        }
-        if node.is_dir {
-            deleted_dir_ids.push(node.id.clone());
-        } else {
-            deleted_file_ids.push(node.id.clone());
-        }
-        if let Some(op) = old_p {
-            deleted_hints.push(RcloneRefreshHint {
-                path: op,
-                is_dir: node.is_dir,
-                is_deleted: true,
-            });
+    let mut succeeded_messages = Vec::new();
+    let mut errors = Vec::new();
+    while let Some((res, candidate)) = trash_stream.next().await {
+        match res {
+            Ok(()) => {
+                if candidate.node.is_dir {
+                    deleted_dir_ids.push(candidate.node.id.clone());
+                } else {
+                    deleted_file_ids.push(candidate.node.id.clone());
+                }
+                if let Some(op) = candidate.old_path {
+                    deleted_hints.push(RcloneRefreshHint {
+                        path: op,
+                        is_dir: candidate.node.is_dir,
+                        is_deleted: true,
+                    });
+                }
+                succeeded_messages.push(candidate.success_msg);
+            }
+            Err(e) => {
+                errors.push(format!(
+                    "已复制 '{}' 到目标网盘，但回收源项目失败: {}",
+                    candidate.node.name, e
+                ));
+            }
         }
     }
-    (deleted_dir_ids, deleted_file_ids, deleted_hints)
+    SourceTrashOutcome {
+        deleted_dir_ids,
+        deleted_file_ids,
+        deleted_hints,
+        succeeded_messages,
+        errors,
+    }
 }
 
 struct UntokenizedCopyFallback<'a> {
@@ -571,8 +756,12 @@ async fn reconcile_copy_batch_drives(
                 )
                 .await
             {
-                Ok(true) => false,
-                Ok(false) => true,
+                Ok(
+                    ReconcileOutcome::Committed
+                    | ReconcileOutcome::Deferred
+                    | ReconcileOutcome::FallbackRequired,
+                ) => false,
+                Ok(ReconcileOutcome::Untokenized) => true,
                 Err(e) => {
                     out.errors
                         .push(format!("复制后目标网盘同步追平失败: {}", e));
@@ -588,8 +777,12 @@ async fn reconcile_copy_batch_drives(
             .reconcile_drive_after_cloud_mutation(sid, "FileManagerMoveDelete", src_deleted_count)
             .await
         {
-            Ok(true) => false,
-            Ok(false) => true,
+            Ok(
+                ReconcileOutcome::Committed
+                | ReconcileOutcome::Deferred
+                | ReconcileOutcome::FallbackRequired,
+            ) => false,
+            Ok(ReconcileOutcome::Untokenized) => true,
             Err(e) => {
                 out.errors.push(format!("移动后源网盘同步追平失败: {}", e));
                 false
@@ -607,7 +800,7 @@ async fn reconcile_copy_batch_drives(
     let fallback_dst_targets = if dst_needs_fallback {
         db_batch.upserts = mutations.dst_upserts;
         db_batch.resolve_path_ids = mutations.dst_resolve_ids;
-        if !mutations.dst_targets.is_empty() {
+        if !mutations.dst_targets.is_empty() || mutations.dst_mutated_count > 0 {
             db_batch
                 .refresh_drive_ids
                 .push(ctx.dst_drive.drive_id.clone());
@@ -683,7 +876,7 @@ pub(super) async fn copy_cloud_items_batch(
     let mut dst_resolve_ids: Vec<String> = Vec::new();
     let mut dst_targets: Vec<CloudNode> = Vec::new();
     let mut dst_mutated_count: usize = 0;
-    let mut trash_candidates: Vec<(CloudNode, Option<String>)> = Vec::new();
+    let mut trash_candidates: Vec<TrashCandidate> = Vec::new();
 
     let copied_files = copy_top_level_files_pooled(coord, ctx, file_jobs, out).await;
     for (src_node, old_p, copied) in copied_files {
@@ -691,11 +884,17 @@ pub(super) async fn copy_cloud_items_batch(
         dst_resolve_ids.push(copied.id.clone());
         dst_upserts.push(copied);
         dst_mutated_count += 1;
+        let success_msg = format!("已复制 {}", src_node.name);
         if ctx.src_trash_pool.is_some() {
-            trash_candidates.push((src_node.clone(), old_p));
+            trash_candidates.push(TrashCandidate {
+                node: src_node,
+                old_path: old_p,
+                success_msg,
+            });
+        } else {
+            out.succeeded += 1;
+            out.messages.push(success_msg);
         }
-        out.succeeded += 1;
-        out.messages.push(format!("已复制 {}", src_node.name));
     }
 
     for (dir_node, old_p) in dir_jobs {
@@ -711,27 +910,59 @@ pub(super) async fn copy_cloud_items_batch(
                 dst_resolve_ids.push(new_root.id.clone());
                 dst_targets.push(new_root);
                 dst_mutated_count += copied_cnt;
+                let success_msg = format!("已复制目录 {} ({} 项)", dir_node.name, copied_cnt);
                 if ctx.src_trash_pool.is_some() {
-                    trash_candidates.push((dir_node.clone(), old_p));
+                    trash_candidates.push(TrashCandidate {
+                        node: dir_node,
+                        old_path: old_p,
+                        success_msg,
+                    });
+                } else {
+                    out.succeeded += 1;
+                    out.messages.push(success_msg);
                 }
-                out.succeeded += 1;
-                out.messages
-                    .push(format!("已复制目录 {} ({} 项)", dir_node.name, copied_cnt));
             }
-            Err(e) => {
+            Err(err) => {
+                dst_mutated_count += err.mutated_count;
                 out.failed += 1;
-                out.errors
-                    .push(format!("复制目录 '{}' 失败: {}", dir_node.name, e));
+                let rollback_note = match (&err.new_root_id, err.rolled_back) {
+                    (Some(_), true) => "（已回滚部分目标目录）",
+                    (Some(root_id), false) => {
+                        coord.emit_log(
+                            "WARN",
+                            "FileManagerTransfer",
+                            format!(
+                                "复制目录 '{}' 中断且未能回滚目标目录 {}，已记录 {} 项变更用于同步追平",
+                                dir_node.name, root_id, err.mutated_count
+                            ),
+                        );
+                        "（部分目标目录未能回滚，将尝试同步追平）"
+                    }
+                    (None, _) => "",
+                };
+                out.errors.push(format!(
+                    "复制目录 '{}' 失败{}: {}",
+                    dir_node.name, rollback_note, err.error
+                ));
             }
         }
     }
 
-    let (deleted_dir_ids, deleted_file_ids, deleted_hints) =
-        if let Some(ref trash_pool) = ctx.src_trash_pool {
-            trash_copied_sources_pooled(coord, trash_pool, trash_candidates).await
-        } else {
-            (Vec::new(), Vec::new(), Vec::new())
-        };
+    let trash_outcome = if let Some(ref trash_pool) = ctx.src_trash_pool {
+        trash_copied_sources_pooled(coord, trash_pool, trash_candidates).await
+    } else {
+        SourceTrashOutcome {
+            deleted_dir_ids: Vec::new(),
+            deleted_file_ids: Vec::new(),
+            deleted_hints: Vec::new(),
+            succeeded_messages: Vec::new(),
+            errors: Vec::new(),
+        }
+    };
+    out.succeeded += trash_outcome.succeeded_messages.len();
+    out.messages.extend(trash_outcome.succeeded_messages);
+    out.failed += trash_outcome.errors.len();
+    out.errors.extend(trash_outcome.errors);
 
     reconcile_copy_batch_drives(
         coord,
@@ -741,9 +972,9 @@ pub(super) async fn copy_cloud_items_batch(
             dst_resolve_ids,
             dst_targets,
             dst_mutated_count,
-            deleted_dir_ids,
-            deleted_file_ids,
-            deleted_hints,
+            deleted_dir_ids: trash_outcome.deleted_dir_ids,
+            deleted_file_ids: trash_outcome.deleted_file_ids,
+            deleted_hints: trash_outcome.deleted_hints,
         },
         hints,
         out,

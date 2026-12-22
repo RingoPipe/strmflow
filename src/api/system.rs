@@ -52,7 +52,14 @@ pub(super) fn router() -> Router<ApiState> {
 }
 
 async fn healthz() -> impl IntoResponse {
-    (StatusCode::OK, Json(json!({ "status": "ok" })))
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ok",
+            "boot_id": crate::updater::process_boot_id(),
+            "version": crate::updater::current_version(),
+        })),
+    )
 }
 
 async fn readyz(State(st): State<ApiState>) -> impl IntoResponse {
@@ -342,20 +349,26 @@ struct DashboardMediaQuery {
     include_emby: bool,
     #[serde(default)]
     force: bool,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 async fn get_dashboard_media(
     State(st): State<ApiState>,
     Query(query): Query<DashboardMediaQuery>,
 ) -> ApiResult<DashboardMediaResp> {
+    let activity_limit = query.limit.unwrap_or(20).clamp(1, 200);
     if !query.include_emby {
         let (mut recent_added, mut recent_deleted) = st
             .coord
             .db
-            .run_blocking(|db| {
-                let recent_added = db.list_media_activities(&["added", "updated"], 20)?;
-                let recent_deleted =
-                    db.list_media_activities(&["deleted", "folder_deleted", "spared"], 20)?;
+            .run_blocking(move |db| {
+                let recent_added =
+                    db.list_media_activities(&["added", "updated"], activity_limit)?;
+                let recent_deleted = db.list_media_activities(
+                    &["deleted", "folder_deleted", "spared"],
+                    activity_limit,
+                )?;
                 Ok((recent_added, recent_deleted))
             })
             .await
@@ -407,10 +420,10 @@ async fn get_dashboard_media(
     let (mut recent_added, mut recent_deleted, (today_added_count, today_deleted_count)) = st
         .coord
         .db
-        .run_blocking(|db| {
-            let recent_added = db.list_media_activities(&["added", "updated"], 20)?;
+        .run_blocking(move |db| {
+            let recent_added = db.list_media_activities(&["added", "updated"], activity_limit)?;
             let recent_deleted =
-                db.list_media_activities(&["deleted", "folder_deleted", "spared"], 20)?;
+                db.list_media_activities(&["deleted", "folder_deleted", "spared"], activity_limit)?;
             let counts = db.count_today_media_activities()?;
             Ok((recent_added, recent_deleted, counts))
         })
@@ -576,9 +589,15 @@ async fn set_log_level(
     let trimmed = req.level.trim().to_string();
     crate::logging::try_env_filter_from_log_level(&trimmed).map_err(bad_request_err)?;
 
-    let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
-    cfg.logging.log_level = trimmed.clone();
-    st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
+    let level_to_save = trimmed.clone();
+    st.coord
+        .db
+        .update_config(move |cfg| {
+            cfg.logging.log_level = level_to_save;
+            Ok(())
+        })
+        .await
+        .map_err(internal_err)?;
     st.coord.update_log_level_only(trimmed);
 
     let (configured_level, effective_level, overridden) = st.coord.effective_log_level_info();
@@ -798,7 +817,7 @@ async fn apply_system_update(
             req.allow_channel_switch,
             req.force_while_busy,
             has_active_jobs,
-            move || coord_shutdown.request_graceful_shutdown(),
+            move || coord_shutdown.request_update_restart(),
         )
         .await
         .map_err(bad_request_err)?;

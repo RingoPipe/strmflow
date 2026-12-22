@@ -116,6 +116,16 @@ export interface PendingOversizedMetaItem {
   limit_mb: number;
 }
 
+export interface CircuitBreakerMeta {
+  rule: 'count' | 'ratio' | 'wipeout' | string;
+  current_net_deletes: number;
+  recent_net_deletes: number;
+  window_minutes: number;
+  threshold_count: number;
+  threshold_ratio: number;
+  total_existing_strms: number;
+}
+
 export interface PendingApprovalBatch {
   id: string;
   kind?: ApprovalBatchKind;
@@ -123,8 +133,10 @@ export interface PendingApprovalBatch {
   task_name: string;
   created_at: string;
   reason: string;
+  breaker_meta?: CircuitBreakerMeta | null;
   delete_strm_paths: string[];
   delete_folder_paths: string[];
+  delete_meta_paths?: string[];
   oversized_meta_items?: PendingOversizedMetaItem[];
 }
 

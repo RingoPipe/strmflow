@@ -229,7 +229,7 @@ impl GoogleDriveHub {
             ("supportsAllDrives", "true".to_string()),
             ("fields", "id,trashed".to_string()),
         ];
-        let url = self.api_url(&format!("/drive/v3/files/{}", file_id));
+        let url = self.drive_v3_url(&format!("/files/{}", file_id));
         self.patch_json_with_retry(acc, &url, &q, &json!({ "trashed": true }))
             .await?;
         Ok(())

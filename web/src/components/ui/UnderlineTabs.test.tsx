@@ -178,4 +178,47 @@ describe('UnderlineTabs and TabPanel', () => {
       'auto-tabs-panel-first'
     );
   });
+
+  it('applies animate-tab-enter and preserves custom className on visible TabPanel, and returns null when hidden', () => {
+    const { container, rerender } = render(
+      <TabPanel id="panel-a" labelledBy="tab-a" className="space-y-4">
+        <span>面板内容</span>
+      </TabPanel>
+    );
+
+    const panel = screen.getByRole('tabpanel');
+    expect(panel).toHaveClass('animate-tab-enter', 'space-y-4');
+    expect(panel).toHaveAttribute('tabindex', '0');
+    expect(panel).toHaveAttribute('aria-labelledby', 'tab-a');
+
+    rerender(
+      <TabPanel id="panel-a" labelledBy="tab-a" hidden className="space-y-4">
+        <span>面板内容</span>
+      </TabPanel>
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('remounts a fresh animated DOM node whenever id changes on a single TabPanel', () => {
+    const { rerender } = render(
+      <TabPanel id="single-panel-a" labelledBy="single-tab-a">
+        <span>标签 A</span>
+      </TabPanel>
+    );
+
+    const firstNode = screen.getByRole('tabpanel');
+    expect(firstNode).toHaveAttribute('id', 'single-panel-a');
+    expect(firstNode).toHaveClass('animate-tab-enter');
+
+    rerender(
+      <TabPanel id="single-panel-b" labelledBy="single-tab-b">
+        <span>标签 B</span>
+      </TabPanel>
+    );
+
+    const secondNode = screen.getByRole('tabpanel');
+    expect(secondNode).toHaveAttribute('id', 'single-panel-b');
+    expect(secondNode).toHaveClass('animate-tab-enter');
+    expect(secondNode).not.toBe(firstNode);
+  });
 });

@@ -20,6 +20,7 @@ interface EmbyServerModalProps {
   editing: ConfigArrayModalState<EmbyServerConfig>;
   dirty?: boolean;
   saving?: boolean;
+  testing?: boolean;
   fieldErrors?: Record<string, string>;
   tasks: SyncTask[];
   testInfo: EmbyTestResult | null;
@@ -35,6 +36,7 @@ export function EmbyServerModal({
   editing,
   dirty = false,
   saving = false,
+  testing = false,
   fieldErrors = {},
   tasks,
   testInfo,
@@ -79,11 +81,11 @@ export function EmbyServerModal({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || testing}
             onClick={onTestConnection}
             className={btnSecondaryCls}
           >
-            测试连接并获取媒体库
+            {testing ? '测试中...' : '测试连接并获取媒体库'}
           </button>
           <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
             {saving ? '保存中...' : '保存'}
@@ -205,7 +207,7 @@ export function EmbyServerModal({
       </FormRow>
 
       {testInfo && (
-        <div className="mt-3 rounded border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/30 p-3 text-xs space-y-1.5">
+        <div className="mt-3 rounded border border-border-success bg-surface-success/70 p-3 text-xs space-y-1.5">
           <div className="font-medium text-emerald-800 dark:text-emerald-300">
             {testInfo.server_name} · v{testInfo.version} ({testInfo.operating_system})
           </div>

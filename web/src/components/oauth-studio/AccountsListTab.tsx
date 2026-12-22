@@ -15,6 +15,7 @@ import {
   Checkbox,
   MetricStrip,
   MetricStripCell,
+  Panel,
   RingGauge,
   ScrollableTable,
   btnGhostCls,
@@ -268,7 +269,7 @@ export function AccountsListTab({
         onSearchChange={listState.setSearch}
       />
 
-      <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
+      <Panel noPad title="已授权账号" count={listState.filteredAccounts.length}>
         {isMobile ? (
           <div>
             {listState.pagedSaIds.length > 0 && (
@@ -415,7 +416,7 @@ export function AccountsListTab({
           onPageChange={listState.setPage}
           onPageSizeChange={listState.setPageSize}
         />
-      </div>
+      </Panel>
 
       <SelectedSaBatchBar
         selectedCount={listState.liveSelectedSas.length}

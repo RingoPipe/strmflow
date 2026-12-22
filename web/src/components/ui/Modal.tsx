@@ -1,14 +1,15 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { AlertBanner } from './AlertBanner';
 import { type ConfirmOptions, useOptionalConfirm } from './ConfirmDialog';
 
 export interface ModalFooterActions {
   requestClose: () => void;
 }
 
-const DEFAULT_DIRTY_CONFIRM: Required<ConfirmOptions> = {
+const DEFAULT_DIRTY_CONFIRM: Required<Omit<ConfirmOptions, 'headingLevel'>> = {
   title: '放弃未保存的修改？',
   message: '当前表单有未保存的修改，关闭后这些修改将会丢失。',
   confirmLabel: '放弃修改',
@@ -19,10 +20,19 @@ const DEFAULT_DIRTY_CONFIRM: Required<ConfirmOptions> = {
 export function Modal({
   open,
   title,
+  headingLevel = 'h2',
+  subtitle,
+  headerIcon,
   widthCls = 'max-w-3xl',
   heightCls = '',
+  radiusCls = 'rounded-xl',
+  contentClassName = '',
+  bodyClassName = 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] overscroll-contain p-4 sm:p-5',
+  footerClassName = 'shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75',
   subheader,
+  error,
   onClose,
+  onEscapeKeyDown,
   closeLabel = '关闭弹窗',
   dirty = false,
   busy = false,
@@ -32,10 +42,19 @@ export function Modal({
 }: {
   open: boolean;
   title: string;
+  headingLevel?: 'h2' | 'h3' | 'h4';
+  subtitle?: React.ReactNode;
+  headerIcon?: React.ReactNode;
   widthCls?: string;
   heightCls?: string;
+  radiusCls?: string;
+  contentClassName?: string;
+  bodyClassName?: string;
+  footerClassName?: string;
   subheader?: React.ReactNode;
+  error?: React.ReactNode;
   onClose: () => void;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
   closeLabel?: string;
   dirty?: boolean;
   busy?: boolean;
@@ -47,6 +66,22 @@ export function Modal({
   const confirmingRef = useRef(false);
   const mountedRef = useRef(true);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const prevOpenRef = useRef(false);
+
+  if (open && !prevOpenRef.current) {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    previousFocusRef.current =
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !contentRef.current?.contains(active)
+        ? active
+        : null;
+  }
+
+  useLayoutEffect(() => {
+    prevOpenRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -94,6 +129,7 @@ export function Modal({
   }, [busy, confirmDialog, dirty, dirtyConfirm, onClose]);
 
   const resolvedFooter = typeof footer === 'function' ? footer({ requestClose }) : footer;
+  const HeadingTag = headingLevel;
 
   return (
     <Dialog.Root
@@ -103,12 +139,33 @@ export function Modal({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/45 dark:bg-black/65 backdrop-blur-[4px] p-2 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top,0px))] pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out">
+        <Dialog.Overlay className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-surface-scrim/45 dark:bg-surface-scrim/65 backdrop-blur-[4px] p-2 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top,0px))] pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out">
           <Dialog.Content
             ref={contentRef}
             aria-modal="true"
             aria-describedby={undefined}
+            onOpenAutoFocus={() => {
+              const active = document.activeElement;
+              if (
+                !previousFocusRef.current &&
+                active instanceof HTMLElement &&
+                active !== document.body &&
+                !contentRef.current?.contains(active)
+              ) {
+                previousFocusRef.current = active;
+              }
+            }}
+            onCloseAutoFocus={(event) => {
+              const target = previousFocusRef.current;
+              previousFocusRef.current = null;
+              if (target && target.isConnected) {
+                event.preventDefault();
+                target.focus();
+              }
+            }}
             onEscapeKeyDown={(event) => {
+              onEscapeKeyDown?.(event);
+              if (event.defaultPrevented) return;
               event.preventDefault();
               requestClose();
             }}
@@ -124,14 +181,30 @@ export function Modal({
               event.preventDefault();
               requestClose();
             }}
-            className={`w-full ${widthCls} ${heightCls} max-h-[calc(100dvh-1rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-h-[90dvh] flex flex-col rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out`}
+            className={`w-full ${widthCls} ${heightCls} max-h-[calc(100dvh-1rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-h-[90dvh] flex flex-col ${radiusCls} border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out ${contentClassName}`.trim()}
           >
             <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-zinc-800/90">
-              <Dialog.Title asChild>
-                <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
-                  {title}
-                </h3>
-              </Dialog.Title>
+              {headerIcon || subtitle ? (
+                <div className="flex items-center gap-3 min-w-0">
+                  {headerIcon}
+                  <div className="min-w-0">
+                    <Dialog.Title asChild>
+                      <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
+                        {title}
+                      </HeadingTag>
+                    </Dialog.Title>
+                    {subtitle && (
+                      <div className="text-[11px] text-ink-muted truncate">{subtitle}</div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <Dialog.Title asChild>
+                  <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
+                    {title}
+                  </HeadingTag>
+                </Dialog.Title>
+              )}
               <button
                 type="button"
                 disabled={busy}
@@ -145,14 +218,15 @@ export function Modal({
             {subheader && (
               <div className="shrink-0 px-4 sm:px-5 pt-2.5 bg-surface-elevated">{subheader}</div>
             )}
-            <div className="flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] overscroll-contain p-4 sm:p-5">
+            <div className={bodyClassName}>
+              {error && (
+                <AlertBanner variant="danger" className="mb-3">
+                  {error}
+                </AlertBanner>
+              )}
               {children}
             </div>
-            {resolvedFooter && (
-              <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75">
-                {resolvedFooter}
-              </div>
-            )}
+            {resolvedFooter && <div className={footerClassName}>{resolvedFooter}</div>}
           </Dialog.Content>
         </Dialog.Overlay>
       </Dialog.Portal>

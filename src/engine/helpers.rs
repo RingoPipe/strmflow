@@ -38,10 +38,11 @@ impl CircuitBreakerReason {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CircuitBreakerTrigger {
     pub reason: CircuitBreakerReason,
     pub message: String,
+    pub meta: CircuitBreakerMeta,
 }
 
 pub(crate) fn is_pure_attribute_touch(
@@ -68,6 +69,105 @@ pub(crate) fn is_pure_attribute_touch(
     } else {
         false
     }
+}
+
+fn is_rate_limit_or_quota_error(low: &str) -> bool {
+    low.contains("ratelimitexceeded")
+        || low.contains("userratelimitexceeded")
+        || low.contains("dailylimitexceeded")
+        || low.contains("downloadquotaexceeded")
+        || low.contains("403_rate_limit")
+        || low.contains("quota exceeded")
+        || low.contains("rate limit")
+}
+
+fn is_permanent_http_error(low: &str) -> bool {
+    if is_rate_limit_or_quota_error(low) {
+        return false;
+    }
+    low.contains("http 403")
+        || low.contains("(403")
+        || low.contains("status 403")
+        || low.contains("http 404")
+        || low.contains("(404")
+        || low.contains("status 404")
+        || low.contains("http 410")
+        || low.contains("(410")
+        || low.contains("status 410")
+        || low.contains("http 451")
+        || low.contains("(451")
+        || low.contains("status 451")
+        || low.contains("filenotdownloadable")
+        || low.contains("cannotdownloadfile")
+        || low.contains("cannotdownloadabusivefile")
+        || low.contains("insufficientfilepermissions")
+        || low.contains("teamdrivefilenotfound")
+        || low.contains("appnotauthorizedtofile")
+        || low.contains("exportsizelimitexceeded")
+        || low.contains("domainpolicy")
+}
+
+fn is_permanent_os_error(low: &str) -> bool {
+    // ENAMETOOLONG / EINVAL / EROFS / EACCES / EPERM / ENOENT across Linux, macOS, and Windows.
+    low.contains("enametoolong")
+        || low.contains("file name too long")
+        || low.contains("filename or extension is too long")
+        || low.contains("(os error 36)")
+        || low.contains("(os error 63)")
+        || low.contains("(os error 206)")
+        || low.contains("einval")
+        || low.contains("invalid argument")
+        || low.contains("filename, directory name, or volume label syntax is incorrect")
+        || low.contains("the parameter is incorrect")
+        || low.contains("(os error 22)")
+        || low.contains("(os error 87)")
+        || low.contains("(os error 123)")
+        || low.contains("erofs")
+        || low.contains("read-only file system")
+        || low.contains("write protected")
+        || low.contains("(os error 30)")
+        || low.contains("(os error 19)")
+        || low.contains("eacces")
+        || low.contains("eperm")
+        || low.contains("permission denied")
+        || low.contains("operation not permitted")
+        || low.contains("access is denied")
+        || low.contains("(os error 13)")
+        || low.contains("(os error 1)")
+        || low.contains("(os error 5)")
+        || low.contains("enoent")
+        || low.contains("no such file or directory")
+        || low.contains("cannot find the file specified")
+        || low.contains("cannot find the path specified")
+        || low.contains("(os error 2)")
+        || low.contains("(os error 3)")
+}
+
+pub(crate) fn is_non_retryable_apply_error(err: &str) -> bool {
+    let trimmed = err.trim();
+    if trimmed.starts_with("元数据回传跳过：")
+        || trimmed.starts_with("本地新增元数据回传跳过：")
+        || trimmed.contains("unsafe relative path")
+        || trimmed.contains("escapes root")
+        || trimmed.contains("path traversal")
+        || trimmed.contains("只读保护")
+    {
+        return true;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    is_permanent_http_error(&low) || is_permanent_os_error(&low)
+}
+
+pub(crate) fn count_retryable_apply_errors(stats: &SyncExecutionStats) -> usize {
+    stats
+        .errors
+        .iter()
+        .filter(|e| !is_non_retryable_apply_error(e))
+        .count()
+}
+
+pub(crate) fn has_retryable_apply_errors(stats: &SyncExecutionStats) -> bool {
+    count_retryable_apply_errors(stats) > 0
 }
 
 pub(crate) fn should_use_sync_rclone_barrier(tasks: &[SyncTask], cfg: &AppConfig) -> bool {
@@ -411,43 +511,133 @@ impl SyncCoordinator {
         planned_creates: usize,
         total_existing_strms: usize,
     ) -> Option<CircuitBreakerTrigger> {
-        if !enabled || planned_deletes == 0 {
-            return None;
-        }
         let net_deletes = planned_deletes.saturating_sub(planned_creates);
-        if net_deletes == 0 {
+        Self::evaluate_circuit_breaker_with_window(
+            enabled,
+            max_delete_count,
+            max_delete_ratio,
+            net_deletes,
+            0,
+            0,
+            total_existing_strms,
+        )
+    }
+
+    pub fn evaluate_circuit_breaker_with_window(
+        enabled: bool,
+        max_delete_count: usize,
+        max_delete_ratio: f64,
+        current_net_deletes: usize,
+        recent_net_deletes: usize,
+        window_minutes: u16,
+        total_existing_strms: usize,
+    ) -> Option<CircuitBreakerTrigger> {
+        if !enabled || current_net_deletes == 0 {
             return None;
         }
-        if total_existing_strms >= 20 && net_deletes >= total_existing_strms {
+        let effective_net_deletes = current_net_deletes.saturating_add(recent_net_deletes);
+        let has_window = recent_net_deletes > 0 && window_minutes > 0;
+        let safe_ratio = if max_delete_ratio.is_finite() {
+            max_delete_ratio
+        } else {
+            0.0
+        };
+        if total_existing_strms >= 20 && effective_net_deletes >= total_existing_strms {
+            let message = if has_window {
+                format!(
+                    "清空保护 · {}m 累计净删 {}/{} STRM（本次 {} / 前序 {}）",
+                    window_minutes,
+                    effective_net_deletes,
+                    total_existing_strms,
+                    current_net_deletes,
+                    recent_net_deletes
+                )
+            } else {
+                format!(
+                    "清空保护 · 拟清空 {}/{} 存量 STRM",
+                    effective_net_deletes, total_existing_strms
+                )
+            };
             return Some(CircuitBreakerTrigger {
                 reason: CircuitBreakerReason::Wipeout,
-                message: format!(
-                    "单次净删除 {} 个 STRM（拟清空全部 {} 个存量），已触发删除保护熔断等待确认",
-                    net_deletes, total_existing_strms
-                ),
+                message,
+                meta: CircuitBreakerMeta {
+                    rule: CircuitBreakerReason::Wipeout.as_str().to_string(),
+                    current_net_deletes,
+                    recent_net_deletes,
+                    window_minutes: if has_window { window_minutes } else { 0 },
+                    threshold_count: max_delete_count,
+                    threshold_ratio: safe_ratio,
+                    total_existing_strms,
+                },
             });
         }
-        if net_deletes > max_delete_count {
+        if effective_net_deletes > max_delete_count {
+            let message = if has_window {
+                format!(
+                    "数量熔断 · {}m 累计净删 {}/{}（本次 {} / 前序 {}）",
+                    window_minutes,
+                    effective_net_deletes,
+                    max_delete_count,
+                    current_net_deletes,
+                    recent_net_deletes
+                )
+            } else {
+                format!(
+                    "数量熔断 · 净删 {}/{} STRM",
+                    effective_net_deletes, max_delete_count
+                )
+            };
             return Some(CircuitBreakerTrigger {
                 reason: CircuitBreakerReason::Count,
-                message: format!(
-                    "单次净删除 {} 个 STRM（超过数量上限 {} 个），已挂起等待确认",
-                    net_deletes, max_delete_count
-                ),
+                message,
+                meta: CircuitBreakerMeta {
+                    rule: CircuitBreakerReason::Count.as_str().to_string(),
+                    current_net_deletes,
+                    recent_net_deletes,
+                    window_minutes: if has_window { window_minutes } else { 0 },
+                    threshold_count: max_delete_count,
+                    threshold_ratio: safe_ratio,
+                    total_existing_strms: 0,
+                },
             });
         }
         let ratio_floor = 50usize.min(max_delete_count.max(1));
-        if total_existing_strms >= 100 && net_deletes >= ratio_floor {
-            let ratio = net_deletes as f64 / total_existing_strms as f64;
+        if total_existing_strms >= 100 && effective_net_deletes >= ratio_floor {
+            let ratio = effective_net_deletes as f64 / total_existing_strms as f64;
             if ratio > max_delete_ratio {
-                return Some(CircuitBreakerTrigger {
-                    reason: CircuitBreakerReason::Ratio,
-                    message: format!(
-                        "单次净删除 {} 个 STRM（占存量 {:.1}%，超过 {:.0}% 保护比例），已挂起等待确认",
-                        net_deletes,
+                let message = if has_window {
+                    format!(
+                        "比例熔断 · {}m 累计净删 {}/{}（{:.1}% > {:.0}%，本次 {} / 前序 {}）",
+                        window_minutes,
+                        effective_net_deletes,
+                        total_existing_strms,
+                        ratio * 100.0,
+                        max_delete_ratio * 100.0,
+                        current_net_deletes,
+                        recent_net_deletes
+                    )
+                } else {
+                    format!(
+                        "比例熔断 · 净删 {}/{}（{:.1}% > {:.0}%）",
+                        effective_net_deletes,
+                        total_existing_strms,
                         ratio * 100.0,
                         max_delete_ratio * 100.0
-                    ),
+                    )
+                };
+                return Some(CircuitBreakerTrigger {
+                    reason: CircuitBreakerReason::Ratio,
+                    message,
+                    meta: CircuitBreakerMeta {
+                        rule: CircuitBreakerReason::Ratio.as_str().to_string(),
+                        current_net_deletes,
+                        recent_net_deletes,
+                        window_minutes: if has_window { window_minutes } else { 0 },
+                        threshold_count: max_delete_count,
+                        threshold_ratio: safe_ratio,
+                        total_existing_strms,
+                    },
                 });
             }
         }

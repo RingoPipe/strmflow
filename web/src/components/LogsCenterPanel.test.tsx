@@ -112,7 +112,8 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
       </ConfirmProvider>
     );
 
-    expect(screen.getByRole('heading', { level: 2, name: '运行日志' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: '运行日志' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: '实时日志流' })).toBeInTheDocument();
     expect(screen.getByText('500 条')).toBeInTheDocument();
 
     const logRegion = screen.getByRole('log', { name: '实时运行日志' });

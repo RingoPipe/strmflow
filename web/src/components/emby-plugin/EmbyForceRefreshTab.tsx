@@ -15,6 +15,7 @@ interface EmbyForceRefreshTabProps {
   servers: EmbyServerConfig[];
   forceServerId: string;
   forcePath: string;
+  forcePathError?: string;
   replaceAllMeta: boolean;
   replaceAllImages: boolean;
   syncExternalSubtitles: boolean;
@@ -34,6 +35,7 @@ export function EmbyForceRefreshTab({
   servers,
   forceServerId,
   forcePath,
+  forcePathError,
   replaceAllMeta,
   replaceAllImages,
   syncExternalSubtitles,
@@ -68,6 +70,7 @@ export function EmbyForceRefreshTab({
         <FormRow
           label="目录或文件路径"
           required
+          error={forcePathError}
           tip="兼容本地 STRM、STRM 内部挂载地址（如 /mnt/media/...）、云端路径/直链、外挂字幕文件、剧集/季目录及 Emby 容器路径"
           extra="支持直接粘贴本地 STRM、挂载路径（如 /mnt/media/...）、云端路径或直链；自动换算为对应 STRM 并套用路径映射，传目录时批量同步全部剧集。"
         >

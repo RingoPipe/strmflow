@@ -15,6 +15,7 @@ import { formatRefreshTriggers } from './embyPluginHelpers';
 
 interface EmbyServersTableProps {
   servers: EmbyServerConfig[];
+  testingServerId?: string | null;
   onToggleEnabled: (idx: number, srv: EmbyServerConfig, enabled: boolean) => Promise<void>;
   onTestServer: (srv: EmbyServerConfig) => Promise<void>;
   onEditServer: (idx: number, srv: EmbyServerConfig) => void;
@@ -23,6 +24,7 @@ interface EmbyServersTableProps {
 
 export function EmbyServersTable({
   servers,
+  testingServerId = null,
   onToggleEnabled,
   onTestServer,
   onEditServer,
@@ -31,7 +33,7 @@ export function EmbyServersTable({
   const isMobile = useIsMobile();
 
   return (
-    <Panel noPad>
+    <Panel noPad title="Emby / Jellyfin 服务器" count={servers.length}>
       {isMobile ? (
         servers.length === 0 ? (
           <div className="py-10 text-center text-xs text-ink-muted">
@@ -72,8 +74,13 @@ export function EmbyServersTable({
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-border-subtle">
-                  <button type="button" onClick={() => onTestServer(srv)} className={btnGhostCls}>
-                    测试连接
+                  <button
+                    type="button"
+                    disabled={testingServerId === srv.id}
+                    onClick={() => onTestServer(srv)}
+                    className={btnGhostCls}
+                  >
+                    {testingServerId === srv.id ? '测试中...' : '测试连接'}
                   </button>
                   <button
                     type="button"
@@ -161,10 +168,11 @@ export function EmbyServersTable({
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={testingServerId === srv.id}
                         onClick={() => onTestServer(srv)}
                         className={btnGhostCls}
                       >
-                        测试连接
+                        {testingServerId === srv.id ? '测试中...' : '测试连接'}
                       </button>
                       <button
                         type="button"

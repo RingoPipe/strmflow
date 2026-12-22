@@ -10,11 +10,14 @@ use std::sync::atomic::Ordering;
 impl BlockingReadDb {
     pub fn list_accounts(&self) -> Result<Vec<GoogleAccount>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare("SELECT json FROM gd_accounts ORDER BY rowid ASC")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut stmt = conn.prepare("SELECT id, json FROM gd_accounts ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(acc) = serde_json::from_str::<GoogleAccount>(&r?) {
+            let (id, raw) = r?;
+            if let Some(acc) =
+                super::deserialize_json_row::<GoogleAccount>("gd_accounts", &id, &raw)
+            {
                 out.push(acc);
             }
         }
@@ -35,7 +38,7 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(raw.and_then(|s| super::deserialize_json_row("gd_accounts", id, &s)))
     }
 
     /// Batch-loads accounts matching `ids` in O(1) SQLite queries (chunked only above 500 IDs
@@ -73,7 +76,9 @@ impl BlockingReadDb {
             })?;
             for row in rows {
                 let (id, raw) = row?;
-                if let Ok(acc) = serde_json::from_str::<GoogleAccount>(&raw) {
+                if let Some(acc) =
+                    super::deserialize_json_row::<GoogleAccount>("gd_accounts", &id, &raw)
+                {
                     out.insert(id, acc);
                 }
             }
@@ -115,7 +120,9 @@ impl BlockingWriteDb {
             collected
         };
         for (pid, raw) in rows {
-            if let Ok(mut pool) = serde_json::from_str::<AccountPool>(&raw) {
+            if let Some(mut pool) =
+                super::deserialize_json_row::<AccountPool>("gd_account_pools", &pid, &raw)
+            {
                 let before = pool.account_ids.len();
                 pool.account_ids.retain(|a| a != id);
                 if pool.account_ids.len() != before {
@@ -141,11 +148,15 @@ impl BlockingWriteDb {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let existing_accounts: Vec<GoogleAccount> = {
-            let mut stmt = tx.prepare("SELECT json FROM gd_accounts ORDER BY rowid ASC")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut stmt = tx.prepare("SELECT id, json FROM gd_accounts ORDER BY rowid ASC")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut out = Vec::new();
             for r in rows {
-                if let Ok(a) = serde_json::from_str::<GoogleAccount>(&r?) {
+                let (id, raw) = r?;
+                if let Some(a) =
+                    super::deserialize_json_row::<GoogleAccount>("gd_accounts", &id, &raw)
+                {
                     out.push(a);
                 }
             }
@@ -207,9 +218,9 @@ impl BlockingWriteDb {
                     |r| r.get(0),
                 )
                 .optional()?;
-            if let Some(mut pool) =
-                raw_pool.and_then(|s| serde_json::from_str::<AccountPool>(&s).ok())
-            {
+            if let Some(mut pool) = raw_pool.and_then(|s| {
+                super::deserialize_json_row::<AccountPool>("gd_account_pools", pool_id, &s)
+            }) {
                 for aid in &added_ids {
                     if !pool.account_ids.contains(aid) {
                         pool.account_ids.push(aid.clone());
@@ -261,8 +272,9 @@ impl BlockingWriteDb {
                 |r| r.get(0),
             )
             .optional()?;
-        let Some(mut pool) = raw_pool.and_then(|s| serde_json::from_str::<AccountPool>(&s).ok())
-        else {
+        let Some(mut pool) = raw_pool.and_then(|s| {
+            super::deserialize_json_row::<AccountPool>("gd_account_pools", pool_id, &s)
+        }) else {
             return Ok(None);
         };
 
@@ -325,16 +337,14 @@ impl BlockingWriteDb {
             }
         }
 
-        let existing_accounts: HashMap<String, String> = {
-            let mut stmt = tx.prepare("SELECT id, json FROM gd_accounts")?;
-            let rows =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            let mut out = HashMap::new();
+        // Load raw account IDs directly so unparsed rows in gd_accounts are never
+        // mistakenly treated as dangling and stripped from gd_account_pools.
+        let existing_account_ids: HashSet<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM gd_accounts")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = HashSet::new();
             for r in rows {
-                let (id, raw) = r?;
-                if let Ok(acc) = serde_json::from_str::<GoogleAccount>(&raw) {
-                    out.insert(id, acc.name);
-                }
+                out.insert(r?);
             }
             out
         };
@@ -353,9 +363,21 @@ impl BlockingWriteDb {
             for aid in targets {
                 if !allow_bound {
                     if let Some(dnames) = primary_drive_names.get(aid) {
-                        let name = existing_accounts
-                            .get(aid)
-                            .cloned()
+                        let name = tx
+                            .query_row(
+                                "SELECT json FROM gd_accounts WHERE id = ?1",
+                                params![aid],
+                                |r| r.get::<_, String>(0),
+                            )
+                            .optional()?
+                            .and_then(|raw| {
+                                super::deserialize_json_row::<GoogleAccount>(
+                                    "gd_accounts",
+                                    aid,
+                                    &raw,
+                                )
+                                .map(|acc| acc.name)
+                            })
                             .unwrap_or_else(|| aid.clone());
                         skipped.push(serde_json::json!({
                             "account_id": aid,
@@ -365,7 +387,7 @@ impl BlockingWriteDb {
                         continue;
                     }
                 }
-                if existing_accounts.contains_key(aid) {
+                if existing_account_ids.contains(aid) {
                     del_acc_stmt.execute(params![aid])?;
                     del_roles_stmt.execute(params![aid])?;
                     clear_watch_stmt.execute(params![aid])?;
@@ -377,8 +399,8 @@ impl BlockingWriteDb {
         let mut pruned = 0usize;
         if !deleted_acc.is_empty() || prune_dangling {
             let deleted_set: HashSet<&str> = deleted_acc.iter().map(|s| s.as_str()).collect();
-            let remaining_existing_ids: HashSet<&str> = existing_accounts
-                .keys()
+            let remaining_existing_ids: HashSet<&str> = existing_account_ids
+                .iter()
                 .map(|s| s.as_str())
                 .filter(|id| !deleted_set.contains(*id))
                 .collect();
@@ -396,7 +418,9 @@ impl BlockingWriteDb {
             let mut update_pool_stmt =
                 tx.prepare("UPDATE gd_account_pools SET json = ?2 WHERE id = ?1")?;
             for (pid, raw) in pool_rows {
-                if let Ok(mut pool) = serde_json::from_str::<AccountPool>(&raw) {
+                if let Some(mut pool) =
+                    super::deserialize_json_row::<AccountPool>("gd_account_pools", &pid, &raw)
+                {
                     let mut changed = false;
                     if !deleted_set.is_empty() {
                         let before_del = pool.account_ids.len();
@@ -444,11 +468,14 @@ pub struct ServiceAccountImportItem {
 impl BlockingReadDb {
     pub fn list_pools(&self) -> Result<Vec<AccountPool>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare("SELECT json FROM gd_account_pools ORDER BY rowid ASC")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut stmt = conn.prepare("SELECT id, json FROM gd_account_pools ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(p) = serde_json::from_str::<AccountPool>(&r?) {
+            let (id, raw) = r?;
+            if let Some(p) =
+                super::deserialize_json_row::<AccountPool>("gd_account_pools", &id, &raw)
+            {
                 out.push(p);
             }
         }
@@ -469,7 +496,7 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(raw.and_then(|s| super::deserialize_json_row("gd_account_pools", id, &s)))
     }
 }
 
@@ -782,8 +809,10 @@ mod tests {
                     task_name: "TxTask".into(),
                     created_at: Utc::now(),
                     reason: "tx test".into(),
+                    breaker_meta: None,
                     delete_strm_paths: vec!["/a/b.strm".into(), "/a/a.strm".into()],
                     delete_folder_paths: vec![],
+                    delete_meta_paths: vec![],
                     oversized_meta_items: Vec::new(),
                 };
                 bar.wait();

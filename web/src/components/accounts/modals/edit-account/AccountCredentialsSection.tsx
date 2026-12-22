@@ -11,13 +11,18 @@ import type { EditingAccountState } from './editAccountTypes';
 
 interface AccountCredentialsSectionProps {
   editingAcc: EditingAccountState;
+  fieldErrors?: Partial<Record<'name', string>>;
   onPatch: (patch: Partial<EditingAccountState>) => void;
 }
 
-export function AccountCredentialsSection({ editingAcc, onPatch }: AccountCredentialsSectionProps) {
+export function AccountCredentialsSection({
+  editingAcc,
+  fieldErrors = {},
+  onPatch,
+}: AccountCredentialsSectionProps) {
   return (
     <>
-      <FormRow label="备注名称" required>
+      <FormRow label="备注名称" required error={fieldErrors.name}>
         <FieldInput
           value={editingAcc.name}
           onChange={(e) => onPatch({ name: e.target.value })}

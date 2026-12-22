@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
 import { useIsMobile } from '../../../hooks/useMediaQuery';
 import { buildCarrierLookupIndex } from '../../../utils/streamCalibration';
-import { ScrollableTable, stickyActionThCls, tableThCls } from '../../UiPrimitives';
+import { Panel, ScrollableTable, stickyActionThCls, tableThCls } from '../../UiPrimitives';
 import { DriveListRow, DriveMobileCard } from './DriveListRow';
 import { buildDriveRowViewModel, resolveDriveCarrierMeta } from './driveListHelpers';
 import type { DriveCarrierMeta, DriveRowActionHandlers, PendingDriveJob } from './driveListTypes';
@@ -38,7 +38,7 @@ export function DrivesListTable({
   const isMobile = useIsMobile();
 
   return (
-    <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
+    <Panel noPad title="已接入网盘" count={drives.length}>
       {isMobile ? (
         drives.length === 0 ? (
           <div className="py-12 text-center text-xs text-ink-muted">暂未添加网盘</div>
@@ -53,7 +53,14 @@ export function DrivesListTable({
                 pendingJobs,
                 carrierMetaByDriveId.get(drive.drive_id)
               );
-              return <DriveMobileCard key={drive.drive_id} row={row} actions={actions} />;
+              return (
+                <DriveMobileCard
+                  key={drive.drive_id}
+                  row={row}
+                  jobsFetchedAt={jobsFetchedAt}
+                  actions={actions}
+                />
+              );
             })}
           </div>
         )
@@ -111,6 +118,6 @@ export function DrivesListTable({
           </tbody>
         </ScrollableTable>
       )}
-    </div>
+    </Panel>
   );
 }

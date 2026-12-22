@@ -13,4 +13,4 @@ pub use cron::{cron_matches_local, validate_cron_expr};
 #[allow(unused_imports)]
 pub use cron::{tick_cron_workflows, tick_cron_workflows_with_loaded};
 pub use dag::validate_workflow_dag;
-pub use executor::{dispatch_internal_event, execute_workflow};
+pub use executor::{dispatch_internal_event, execute_reserved_workflow, execute_workflow};

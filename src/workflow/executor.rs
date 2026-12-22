@@ -1,7 +1,7 @@
 use super::dag::{validate_workflow_dag, EdgeState, WorkflowGraph};
 use super::nodes::{execute_single_node, NodeExecResult};
 use super::template::UpstreamContext;
-use crate::engine::SyncCoordinator;
+use crate::engine::{SyncCoordinator, WorkflowRunGuard};
 use crate::models::{
     WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy, WorkflowNode, WorkflowNodeRun,
     WorkflowRunRecord,
@@ -17,17 +17,6 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 pub(crate) const DEFAULT_WORKFLOW_NODE_CONCURRENCY: usize = 8;
-
-struct WfRunGuard<'a> {
-    coord: &'a SyncCoordinator,
-    wf_id: String,
-}
-
-impl<'a> Drop for WfRunGuard<'a> {
-    fn drop(&mut self) {
-        self.coord.unmark_workflow_running(&self.wf_id);
-    }
-}
 
 struct ExecState {
     edge_states: HashMap<String, EdgeState>,
@@ -177,9 +166,11 @@ fn skipped_node_run(node: &WorkflowNode, summary: &str) -> WorkflowNodeRun {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finalize_run_record(
     coord: &SyncCoordinator,
     wf: &WorkflowDefinition,
+    run_id: String,
     trigger_source: &str,
     started_at: chrono::DateTime<Utc>,
     duration_ms: u128,
@@ -223,7 +214,7 @@ async fn finalize_run_record(
         )
     };
     let record = WorkflowRunRecord {
-        id: Uuid::new_v4().to_string(),
+        id: run_id,
         workflow_id: wf.id.clone(),
         workflow_name: wf.name.clone(),
         trigger_source: trigger_source.to_string(),
@@ -261,6 +252,10 @@ async fn finalize_run_record(
     record
 }
 
+/// Executes a workflow DAG and persists the resulting run record.
+///
+/// Callers must already hold a permit from `coord.workflow_semaphore()` for the duration of the
+/// run; this function does not acquire it internally to avoid deadlocking cron and event callers.
 pub async fn execute_workflow(
     coord: &SyncCoordinator,
     wf: &WorkflowDefinition,
@@ -329,6 +324,32 @@ fn handle_join_result(
     }
 }
 
+/// Executes a workflow DAG using a pre-reserved running guard and authoritative run ID.
+///
+/// Callers must already hold a permit from `coord.workflow_semaphore()` and a `WorkflowRunGuard`
+/// from `coord.try_reserve_workflow_run(&wf.id)` for the duration of the run.
+pub async fn execute_reserved_workflow(
+    coord: &SyncCoordinator,
+    wf: &WorkflowDefinition,
+    trigger_source: &str,
+    entry_node_ids: Vec<String>,
+    trigger_payload: Value,
+    run_id: String,
+    wf_guard: WorkflowRunGuard,
+) -> Result<WorkflowRunRecord> {
+    execute_workflow_inner(
+        coord,
+        wf,
+        trigger_source,
+        entry_node_ids,
+        trigger_payload,
+        DEFAULT_WORKFLOW_NODE_CONCURRENCY,
+        run_id,
+        wf_guard,
+    )
+    .await
+}
+
 pub(crate) async fn execute_workflow_with_node_concurrency(
     coord: &SyncCoordinator,
     wf: &WorkflowDefinition,
@@ -338,13 +359,34 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
     max_node_concurrency: usize,
 ) -> Result<WorkflowRunRecord> {
     validate_workflow_dag(wf)?;
-    if !coord.try_mark_workflow_running(&wf.id) {
+    let Some(wf_guard) = coord.try_reserve_workflow_run(&wf.id) else {
         bail!("工作流 '{}' 正在运行中，已跳过重复触发", wf.name);
-    }
-    let _wf_guard = WfRunGuard {
-        coord,
-        wf_id: wf.id.clone(),
     };
+    execute_workflow_inner(
+        coord,
+        wf,
+        trigger_source,
+        entry_node_ids,
+        trigger_payload,
+        max_node_concurrency,
+        Uuid::new_v4().to_string(),
+        wf_guard,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_workflow_inner(
+    coord: &SyncCoordinator,
+    wf: &WorkflowDefinition,
+    trigger_source: &str,
+    entry_node_ids: Vec<String>,
+    trigger_payload: Value,
+    max_node_concurrency: usize,
+    run_id: String,
+    _wf_guard: WorkflowRunGuard,
+) -> Result<WorkflowRunRecord> {
+    validate_workflow_dag(wf)?;
     let job_guard = coord.begin_job(
         "workflow",
         &wf.id,
@@ -515,6 +557,7 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
     Ok(finalize_run_record(
         coord,
         wf,
+        run_id,
         trigger_source,
         started_at,
         t0.elapsed().as_millis(),

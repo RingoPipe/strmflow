@@ -13,6 +13,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
     const user = userEvent.setup();
     const notify = vi.fn();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const onRefreshConfig = vi.fn().mockResolvedValue(undefined);
 
     const calls = installFetchRouter({
       'POST /api/oauth/url': () => ({
@@ -33,7 +34,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
           accountHealth={[]}
           accountDriveRoles={[]}
           drives={[makeDrive()]}
-          onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+          onRefreshConfig={onRefreshConfig}
           onRefreshAll={onRefreshAll}
           notify={notify}
         />
@@ -44,7 +45,12 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
 
     // Generate OAuth URL -> opens Google auth page in new window
-    await user.click(await screen.findByRole('button', { name: /打开 Google 授权页/ }));
+    await user.type(
+      await screen.findByPlaceholderText('xxx.apps.googleusercontent.com'),
+      'client-id-flow'
+    );
+    await user.type(screen.getByLabelText(/Client Secret/), 'client-secret-flow');
+    await user.click(screen.getByRole('button', { name: /打开 Google 授权页/ }));
     await waitFor(() => {
       const urlCall = calls.find((c) => c.url === '/api/oauth/url');
       expect(urlCall?.method).toBe('POST');
@@ -57,6 +63,9 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       '_blank',
       'noopener,noreferrer'
     );
+    await waitFor(() => {
+      expect(onRefreshConfig).toHaveBeenCalledTimes(1);
+    });
 
     // Exchange callback URL / code
     const codeInput = screen.getByPlaceholderText(/粘贴回调 URL/);
@@ -130,7 +139,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
           accountHealth={[]}
           accountDriveRoles={[]}
           drives={[makeDrive()]}
-          onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+          onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
           onRefreshAll={onRefreshAll}
           notify={notify}
         />

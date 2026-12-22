@@ -1,3 +1,4 @@
+mod blocking;
 mod browse;
 mod download;
 mod rename;
@@ -6,6 +7,11 @@ mod sync;
 mod transfer;
 mod types;
 
+pub use blocking::{
+    is_blocking_fs_timeout_error, is_blocking_fs_unavailable_error, run_blocking_fs,
+    run_blocking_fs_cancellable, BlockingFsTier, BLOCKING_FS_BULK_TIMEOUT,
+    BLOCKING_FS_INTERACTIVE_TIMEOUT, BLOCKING_FS_TIMEOUT_PREFIX, BLOCKING_FS_UNAVAILABLE_PREFIX,
+};
 pub use browse::{
     list_directory, list_storage_media, open_raw_stream, preview_file, save_file_content,
     search_files,
@@ -15,7 +21,7 @@ pub use download::{
 };
 pub use rename::{
     classify_media_kind, compute_batch_rename_preview, execute_batch_rename, preview_batch_rename,
-    rename_item,
+    recover_local_batch_rename_journals, rename_item, RenameJournalRecoveryReport,
 };
 pub use security::{
     canonicalize_clean, collect_allowed_local_roots, has_operator_allowed_local_roots,
@@ -35,9 +41,30 @@ pub use transfer::{delete_items, mkdir, transfer_items};
 pub use types::*;
 
 use crate::engine::SyncCoordinator;
+use crate::gdrive::PoolCallCtx;
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{CloudNode, DriveRecord, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
+
+#[derive(Clone)]
+pub(super) struct CloudWritePool {
+    pub(super) drive_id: String,
+    pub(super) accts: Vec<GoogleAccount>,
+    pub(super) pool_key: String,
+    pub(super) strategy: PoolScheduleStrategy,
+    pub(super) cooldown_secs: u64,
+}
+
+impl CloudWritePool {
+    pub(super) fn call_ctx(&self) -> PoolCallCtx<'_> {
+        PoolCallCtx {
+            candidates: &self.accts,
+            pool_key: &self.pool_key,
+            strategy: self.strategy,
+            cooldown_base_secs: self.cooldown_secs,
+        }
+    }
+}
 
 fn validate_cloud_id(raw_id: &str, label: &str) -> Result<String> {
     let trimmed = raw_id.trim();
@@ -157,8 +184,8 @@ async fn resolve_drive_writable_pool_or_err(
     primary_acc: &GoogleAccount,
     require_trash_move: bool,
     action_desc: &str,
-) -> Result<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
-    let (accts, pkey, strat, cd) = coord
+) -> Result<CloudWritePool> {
+    let (accts, pool_key, strategy, cooldown_secs) = coord
         .resolve_drive_write_pool(drive, primary_acc, None, require_trash_move)
         .await;
     if accts.is_empty() {
@@ -169,5 +196,11 @@ async fn resolve_drive_writable_pool_or_err(
             action_desc
         );
     }
-    Ok((accts, pkey, strat, cd))
+    Ok(CloudWritePool {
+        drive_id: drive.drive_id.clone(),
+        accts,
+        pool_key,
+        strategy,
+        cooldown_secs,
+    })
 }

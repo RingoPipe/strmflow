@@ -4,6 +4,7 @@ import {
   MetricStrip,
   MetricStripCell,
   PageHeader,
+  Panel,
   ScrollableTable,
   StatusDotLabel,
   btnPrimaryCls,
@@ -158,7 +159,7 @@ export function TasksListTable({
         onDriveFilterChange={onDriveFilterChange}
       />
 
-      <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
+      <Panel noPad title="同步任务清单" count={filtered.length}>
         {isMobile ? (
           filtered.length === 0 ? (
             <div className="py-12 px-4 text-center text-xs text-ink-muted">暂无匹配的同步任务</div>
@@ -236,7 +237,7 @@ export function TasksListTable({
             </tbody>
           </ScrollableTable>
         )}
-      </div>
+      </Panel>
     </div>
   );
 }

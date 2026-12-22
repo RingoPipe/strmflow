@@ -236,3 +236,259 @@ async fn test_open_raw_stream_local_streaming_and_32mb_limit() {
     .expect_err("files over 32MB must be rejected");
     assert!(err.to_string().contains("32MB"));
 }
+
+#[derive(Clone, Copy)]
+enum SaveFaultKind {
+    Forbidden403,
+    RateLimit429,
+    AuthDead401,
+}
+
+fn save_fault_response(
+    kind: SaveFaultKind,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    match kind {
+        SaveFaultKind::Forbidden403 => (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "error": { "code": 403, "message": "insufficientFilePermissions" }
+            })),
+        ),
+        SaveFaultKind::RateLimit429 => (
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({
+                "error": { "code": 429, "message": "rateLimitExceeded" }
+            })),
+        ),
+        SaveFaultKind::AuthDead401 => (
+            axum::http::StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({
+                "error": { "code": 401, "message": "Invalid Credentials" }
+            })),
+        ),
+    }
+}
+
+async fn setup_save_failover_env(
+    db: &Database,
+    base_url: &str,
+) -> (SyncCoordinator, GoogleAccount, GoogleAccount) {
+    let make_acc = |id: &str, read_only: bool| GoogleAccount {
+        id: id.into(),
+        name: id.into(),
+        email: format!("{}@example.com", id),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: Some(500.0),
+        enabled: true,
+        read_only_lock: read_only,
+        created_at: chrono::Utc::now(),
+    };
+    let acc_primary = make_acc("acc_primary", true);
+    let acc_w1 = make_acc("acc_w1", false);
+    let acc_w2 = make_acc("acc_w2", false);
+    db.upsert_account(&acc_primary).await.unwrap();
+    db.upsert_account(&acc_w1).await.unwrap();
+    db.upsert_account(&acc_w2).await.unwrap();
+
+    let pool = AccountPool {
+        id: "pool_save".into(),
+        name: "SavePool".into(),
+        description: String::new(),
+        account_ids: vec![acc_w1.id.clone(), acc_w2.id.clone()],
+        strategy: PoolScheduleStrategy::Failover,
+        max_concurrency: 4,
+        cooldown_base_secs: 5,
+        created_at: chrono::Utc::now(),
+    };
+    db.upsert_pool(&pool).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_save".into(),
+        drive_name: "SaveDrive".into(),
+        account_id: acc_primary.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: pool.id.clone(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 0,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[CloudNode {
+            id: "note_1".into(),
+            drive_id: "drv_save".into(),
+            parent_id: "drv_save".into(),
+            name: "note.txt".into(),
+            mime_type: "text/plain".into(),
+            is_dir: false,
+            size: 5,
+            md5_checksum: String::new(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let gdrive =
+        crate::gdrive::GoogleDriveHub::new_with_base_urls("", 500.0, base_url, base_url).unwrap();
+    gdrive.set_retry_backoff_ms(0);
+    gdrive.seed_test_access_token(&acc_w1.id, "tok_w1");
+    gdrive.seed_test_access_token(&acc_w2.id, "tok_w2");
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    (
+        SyncCoordinator::new(db.clone(), gdrive, dispatcher),
+        acc_w1,
+        acc_w2,
+    )
+}
+
+async fn run_save_cloud_fault_case(fault: SaveFaultKind) {
+    use axum::{
+        extract::Path as AxumPath,
+        http::HeaderMap,
+        routing::{patch, post},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("save_fault.db")).unwrap();
+    let w1_hits = Arc::new(AtomicUsize::new(0));
+    let w2_hits = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "invalid_grant" })),
+                )
+            }),
+        )
+        .route(
+            "/upload/drive/v3/files/:id",
+            patch({
+                let w1_hits = w1_hits.clone();
+                let w2_hits = w2_hits.clone();
+                move |AxumPath(id): AxumPath<String>, headers: HeaderMap| {
+                    let w1_hits = w1_hits.clone();
+                    let w2_hits = w2_hits.clone();
+                    async move {
+                        let auth = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth == "Bearer tok_w1" {
+                            w1_hits.fetch_add(1, Ordering::SeqCst);
+                            return save_fault_response(fault);
+                        }
+                        w2_hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::OK,
+                            Json(serde_json::json!({
+                                "id": id,
+                                "name": "note.txt",
+                                "parents": ["drv_save"],
+                                "mimeType": "text/plain",
+                                "size": "15",
+                                "modifiedTime": "2026-01-01T00:00:00Z"
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base_url = format!("http://{}", addr);
+    let (coord, acc_w1, acc_w2) = setup_save_failover_env(&db, &base_url).await;
+
+    save_file_content(
+        &coord,
+        &FmSaveContentReq {
+            medium: "gdrive".into(),
+            drive_id: "drv_save".into(),
+            item_id: "note_1".into(),
+            content: "updated content".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let saved = db.get_node("note_1").await.unwrap().unwrap();
+    assert_eq!(saved.size, 15);
+    let w1_after_first = w1_hits.load(Ordering::SeqCst);
+    assert!(w1_after_first >= 1);
+    assert_eq!(w2_hits.load(Ordering::SeqCst), 1);
+
+    let snaps = coord
+        .gdrive
+        .get_account_health_snapshots(&[acc_w1.clone(), acc_w2.clone()]);
+    let s1 = snaps.iter().find(|s| s.account_id == acc_w1.id).unwrap();
+    let s2 = snaps.iter().find(|s| s.account_id == acc_w2.id).unwrap();
+    assert!(s1.total_errors >= 1);
+    assert!(s2.total_requests >= 1);
+    assert_eq!(s2.total_errors, 0);
+    match fault {
+        SaveFaultKind::Forbidden403 => assert!(s1.consecutive_failures >= 1),
+        SaveFaultKind::RateLimit429 => {
+            assert_eq!(s1.status, "cooling");
+            assert!(s1.cooldown_remaining_secs > 0);
+        }
+        SaveFaultKind::AuthDead401 => {
+            assert_eq!(s1.status, "dead");
+            assert!(s1.dead_reason.is_some());
+        }
+    }
+
+    save_file_content(
+        &coord,
+        &FmSaveContentReq {
+            medium: "gdrive".into(),
+            drive_id: "drv_save".into(),
+            item_id: "note_1".into(),
+            content: "second update!!".into(),
+        },
+    )
+    .await
+    .unwrap();
+    srv.abort();
+
+    assert_eq!(w1_hits.load(Ordering::SeqCst), w1_after_first);
+    assert_eq!(w2_hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn test_save_cloud_file_content_pooled_failover_on_403_429_401() {
+    run_save_cloud_fault_case(SaveFaultKind::Forbidden403).await;
+    run_save_cloud_fault_case(SaveFaultKind::RateLimit429).await;
+    run_save_cloud_fault_case(SaveFaultKind::AuthDead401).await;
+}

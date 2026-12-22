@@ -11,7 +11,6 @@ use crate::integrations::{
     EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher, MoviePilotTestResult,
     TelegramTemplateValidationResult,
 };
-use crate::metadata::gc_after_strm_deleted;
 use crate::models::*;
 use crate::strm::CloudUrlCodec;
 use axum::{
@@ -161,12 +160,20 @@ struct TestMoviePilotParseReq {
     pub tv_rename_format: String,
 }
 
+const MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES: usize = 2048;
+
 async fn test_moviepilot_parse(
     Json(req): Json<TestMoviePilotParseReq>,
 ) -> ApiResult<MpTemplateParseResult> {
     let trimmed = req.sample.trim();
     if trimmed.is_empty() {
         return Err(bad_request_err("请输入待测试的文件名或路径"));
+    }
+    if req.sample.len() > MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES {
+        return Err(bad_request_err(format!(
+            "待测试样本长度不能超过 {} 字节",
+            MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES
+        )));
     }
     let res = parse_media_specs_with_templates(
         trimmed,
@@ -673,26 +680,32 @@ fn verify_emby_webhook_secret(configured_secret: &str, provided_token: &str) -> 
     constant_time_eq(provided_token.as_bytes(), expected.as_bytes())
 }
 
+#[cfg(test)]
 fn collect_canonical_strm_roots(cfg: &AppConfig, tasks: &[SyncTask]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    let mut push_root = |raw: &str| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
+    let mut push_root = |raw: &Path| {
+        if raw.as_os_str().is_empty() {
             return;
         }
-        if let Ok(canon) = crate::path_utils::canonicalize_clean(Path::new(trimmed)) {
+        if let Ok(canon) = crate::path_utils::canonicalize_clean(raw) {
             if canon.is_dir() && !roots.iter().any(|r| crate::path_utils::path_eq(r, &canon)) {
                 roots.push(canon);
             }
         }
     };
-    push_root(&cfg.strm_defaults.default_strm_output_root);
+    let default_root = cfg.strm_defaults.default_strm_output_root.trim();
+    if !default_root.is_empty() {
+        push_root(Path::new(default_root));
+    }
     for task in tasks {
-        push_root(&task.strm_output_dir);
+        for root in crate::engine::SyncCoordinator::collect_task_strm_roots(task) {
+            push_root(&root);
+        }
     }
     roots
 }
 
+#[cfg(test)]
 fn resolve_confined_strm_path(
     candidate: &Path,
     canonical_roots: &[PathBuf],
@@ -844,56 +857,34 @@ async fn handle_emby_inbound_webhook(
     );
 
     if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
-        let mut local_roots: Vec<String> = st
-            .coord
-            .db
-            .list_tasks()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| t.strm_output_dir.trim().to_string())
-            .filter(|d| !d.is_empty())
-            .collect();
-        let default_root = cfg.strm_defaults.default_strm_output_root.trim();
-        if !default_root.is_empty() && !local_roots.iter().any(|r| r == default_root) {
-            local_roots.push(default_root.to_string());
-        }
-        local_roots.sort();
-        local_roots.dedup();
-        let cover_opts = crate::integrations::EmbyCoverFetchOptions {
-            poster_style: &cfg.telegram.emby_poster_style,
-            tmdb_api_key: &cfg.telegram.tmdb_api_key,
-            local_roots: &local_roots,
-            moviepilot: Some(&cfg.moviepilot),
-        };
-        let http_cli = if cfg.telegram.use_google_proxy {
-            st.coord.gdrive.get_client()
-        } else {
-            st.coord.dispatcher.lan_client.clone()
-        };
-        let card = st
-            .coord
-            .dispatcher
-            .enrich_emby_media_card_with_options(
-                &cfg.emby_servers,
-                &payload,
-                uploaded_image,
-                Some(&http_cli),
-                Some(&cover_opts),
-            )
-            .await;
+        let public_link = crate::integrations::select_emby_public_link(&cfg.emby_servers);
+        let (base_card, _, _) = crate::integrations::parse_emby_media_card_from_payload_with_mp(
+            &payload,
+            public_link,
+            None,
+            Some(&cfg.moviepilot),
+        );
         let should_debounce = cfg.telegram.enabled
             && cfg.telegram.notify_emby_event
             && cfg.telegram.emby_aggregate_window_secs > 0
-            && card.media_kind == "episode"
-            && card.season_number.is_some()
-            && !card.episode_numbers.is_empty();
+            && base_card.media_kind == "episode"
+            && base_card.season_number.is_some()
+            && !base_card.episode_numbers.is_empty();
         if should_debounce {
-            st.coord.dispatcher.enqueue_emby_media_notification(
-                cfg.clone(),
-                st.coord.gdrive.get_client(),
-                card,
-            );
+            st.coord
+                .dispatcher
+                .enqueue_deferred_emby_media_notification(
+                    crate::integrations::DeferredEmbyBatchInput {
+                        cfg: cfg.clone(),
+                        proxy_client: st.coord.gdrive.get_client(),
+                        card: base_card,
+                        payload,
+                        uploaded_image,
+                        db: Some(st.coord.db.clone()),
+                        blocking_fs_semaphore: Some(Arc::clone(&st.blocking_fs_semaphore)),
+                        local_cover_timeout: None,
+                    },
+                );
             st.coord.emit_log(
                 "INFO",
                 "EmbyWebhook",
@@ -903,6 +894,32 @@ async fn handle_emby_inbound_webhook(
                 ),
             );
         } else {
+            let local_roots =
+                crate::integrations::resolve_emby_local_roots(Some(&st.coord.db), &cfg).await;
+            let cover_opts = crate::integrations::EmbyCoverFetchOptions {
+                poster_style: &cfg.telegram.emby_poster_style,
+                tmdb_api_key: &cfg.telegram.tmdb_api_key,
+                local_roots: &local_roots,
+                moviepilot: Some(&cfg.moviepilot),
+                blocking_fs_semaphore: Some(Arc::clone(&st.blocking_fs_semaphore)),
+                local_cover_timeout: None,
+            };
+            let http_cli = if cfg.telegram.use_google_proxy {
+                st.coord.gdrive.get_client()
+            } else {
+                st.coord.dispatcher.lan_client.clone()
+            };
+            let card = st
+                .coord
+                .dispatcher
+                .enrich_emby_media_card_with_options(
+                    &cfg.emby_servers,
+                    &payload,
+                    uploaded_image,
+                    Some(&http_cli),
+                    Some(&cover_opts),
+                )
+                .await;
             let results = st
                 .coord
                 .dispatcher
@@ -952,42 +969,12 @@ async fn handle_emby_inbound_webhook(
                 .map(|e| e.eq_ignore_ascii_case("strm"))
                 .unwrap_or(false);
             if is_strm_candidate {
-                let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
-                let Ok(fs_permit) = Arc::clone(&st.blocking_fs_semaphore).acquire_owned().await
-                else {
-                    return StatusCode::SERVICE_UNAVAILABLE;
-                };
-                enum EmbyDeleteOutcome {
-                    Deleted(PathBuf),
-                    NotFound,
-                    Rejected,
-                }
-                let cfg_bg = cfg.clone();
-                let outcome = tokio::task::spawn_blocking(move || {
-                    let _permit = fs_permit;
-                    let allowed_roots = collect_canonical_strm_roots(&cfg_bg, &tasks);
-                    if let Some((matched_root, canonical_strm)) =
-                        resolve_confined_strm_path(&pb, &allowed_roots)
-                    {
-                        if std::fs::remove_file(&canonical_strm).is_ok() {
-                            let _ = gc_after_strm_deleted(
-                                &matched_root,
-                                &canonical_strm,
-                                false,
-                                false,
-                                false,
-                            );
-                            EmbyDeleteOutcome::Deleted(canonical_strm)
-                        } else {
-                            EmbyDeleteOutcome::NotFound
-                        }
-                    } else {
-                        EmbyDeleteOutcome::Rejected
-                    }
-                })
-                .await;
-                match outcome {
-                    Ok(EmbyDeleteOutcome::Deleted(canonical_strm)) => {
+                match st
+                    .coord
+                    .handle_emby_strm_delete(&cfg, &pb, &st.blocking_fs_semaphore)
+                    .await
+                {
+                    Ok(crate::engine::EmbyDeleteOutcome::Deleted(canonical_strm)) => {
                         st.coord.emit_log(
                             "INFO",
                             "EmbyDeleteSync",
@@ -997,14 +984,21 @@ async fn handle_emby_inbound_webhook(
                             ),
                         );
                     }
-                    Ok(EmbyDeleteOutcome::Rejected) => {
+                    Ok(crate::engine::EmbyDeleteOutcome::Rejected) => {
                         st.coord.emit_log(
                             "WARN",
                             "EmbyDeleteSync",
                             format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
                         );
                     }
-                    Ok(EmbyDeleteOutcome::NotFound) | Err(_) => {}
+                    Ok(crate::engine::EmbyDeleteOutcome::SemaphoreClosed) => {
+                        return StatusCode::SERVICE_UNAVAILABLE;
+                    }
+                    Ok(
+                        crate::engine::EmbyDeleteOutcome::CircuitBreakerTriggered { .. }
+                        | crate::engine::EmbyDeleteOutcome::NotFound,
+                    )
+                    | Err(_) => {}
                 }
             }
         }
@@ -1658,6 +1652,47 @@ mod manual_refresh_path_tests {
             assert_eq!(res_q.effective_path, expected_strm);
             assert_eq!(res_q.rewritten_from, Some("云端直链"));
         }
+    }
+}
+
+#[cfg(test)]
+mod moviepilot_parse_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_moviepilot_parse_rejects_empty_and_oversized_samples() {
+        let empty_err = test_moviepilot_parse(Json(TestMoviePilotParseReq {
+            sample: "   ".to_string(),
+            media_kind: String::new(),
+            movie_rename_format: String::new(),
+            tv_rename_format: String::new(),
+        }))
+        .await
+        .expect_err("empty sample should be rejected");
+        assert_eq!(empty_err.0, StatusCode::BAD_REQUEST);
+
+        let oversized_err = test_moviepilot_parse(Json(TestMoviePilotParseReq {
+            sample: "a".repeat(MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES + 1),
+            media_kind: "movie".to_string(),
+            movie_rename_format: "{{title}} ({{year}}){{fileExt}}".to_string(),
+            tv_rename_format: String::new(),
+        }))
+        .await
+        .expect_err("oversized sample should be rejected");
+        assert_eq!(oversized_err.0, StatusCode::BAD_REQUEST);
+
+        let boundary_ok = test_moviepilot_parse(Json(TestMoviePilotParseReq {
+            sample: format!(
+                "{} 1080p.mkv",
+                "a".repeat(MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES - 10)
+            ),
+            media_kind: "movie".to_string(),
+            movie_rename_format: String::new(),
+            tv_rename_format: String::new(),
+        }))
+        .await
+        .expect("2048-byte sample should succeed");
+        assert_eq!(boundary_ok.0.specs.resolution, "1080p");
     }
 }
 

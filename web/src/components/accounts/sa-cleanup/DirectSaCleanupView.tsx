@@ -252,9 +252,9 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 ? `${activeJob.processed} / ${activeJob.total}`
                 : activeJob?.phase || '正在执行 SA 联动清理流'
             }
+            tone="good"
             trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle"
-            fillClassName="h-full bg-emerald-500 transition-all"
-            indeterminateClassName="h-full w-[45%] bg-emerald-500 animate-pulse"
+            indeterminateClassName="h-full w-[45%] rounded-full bg-indicator-good animate-pulse"
           />
         </div>
       )}

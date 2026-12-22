@@ -8,6 +8,16 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 
+const DELETE_NODE_SUBTREE_SQL: &str = "WITH RECURSIVE sub(id, is_dir) AS (
+        SELECT id, is_dir FROM gd_nodes WHERE id = ?1
+        UNION
+        SELECT g.id, g.is_dir
+        FROM sub s
+        CROSS JOIN gd_nodes g
+        WHERE s.is_dir = 1 AND g.parent_id = s.id
+     )
+     DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)";
+
 #[derive(Debug, Default, Clone)]
 pub struct CloudTransferDbBatch {
     pub upserts: Vec<CloudNode>,
@@ -95,26 +105,26 @@ impl BlockingWriteDb {
 
     pub fn delete_node_subtree(&self, folder_id: &str) -> Result<usize> {
         let conn = self.lock_writer();
-        let file_count: i64 = conn.query_row(
+        let mut stmt = conn.prepare_cached(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT id, is_dir FROM gd_nodes WHERE id = ?1
                 UNION
-                SELECT g.id, g.is_dir FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
+                SELECT g.id, g.is_dir
+                FROM sub s
+                CROSS JOIN gd_nodes g
+                WHERE s.is_dir = 1 AND g.parent_id = s.id
              )
-             SELECT COUNT(*) FROM sub WHERE is_dir = 0",
-            params![folder_id],
-            |r| r.get(0),
+             DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)
+             RETURNING is_dir",
         )?;
-        conn.execute(
-            "WITH RECURSIVE sub(id) AS (
-                SELECT id FROM gd_nodes WHERE id = ?1
-                UNION
-                SELECT g.id FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
-             )
-             DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)",
-            params![folder_id],
-        )?;
-        Ok(file_count as usize)
+        let mut file_count = 0usize;
+        let rows = stmt.query_map(params![folder_id], |r| r.get::<_, i64>(0))?;
+        for is_dir in rows {
+            if is_dir? == 0 {
+                file_count += 1;
+            }
+        }
+        Ok(file_count)
     }
 
     pub fn delete_single_node(&self, file_id: &str) -> Result<()> {
@@ -276,16 +286,11 @@ impl BlockingWriteDb {
             }
         }
 
-        for folder_id in deleted_dir_ids {
-            tx.execute(
-                "WITH RECURSIVE sub(id) AS (
-                    SELECT id FROM gd_nodes WHERE id = ?1
-                    UNION
-                    SELECT g.id FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
-                 )
-                 DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)",
-                params![folder_id],
-            )?;
+        if !deleted_dir_ids.is_empty() {
+            let mut del_dir_stmt = tx.prepare_cached(DELETE_NODE_SUBTREE_SQL)?;
+            for folder_id in deleted_dir_ids {
+                del_dir_stmt.execute(params![folder_id])?;
+            }
         }
 
         if !deleted_file_ids.is_empty() {
@@ -364,16 +369,11 @@ impl BlockingWriteDb {
             }
         }
 
-        for folder_id in &batch.deleted_dir_ids {
-            tx.execute(
-                "WITH RECURSIVE sub(id) AS (
-                    SELECT id FROM gd_nodes WHERE id = ?1
-                    UNION
-                    SELECT g.id FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
-                 )
-                 DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)",
-                params![folder_id],
-            )?;
+        if !batch.deleted_dir_ids.is_empty() {
+            let mut del_dir_stmt = tx.prepare_cached(DELETE_NODE_SUBTREE_SQL)?;
+            for folder_id in &batch.deleted_dir_ids {
+                del_dir_stmt.execute(params![folder_id])?;
+            }
         }
 
         if !batch.deleted_file_ids.is_empty() {

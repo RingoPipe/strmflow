@@ -37,9 +37,11 @@ const WECHAT_MSG_TYPES = [
 
 export function WeChatChannelTab({
   value,
+  fieldErrors = {},
   onChange,
 }: {
   value: WeChatConfig;
+  fieldErrors?: Partial<Record<'corpid' | 'agentid', string>>;
   onChange: (next: WeChatConfig) => void;
 }) {
   const [previewTab, setPreviewTab] = useState<'emby' | 'sync'>('emby');
@@ -49,7 +51,7 @@ export function WeChatChannelTab({
 
   return (
     <div className="space-y-4">
-      <Panel>
+      <Panel title="企业微信基础配置">
         <div className="max-w-2xl space-y-1">
           <FormRow label="启用">
             <div className="pt-1">
@@ -71,7 +73,7 @@ export function WeChatChannelTab({
           </FormRow>
           {value.mode !== 'webhook_bot' ? (
             <>
-              <FormRow label="CorpID" required>
+              <FormRow label="CorpID" required error={fieldErrors.corpid}>
                 <FieldInput
                   value={value.corpid}
                   onChange={(e) => onChange({ ...value, corpid: e.target.value })}
@@ -85,7 +87,7 @@ export function WeChatChannelTab({
                   placeholder="留空保持不变"
                 />
               </FormRow>
-              <FormRow label="AgentId" required>
+              <FormRow label="AgentId" required error={fieldErrors.agentid}>
                 <FieldInput
                   value={value.agentid}
                   onChange={(e) => onChange({ ...value, agentid: e.target.value })}
@@ -161,7 +163,7 @@ export function WeChatChannelTab({
         </div>
       </Panel>
 
-      <Panel>
+      <Panel title="消息样式与图文预览">
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-5 items-start">
           <div className="space-y-3 min-w-0">
             <div className="flex items-center gap-2">

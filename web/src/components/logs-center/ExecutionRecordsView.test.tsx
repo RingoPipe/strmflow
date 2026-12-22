@@ -203,7 +203,7 @@ describe('ExecutionRecordsView', () => {
           }),
         ],
       ],
-      'GET /api/dashboard/media?include_emby=false': () => mediaPromise,
+      'GET /api/dashboard/media?include_emby=false&limit=200': () => mediaPromise,
     });
 
     const { container } = render(<ExecutionRecordsView notify={notify} />);
@@ -213,7 +213,9 @@ describe('ExecutionRecordsView', () => {
     await waitFor(() => {
       expect(container.querySelector('.animate-spin')).toBeNull();
     });
-    expect(calls.some((c) => c.url === '/api/dashboard/media?include_emby=false')).toBe(true);
+    expect(calls.some((c) => c.url === '/api/dashboard/media?include_emby=false&limit=200')).toBe(
+      true
+    );
     expect(calls.some((c) => c.url === '/api/dashboard/media')).toBe(false);
     expect(notify).not.toHaveBeenCalled();
 
@@ -238,7 +240,7 @@ describe('ExecutionRecordsView', () => {
           historyResolvers.push(resolve);
           historyRejecters.push(reject);
         }),
-      'GET /api/dashboard/media?include_emby=false': () =>
+      'GET /api/dashboard/media?include_emby=false&limit=200': () =>
         new Promise<DashboardMediaResp>((resolve) => {
           mediaResolvers.push(resolve);
         }),
@@ -318,7 +320,7 @@ describe('ExecutionRecordsView', () => {
         new Promise<[string, SyncExecutionStats][]>((resolve) => {
           historyResolvers.push(resolve);
         }),
-      'GET /api/dashboard/media?include_emby=false': () => makeMediaResp(),
+      'GET /api/dashboard/media?include_emby=false&limit=200': () => makeMediaResp(),
     });
 
     const { container } = render(<ExecutionRecordsView notify={notify} />);

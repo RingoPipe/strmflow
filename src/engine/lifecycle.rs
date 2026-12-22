@@ -59,6 +59,10 @@ impl ShutdownControlGuard {
     pub fn control(&self) -> &JobControl {
         &self.control
     }
+
+    pub fn control_arc(&self) -> Arc<JobControl> {
+        Arc::clone(&self.control)
+    }
 }
 
 impl Drop for ShutdownControlGuard {

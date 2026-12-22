@@ -9,6 +9,7 @@ import {
   makeAccount,
   makeConfig,
 } from '../../../../test/fixtures';
+import { ConfirmProvider } from '../../../UiPrimitives';
 import { AddAccountModal } from '../AddAccountModal';
 
 function renderModal(overrides: Partial<React.ComponentProps<typeof AddAccountModal>> = {}) {
@@ -117,6 +118,10 @@ describe('AddAccountModal', () => {
         makeAccount({ id: 'acc-2', name: 'Bound Acc', email: 'bound@example.com' }),
     });
     const { notify, onClose, onRefreshAll } = renderModal();
+
+    // Fill required OAuth client credentials
+    await user.type(screen.getByPlaceholderText('xxx.apps.googleusercontent.com'), 'client-id-123');
+    await user.type(screen.getByLabelText(/Client Secret/), 'client-secret-456');
 
     // Switch Drive scope to readwrite and enable Org Group Admin switch
     await user.click(screen.getByRole('button', { name: '读写与共享盘管理' }));
@@ -298,6 +303,63 @@ describe('AddAccountModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith('success', '账号已保存');
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirms before discarding edits across OAuth, Rclone, and Manual tabs and blocks close while busy', async () => {
+    const user = userEvent.setup();
+    let resolveManualSave!: (value: Response) => void;
+    installFetchRouter({
+      'POST /api/accounts': () =>
+        new Promise<Response>((resolve) => {
+          resolveManualSave = resolve;
+        }),
+    });
+
+    const onClose = vi.fn();
+    render(
+      <ConfirmProvider>
+        <AddAccountModal
+          config={makeConfig()}
+          accounts={[]}
+          onClose={onClose}
+          onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const remarkInput = screen.getByLabelText('账号备注');
+    await user.type(remarkInput, ' Draft');
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('tab', { name: '导入 rclone.conf' }));
+    fireEvent.change(screen.getByPlaceholderText(/\[gd\]/), {
+      target: { value: '[gd]\ntype = drive' },
+    });
+    await user.click(screen.getByRole('button', { name: '关闭弹窗' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('tab', { name: '手动录入 Token' }));
+    await user.type(screen.getByLabelText(/备注名称/), 'Manual Acc');
+    await user.type(screen.getByLabelText(/Client ID/), 'cid-manual');
+    await user.type(screen.getByLabelText(/Client Secret/), 'sec-manual');
+    await user.type(screen.getByLabelText(/Refresh Token/), 'rt-manual');
+    await user.click(screen.getByRole('button', { name: '保存账号' }));
+
+    expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('heading', { name: '放弃未保存的修改？' })).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveManualSave(jsonResponse(makeAccount({ id: 'acc-manual', name: 'Manual Acc' })));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('exposes accessible names and descriptions for OAuthScopeSelector switches and passes axe', async () => {

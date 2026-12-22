@@ -78,8 +78,12 @@ describe('CompareStrmModal', () => {
     expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeInTheDocument();
 
     const compareBtn = screen.getByRole('button', { name: /开始对照/ });
-    expect(compareBtn).toBeDisabled();
+    expect(compareBtn).toBeEnabled();
     expect(compareSpy).not.toHaveBeenCalled();
+
+    await user.click(compareBtn);
+    expect(compareSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('请选择关联同步任务或填写本地 STRM 目录');
 
     const dirInput = screen.getByPlaceholderText('/Media/strm/...');
     await user.type(dirInput, '/manual/strm');
@@ -249,7 +253,7 @@ describe('CompareStrmModal', () => {
 
     rejectCompare(new Error('对照接口不可用'));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '对照接口不可用');
+      expect(screen.getByRole('alert')).toHaveTextContent('对照接口不可用');
       expect(compareBtn).toBeEnabled();
     });
 
@@ -260,7 +264,7 @@ describe('CompareStrmModal', () => {
     // Generate missing fails
     await user.click(screen.getByRole('button', { name: /补生成缺失 STRM/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '补生成异常');
+      expect(screen.getByRole('alert')).toHaveTextContent('补生成异常');
     });
 
     // Orphan delete fails
@@ -268,8 +272,47 @@ describe('CompareStrmModal', () => {
     await user.click(screen.getByRole('button', { name: /清理全部孤儿/ }));
     await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '删除被拒绝');
+      expect(screen.getByRole('alert')).toHaveTextContent('删除被拒绝');
     });
     expect(compareSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('middle-truncates long CJK orphan and missing paths with full-path disclosure', async () => {
+    const user = userEvent.setup();
+    const longMissing =
+      '/番剧/2025春季新番/[Sakurato] 葬送的芙莉莲 Sousou no Frieren [BDrip 1080p]/[Sakurato] 葬送的芙莉莲 - S01E28 [CHS_JPN].mkv';
+    const longOrphan =
+      '/番剧/2025春季新番/[Sakurato] 葬送的芙莉莲 Sousou no Frieren [BDrip 1080p]/[Sakurato] 葬送的芙莉莲 - S01E27 [CHS_JPN].strm';
+
+    vi.spyOn(fileManagerApi, 'fmCompareStrm').mockResolvedValueOnce(
+      makeCompareResp({
+        missing_local: [{ node_id: 'n-cjk', rel_path: longMissing, size: 4096 }],
+        orphan_local: [{ local_path: `/data/strm${longOrphan}`, rel_path: longOrphan }],
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <CompareStrmModal
+          driveId="drv-1"
+          folderId="folder-1"
+          cloudPath="/番剧"
+          tasks={[makeTask({ id: 't1', drive_id: 'drv-1', strm_output_dir: '/data/strm' })]}
+          onClose={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const missingBtn = await screen.findByRole('button', { name: longMissing });
+    expect(missingBtn.querySelector('[data-path-tail]')?.textContent).toContain('S01E28');
+    await user.click(missingBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longMissing);
+
+    await user.click(screen.getByRole('tab', { name: /本地孤儿/ }));
+    const orphanBtn = await screen.findByRole('button', { name: longOrphan });
+    expect(orphanBtn.querySelector('[data-path-tail]')?.textContent).toContain('S01E27');
+    await user.click(orphanBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longOrphan);
   });
 });

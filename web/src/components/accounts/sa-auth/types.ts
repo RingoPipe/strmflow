@@ -11,6 +11,10 @@ export interface FreeGroupCandidate {
   manage_url: string;
 }
 
+export type SaAuthFieldErrors = Partial<
+  Record<'orgGroupAccountId' | 'groupEmail' | 'driveAdminAccountId' | 'selectedDriveIds', string>
+>;
+
 export interface SaAuthModeConfiguratorProps {
   variant: SaAuthModeVariant;
   oauthAccounts: GoogleAccount[];
@@ -33,6 +37,7 @@ export interface SaAuthModeConfiguratorProps {
   onSelectedDriveIdsChange: (ids: string[]) => void;
   fallbackFreeGroupScanAccountId?: string;
   checkPoolId?: string;
+  fieldErrors?: SaAuthFieldErrors;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 

@@ -71,10 +71,9 @@ export function previewStrmLine(task: SyncTask): string {
   const m0 = task.folder_mappings?.[0];
   const cloudDir = m0?.cloud_path || task.cloud_monitor_path || '/';
   if (task.strm_mode === 'local') {
-    const root = (m0?.local_mount_path || task.local_mount_root || '/mnt/rclone/gd').replace(
-      /[/\\]+$/,
-      ''
-    );
+    const overrideRoot = m0?.local_mount_path?.trim();
+    const fallbackRoot = task.local_mount_root?.trim();
+    const root = (overrideRoot || fallbackRoot || '/mnt/rclone/gd').replace(/[/\\]+$/, '');
     if (root.includes('\\')) {
       return `${root}\\${sample.replace(/\//g, '\\')}`;
     }

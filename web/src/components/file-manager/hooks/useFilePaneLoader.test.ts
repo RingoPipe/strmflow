@@ -437,4 +437,121 @@ describe('useFilePaneLoader', () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
   });
+
+  it('cancels in-flight global search on loadDirectory and medium switch so stale results never appear', async () => {
+    const localListing = makeListing();
+    const gdriveListing = makeListing({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      current_path: '/Movies',
+      current_id: 'folder-1',
+      source: 'tree',
+    });
+    vi.spyOn(fileManagerApi, 'fmList').mockImplementation(async (params) =>
+      params.medium === 'gdrive' ? gdriveListing : localListing
+    );
+
+    const firstSearch = deferred<{
+      medium: string;
+      query: string;
+      truncated: boolean;
+      entries: ReturnType<typeof makeFmEntry>[];
+    }>();
+    const secondSearch = deferred<{
+      medium: string;
+      query: string;
+      truncated: boolean;
+      entries: ReturnType<typeof makeFmEntry>[];
+    }>();
+    const searchSignals: AbortSignal[] = [];
+
+    vi.spyOn(fileManagerApi, 'fmSearch').mockImplementation((_params, opts) => {
+      if (opts?.signal) searchSignals.push(opts.signal);
+      return searchSignals.length === 1 ? firstSearch.promise : secondSearch.promise;
+    });
+
+    const notify = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ medium }: { medium: FmStorageMedium | null }) =>
+        useFilePaneLoader({
+          activeMedium: medium,
+          reloadSignal: 0,
+          kindFilter: 'all',
+          onLocationChange: vi.fn(),
+          onMediaChanged: vi.fn().mockResolvedValue(undefined),
+          notify,
+          onResetSelection: vi.fn(),
+        }),
+      { initialProps: { medium: localMedium as FmStorageMedium | null } }
+    );
+
+    await waitFor(() => {
+      expect(result.current.listing).toEqual(localListing);
+    });
+
+    // Start global search on localMedium, then navigate to another directory before it settles
+    act(() => {
+      result.current.setSearchInput('StaleDirQuery');
+    });
+    act(() => {
+      void result.current.handleGlobalSearch();
+    });
+    expect(searchSignals).toHaveLength(1);
+    expect(searchSignals[0].aborted).toBe(false);
+    expect(result.current.searchingGlobal).toBe(true);
+
+    await act(async () => {
+      await result.current.loadDirectory(localMedium, { path: '/data/strm/Other' });
+    });
+    expect(searchSignals[0].aborted).toBe(true);
+    expect(result.current.searchingGlobal).toBe(false);
+    expect(result.current.globalResults).toBeNull();
+
+    // Even if the cancelled search resolves late, stale results are ignored
+    await act(async () => {
+      firstSearch.resolve({
+        medium: 'local',
+        query: 'StaleDirQuery',
+        truncated: false,
+        entries: [makeFmEntry({ id: 'stale-1', name: 'Stale.mkv', path: '/data/strm/Stale.mkv' })],
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.globalResults).toBeNull();
+    expect(result.current.searchingGlobal).toBe(false);
+
+    // Start another global search, then switch activeMedium before it finishes
+    act(() => {
+      result.current.setSearchInput('DriveASearch');
+    });
+    act(() => {
+      void result.current.handleGlobalSearch();
+    });
+    expect(searchSignals).toHaveLength(2);
+    expect(searchSignals[1].aborted).toBe(false);
+    expect(result.current.searchingGlobal).toBe(true);
+
+    rerender({ medium: gdriveMedium });
+    await waitFor(() => {
+      expect(result.current.listing).toEqual(gdriveListing);
+    });
+    expect(searchSignals[1].aborted).toBe(true);
+    expect(result.current.searchingGlobal).toBe(false);
+    expect(result.current.globalResults).toBeNull();
+
+    // Late resolution from previous medium is ignored
+    await act(async () => {
+      secondSearch.resolve({
+        medium: 'local',
+        query: 'DriveASearch',
+        truncated: false,
+        entries: [
+          makeFmEntry({ id: 'stale-2', name: 'OldDrive.mkv', path: '/data/strm/OldDrive.mkv' }),
+        ],
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.globalResults).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+  });
 });

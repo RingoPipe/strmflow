@@ -484,6 +484,203 @@ async fn test_workflow_webhook_async_returns_429_when_permits_exhausted() {
 }
 
 #[tokio::test]
+async fn test_workflow_webhook_sync_returns_429_when_permits_exhausted_and_restores_permit() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg = AppConfig::default();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    assert!(
+        Arc::ptr_eq(
+            &state.workflow_webhook_semaphore,
+            &state.coord.workflow_semaphore()
+        ),
+        "API state must share SyncCoordinator's workflow semaphore"
+    );
+
+    let wf = WorkflowDefinition {
+        id: "wf-sync-rate-limit-test".into(),
+        name: "Sync Rate Limit Test".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-sync-secret".into(),
+        nodes: vec![],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state
+        .coord
+        .db
+        .upsert_workflow(&wf)
+        .await
+        .expect("insert workflow");
+
+    let held_permits = state
+        .coord
+        .workflow_semaphore()
+        .acquire_many_owned(WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY as u32)
+        .await
+        .expect("acquire all workflow permits");
+
+    let mut app = build_router(state.clone());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-sync-rate-limit-test/trigger?token=wf-sync-secret")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build sync workflow webhook request");
+    let resp = tower::Service::call(&mut app, req)
+        .await
+        .expect("sync workflow webhook call");
+    assert_eq!(
+        resp.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "default sync workflow webhook must return 429 when all permits are busy"
+    );
+
+    drop(held_permits);
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-sync-rate-limit-test/trigger?token=wf-sync-secret")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build second sync workflow webhook request");
+    let resp2 = tower::Service::call(&mut app, req2)
+        .await
+        .expect("second sync workflow webhook call");
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let body2 = read_json_body(resp2).await;
+    assert_eq!(body2["workflow_id"], "wf-sync-rate-limit-test");
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        "sync workflow webhook must release its permit after completion"
+    );
+}
+
+#[tokio::test]
+async fn test_manual_workflow_run_sync_and_async_enforce_semaphore_and_restore_permits() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let wf = WorkflowDefinition {
+        id: "wf-manual-rate-limit-test".into(),
+        name: "Manual Rate Limit Test".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-manual-secret".into(),
+        nodes: vec![WorkflowNode {
+            id: "n-manual".into(),
+            kind: "trigger_manual".into(),
+            label: "Manual".into(),
+            x: 0.0,
+            y: 0.0,
+            config: json!({}),
+            on_error: WorkflowErrorPolicy::Stop,
+        }],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state
+        .coord
+        .db
+        .upsert_workflow(&wf)
+        .await
+        .expect("insert workflow");
+
+    let mut app = build_router(state.clone());
+
+    let held_permits = state
+        .coord
+        .workflow_semaphore()
+        .acquire_many_owned(WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY as u32)
+        .await
+        .expect("acquire all workflow permits");
+
+    let sync_busy_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-manual-rate-limit-test/run")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build sync manual run request");
+    let sync_busy_resp = tower::Service::call(&mut app, sync_busy_req)
+        .await
+        .expect("sync manual run call");
+    assert_eq!(
+        sync_busy_resp.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "sync manual workflow run must return 429 when all permits are busy"
+    );
+
+    let async_busy_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-manual-rate-limit-test/run")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"async":true}"#))
+        .expect("build async manual run request");
+    let async_busy_resp = tower::Service::call(&mut app, async_busy_req)
+        .await
+        .expect("async manual run call");
+    assert_eq!(
+        async_busy_resp.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "async manual workflow run must return 429 when all permits are busy"
+    );
+
+    drop(held_permits);
+
+    let sync_ok_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-manual-rate-limit-test/run")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build sync manual run request after release");
+    let sync_ok_resp = tower::Service::call(&mut app, sync_ok_req)
+        .await
+        .expect("sync manual run call after release");
+    assert_eq!(sync_ok_resp.status(), StatusCode::OK);
+    let sync_body = read_json_body(sync_ok_resp).await;
+    assert_eq!(sync_body["workflow_id"], "wf-manual-rate-limit-test");
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        "sync manual workflow run must release its permit after completion"
+    );
+
+    let async_ok_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-manual-rate-limit-test/run")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"async":true}"#))
+        .expect("build async manual run request after release");
+    let async_ok_resp = tower::Service::call(&mut app, async_ok_req)
+        .await
+        .expect("async manual run call after release");
+    assert_eq!(async_ok_resp.status(), StatusCode::OK);
+    let async_body = read_json_body(async_ok_resp).await;
+    assert_eq!(async_body["status"], "running");
+
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(5))
+            .await,
+        "async manual workflow task should finish cleanly"
+    );
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        "async manual workflow run must release its permit after background completion"
+    );
+}
+
+#[tokio::test]
 async fn test_workflow_webhook_token_validation() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = AppConfig::default();
@@ -836,6 +1033,7 @@ async fn test_manual_workflow_run_async_executes_in_background() {
     let app = build_router(state.clone());
 
     let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -852,6 +1050,11 @@ async fn test_manual_workflow_run_async_executes_in_background() {
     let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let rec: WorkflowRunRecord = serde_json::from_slice(&body).unwrap();
     assert_eq!(rec.status, "running");
+    assert!(
+        uuid::Uuid::parse_str(&rec.id).is_ok(),
+        "returned async run id should be a valid UUID, got {}",
+        rec.id
+    );
 
     assert!(
         state
@@ -860,12 +1063,243 @@ async fn test_manual_workflow_run_async_executes_in_background() {
             .await,
         "background manual workflow task should finish cleanly"
     );
+    let runs_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/workflows/wf-manual-async/runs")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(runs_resp.status(), StatusCode::OK);
+    let runs_body = to_bytes(runs_resp.into_body(), usize::MAX).await.unwrap();
+    let runs: Vec<WorkflowRunRecord> = serde_json::from_slice(&runs_body).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "success");
+    assert_eq!(
+        runs[0].id, rec.id,
+        "persisted run ID must match the run ID returned by the async manual trigger"
+    );
+}
+
+#[tokio::test]
+async fn test_manual_workflow_run_async_prevalidation_and_conflict_guards() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let now = Utc::now();
+
+    // Cyclic DAG persisted directly in DB must be rejected with HTTP 400 before spawning.
+    let cyclic_wf = WorkflowDefinition {
+        id: "wf-manual-cyclic".into(),
+        name: "Cyclic WF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-cyclic-secret".into(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n-a".into(),
+                kind: "trigger_manual".into(),
+                label: "Node A".into(),
+                x: 0.0,
+                y: 0.0,
+                config: serde_json::json!({}),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n-b".into(),
+                kind: "delay".into(),
+                label: "Node B".into(),
+                x: 100.0,
+                y: 0.0,
+                config: serde_json::json!({ "seconds": 0.05 }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+        ],
+        edges: vec![
+            WorkflowEdge {
+                id: "e-ab".into(),
+                source: "n-a".into(),
+                source_port: "out".into(),
+                target: "n-b".into(),
+            },
+            WorkflowEdge {
+                id: "e-ba".into(),
+                source: "n-b".into(),
+                source_port: "out".into(),
+                target: "n-a".into(),
+            },
+        ],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&cyclic_wf).await.unwrap();
+
+    // Valid slow workflow for duplicate-run 409 and semaphore 429 checks.
+    let slow_wf = WorkflowDefinition {
+        id: "wf-manual-slow".into(),
+        name: "Slow Manual WF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-slow-secret".into(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n-manual".into(),
+                kind: "trigger_manual".into(),
+                label: "Manual".into(),
+                x: 0.0,
+                y: 0.0,
+                config: serde_json::json!({}),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n-delay".into(),
+                kind: "delay".into(),
+                label: "Delay".into(),
+                x: 100.0,
+                y: 0.0,
+                config: serde_json::json!({ "seconds": 0.2 }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+        ],
+        edges: vec![WorkflowEdge {
+            id: "e1".into(),
+            source: "n-manual".into(),
+            source_port: "out".into(),
+            target: "n-delay".into(),
+        }],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&slow_wf).await.unwrap();
+
+    let app = build_router(state.clone());
+
+    // Invalid cyclic DAG returns HTTP 400 and spawns no background task.
+    let cyclic_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-manual-cyclic/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cyclic_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY
+    );
+    assert!(
+        state
+            .coord
+            .try_reserve_workflow_run("wf-manual-cyclic")
+            .is_some(),
+        "invalid DAG rejection must not retain running lock"
+    );
+
+    // Exhausted semaphore returns HTTP 429 and leaves the per-workflow running lock free.
+    let held_permits = state
+        .workflow_webhook_semaphore
+        .clone()
+        .acquire_many_owned(WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY as u32)
+        .await
+        .unwrap();
+    let busy_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-manual-slow/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(busy_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        state
+            .coord
+            .try_reserve_workflow_run("wf-manual-slow")
+            .is_some(),
+        "429 rejection must leave per-workflow running lock released"
+    );
+    drop(held_permits);
+
+    // Starting the slow workflow succeeds with 200; immediate duplicate returns 409 without interrupting active run.
+    let first_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-manual-slow/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first_resp.status(), StatusCode::OK);
+    let first_body = read_json_body(first_resp).await;
+    let first_run_id = first_body["id"].as_str().unwrap().to_string();
+
+    let dup_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-manual-slow/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY - 1,
+        "409 conflict must release its own permit while keeping the active run's permit"
+    );
+
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(3))
+            .await,
+        "active slow manual workflow should finish cleanly"
+    );
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY
+    );
     let runs = state
         .coord
         .db
-        .list_workflow_runs("wf-manual-async", 10)
+        .list_workflow_runs("wf-manual-slow", 10)
         .await
         .unwrap();
     assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, first_run_id);
     assert_eq!(runs[0].status, "success");
+    assert!(
+        state
+            .coord
+            .try_reserve_workflow_run("wf-manual-slow")
+            .is_some(),
+        "running lock must be released after background workflow completes"
+    );
 }

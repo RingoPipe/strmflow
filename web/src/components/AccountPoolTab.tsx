@@ -71,6 +71,7 @@ export function AccountPoolTab({
   return (
     <div className="space-y-4">
       <Toolbar
+        title="号池分组"
         left={
           <span className="text-xs text-ink-muted">
             已创建 <b>{pools.length}</b> 个号池分组 ·

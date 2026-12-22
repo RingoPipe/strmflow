@@ -1558,3 +1558,1255 @@ async fn test_scoped_dedupe_loads_only_target_subtree_from_50k_drive() {
         full_report.remaining_duplicate_groups
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    let acc = GoogleAccount {
+        id: "acc_hb".into(),
+        name: "ReadOnlyHb".into(),
+        email: "rohb@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_hb".into(),
+        account_id: "acc_hb".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "HeartbeatDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+
+    let mk_dir = |id: String, pid: String, name: String| CloudNode {
+        id,
+        drive_id: "drv_hb".into(),
+        parent_id: pid,
+        name,
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 100,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let mk_file = |id: String, pid: String, name: String, size: i64, md5: &str| CloudNode {
+        id,
+        drive_id: "drv_hb".into(),
+        parent_id: pid,
+        name,
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size,
+        md5_checksum: md5.into(),
+        modified_time: 100,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    let mut nodes = Vec::with_capacity(50_600);
+    nodes.push(mk_dir(
+        "drv_hb".into(),
+        String::new(),
+        "HeartbeatDrive".into(),
+    ));
+    nodes.push(mk_dir("d_root".into(), "drv_hb".into(), "Library".into()));
+    let groups = 100usize;
+    let unique_files_per_group = 496usize;
+    for g in 0..groups {
+        let dir_a = format!("grp_{g}_a");
+        let dir_b = format!("grp_{g}_b");
+        let dir_name = format!("Show_{g:03}");
+        nodes.push(mk_dir(dir_a.clone(), "d_root".into(), dir_name.clone()));
+        nodes.push(mk_dir(dir_b.clone(), "d_root".into(), dir_name));
+        nodes.push(mk_dir(
+            format!("empty_{g}"),
+            dir_a.clone(),
+            "EmptySub".into(),
+        ));
+        nodes.push(mk_file(
+            format!("dup_{g}_a"),
+            dir_a.clone(),
+            "episode_dup.mkv".into(),
+            4096,
+            "md5_same",
+        ));
+        nodes.push(mk_file(
+            format!("dup_{g}_b"),
+            dir_b.clone(),
+            "episode_dup.mkv".into(),
+            4096,
+            "md5_same",
+        ));
+        nodes.push(mk_file(
+            format!("zero_{g}"),
+            dir_b.clone(),
+            "broken.mkv".into(),
+            0,
+            "",
+        ));
+        for f in 0..unique_files_per_group {
+            let parent = if f % 2 == 0 { &dir_a } else { &dir_b };
+            nodes.push(mk_file(
+                format!("f_{g}_{f}"),
+                parent.clone(),
+                format!("ep_{f:03}.mkv"),
+                2048 + f as i64,
+                "md5_u",
+            ));
+        }
+    }
+    assert!(nodes.len() >= 50_000);
+
+    let opts = DriveDedupeOptions {
+        dry_run: true,
+        path_prefix: "/".into(),
+        merge_duplicate_dirs: true,
+        dedupe_identical_files: true,
+        clean_zero_byte_files: true,
+        clean_empty_dirs: true,
+        ..Default::default()
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let stop_bg = Arc::clone(&stop);
+    let ticks_bg = Arc::clone(&ticks);
+    let heartbeat = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(1));
+        while !stop_bg.load(Ordering::Relaxed) {
+            interval.tick().await;
+            ticks_bg.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+
+    // Let the heartbeat task start before kicking off the 50k-node dry-run.
+    tokio::task::yield_now().await;
+    let ticks_before = ticks.load(Ordering::Relaxed);
+
+    let (report, _) = coord
+        .execute_dedupe_on_nodes(
+            &drive,
+            Arc::new(vec![acc]),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            1,
+            nodes,
+            &opts,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    stop.store(true, Ordering::Relaxed);
+    heartbeat.await.unwrap();
+    let ticks_during = ticks.load(Ordering::Relaxed).saturating_sub(ticks_before);
+
+    assert!(
+        ticks_during >= 1,
+        "concurrent async heartbeat must continue ticking during 50k-node dry_run (ticks_during={ticks_during})"
+    );
+    assert_eq!(report.dirs_merged, groups);
+    assert_eq!(report.duplicate_dirs_trashed, groups);
+    assert_eq!(report.identical_files_trashed, groups);
+    assert_eq!(report.zero_byte_files_trashed, groups);
+    assert_eq!(report.empty_dirs_trashed, groups);
+    assert_eq!(report.remaining_duplicate_groups, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_dedupe_dry_run_respects_linked_job_control_cancellation() {
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    let acc = GoogleAccount {
+        id: "acc_cancel".into(),
+        name: "ReadOnlyCancel".into(),
+        email: "rocancel@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_cancel".into(),
+        account_id: "acc_cancel".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "CancelDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+
+    let mk_dir = |id: String, pid: String, name: String| CloudNode {
+        id,
+        drive_id: "drv_cancel".into(),
+        parent_id: pid,
+        name,
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 100,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let mk_file = |id: String, pid: String, name: String, size: i64, md5: &str| CloudNode {
+        id,
+        drive_id: "drv_cancel".into(),
+        parent_id: pid,
+        name,
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size,
+        md5_checksum: md5.into(),
+        modified_time: 100,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    let mut nodes = Vec::with_capacity(10_200);
+    nodes.push(mk_dir(
+        "drv_cancel".into(),
+        String::new(),
+        "CancelDrive".into(),
+    ));
+    nodes.push(mk_dir("d_root".into(), "drv_cancel".into(), "Media".into()));
+    for g in 0..50usize {
+        let dir_a = format!("dir_{g}_a");
+        let dir_b = format!("dir_{g}_b");
+        let name = format!("Folder_{g:03}");
+        nodes.push(mk_dir(dir_a.clone(), "d_root".into(), name.clone()));
+        nodes.push(mk_dir(dir_b.clone(), "d_root".into(), name));
+        nodes.push(mk_dir(
+            format!("empty_{g}"),
+            dir_a.clone(),
+            "EmptyDir".into(),
+        ));
+        nodes.push(mk_file(
+            format!("dup_{g}_1"),
+            dir_a.clone(),
+            "dup.mkv".into(),
+            4096,
+            "md5_dup",
+        ));
+        nodes.push(mk_file(
+            format!("dup_{g}_2"),
+            dir_b.clone(),
+            "dup.mkv".into(),
+            4096,
+            "md5_dup",
+        ));
+        nodes.push(mk_file(
+            format!("zero_{g}"),
+            dir_b.clone(),
+            "zero.mkv".into(),
+            0,
+            "",
+        ));
+        for f in 0..195usize {
+            nodes.push(mk_file(
+                format!("f_{g}_{f}"),
+                dir_a.clone(),
+                format!("item_{f:03}.mkv"),
+                1024,
+                "md5_item",
+            ));
+        }
+    }
+
+    let opts = DriveDedupeOptions {
+        dry_run: true,
+        path_prefix: "/".into(),
+        merge_duplicate_dirs: true,
+        dedupe_identical_files: true,
+        clean_zero_byte_files: true,
+        clean_empty_dirs: true,
+        ..Default::default()
+    };
+
+    // Cancelling the parent JobControl before execution must propagate through the linked child
+    // and abort all dry-run phases immediately.
+    let parent_ctrl = Arc::new(JobControl::new());
+    let child_ctrl = Arc::new(JobControl::new());
+    parent_ctrl.link_child(&child_ctrl);
+    parent_ctrl.cancel();
+
+    let (report, _) = coord
+        .execute_dedupe_on_nodes(
+            &drive,
+            Arc::new(vec![acc.clone()]),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            1,
+            nodes.clone(),
+            &opts,
+            Some(child_ctrl.as_ref()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.dirs_merged, 0);
+    assert_eq!(report.children_moved, 0);
+    assert_eq!(report.identical_files_trashed, 0);
+    assert_eq!(report.zero_byte_files_trashed, 0);
+    assert_eq!(report.empty_dirs_trashed, 0);
+    assert!(report.remaining_duplicate_groups > 0);
+    assert!(
+        report.actions.iter().any(|a| a.kind == "cancelled"),
+        "cancelled dry_run must record a cancelled action"
+    );
+
+    // Cancelling the parent JobControl concurrently while dry_run is running on spawn_blocking
+    // must propagate to the internal linked child and stop without error.
+    let live_parent = Arc::new(JobControl::new());
+    let canceller_ctrl = Arc::clone(&live_parent);
+    let canceller = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        canceller_ctrl.cancel();
+    });
+
+    let (mid_report, _) = coord
+        .execute_dedupe_on_nodes(
+            &drive,
+            Arc::new(vec![acc]),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            1,
+            nodes,
+            &opts,
+            Some(live_parent.as_ref()),
+            None,
+        )
+        .await
+        .unwrap();
+    canceller.await.unwrap();
+
+    assert!(
+        mid_report.actions.iter().any(|a| a.kind == "cancelled"),
+        "concurrently cancelled dry_run must record a cancelled action"
+    );
+}
+
+#[tokio::test]
+async fn test_bulk_dedupe_reconciles_all_enabled_tasks_and_defers_window_token_until_healthy() {
+    use axum::{
+        routing::{get, patch, post},
+        Json, Router,
+    };
+
+    async fn run_case(fail_task_b_mount: bool) {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sf_bulk_dedupe_reconcile_{}_{}",
+            fail_task_b_mount,
+            Uuid::new_v4().simple()
+        ));
+        let strm_a = tmp_dir.join("strm_a");
+        let strm_b = tmp_dir.join("strm_b");
+        let mount_a = tmp_dir.join("mount_a");
+        let mount_b = tmp_dir.join("mount_b");
+        std::fs::create_dir_all(strm_a.join("ShowA")).unwrap();
+        std::fs::create_dir_all(strm_b.join("ShowB")).unwrap();
+        std::fs::create_dir_all(&mount_a).unwrap();
+        std::fs::create_dir_all(&mount_b).unwrap();
+
+        let stale_a = strm_a.join("ShowA").join("StaleA.strm");
+        let stale_b = strm_b.join("ShowB").join("StaleB.strm");
+        std::fs::write(&stale_a, "/mnt/ShowA/StaleA.mkv").unwrap();
+        std::fs::write(&stale_b, "/mnt/ShowB/StaleB.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let mut cfg = AppConfig::default();
+        if fail_task_b_mount {
+            cfg.mount_checks.push(CloudStatusRule {
+                id: "mc_broken_b".into(),
+                name: "BrokenMountB".into(),
+                enabled: true,
+                sign_file: tmp_dir
+                    .join("missing_sign_file.txt")
+                    .to_string_lossy()
+                    .to_string(),
+                sign_file_url: String::new(),
+            });
+            db.save_config(&cfg).await.unwrap();
+        }
+
+        let acc = GoogleAccount {
+            id: "acc_bulk_dedupe".into(),
+            name: "WritableBulkAcc".into(),
+            email: "bulk@test.local".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).await.unwrap();
+
+        let drive_id = "drv_bulk_dedupe";
+        let drive = DriveRecord {
+            drive_id: drive_id.into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "manual".into(),
+            pull_concurrency: 1,
+            pull_stream_cap: 1,
+            pull_calibrated_at: None,
+            drive_name: "BulkTeamDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_init".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).await.unwrap();
+
+        let mk_dir = |id: &str, pid: &str, name: &str| CloudNode {
+            id: id.into(),
+            drive_id: drive_id.into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        let mk_file = |id: &str, pid: &str, name: &str, md5: &str| CloudNode {
+            id: id.into(),
+            drive_id: drive_id.into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 20 * 1024 * 1024,
+            md5_checksum: md5.into(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+
+        let mut initial_nodes = vec![
+            mk_dir("dir_a", drive_id, "LibA"),
+            mk_dir("show_a", "dir_a", "ShowA"),
+            mk_dir("dir_b", drive_id, "LibB"),
+            mk_dir("show_b", "dir_b", "ShowB"),
+            mk_dir("dir_dup", drive_id, "DupPool"),
+        ];
+        // 500 identical duplicate pairs trigger the bulk >=500 ops tree-rebuild path.
+        for i in 0..500 {
+            let name = format!("Dup{:03}.mkv", i);
+            let md5 = format!("md5_dup_{:03}", i);
+            initial_nodes.push(mk_file(&format!("keep_{:03}", i), "dir_dup", &name, &md5));
+            initial_nodes.push(mk_file(&format!("trash_{:03}", i), "dir_dup", &name, &md5));
+        }
+        db.replace_drive_tree(&drive, &initial_nodes).await.unwrap();
+
+        let mut task_a = make_test_meta_task(drive_id, &strm_a, &mount_a);
+        task_a.id = "task_bulk_a".into();
+        task_a.name = "BulkTaskA".into();
+        task_a.cloud_monitor_path = "/BulkTeamDrive/LibA".into();
+        task_a.cloud_monitor_folder_id = "dir_a".into();
+        task_a.download_missing_meta = false;
+
+        let mut task_b = make_test_meta_task(drive_id, &strm_b, &mount_b);
+        task_b.id = "task_bulk_b".into();
+        task_b.name = "BulkTaskB".into();
+        task_b.cloud_monitor_path = "/BulkTeamDrive/LibB".into();
+        task_b.cloud_monitor_folder_id = "dir_b".into();
+        task_b.download_missing_meta = false;
+        if fail_task_b_mount {
+            task_b.mount_check_group_id = "mc_broken_b".into();
+        }
+        db.upsert_task(&task_a).await.unwrap();
+        db.upsert_task(&task_b).await.unwrap();
+
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "access_token": "tok_bulk",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    }))
+                }),
+            )
+            .route(
+                "/drive/v3/files/:id",
+                patch(|| async { Json(serde_json::json!({ "id": "ok", "trashed": true })) }),
+            )
+            .route(
+                "/drive/v3/changes/startPageToken",
+                get(|| async { Json(serde_json::json!({ "startPageToken": "tok_500" })) }),
+            )
+            .route(
+                "/drive/v3/files",
+                get(move || async move {
+                    Json(serde_json::json!({
+                        "files": [
+                            {
+                                "id": "dir_a",
+                                "name": "LibA",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": [drive_id],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "show_a",
+                                "name": "ShowA",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": ["dir_a"],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "ep_a_new",
+                                "name": "CleanA.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_a"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_a_new",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "dir_b",
+                                "name": "LibB",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": [drive_id],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "show_b",
+                                "name": "ShowB",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": ["dir_b"],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "ep_b_new",
+                                "name": "CleanB.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_b"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_b_new",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/drive/v3/changes",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "newStartPageToken": "tok_505",
+                        "changes": [{
+                            "fileId": "ep_b_win",
+                            "removed": false,
+                            "file": {
+                                "id": "ep_b_win",
+                                "name": "WindowB.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_b"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_b_win",
+                                "modifiedTime": "2026-01-01T00:01:00Z",
+                                "trashed": false
+                            }
+                        }]
+                    }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{}", addr);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+        gdrive.set_test_token_uri_override(format!("{}/token", base_url));
+        let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+        let rep = coord
+            .reconcile_drive_duplicates(
+                drive_id,
+                &DriveDedupeOptions {
+                    dry_run: false,
+                    concurrency: 16,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        srv.abort();
+
+        assert_eq!(rep.identical_files_trashed, 500);
+        assert!(
+            strm_a.join("ShowA").join("CleanA.strm").exists(),
+            "healthy task A must be reconciled after bulk dedupe"
+        );
+        assert!(
+            !stale_a.exists(),
+            "stale STRM in task A must be removed during bulk dedupe reconciliation"
+        );
+
+        let drv_after = db.get_drive(drive_id).await.unwrap().unwrap();
+        if fail_task_b_mount {
+            assert_eq!(
+                drv_after.start_page_token, "tok_500",
+                "pending_window_token must stay deferred when a sibling task fails mount health"
+            );
+            assert!(
+                stale_b.exists(),
+                "unhealthy task B must not be modified when mount check fails"
+            );
+            assert!(
+                db.get_node("ep_b_win").await.unwrap().is_none(),
+                "deferred window change must not be committed to gd_nodes when task B failed"
+            );
+        } else {
+            assert_eq!(
+                drv_after.start_page_token, "tok_505",
+                "pending_window_token must commit after all enabled tasks reconcile cleanly"
+            );
+            assert!(strm_b.join("ShowB").join("CleanB.strm").exists());
+            assert!(strm_b.join("ShowB").join("WindowB.strm").exists());
+            assert!(!stale_b.exists());
+            assert!(db.get_node("ep_b_win").await.unwrap().is_some());
+        }
+
+        coord.shutdown_log_writer().await;
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    run_case(false).await;
+    run_case(true).await;
+}
+
+#[tokio::test]
+async fn test_dedupe_cancelled_live_run_still_runs_decoupled_catchup() {
+    use axum::{
+        extract::Path,
+        routing::{get, patch},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("dedupe_cancel_catchup.db")).unwrap();
+    let acc = GoogleAccount {
+        id: "acc_dc".into(),
+        name: "DedupeCancel".into(),
+        email: "dc@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_dc".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "CancelDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 3,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let mk_file = |id: &str, name: &str, mt: i64| CloudNode {
+        id: id.into(),
+        drive_id: "drv_dc".into(),
+        parent_id: "drv_dc".into(),
+        name: name.into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 1024,
+        md5_checksum: "md5_same".into(),
+        modified_time: mt,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    db.upsert_nodes_batch(&[
+        mk_file("dup_keep", "Movie.mkv", 10),
+        mk_file("dup_trash_1", "Movie.mkv", 20),
+        mk_file("dup_trash_2", "Movie.mkv", 30),
+    ])
+    .await
+    .unwrap();
+
+    let parent_ctrl = Arc::new(JobControl::new());
+    let parent_ctrl_c = Arc::clone(&parent_ctrl);
+    let trashed_ids = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let trashed_ids_patch = Arc::clone(&trashed_ids);
+    let trashed_ids_changes = Arc::clone(&trashed_ids);
+    let changes_hits = Arc::new(AtomicUsize::new(0));
+    let changes_hits_c = Arc::clone(&changes_hits);
+
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:id",
+            patch(move |Path(id): Path<String>| {
+                let ctrl = Arc::clone(&parent_ctrl_c);
+                let trashed = Arc::clone(&trashed_ids_patch);
+                async move {
+                    trashed.lock().push(id.clone());
+                    // Cancel the dedupe run right after the first cloud trash succeeds.
+                    ctrl.cancel();
+                    Json(serde_json::json!({ "id": id, "trashed": true }))
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/changes",
+            get(move || {
+                let trashed = Arc::clone(&trashed_ids_changes);
+                let hits = Arc::clone(&changes_hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let changes: Vec<serde_json::Value> = trashed
+                        .lock()
+                        .iter()
+                        .map(|fid| {
+                            serde_json::json!({
+                                "fileId": fid,
+                                "removed": true
+                            })
+                        })
+                        .collect();
+                    Json(serde_json::json!({
+                        "newStartPageToken": "tok_2",
+                        "changes": changes
+                    }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token(&acc.id, "tok_dc");
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+    let rep = coord
+        .reconcile_drive_duplicates_with_control(
+            "drv_dc",
+            &DriveDedupeOptions {
+                dry_run: false,
+                concurrency: 1,
+                ..Default::default()
+            },
+            Some(&parent_ctrl),
+        )
+        .await
+        .unwrap();
+    srv.abort();
+
+    assert!(parent_ctrl.is_cancelled());
+    assert!(rep.identical_files_trashed >= 1);
+    assert!(
+        changes_hits.load(Ordering::SeqCst) >= 1,
+        "DedupeCatchup must run even when dedupe_ctrl was cancelled"
+    );
+    assert_eq!(
+        db.get_drive("drv_dc")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_2"
+    );
+    let trashed_snapshot = trashed_ids.lock().clone();
+    for tid in &trashed_snapshot {
+        assert!(
+            db.get_node(tid).await.unwrap().is_none(),
+            "trashed node {} must be reconciled out of SQLite",
+            tid
+        );
+    }
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_dedupe_untokenized_drive_runs_full_tree_refresh() {
+    use axum::{
+        extract::Path,
+        routing::{get, patch},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("dedupe_untokenized.db")).unwrap();
+    let acc = GoogleAccount {
+        id: "acc_du".into(),
+        name: "DedupeUntok".into(),
+        email: "du@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_du".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "UntokDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let strm_dir = tmp_dir.path().join("strm_du");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    let stale_strm = strm_dir.join("ZeroDup.strm");
+    std::fs::write(&stale_strm, "/mnt/UntokDrive/ZeroDup.mkv").unwrap();
+
+    let task_du = SyncTask {
+        id: "task_du".into(),
+        name: "UntokDedupeTask".into(),
+        enabled: true,
+        drive_id: "drv_du".into(),
+        cloud_monitor_path: "/UntokDrive".into(),
+        cloud_monitor_folder_id: String::new(),
+        local_mount_root: "/mnt".into(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: false,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 0,
+        num_threads: 0,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Alist,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: String::new(),
+        enable_paired_orphan_gc: true,
+        protect_subtitles_on_delete: true,
+        clean_empty_folders: true,
+        direct_folder_delete_fastpath: true,
+        circuit_breaker_enabled: false,
+        max_delete_count: 50,
+        max_delete_ratio: 0.3,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_task(&task_du).await.unwrap();
+
+    let mk_file = |id: &str, name: &str, size: i64, mt: i64| CloudNode {
+        id: id.into(),
+        drive_id: "drv_du".into(),
+        parent_id: "drv_du".into(),
+        name: name.into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size,
+        md5_checksum: "md5_du".into(),
+        modified_time: mt,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    db.upsert_nodes_batch(&[
+        mk_file("du_keep", "Same.mkv", 1024, 10),
+        mk_file("du_trash", "Same.mkv", 1024, 20),
+        mk_file("du_zero_1", "ZeroDup.mkv", 0, 10),
+        mk_file("du_zero_2", "ZeroDup.mkv", 0, 20),
+    ])
+    .await
+    .unwrap();
+
+    let tree_list_hits = Arc::new(AtomicUsize::new(0));
+    let tree_list_hits_c = Arc::clone(&tree_list_hits);
+
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:id",
+            patch(|Path(id): Path<String>| async move {
+                Json(serde_json::json!({ "id": id, "trashed": true }))
+            }),
+        )
+        .route(
+            "/drive/v3/changes/startPageToken",
+            get(|| async { Json(serde_json::json!({ "startPageToken": "tok_fresh" })) }),
+        )
+        .route(
+            "/drive/v3/files",
+            get(move || {
+                let hits = Arc::clone(&tree_list_hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({
+                        "files": [{
+                            "id": "du_keep",
+                            "name": "Same.mkv",
+                            "mimeType": "video/x-matroska",
+                            "parents": ["drv_du"],
+                            "size": "1024",
+                            "md5Checksum": "md5_du",
+                            "modifiedTime": "2026-01-01T00:00:00Z",
+                            "trashed": false
+                        }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/changes",
+            get(|| async {
+                Json(serde_json::json!({
+                    "newStartPageToken": "tok_fresh",
+                    "changes": []
+                }))
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token(&acc.id, "tok_du");
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+    let rep = coord
+        .reconcile_drive_duplicates(
+            "drv_du",
+            &DriveDedupeOptions {
+                dry_run: false,
+                concurrency: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    srv.abort();
+
+    assert_eq!(rep.identical_files_trashed, 1);
+    assert!(
+        tree_list_hits.load(Ordering::SeqCst) >= 1,
+        "untokenized drive must run full-tree refresh after dedupe mutations"
+    );
+    assert_eq!(
+        db.get_drive("drv_du")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_fresh"
+    );
+    assert!(db.get_node("du_keep").await.unwrap().is_some());
+    assert!(db.get_node("du_trash").await.unwrap().is_none());
+    assert!(
+        !stale_strm.exists(),
+        "untokenized dedupe catchup must reconcile enabled tasks and remove trashed duplicate STRM"
+    );
+    assert!(
+        strm_dir.join("Same.strm").exists(),
+        "untokenized dedupe catchup must generate STRM for surviving node"
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_dedupe_skips_catchup_when_server_is_shutting_down() {
+    use axum::{
+        extract::Path,
+        routing::{get, patch},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("dedupe_shutdown_skip.db")).unwrap();
+    let acc = GoogleAccount {
+        id: "acc_ds".into(),
+        name: "DedupeShutdown".into(),
+        email: "ds@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_ds".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "ShutdownDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let mk_file = |id: &str, mt: i64| CloudNode {
+        id: id.into(),
+        drive_id: "drv_ds".into(),
+        parent_id: "drv_ds".into(),
+        name: "Movie.mkv".into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 1024,
+        md5_checksum: "md5_ds".into(),
+        modified_time: mt,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    db.upsert_nodes_batch(&[mk_file("ds_keep", 10), mk_file("ds_trash", 20)])
+        .await
+        .unwrap();
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let shutdown_tx = Arc::new(shutdown_tx);
+    let shutdown_tx_c = Arc::clone(&shutdown_tx);
+    let changes_hits = Arc::new(AtomicUsize::new(0));
+    let changes_hits_c = Arc::clone(&changes_hits);
+
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:id",
+            patch(move |Path(id): Path<String>| {
+                let tx = Arc::clone(&shutdown_tx_c);
+                async move {
+                    let _ = tx.send(true);
+                    Json(serde_json::json!({ "id": id, "trashed": true }))
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/changes",
+            get(move || {
+                let hits = Arc::clone(&changes_hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({
+                        "newStartPageToken": "tok_2",
+                        "changes": []
+                    }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token(&acc.id, "tok_ds");
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap())
+        .with_shutdown_rx(shutdown_rx);
+
+    let rep = coord
+        .reconcile_drive_duplicates(
+            "drv_ds",
+            &DriveDedupeOptions {
+                dry_run: false,
+                concurrency: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    srv.abort();
+
+    assert_eq!(rep.identical_files_trashed, 1);
+    assert_eq!(
+        changes_hits.load(Ordering::SeqCst),
+        0,
+        "DedupeCatchup must be skipped during graceful server shutdown"
+    );
+
+    coord.shutdown_log_writer().await;
+}

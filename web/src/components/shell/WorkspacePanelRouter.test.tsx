@@ -24,6 +24,7 @@ const panelCalls = vi.hoisted(() => ({
   storage: vi.fn(),
   emby: vi.fn(),
   notify: vi.fn(),
+  records: vi.fn(),
   logs: vi.fn(),
   settings: vi.fn(),
 }));
@@ -85,10 +86,16 @@ vi.mock('../notify-pipelines', () => ({
     return <div data-testid="panel-notify">NotifyPipelinesPanel</div>;
   },
 }));
-vi.mock('../LogsCenterPanel', () => ({
-  LogsCenterPanel: (props: Record<string, unknown>) => {
+vi.mock('../logs-center/ExecutionRecordsView', () => ({
+  ExecutionRecordsView: (props: Record<string, unknown>) => {
+    panelCalls.records(props);
+    return <div data-testid="panel-records">ExecutionRecordsView</div>;
+  },
+}));
+vi.mock('../logs-center/LiveLogsView', () => ({
+  LiveLogsView: (props: Record<string, unknown>) => {
     panelCalls.logs(props);
-    return <div data-testid={`panel-logs-${String(props.mode)}`}>LogsCenterPanel</div>;
+    return <div data-testid="panel-logs">LiveLogsView</div>;
   },
 }));
 vi.mock('../system-settings', () => ({
@@ -133,6 +140,7 @@ function makeRouterProps(
     actions: {
       onNavigate: vi.fn(),
       onSaveConfig: vi.fn().mockResolvedValue(undefined),
+      onRefreshConfig: vi.fn().mockResolvedValue(undefined),
       onTriggerJobPoll: vi.fn(),
       onRefreshDashboard: vi.fn().mockResolvedValue(undefined),
       onRefreshAccounts: vi.fn().mockResolvedValue(undefined),
@@ -261,7 +269,7 @@ describe('WorkspacePanelRouter', () => {
           accountDriveRoles: baseProps.domainData.accountDriveRoles,
           drives: baseProps.domainData.drives,
           onTriggerJobPoll: baseProps.actions.onTriggerJobPoll,
-          onSaveConfig: baseProps.actions.onSaveConfig,
+          onRefreshConfig: baseProps.actions.onRefreshConfig,
           onRefreshAll: baseProps.actions.onRefreshAccounts,
           notify,
         },
@@ -290,6 +298,7 @@ describe('WorkspacePanelRouter', () => {
         expectedProps: {
           tasks: baseProps.domainData.tasks,
           drives: baseProps.domainData.drives,
+          onRefreshConfig: baseProps.actions.onRefreshConfig,
           onRefreshAll: baseProps.actions.onRefreshFiles,
           notify,
         },
@@ -326,10 +335,9 @@ describe('WorkspacePanelRouter', () => {
       },
       {
         tab: 'records',
-        testId: 'panel-logs-records',
-        spy: panelCalls.logs,
+        testId: 'panel-records',
+        spy: panelCalls.records,
         expectedProps: {
-          mode: 'records',
           notify,
         },
       },
@@ -376,10 +384,9 @@ describe('WorkspacePanelRouter', () => {
       },
       {
         tab: 'logs',
-        testId: 'panel-logs-logs',
+        testId: 'panel-logs',
         spy: panelCalls.logs,
         expectedProps: {
-          mode: 'logs',
           notify,
         },
       },
@@ -390,7 +397,9 @@ describe('WorkspacePanelRouter', () => {
     for (const c of cases) {
       c.spy.mockClear();
       rerender(<WorkspacePanelRouter {...baseProps} activeTab={c.tab} />);
-      expect(await screen.findByTestId(c.testId)).toBeInTheDocument();
+      const panelEl = await screen.findByTestId(c.testId);
+      expect(panelEl).toBeInTheDocument();
+      expect(panelEl.parentElement).toHaveClass('animate-view-enter');
       expect(c.spy).toHaveBeenCalledTimes(1);
       expect(c.spy.mock.calls[0][0]).toEqual(c.expectedProps);
     }

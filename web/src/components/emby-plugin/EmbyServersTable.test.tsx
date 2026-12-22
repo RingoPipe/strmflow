@@ -105,4 +105,23 @@ describe('EmbyServersTable', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('disables the test button and renders busy text for the server being tested', () => {
+    const primary = makeServer({ id: 'emby-1', name: '主 Emby' });
+    const secondary = makeServer({ id: 'emby-2', name: '从 Emby' });
+
+    render(
+      <EmbyServersTable
+        servers={[primary, secondary]}
+        testingServerId="emby-1"
+        onToggleEnabled={vi.fn(async () => {})}
+        onTestServer={vi.fn(async () => {})}
+        onEditServer={vi.fn()}
+        onDeleteServer={vi.fn(async () => {})}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: '测试中...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '测试连接' })).toBeEnabled();
+  });
 });

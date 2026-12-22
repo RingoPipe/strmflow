@@ -154,7 +154,7 @@ describe('useSaAutoProvision', () => {
       await result.current.handleLoadProjects();
     });
 
-    expect(listSpy).toHaveBeenCalledWith('acc-gcp', '');
+    expect(listSpy).toHaveBeenCalledWith('acc-gcp', '', { signal: expect.any(AbortSignal) });
     expect(result.current.projectId).toBe('proj-a');
     expect(result.current.projectedProjectSas).toBe(35);
     expect(props.notify).toHaveBeenCalledWith('success', '已读取 2 个活跃 GCP 项目');
@@ -165,7 +165,9 @@ describe('useSaAutoProvision', () => {
       await Promise.resolve();
     });
 
-    expect(listSpy).toHaveBeenLastCalledWith('acc-gcp', 'proj-b');
+    expect(listSpy).toHaveBeenLastCalledWith('acc-gcp', 'proj-b', {
+      signal: expect.any(AbortSignal),
+    });
     expect(result.current.projectId).toBe('proj-b');
     expect(result.current.projectedProjectSas).toBe(45);
 
@@ -308,5 +310,91 @@ describe('useSaAutoProvision', () => {
     expect(result.current.gcpApiError).toBe('has not been used in project 999');
     expect(props.notify).toHaveBeenLastCalledWith('error', 'has not been used in project 999');
     expect(result.current.running).toBe(false);
+  });
+
+  it('cancels in-flight project and pool email requests on account or pool switch and ignores stale responses', async () => {
+    let resolveProjects!: (list: GcpProjectBrief[]) => void;
+    let projectSignal: AbortSignal | undefined;
+    vi.spyOn(accountsApi, 'listGcpProjects').mockImplementation((_accId, _pid, opts) => {
+      projectSignal = opts?.signal;
+      return new Promise<GcpProjectBrief[]>((resolve) => {
+        resolveProjects = resolve;
+      });
+    });
+
+    let resolvePoolEmails!: (resp: {
+      pool_id: string;
+      pool_name: string;
+      count: number;
+      emails: string[];
+      chunks: string[][];
+    }) => void;
+    let poolSignal: AbortSignal | undefined;
+    vi.spyOn(accountsApi, 'getPoolSaEmails').mockImplementation((_pid, opts) => {
+      poolSignal = opts?.signal;
+      return new Promise((resolve) => {
+        resolvePoolEmails = resolve;
+      });
+    });
+
+    const props = makeHookProps();
+    const { result } = renderHook(() => useSaAutoProvision(props));
+
+    let loadProjectsPromise!: Promise<void>;
+    act(() => {
+      loadProjectsPromise = result.current.handleLoadProjects();
+    });
+    expect(result.current.loadingProjects).toBe(true);
+    expect(projectSignal?.aborted).toBe(false);
+
+    act(() => {
+      result.current.handleGcpAccountChange('acc-drive');
+    });
+    expect(projectSignal?.aborted).toBe(true);
+    expect(result.current.loadingProjects).toBe(false);
+
+    await act(async () => {
+      resolveProjects([
+        {
+          project_id: 'stale-proj',
+          name: 'Stale Project',
+          lifecycle_state: 'ACTIVE',
+          existing_sa_count: 5,
+          drive_api_enabled: true,
+        },
+      ]);
+      await loadProjectsPromise;
+    });
+
+    expect(result.current.projects).toEqual([]);
+    expect(result.current.projectId).toBe('');
+    expect(props.notify).not.toHaveBeenCalled();
+
+    let loadPoolPromise!: Promise<void>;
+    act(() => {
+      loadPoolPromise = result.current.handleLoadExistingPoolEmails('pool-1');
+    });
+    expect(result.current.loadingPoolEmails).toBe(true);
+    expect(poolSignal?.aborted).toBe(false);
+
+    act(() => {
+      result.current.handleExistingPoolChange('pool-2');
+    });
+    expect(poolSignal?.aborted).toBe(true);
+    expect(result.current.loadingPoolEmails).toBe(false);
+
+    await act(async () => {
+      resolvePoolEmails({
+        pool_id: 'pool-1',
+        pool_name: 'Pool One',
+        count: 1,
+        emails: ['stale@sa.iam'],
+        chunks: [['stale@sa.iam']],
+      });
+      await loadPoolPromise;
+    });
+
+    expect(result.current.poolEmailsPreview).toBeNull();
+    expect(props.notify).not.toHaveBeenCalled();
   });
 });

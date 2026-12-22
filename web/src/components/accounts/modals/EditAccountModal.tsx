@@ -15,6 +15,9 @@ export function EditAccountModal(props: EditAccountModalProps) {
     driveRoleMap,
     busy,
     isBusy,
+    isDirty,
+    submitError,
+    fieldErrors,
     editingAcc,
     editPermsChanged,
     hasNoOAuthScopes,
@@ -34,22 +37,29 @@ export function EditAccountModal(props: EditAccountModalProps) {
       open={props.open ?? true}
       title={`编辑账号 - ${editingAcc.name}`}
       widthCls="max-w-2xl"
+      dirty={isDirty}
+      busy={isBusy}
+      error={submitError || undefined}
       onClose={() => !isBusy && props.onClose()}
-      footer={
+      footer={({ requestClose }) => (
         <EditAccountFooter
           authType={editingAcc.auth_type}
           reauthUrl={editingAcc.reauthUrl}
           editPermsChanged={editPermsChanged}
           busy={busy}
           isBusy={isBusy}
-          onClose={props.onClose}
+          onClose={requestClose}
           onSaveEdit={handleSaveEdit}
           onSaveAndGenerateReauth={handleSaveAndGenerateReauth}
         />
-      }
+      )}
     >
       <div className="space-y-1">
-        <AccountCredentialsSection editingAcc={editingAcc} onPatch={patchEditingAcc} />
+        <AccountCredentialsSection
+          editingAcc={editingAcc}
+          fieldErrors={fieldErrors}
+          onPatch={patchEditingAcc}
+        />
 
         {editingAcc.auth_type === 'oauth' && (
           <OAuthScopeReauthSection

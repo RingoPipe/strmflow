@@ -716,6 +716,10 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
     validate_http_url_optional("wechat.default_pic_url", &cfg.wechat.default_pic_url)?;
     validate_http_url_optional("wechat.default_link_url", &cfg.wechat.default_link_url)?;
     validate_http_url_optional("custom_notify.url", &cfg.custom_notify.url)?;
+    validate_http_url_optional("moviepilot.host", &cfg.moviepilot.host)?;
+    if !(1..=15).contains(&cfg.moviepilot.timeout_seconds) {
+        return Err("moviepilot.timeout_seconds must be between 1 and 15".to_string());
+    }
 
     for (idx, srv) in cfg.emby_servers.iter().enumerate() {
         validate_http_url_optional(&format!("emby_servers[{}].host", idx), &srv.host)?;
@@ -887,12 +891,15 @@ async fn put_config_with_query(
         }
     }
 
-    let fm_roots: Vec<String> = cfg
-        .file_manager_roots
-        .iter()
-        .map(|root| root.path.clone())
-        .filter(|path| !path.trim().is_empty())
-        .collect();
+    let fm_roots: Vec<String> = if query.restore {
+        cfg.file_manager_roots
+            .iter()
+            .map(|root| root.path.clone())
+            .filter(|path| !path.trim().is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let new_default_strm = cfg
         .strm_defaults
         .default_strm_output_root
@@ -1012,19 +1019,34 @@ async fn put_config_with_query(
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     );
-    st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
+    let restore = query.restore;
+    let (saved_cfg, auth_changed) = st
+        .coord
+        .db
+        .update_config(move |live| {
+            if !restore {
+                cfg.file_manager_roots = live.file_manager_roots.clone();
+                cfg.oauth_draft = live.oauth_draft.clone();
+            } else {
+                cfg.oauth_draft = merge_oauth_draft_secrets(cfg.oauth_draft, &live.oauth_draft);
+            }
+            let auth_changed = cfg.auth.api_token != live.auth.api_token
+                || cfg.auth.password != live.auth.password
+                || cfg.auth.username != live.auth.username
+                || (!live.auth.enabled && cfg.auth.enabled);
+            *live = cfg;
+            Ok(auth_changed)
+        })
+        .await
+        .map_err(internal_err)?;
     st.coord
-        .update_logging_config_with_validated(cfg.logging.clone(), validated_log_dir);
-    if cfg.auth.api_token != existing.auth.api_token
-        || cfg.auth.password != existing.auth.password
-        || cfg.auth.username != existing.auth.username
-        || (!existing.auth.enabled && cfg.auth.enabled)
-    {
+        .update_logging_config_with_validated(saved_cfg.logging.clone(), validated_log_dir);
+    if auth_changed {
         st.auth_sessions.lock().clear();
     }
     st.coord
         .emit_log("INFO", "Config", "系统配置与插件参数已保存生效");
-    Ok(Json(redact_config(cfg)))
+    Ok(Json(redact_config(saved_cfg)))
 }
 
 #[cfg(test)]

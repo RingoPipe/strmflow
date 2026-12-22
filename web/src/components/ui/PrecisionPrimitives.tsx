@@ -1,5 +1,10 @@
+import { useLayoutEffect, useRef } from 'react';
 import type React from 'react';
+import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
+import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
+import { splitMiddlePath } from '../../utils/pathTruncate';
+import { PathDisplay } from './PathDisplay';
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from './PopoverMenu';
 
 export interface MetaTagProps {
@@ -155,10 +160,10 @@ export interface CapsuleSegment {
 }
 
 const CAPSULE_TONE_CLS: Record<StatusTone, string> = {
-  good: 'bg-emerald-500 dark:bg-emerald-400',
-  warn: 'bg-amber-500 dark:bg-amber-400',
-  bad: 'bg-red-500 dark:bg-red-400',
-  neutral: 'bg-ink-subtle/60',
+  good: 'bg-indicator-good',
+  warn: 'bg-indicator-warn',
+  bad: 'bg-indicator-bad',
+  neutral: 'bg-indicator-neutral',
 };
 
 export function CapsuleBar({
@@ -396,23 +401,48 @@ export function ActivityPulseStrip({
 
 export function FormattedPath({ path, className = '' }: { path: string; className?: string }) {
   const normalized = path || '/';
-  const idx = normalized.lastIndexOf('/');
+  const idx = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'));
   if (idx <= 0 || idx === normalized.length - 1) {
-    return <span className={`font-mono ${className}`.trim()}>{normalized}</span>;
+    return <PathDisplay value={normalized} className={className} />;
   }
-  const parentParts = normalized.slice(0, idx).split('/');
+  const sep = normalized[idx];
+  const parentParts = normalized.slice(0, idx).split(sep);
   const leaf = normalized.slice(idx + 1);
+  const leafSplit = splitMiddlePath(leaf);
   return (
-    <span className={`font-mono ${className}`.trim()}>
-      {parentParts.map((part, i) => (
-        <span key={`${part}-${i}`}>
-          {i > 0 && <span className="text-ink-subtle/60">/</span>}
-          <span className="text-ink-muted">{part}</span>
+    <PathDisplay value={normalized} className={className}>
+      <span className="inline-flex min-w-0 max-w-full overflow-hidden items-baseline">
+        <span className="min-w-0 truncate" data-path-head="">
+          {parentParts.map((part, i) => (
+            <span key={`${part}-${i}`}>
+              {i > 0 && <span className="text-ink-subtle/60">{sep}</span>}
+              <span className="text-ink-muted">{part}</span>
+            </span>
+          ))}
         </span>
-      ))}
-      <span className="text-ink-subtle/60">/</span>
-      <span className="text-ink-primary">{leaf}</span>
-    </span>
+        <span className="shrink-0 text-ink-subtle/60">{sep}</span>
+        {leafSplit.tail ? (
+          <span className="inline-flex min-w-0 max-w-[65%] overflow-hidden items-baseline text-ink-primary">
+            <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+              {leafSplit.head}
+            </span>
+            <span
+              className="shrink-0 max-w-[65%] overflow-hidden text-ellipsis whitespace-pre"
+              data-path-tail=""
+            >
+              {leafSplit.tail}
+            </span>
+          </span>
+        ) : (
+          <span
+            className="shrink-0 max-w-[65%] overflow-hidden text-ellipsis whitespace-pre text-ink-primary"
+            data-path-tail=""
+          >
+            {leaf}
+          </span>
+        )}
+      </span>
+    </PathDisplay>
   );
 }
 
@@ -482,15 +512,60 @@ export function FloatingActionDock({
   children: React.ReactNode;
   className?: string;
 }) {
-  if (!visible) return null;
-  return (
+  const { mounted, state, onAnimationEnd } = useAnimatedPresence(visible);
+  const lastChildrenRef = useRef<React.ReactNode>(children);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const isClosing = state === 'closed';
+
+  if (visible) {
+    lastChildrenRef.current = children;
+  }
+
+  useLayoutEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    node.inert = isClosing;
+    if (isClosing) {
+      node.setAttribute('inert', '');
+      if (node.contains(document.activeElement)) {
+        (document.activeElement as HTMLElement).blur();
+      }
+    } else {
+      node.removeAttribute('inert');
+    }
+  }, [isClosing]);
+
+  if (!mounted) return null;
+
+  const renderedChildren = visible ? children : lastChildrenRef.current;
+
+  return createPortal(
     <div
-      role="region"
-      aria-label={label}
-      className={`fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-1.5rem)] sm:w-auto max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface-card/95 backdrop-blur-md px-3.5 py-2 shadow-popover flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs animate-tab-enter ${className}`.trim()}
+      ref={containerRef}
+      aria-hidden={isClosing || undefined}
+      className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-40 flex justify-center px-3 sm:px-4 pointer-events-none"
     >
-      {children}
-    </div>
+      <div
+        role="region"
+        aria-label={label}
+        data-state={state}
+        onAnimationEnd={onAnimationEnd}
+        onClickCapture={
+          isClosing
+            ? (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            : undefined
+        }
+        className={`${
+          isClosing ? 'pointer-events-none' : 'pointer-events-auto'
+        } w-full sm:w-auto max-w-full rounded-xl border border-border-strong bg-surface-card/95 backdrop-blur-md px-3.5 py-2 shadow-popover flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs data-[state=open]:animate-bar-in data-[state=closed]:animate-bar-out ${className}`.trim()}
+      >
+        {renderedChildren}
+      </div>
+    </div>,
+    document.body
   );
 }
 
@@ -536,8 +611,9 @@ export function RowActionMenu({
           {item.separatorBefore && <PopoverMenuSeparator className="my-1 h-px bg-border-subtle" />}
           <PopoverMenuItem
             disabled={item.disabled}
+            variant={item.danger ? 'danger' : 'default'}
             onSelect={() => item.onSelect()}
-            className={`flex w-full cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-40 ${
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
               item.danger
                 ? 'text-ink-danger hover:bg-surface-danger focus:bg-surface-danger'
                 : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary focus:bg-surface-subtle focus:text-ink-primary'
