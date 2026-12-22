@@ -98,7 +98,7 @@ impl GoogleDriveHub {
     ) -> Result<()> {
         let em = sa_email.trim();
         let pid = project_id.trim();
-        if pid.is_empty() || !Self::is_user_managed_sa_email(em) {
+        if pid.is_empty() || !super::is_user_managed_sa_email(em) {
             bail!("安全拦截：拒绝删除非用户自建的 Service Account（{}）", em);
         }
         let encoded_em: String = url::form_urlencoded::byte_serialize(em.as_bytes()).collect();

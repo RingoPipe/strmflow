@@ -334,7 +334,10 @@ impl GoogleDriveHub {
                         crate::metrics::record_gdrive_retry("GET", reason);
                         if policy.sleep_on_retry {
                             let local_dur = self.transfer_backoff_duration(attempt);
-                            let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                            let dur = super::super::http::compute_rate_limit_delay(
+                                local_dur,
+                                retry_after,
+                            );
                             tokio::time::sleep(dur).await;
                         }
                         attempt += 1;

@@ -805,28 +805,28 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
 #[test]
 fn test_format_google_api_hard_error_messages() {
-    let gcp_scope = GoogleDriveHub::format_google_api_hard_error(
+    let gcp_scope = crate::gdrive::format_google_api_hard_error(
         "https://iam.googleapis.com/v1/projects/p1/serviceAccounts",
         403,
         "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
     );
     assert!(gcp_scope.contains("cloud-platform"));
 
-    let org_scope = GoogleDriveHub::format_google_api_hard_error(
+    let org_scope = crate::gdrive::format_google_api_hard_error(
         "https://admin.googleapis.com/admin/directory/v1/groups",
         403,
         "insufficient authentication scopes",
     );
     assert!(org_scope.contains("域名组织群组管理权限"));
 
-    let perm_scope = GoogleDriveHub::format_google_api_hard_error(
+    let perm_scope = crate::gdrive::format_google_api_hard_error(
         "https://www.googleapis.com/drive/v3/files/drv1/permissions",
         403,
         "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
     );
     assert!(perm_scope.contains("共享盘管理员"));
 
-    let disabled_with_link = GoogleDriveHub::format_google_api_hard_error(
+    let disabled_with_link = crate::gdrive::format_google_api_hard_error(
         "https://cloudresourcemanager.googleapis.com/v1/projects",
         403,
         "SERVICE_DISABLED please enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview",
@@ -834,21 +834,21 @@ fn test_format_google_api_hard_error_messages() {
     assert!(disabled_with_link
         .contains("https://console.developers.google.com/apis/api/iam.googleapis.com/overview"));
 
-    let non_google = GoogleDriveHub::format_google_api_hard_error(
+    let non_google = crate::gdrive::format_google_api_hard_error(
         "https://www.googleapis.com/drive/v3/files/drv1/permissions",
         400,
         "cannotShareTeamDriveWithNonGoogleAccounts",
     );
     assert!(non_google.contains("找不到该账号/SA"));
 
-    let generic_drive = GoogleDriveHub::format_google_api_hard_error(
+    let generic_drive = crate::gdrive::format_google_api_hard_error(
         "https://www.googleapis.com/drive/v3/files/abc",
         404,
         "File not found",
     );
     assert!(generic_drive.starts_with("Google Drive API 返回错误 (HTTP 404)"));
 
-    let json_drive = GoogleDriveHub::format_google_api_hard_error(
+    let json_drive = crate::gdrive::format_google_api_hard_error(
         "https://www.googleapis.com/drive/v3/files/abc",
         403,
         r#"{"error":{"code":403,"message":"The user does not have sufficient permissions.","errors":[{"reason":"insufficientFilePermissions"}]}}"#,
@@ -1025,7 +1025,7 @@ async fn test_transport_network_error_preserves_source_and_final_attempt_401_is_
     );
     let formatted = format!("{:#}", net_err);
     assert_eq!(
-        GoogleDriveHub::classify_error(&formatted),
+        crate::gdrive::classify_error(&formatted),
         PoolErrorKind::Transient,
         "transport error must classify as Transient, got: {}",
         formatted
@@ -1056,7 +1056,7 @@ async fn test_transport_network_error_preserves_source_and_final_attempt_401_is_
         auth_msg
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(&auth_msg),
+        crate::gdrive::classify_error(&auth_msg),
         PoolErrorKind::AuthDead,
         "final-attempt 401 must classify as AuthDead, got: {}",
         auth_msg
@@ -1287,7 +1287,7 @@ async fn test_fetch_account_email_blocks_userinfo_fallback_on_429() {
         .await
         .expect_err("429 on /drive/v3/about must propagate without calling userinfo");
     assert_eq!(
-        GoogleDriveHub::classify_error(&err.to_string()),
+        crate::gdrive::classify_error(&err.to_string()),
         PoolErrorKind::RateLimited
     );
     assert!(about_hits.load(Ordering::SeqCst) >= 1);
@@ -1396,7 +1396,7 @@ async fn test_strict_json_ok_retries_mid_body_disconnect_and_truncated_json() {
         .expect_err("persistent truncated JSON should exhaust retries");
     assert_eq!(hits.load(Ordering::SeqCst), 7);
     assert_eq!(
-        GoogleDriveHub::classify_error(&format!("{:#}", eof_err)),
+        crate::gdrive::classify_error(&format!("{:#}", eof_err)),
         PoolErrorKind::Transient
     );
 
@@ -1692,10 +1692,7 @@ async fn test_http_retry_401_propagates_oauth_refresh_failure_without_stale_retr
         "expected refresh error cause without HTTP 401 poisoning, got: {}",
         msg
     );
-    assert_eq!(
-        GoogleDriveHub::classify_error(&msg),
-        PoolErrorKind::AuthDead
-    );
+    assert_eq!(crate::gdrive::classify_error(&msg), PoolErrorKind::AuthDead);
     assert_eq!(token_hits.load(Ordering::SeqCst), 1);
     assert_eq!(
         api_hits.load(Ordering::SeqCst),
@@ -1761,7 +1758,7 @@ async fn test_http_retry_401_token_refresh_error_classification_preserves_transi
             msg
         );
         assert_eq!(
-            GoogleDriveHub::classify_error(&msg),
+            crate::gdrive::classify_error(&msg),
             expected_kind,
             "unexpected classification for {}: {}",
             token_path,

@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn test_build_time_shards_half_open_coverage() {
-    let shards = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_400_000, 4);
+    let shards = crate::gdrive::build_time_shards(1_700_000_000, 1_700_400_000, 4);
     assert_eq!(shards.len(), 4);
     assert!(shards[0].start_iso.is_none());
     assert_eq!(shards[0].end_iso, shards[1].start_iso);
@@ -17,13 +17,13 @@ fn test_build_time_shards_half_open_coverage() {
     assert!(shards[3].end_iso.is_none());
 
     // Degenerate range collapses cleanly to single full shard
-    let single = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_000_010, 6);
+    let single = crate::gdrive::build_time_shards(1_700_000_000, 1_700_000_010, 6);
     assert_eq!(single.len(), 1);
     assert!(single[0].start_iso.is_none() && single[0].end_iso.is_none());
 
     // Dynamic work-stealing bisection of a hot shard (newest-first, lossless half-open)
     let hot = TimeShard::new(Some(1_700_000_000), None, 0);
-    let subs = GoogleDriveHub::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
+    let subs = crate::gdrive::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
         .expect("should split hot shard");
     assert_eq!(subs.len(), 3);
     // Returned newest-first: subs[0] is top [b1, cursor+1), subs[2] is bottom [start, b0)
@@ -36,7 +36,7 @@ fn test_build_time_shards_half_open_coverage() {
     // Open-bottom shard keeps start_ts = None on its bottommost sub-shard
     let open_bottom = TimeShard::new(None, Some(1_700_400_000), 0);
     let subs_open =
-        GoogleDriveHub::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
+        crate::gdrive::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
             .expect("should split open-bottom shard");
     assert_eq!(subs_open.len(), 2);
     assert!(subs_open[1].start_ts.is_none());
@@ -45,41 +45,40 @@ fn test_build_time_shards_half_open_coverage() {
     // Strict upper-bound progress guard prevents infinite split when cursor didn't move below orig_end
     let tight = TimeShard::new(Some(1_700_000_000), Some(1_700_100_000), 0);
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_099_999, 2)
+        crate::gdrive::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_099_999, 2)
             .is_none()
     );
 
     // Max depth guard stops splitting at depth 16
     let deep = TimeShard::new(Some(1_700_000_000), None, 16);
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
-            .is_none()
+        crate::gdrive::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2).is_none()
     );
 
     // Adaptive stream recommendations by drive scale (cold drives stay uncapped)
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(0), None);
+    assert_eq!(crate::gdrive::recommended_workers_for_nodes(0), None);
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(15_800),
+        crate::gdrive::recommended_workers_for_nodes(15_800),
         Some(8)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(58_149),
+        crate::gdrive::recommended_workers_for_nodes(58_149),
         Some(20)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(200_000),
+        crate::gdrive::recommended_workers_for_nodes(200_000),
         Some(40)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(418_210),
+        crate::gdrive::recommended_workers_for_nodes(418_210),
         Some(120)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(800_000),
+        crate::gdrive::recommended_workers_for_nodes(800_000),
         Some(160)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(1_500_000),
+        crate::gdrive::recommended_workers_for_nodes(1_500_000),
         Some(200)
     );
 }
@@ -201,33 +200,34 @@ fn test_stream_carrier_calibration_formulas() {
 #[test]
 fn test_incomplete_search_and_drive_change_scope_guards() {
     let complete = serde_json::json!({"incompleteSearch": false, "files": []});
-    assert!(GoogleDriveHub::check_incomplete_search(&complete, "test", 1).is_ok());
+    assert!(crate::gdrive::drive::check_incomplete_search(&complete, "test", 1).is_ok());
 
     let partial = serde_json::json!({"incompleteSearch": true, "files": []});
-    let err = GoogleDriveHub::check_incomplete_search(&partial, "分片全量拉树", 3).unwrap_err();
+    let err =
+        crate::gdrive::drive::check_incomplete_search(&partial, "分片全量拉树", 3).unwrap_err();
     assert!(err.to_string().contains("incompleteSearch=true"));
 
     // Personal My Drive ("root") must reject items carrying a Shared Drive driveId
     let team_file = serde_json::json!({"id": "f1", "driveId": "0APC_SHARED"});
     let my_file = serde_json::json!({"id": "f2"});
-    assert!(!GoogleDriveHub::should_include_change_for_drive(
+    assert!(!crate::gdrive::drive::should_include_change_for_drive(
         "root",
         false,
         Some(&team_file)
     ));
-    assert!(GoogleDriveHub::should_include_change_for_drive(
+    assert!(crate::gdrive::drive::should_include_change_for_drive(
         "root",
         false,
         Some(&my_file)
     ));
     // Shared Drive accepts matching driveId and rejects another driveId
-    assert!(GoogleDriveHub::should_include_change_for_drive(
+    assert!(crate::gdrive::drive::should_include_change_for_drive(
         "0APC_SHARED",
         true,
         Some(&team_file)
     ));
     let other_team_file = serde_json::json!({"id": "f3", "driveId": "0APC_OTHER"});
-    assert!(!GoogleDriveHub::should_include_change_for_drive(
+    assert!(!crate::gdrive::drive::should_include_change_for_drive(
         "0APC_SHARED",
         true,
         Some(&other_team_file)

@@ -1,5 +1,4 @@
 use super::{err_resp, internal_err, ApiResult, ApiState};
-use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use axum::{
     extract::{Path as AxumPath, Query, State},
@@ -247,7 +246,7 @@ async fn test_pool_accounts(
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let kind = GoogleDriveHub::classify_error(&msg);
+                    let kind = crate::gdrive::classify_error(&msg);
                     guard.mark_error();
                     hub.record_pool_error(&acc.id, "", kind, pool.cooldown_base_secs, &msg);
                     json!({

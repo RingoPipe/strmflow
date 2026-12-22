@@ -66,6 +66,79 @@ struct WatchRetryPolicy {
     max_retry_delay: Option<Duration>,
 }
 
+pub(crate) fn check_incomplete_search(
+    val: &serde_json::Value,
+    ctx_label: &str,
+    page_num: usize,
+) -> Result<()> {
+    if val
+        .get("incompleteSearch")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        bail!(
+            "{} 第 {} 页收到 Google Drive incompleteSearch=true（结果不完整），已中止以防止覆盖本地目录树",
+            ctx_label,
+            page_num
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn should_include_change_for_drive(
+    drive_id: &str,
+    is_team_drive: bool,
+    file_obj: Option<&serde_json::Value>,
+) -> bool {
+    let Some(f) = file_obj else {
+        return true;
+    };
+    let file_drive_id = f
+        .get("driveId")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim();
+    if is_team_drive && drive_id != "root" {
+        // Shared drive query already scopes by driveId; only reject explicit mismatch
+        file_drive_id.is_empty() || file_drive_id == drive_id
+    } else {
+        // My Drive ("root") must exclude items belonging to any Shared Drive
+        file_drive_id.is_empty()
+    }
+}
+
+pub fn watch_register_http_error(err: &anyhow::Error) -> Option<(u16, bool, Option<Duration>)> {
+    err.downcast_ref::<WatchRegisterHttpError>()
+        .map(|e| (e.status, e.is_rate_limit, e.retry_after))
+}
+
+fn parse_watch_registration(
+    val: &serde_json::Value,
+    channel_id: String,
+    default_exp_ms: i64,
+) -> Result<WatchRegistration> {
+    let res_id = val
+        .get("resourceId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("Google Drive Push 通知通道注册响应缺少有效 resourceId"))?
+        .to_string();
+    let final_exp = val
+        .get("expiration")
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .or_else(|| v.as_i64())
+        })
+        .unwrap_or(default_exp_ms);
+    Ok(WatchRegistration {
+        channel_id,
+        resource_id: res_id,
+        expiration_ms: final_exp,
+    })
+}
+
 impl GoogleDriveHub {
     pub async fn list_accessible_shared_drives(
         &self,
@@ -127,47 +200,6 @@ impl GoogleDriveHub {
             .ok_or_else(|| anyhow!("Google Drive 响应缺少 startPageToken"))
     }
 
-    pub(crate) fn check_incomplete_search(
-        val: &serde_json::Value,
-        ctx_label: &str,
-        page_num: usize,
-    ) -> Result<()> {
-        if val
-            .get("incompleteSearch")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            bail!(
-                "{} 第 {} 页收到 Google Drive incompleteSearch=true（结果不完整），已中止以防止覆盖本地目录树",
-                ctx_label,
-                page_num
-            );
-        }
-        Ok(())
-    }
-
-    pub(crate) fn should_include_change_for_drive(
-        drive_id: &str,
-        is_team_drive: bool,
-        file_obj: Option<&serde_json::Value>,
-    ) -> bool {
-        let Some(f) = file_obj else {
-            return true;
-        };
-        let file_drive_id = f
-            .get("driveId")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .trim();
-        if is_team_drive && drive_id != "root" {
-            // Shared drive query already scopes by driveId; only reject explicit mismatch
-            file_drive_id.is_empty() || file_drive_id == drive_id
-        } else {
-            // My Drive ("root") must exclude items belonging to any Shared Drive
-            file_drive_id.is_empty()
-        }
-    }
-
     /// Fetch a single node's metadata by ID (used to backfill missing ancestor chains for orphan nodes).
     /// Returns `Ok(None)` if not found (404), trashed, or belongs to a different drive.
     pub async fn fetch_file_node_by_id(
@@ -201,10 +233,10 @@ impl GoogleDriveHub {
                 {
                     return Ok(None);
                 }
-                if !Self::should_include_change_for_drive(drive_id, is_team_drive, Some(&val)) {
+                if !should_include_change_for_drive(drive_id, is_team_drive, Some(&val)) {
                     return Ok(None);
                 }
-                Ok(Self::parse_file_json(&val, drive_id))
+                Ok(super::parse_file_json(&val, drive_id))
             }
             Err(e) => {
                 let es = e.to_string();
@@ -285,7 +317,7 @@ impl GoogleDriveHub {
                     };
                     let removed_flag = ch.get("removed").and_then(|v| v.as_bool()).unwrap_or(false);
                     let file_obj = ch.get("file");
-                    if !Self::should_include_change_for_drive(drive_id, is_team_drive, file_obj) {
+                    if !should_include_change_for_drive(drive_id, is_team_drive, file_obj) {
                         continue;
                     }
                     let trashed_flag = file_obj
@@ -299,7 +331,7 @@ impl GoogleDriveHub {
                             node: None,
                         });
                     } else if let Some(f) = file_obj {
-                        if let Some(node) = Self::parse_file_json(f, drive_id) {
+                        if let Some(node) = super::parse_file_json(f, drive_id) {
                             changes.push(DriveChangeEntry {
                                 file_id: fid.to_string(),
                                 removed_or_trashed: false,
@@ -333,38 +365,6 @@ impl GoogleDriveHub {
             break;
         }
         Ok((new_start_token, changes))
-    }
-
-    pub fn watch_register_http_error(err: &anyhow::Error) -> Option<(u16, bool, Option<Duration>)> {
-        err.downcast_ref::<WatchRegisterHttpError>()
-            .map(|e| (e.status, e.is_rate_limit, e.retry_after))
-    }
-
-    fn parse_watch_registration(
-        val: &serde_json::Value,
-        channel_id: String,
-        default_exp_ms: i64,
-    ) -> Result<WatchRegistration> {
-        let res_id = val
-            .get("resourceId")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("Google Drive Push 通知通道注册响应缺少有效 resourceId"))?
-            .to_string();
-        let final_exp = val
-            .get("expiration")
-            .and_then(|v| {
-                v.as_str()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .or_else(|| v.as_i64())
-            })
-            .unwrap_or(default_exp_ms);
-        Ok(WatchRegistration {
-            channel_id,
-            resource_id: res_id,
-            expiration_ms: final_exp,
-        })
     }
 
     async fn register_watch_channel_inner(
@@ -412,7 +412,7 @@ impl GoogleDriveHub {
                 },
             )
             .await?;
-        Self::parse_watch_registration(&val, channel_id, exp_ms)
+        parse_watch_registration(&val, channel_id, exp_ms)
     }
 
     pub async fn register_watch_channel(
@@ -555,7 +555,7 @@ impl GoogleDriveHub {
                     body_snippet = %crate::outbound::truncate_body_for_log(&body, 512),
                     "Changes.Watch registration returned non-success status"
                 );
-                let summary = Self::extract_google_api_error_summary(&body);
+                let summary = super::super::http::extract_google_api_error_summary(&body);
                 return Err(anyhow::Error::new(WatchRegisterHttpError {
                     status: status.as_u16(),
                     is_rate_limit,
@@ -564,7 +564,7 @@ impl GoogleDriveHub {
                 }));
             }
             let val: serde_json::Value = serde_json::from_str(&body)?;
-            return Self::parse_watch_registration(&val, channel_id, exp_ms);
+            return parse_watch_registration(&val, channel_id, exp_ms);
         }
     }
 

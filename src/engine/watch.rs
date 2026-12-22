@@ -1,6 +1,5 @@
 use super::SyncCoordinator;
 use crate::db::WatchChannelCas;
-use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use anyhow::{anyhow, Result};
 use futures::stream::{self, StreamExt};
@@ -330,7 +329,7 @@ pub fn prune_watch_renewal_throttles<'a>(
 }
 
 fn classify_register_watch_error(err: &anyhow::Error) -> WatchErrorClass {
-    match GoogleDriveHub::watch_register_http_error(err) {
+    match crate::gdrive::watch_register_http_error(err) {
         Some((401, _, retry_after)) => WatchErrorClass::Transient { retry_after },
         Some((403, true, retry_after)) => WatchErrorClass::Transient { retry_after },
         Some((429 | 503, _, retry_after)) => WatchErrorClass::Transient { retry_after },
@@ -1275,6 +1274,7 @@ pub fn schedule_watch_reconciliation(coord: &SyncCoordinator) -> bool {
 mod tests {
     use super::*;
     use crate::db::Database;
+    use crate::gdrive::GoogleDriveHub;
     use crate::integrations::IntegrationDispatcher;
     use tempfile::TempDir;
 

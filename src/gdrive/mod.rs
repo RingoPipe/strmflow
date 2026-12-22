@@ -7,7 +7,17 @@ mod pool;
 mod tree;
 
 #[allow(unused_imports)]
-pub use auth::ParsedServiceAccountJson;
+pub use admin::{
+    check_drive_member_headroom, extract_gcp_project_from_sa_email, free_google_group_manage_url,
+    is_free_google_group_email, is_user_managed_sa_email, match_permissions_for_revoke,
+    plan_next_sa_ids, sanitize_gcp_project_display_name, sanitize_sa_prefix,
+};
+#[allow(unused_imports)]
+pub use auth::{
+    build_oauth_authorize_url, build_oauth_authorize_url_with_options, oauth_scope_for_mode,
+    parse_service_account_jsons, resolve_oauth_scopes, sign_service_account_jwt,
+    ParsedServiceAccountJson,
+};
 #[allow(unused_imports)]
 pub use calibration::{
     auto_cloud_write_streams, auto_meta_download_streams, count_distinct_projects,
@@ -16,15 +26,21 @@ pub use calibration::{
     recommended_tree_stream_cap, RampDecision, RampUpCalibrator,
 };
 #[allow(unused_imports)]
-pub use drive::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
+pub use drive::{
+    classify_drive_capabilities, watch_register_http_error, DriveChangeEntry, SharedDriveBrief,
+    WatchRegistration,
+};
+#[allow(unused_imports)]
+pub use http::format_google_api_hard_error;
 #[allow(unused_imports)]
 pub use pool::{
-    AccountCallGuard, CopyFileRequest, PoolCallCtx, PoolErrorKind, UploadFileRequest,
-    DEFAULT_DRIVE_DENIAL_TTL,
+    classify_drive_scoped_error, classify_error, classify_error_for_op, AccountCallGuard,
+    CopyFileRequest, PoolCallCtx, PoolErrorKind, UploadFileRequest, DEFAULT_DRIVE_DENIAL_TTL,
 };
 #[allow(unused_imports)]
 pub use tree::{
-    PooledPullPlan, PooledPullResult, ShardedPullCallbacks, ShardedPullConfig, TimeShard,
+    build_time_shards, recommended_workers_for_nodes, split_time_shard_remaining, PooledPullPlan,
+    PooledPullResult, ShardedPullCallbacks, ShardedPullConfig, TimeShard,
 };
 
 use crate::models::{AccountHealthSnapshot, GoogleAccount};
@@ -357,13 +373,9 @@ impl GoogleDriveHub {
         let trimmed_proxy = proxy_url.trim();
         let (client, transfer_client) = {
             let policy_ref = outbound_policy.read();
-            let client =
-                Self::build_http_client(trimmed_proxy, outbound_policy.clone(), &policy_ref)?;
-            let transfer_client = Self::build_transfer_http_client(
-                trimmed_proxy,
-                outbound_policy.clone(),
-                &policy_ref,
-            )?;
+            let client = build_http_client(trimmed_proxy, outbound_policy.clone(), &policy_ref)?;
+            let transfer_client =
+                build_transfer_http_client(trimmed_proxy, outbound_policy.clone(), &policy_ref)?;
             (client, transfer_client)
         };
         let api_base = api_base_url.trim().trim_end_matches('/');
@@ -551,58 +563,6 @@ impl GoogleDriveHub {
         self.inner.tokens.read().contains_key(account_id)
     }
 
-    fn build_http_client(
-        proxy_url: &str,
-        outbound_policy: Arc<RwLock<OutboundPolicy>>,
-        validation_policy: &OutboundPolicy,
-    ) -> Result<Client> {
-        let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
-        let mut builder = Client::builder()
-            .gzip(true)
-            .redirect(build_redirect_policy(outbound_policy))
-            .dns_resolver(resolver)
-            .pool_idle_timeout(Duration::from_secs(90))
-            .pool_max_idle_per_host(256)
-            .timeout(Duration::from_secs(60))
-            .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Gzip)");
-        let trimmed = proxy_url.trim();
-        if !trimmed.is_empty() {
-            validation_policy
-                .validate_proxy_url(trimmed)
-                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
-            let proxy = Proxy::all(trimmed)
-                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
-            builder = builder.proxy(proxy);
-        }
-        Ok(builder.build()?)
-    }
-
-    fn build_transfer_http_client(
-        proxy_url: &str,
-        outbound_policy: Arc<RwLock<OutboundPolicy>>,
-        validation_policy: &OutboundPolicy,
-    ) -> Result<Client> {
-        let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
-        let mut builder = Client::builder()
-            .redirect(build_redirect_policy(outbound_policy))
-            .dns_resolver(resolver)
-            .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(120))
-            .pool_idle_timeout(Duration::from_secs(90))
-            .pool_max_idle_per_host(64)
-            .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Streaming)");
-        let trimmed = proxy_url.trim();
-        if !trimmed.is_empty() {
-            validation_policy
-                .validate_proxy_url(trimmed)
-                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
-            let proxy = Proxy::all(trimmed)
-                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
-            builder = builder.proxy(proxy);
-        }
-        Ok(builder.build()?)
-    }
-
     pub fn prepare_reconfigure(
         &self,
         proxy_url: &str,
@@ -621,8 +581,8 @@ impl GoogleDriveHub {
         let proxy_changed = { self.inner.transport.read().proxy_url != trimmed };
         let rebuilt_clients = if proxy_changed {
             let client =
-                Self::build_http_client(trimmed, self.inner.outbound_policy.clone(), &new_policy)?;
-            let transfer_client = Self::build_transfer_http_client(
+                build_http_client(trimmed, self.inner.outbound_policy.clone(), &new_policy)?;
+            let transfer_client = build_transfer_http_client(
                 trimmed,
                 self.inner.outbound_policy.clone(),
                 &new_policy,
@@ -654,12 +614,12 @@ impl GoogleDriveHub {
             None if self.inner.transport.read().proxy_url != proxy_url => {
                 // Handle ABA proxy transitions where live transport changed between prepare and apply.
                 match (
-                    Self::build_http_client(
+                    build_http_client(
                         &proxy_url,
                         self.inner.outbound_policy.clone(),
                         &outbound_policy,
                     ),
-                    Self::build_transfer_http_client(
+                    build_transfer_http_client(
                         &proxy_url,
                         self.inner.outbound_policy.clone(),
                         &outbound_policy,
@@ -1000,6 +960,58 @@ pub(crate) fn test_sa_private_key_pem() -> &'static str {
                 .to_string()
         })
         .as_str()
+}
+
+fn build_http_client(
+    proxy_url: &str,
+    outbound_policy: Arc<RwLock<OutboundPolicy>>,
+    validation_policy: &OutboundPolicy,
+) -> Result<Client> {
+    let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
+    let mut builder = Client::builder()
+        .gzip(true)
+        .redirect(build_redirect_policy(outbound_policy))
+        .dns_resolver(resolver)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(256)
+        .timeout(Duration::from_secs(60))
+        .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Gzip)");
+    let trimmed = proxy_url.trim();
+    if !trimmed.is_empty() {
+        validation_policy
+            .validate_proxy_url(trimmed)
+            .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+        let proxy = Proxy::all(trimmed)
+            .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+        builder = builder.proxy(proxy);
+    }
+    Ok(builder.build()?)
+}
+
+fn build_transfer_http_client(
+    proxy_url: &str,
+    outbound_policy: Arc<RwLock<OutboundPolicy>>,
+    validation_policy: &OutboundPolicy,
+) -> Result<Client> {
+    let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
+    let mut builder = Client::builder()
+        .redirect(build_redirect_policy(outbound_policy))
+        .dns_resolver(resolver)
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(120))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(64)
+        .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Streaming)");
+    let trimmed = proxy_url.trim();
+    if !trimmed.is_empty() {
+        validation_policy
+            .validate_proxy_url(trimmed)
+            .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+        let proxy = Proxy::all(trimmed)
+            .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+        builder = builder.proxy(proxy);
+    }
+    Ok(builder.build()?)
 }
 
 #[cfg(test)]

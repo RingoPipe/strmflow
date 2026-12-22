@@ -3,10 +3,17 @@ mod download;
 mod files;
 mod upload;
 
-pub use changes::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
+pub(crate) use changes::check_incomplete_search;
+#[cfg(test)]
+pub(crate) use changes::should_include_change_for_drive;
+pub use changes::{
+    watch_register_http_error, DriveChangeEntry, SharedDriveBrief, WatchRegistration,
+};
 pub(in crate::gdrive) use download::StreamDownloadRetryPolicy;
 #[cfg(test)]
 pub(in crate::gdrive) use download::MAX_DOWNLOAD_FILE_BYTES;
+pub use files::classify_drive_capabilities;
+pub(in crate::gdrive) use files::parse_file_json;
 #[cfg(test)]
 pub(in crate::gdrive) use upload::ResumableUploadRequest;
 #[allow(unused_imports)]
@@ -127,7 +134,7 @@ impl GoogleDriveHub {
                             "Token refresh failed after HTTP 401 during transfer"
                         );
                         if matches!(
-                            Self::classify_error(&format!("{:#}", refresh_err)),
+                            super::classify_error(&format!("{:#}", refresh_err)),
                             PoolErrorKind::AuthDead
                                 | PoolErrorKind::RateLimited
                                 | PoolErrorKind::Transient
@@ -157,7 +164,7 @@ impl GoogleDriveHub {
                 };
                 crate::metrics::record_gdrive_retry(ctx.method_label, reason);
                 let local_dur = self.transfer_backoff_duration(attempt);
-                let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                let dur = super::http::compute_rate_limit_delay(local_dur, retry_after);
                 tokio::time::sleep(dur).await;
                 continue;
             }
@@ -169,7 +176,7 @@ impl GoogleDriveHub {
                 body_snippet = %crate::outbound::truncate_body_for_log(&txt, 512),
                 "Google Drive transfer returned non-success status"
             );
-            match Self::extract_google_api_error_summary(&txt) {
+            match super::http::extract_google_api_error_summary(&txt) {
                 Some(summary) => {
                     bail!(
                         "{} (HTTP {})：{}",

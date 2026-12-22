@@ -104,7 +104,7 @@ impl GoogleDriveHub {
             if let Ok(bytes) = read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await
             {
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    if let Some(node) = Self::parse_file_json(&val, session.drive_id) {
+                    if let Some(node) = super::parse_file_json(&val, session.drive_id) {
                         return ResumableQueryOutcome::Completed(node);
                     }
                 }
@@ -348,7 +348,8 @@ impl GoogleDriveHub {
                         };
                         crate::metrics::record_gdrive_retry(init_method_label, reason);
                         let local_dur = self.transfer_backoff_duration(attempt);
-                        let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                        let dur =
+                            super::super::http::compute_rate_limit_delay(local_dur, retry_after);
                         tokio::time::sleep(dur).await;
                         continue;
                     }
@@ -434,7 +435,7 @@ impl GoogleDriveHub {
                         };
                         match serde_json::from_slice::<serde_json::Value>(&bytes) {
                             Ok(val) => {
-                                return Self::parse_file_json(&val, session.drive_id)
+                                return super::parse_file_json(&val, session.drive_id)
                                     .ok_or_else(|| anyhow!("Failed to parse uploaded file node"));
                             }
                             Err(e) => {
@@ -478,7 +479,8 @@ impl GoogleDriveHub {
                     if is_retryable && attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
                         crate::metrics::record_gdrive_retry("PUT", "empty_retry");
                         let local_dur = self.transfer_backoff_duration(attempt);
-                        let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                        let dur =
+                            super::super::http::compute_rate_limit_delay(local_dur, retry_after);
                         tokio::time::sleep(dur).await;
                         continue;
                     }
@@ -552,7 +554,7 @@ impl GoogleDriveHub {
                 } => {
                     crate::metrics::record_gdrive_retry("PUT", reason);
                     let local_dur = self.transfer_backoff_duration(0);
-                    let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                    let dur = super::super::http::compute_rate_limit_delay(local_dur, retry_after);
                     tokio::time::sleep(dur).await;
                     return Ok(ReconcileOutcome::RetrySameChunk);
                 }
@@ -635,10 +637,10 @@ impl GoogleDriveHub {
                             Ok(bytes) => {
                                 match serde_json::from_slice::<serde_json::Value>(&bytes) {
                                     Ok(val) => {
-                                        let node = Self::parse_file_json(&val, session.drive_id)
+                                        let node = super::parse_file_json(&val, session.drive_id)
                                             .ok_or_else(|| {
-                                                anyhow!("Failed to parse uploaded file node")
-                                            })?;
+                                            anyhow!("Failed to parse uploaded file node")
+                                        })?;
                                         return Ok(ChunkSendOutcome::Completed(Box::new(node)));
                                     }
                                     Err(e) => {
@@ -724,7 +726,8 @@ impl GoogleDriveHub {
                         };
                         crate::metrics::record_gdrive_retry("PUT", reason);
                         let local_dur = self.transfer_backoff_duration(chunk_attempt);
-                        let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                        let dur =
+                            super::super::http::compute_rate_limit_delay(local_dur, retry_after);
                         tokio::time::sleep(dur).await;
                         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                             continue;

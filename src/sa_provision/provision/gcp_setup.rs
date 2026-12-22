@@ -1,5 +1,5 @@
 use super::ProvisionJobCtx;
-use crate::gdrive::{GoogleDriveHub, ParsedServiceAccountJson};
+use crate::gdrive::ParsedServiceAccountJson;
 use crate::models::{
     AccountPool, GoogleAccount, GoogleAuthType, PoolScheduleStrategy, SaProvisionRunReport,
     SaProvisionRunReq, SaProvisionStepLog,
@@ -65,7 +65,7 @@ impl SaProvisionService {
         } else {
             req.sa_name_prefix.trim()
         };
-        let planned_ids = GoogleDriveHub::plan_next_sa_ids(prefix, sa_count, &existing_set);
+        let planned_ids = crate::gdrive::plan_next_sa_ids(prefix, sa_count, &existing_set);
 
         self.emit_log(
             "INFO",
@@ -177,7 +177,7 @@ impl SaProvisionService {
         let pid = if !req.project_id.trim().is_empty() {
             req.project_id.trim().to_lowercase()
         } else {
-            let prefix = GoogleDriveHub::sanitize_sa_prefix(&raw_name);
+            let prefix = crate::gdrive::sanitize_sa_prefix(&raw_name);
             let suffix = &Uuid::new_v4().simple().to_string()[..6];
             let mut cand = format!("{}-{}", prefix, suffix);
             if cand.len() > 30 {
@@ -389,7 +389,7 @@ impl SaProvisionService {
             };
 
             let acc = Self::build_provisioned_sa_account(req, project_id, sa_id, &parsed);
-            if let Err(e) = GoogleDriveHub::sign_service_account_jwt(&acc, Utc::now().timestamp()) {
+            if let Err(e) = crate::gdrive::sign_service_account_jwt(&acc, Utc::now().timestamp()) {
                 let msg = format!("验证 SA '{}' JWT 私钥失败: {}", sa_email, e);
                 self.emit_log("WARN", "AutoSA", msg.clone());
                 report.errors.push(msg);

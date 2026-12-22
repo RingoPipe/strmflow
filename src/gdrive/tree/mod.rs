@@ -2,7 +2,9 @@ mod runtime;
 mod shard;
 
 pub(in crate::gdrive) use runtime::ShardedPullRuntime;
-pub use shard::{PooledPullPlan, PooledPullResult, TimeShard};
+pub use shard::{
+    build_time_shards, split_time_shard_remaining, PooledPullPlan, PooledPullResult, TimeShard,
+};
 #[cfg(test)]
 pub(in crate::gdrive) use shard::{ShardExecCtx, ShardPullOutcome};
 
@@ -34,6 +36,25 @@ pub struct ShardedPullConfig {
 pub struct ShardedPullCallbacks<F, L> {
     pub on_progress: F,
     pub on_calibration_log: L,
+}
+
+/// Returns the empirical sweet-spot stream cap for a warm drive with `known_nodes > 0`.
+/// Cold drives (`known_nodes <= 0`) return `None` so full carrier stream cap is used.
+/// Empirically calibrated from Group D end-to-end pulls across 16k / 44k / 415k drives.
+pub fn recommended_workers_for_nodes(known_nodes: i64) -> Option<usize> {
+    if known_nodes <= 0 {
+        return None;
+    }
+    let n = known_nodes as usize;
+    let cap = match n {
+        1..=19_999 => 8,
+        20_000..=99_999 => n.div_ceil(3_000).clamp(12, 32),
+        100_000..=299_999 => n.div_ceil(5_000).clamp(32, 64),
+        300_000..=599_999 => 120,
+        600_000..=1_199_999 => 160,
+        _ => 200,
+    };
+    Some(cap)
 }
 
 impl GoogleDriveHub {
@@ -113,10 +134,10 @@ impl GoogleDriveHub {
                 }
             };
             page_num += 1;
-            Self::check_incomplete_search(&val, "单流全量拉树", page_num)?;
+            super::drive::check_incomplete_search(&val, "单流全量拉树", page_num)?;
             if let Some(files) = val.get("files").and_then(|v| v.as_array()) {
                 for f in files {
-                    if let Some(node) = Self::parse_file_json(f, drive_id) {
+                    if let Some(node) = super::drive::parse_file_json(f, drive_id) {
                         nodes.push(node);
                     }
                 }
@@ -142,25 +163,6 @@ impl GoogleDriveHub {
             return Ok(None);
         }
         Ok(Some((start_token, nodes)))
-    }
-
-    /// Returns the empirical sweet-spot stream cap for a warm drive with `known_nodes > 0`.
-    /// Cold drives (`known_nodes <= 0`) return `None` so full carrier stream cap is used.
-    /// Empirically calibrated from Group D end-to-end pulls across 16k / 44k / 415k drives.
-    pub fn recommended_workers_for_nodes(known_nodes: i64) -> Option<usize> {
-        if known_nodes <= 0 {
-            return None;
-        }
-        let n = known_nodes as usize;
-        let cap = match n {
-            1..=19_999 => 8,
-            20_000..=99_999 => n.div_ceil(3_000).clamp(12, 32),
-            100_000..=299_999 => n.div_ceil(5_000).clamp(32, 64),
-            300_000..=599_999 => 120,
-            600_000..=1_199_999 => 160,
-            _ => 200,
-        };
-        Some(cap)
     }
 
     /// Stream-oriented concurrent time-sharded full-tree pull.
@@ -358,7 +360,7 @@ impl GoogleDriveHub {
                     }
                     hit_all_cooling = true;
                     if last_probe_err.is_none() {
-                        last_probe_err = Some(Self::format_all_cooling_error(remaining));
+                        last_probe_err = Some(super::pool::format_all_cooling_error(remaining));
                     }
                     break;
                 }
@@ -377,7 +379,7 @@ impl GoogleDriveHub {
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let kind = Self::classify_drive_scoped_error(&msg);
+                    let kind = super::classify_drive_scoped_error(&msg);
                     call_guard.mark_error();
                     self.record_pool_error(
                         &cand.id,
@@ -429,7 +431,7 @@ impl GoogleDriveHub {
             Ok(None) => return Ok(None),
             Err(e) => {
                 let msg = e.to_string();
-                if Self::classify_error(&msg) == PoolErrorKind::RateLimited {
+                if super::classify_error(&msg) == PoolErrorKind::RateLimited {
                     self.record_pool_error(
                         &probe_acc.id,
                         drive_id,
@@ -450,7 +452,7 @@ impl GoogleDriveHub {
             Ok(None) => return Ok(None),
             Err(e) => {
                 let msg = e.to_string();
-                if Self::classify_error(&msg) == PoolErrorKind::RateLimited {
+                if super::classify_error(&msg) == PoolErrorKind::RateLimited {
                     self.record_pool_error(
                         &probe_acc.id,
                         drive_id,
@@ -468,7 +470,7 @@ impl GoogleDriveHub {
         } else {
             (effective_initial * 2).clamp(2, 512)
         };
-        let shards = Self::build_time_shards(min_ts, max_ts, init_shard_count);
+        let shards = build_time_shards(min_ts, max_ts, init_shard_count);
         if shards.len() <= 1 {
             return Ok(None);
         }

@@ -97,7 +97,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
         .await
         .expect_err("truncated stream must fail");
     assert!(
-        GoogleDriveHub::classify_error(&format!("{:#}", err)) == PoolErrorKind::Transient,
+        crate::gdrive::classify_error(&format!("{:#}", err)) == PoolErrorKind::Transient,
         "mid-stream truncation must classify as Transient, got: {:#}",
         err
     );
@@ -1548,7 +1548,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         .await
         .expect_err("503 OAuth refresh failure must surface error");
     assert_eq!(
-        GoogleDriveHub::classify_error(&format!("{:#}", dl_err)),
+        crate::gdrive::classify_error(&format!("{:#}", dl_err)),
         PoolErrorKind::Transient
     );
     let dl_snap = hub
@@ -1578,7 +1578,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         .await
         .expect_err("503 OAuth refresh failure must surface error on upload");
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(&format!("{:#}", up_err), true),
+        crate::gdrive::classify_error_for_op(&format!("{:#}", up_err), true),
         PoolErrorKind::Transient
     );
     let up_snap = hub
@@ -1605,7 +1605,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         .await
         .expect_err("429 OAuth refresh failure must surface error");
     assert_eq!(
-        GoogleDriveHub::classify_error(&format!("{:#}", rl_err)),
+        crate::gdrive::classify_error(&format!("{:#}", rl_err)),
         PoolErrorKind::RateLimited
     );
     let rl_snap = hub
@@ -1645,7 +1645,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         .await
         .expect_err("transport reset during OAuth refresh must surface error");
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(&format!("{:#}", net_err), true),
+        crate::gdrive::classify_error_for_op(&format!("{:#}", net_err), true),
         PoolErrorKind::Transient
     );
     let net_snap = hub
@@ -1673,7 +1673,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         .await
         .expect_err("400 OAuth refresh failure must fail");
     assert_eq!(
-        GoogleDriveHub::classify_error(&format!("{:#}", dead_err)),
+        crate::gdrive::classify_error(&format!("{:#}", dead_err)),
         PoolErrorKind::AuthDead
     );
     let dead_snap = hub

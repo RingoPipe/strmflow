@@ -291,39 +291,39 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
 #[tokio::test]
 async fn test_classify_error_401_and_midstream_transient_errors() {
     assert_eq!(
-        GoogleDriveHub::classify_error("Download file f1 failed (401 Unauthorized): invalid"),
+        crate::gdrive::classify_error("Download file f1 failed (401 Unauthorized): invalid"),
         PoolErrorKind::AuthDead
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "Resumable upload initiation failed (401 Unauthorized): expired"
         ),
         PoolErrorKind::AuthDead
     );
     assert_eq!(
-        GoogleDriveHub::classify_error("Google Drive API hard error HTTP 401: revoked"),
+        crate::gdrive::classify_error("Google Drive API hard error HTTP 401: revoked"),
         PoolErrorKind::AuthDead
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "Streaming download interrupted for file f1: error reading a body from connection"
         ),
         PoolErrorKind::Transient
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "Streaming download incomplete for file f1: received 1024 of 65536 bytes (unexpected eof)"
         ),
         PoolErrorKind::Transient
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "Download file f1 network error: error sending request for url (https://www.googleapis.com/drive/v3/files/f1)"
         ),
         PoolErrorKind::Transient
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        crate::gdrive::classify_error(
             "error sending request for url (https://www.googleapis.com/upload/drive/v3/files)"
         ),
         PoolErrorKind::Transient
@@ -339,13 +339,13 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
         "insufficientFilePermissions",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, true),
+            crate::gdrive::classify_error_for_op(msg, true),
             PoolErrorKind::WriteDenied,
             "expected WriteDenied on write for: {}",
             msg
         );
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, false),
+            crate::gdrive::classify_error_for_op(msg, false),
             PoolErrorKind::DriveDenied,
             "expected DriveDenied on read for: {}",
             msg
@@ -358,19 +358,19 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
         "teamDriveFileNotFound",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, true),
+            crate::gdrive::classify_error_for_op(msg, true),
             PoolErrorKind::Fatal,
             "write 404 must not classify as drive/write denial: {}",
             msg
         );
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, false),
+            crate::gdrive::classify_error_for_op(msg, false),
             PoolErrorKind::NotFound,
             "item-scoped read 404 must classify as NotFound: {}",
             msg
         );
         assert_eq!(
-            GoogleDriveHub::classify_drive_scoped_error(msg),
+            crate::gdrive::classify_drive_scoped_error(msg),
             PoolErrorKind::DriveDenied,
             "drive-scoped 404 must classify as DriveDenied: {}",
             msg
@@ -379,21 +379,21 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
 
     // Auth and quota errors still take precedence over HTTP 403 on writes.
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(
+        crate::gdrive::classify_error_for_op(
             "Google Drive API 返回错误 (HTTP 403)：userRateLimitExceeded",
             true
         ),
         PoolErrorKind::RateLimited
     );
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(
+        crate::gdrive::classify_error_for_op(
             "Google Drive API 返回错误 (HTTP 403)：dailyLimitExceeded",
             true
         ),
         PoolErrorKind::DailyQuota
     );
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op("HTTP 401 Unauthorized", true),
+        crate::gdrive::classify_error_for_op("HTTP 401 Unauthorized", true),
         PoolErrorKind::AuthDead
     );
 }
@@ -994,7 +994,7 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
         .await
         .expect_err("execute_pooled must fail fast when all cooldowns exceed wait budget");
     assert_eq!(
-        GoogleDriveHub::classify_error(&err.to_string()),
+        crate::gdrive::classify_error(&err.to_string()),
         PoolErrorKind::RateLimited
     );
     assert_eq!(
@@ -1079,7 +1079,7 @@ async fn test_execute_pooled_bounds_rate_limit_failover_amplification() {
         .await
         .expect_err("all-429 pool must fail");
     assert_eq!(
-        GoogleDriveHub::classify_error(&err.to_string()),
+        crate::gdrive::classify_error(&err.to_string()),
         PoolErrorKind::RateLimited
     );
     assert_eq!(
@@ -1160,7 +1160,7 @@ async fn test_pull_full_drive_tree_pooled_propagates_shard_init_429_without_fall
         .await
         .expect_err("429 during shard init must propagate instead of falling back");
     assert_eq!(
-        GoogleDriveHub::classify_error(&err.to_string()),
+        crate::gdrive::classify_error(&err.to_string()),
         PoolErrorKind::RateLimited
     );
     assert!(probe_hits.load(Ordering::SeqCst) >= 1);

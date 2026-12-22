@@ -280,7 +280,7 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
         "private_key": pem
     });
     let concat_raw = format!("{}\n{}", single_a, single_b);
-    let parsed = GoogleDriveHub::parse_service_account_jsons(&concat_raw)
+    let parsed = strmflow::gdrive::parse_service_account_jsons(&concat_raw)
         .expect("parse concatenated SA JSON objects");
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].project_id, "proj-one");
@@ -289,9 +289,9 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
         "sa-b@proj-two.iam.gserviceaccount.com"
     );
 
-    assert!(GoogleDriveHub::parse_service_account_jsons("   ").is_err());
+    assert!(strmflow::gdrive::parse_service_account_jsons("   ").is_err());
     assert!(
-        GoogleDriveHub::parse_service_account_jsons(r#"{"project_id":"missing_keys"}"#).is_err()
+        strmflow::gdrive::parse_service_account_jsons(r#"{"project_id":"missing_keys"}"#).is_err()
     );
 
     // 2. RS256 JWT signing verifies scope selection for read_only_lock true vs false.
@@ -302,7 +302,7 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
         &parsed[0].private_key,
         true,
     );
-    let jwt_ro = GoogleDriveHub::sign_service_account_jwt(&sa_ro, 1_700_000_000)
+    let jwt_ro = strmflow::gdrive::sign_service_account_jwt(&sa_ro, 1_700_000_000)
         .expect("sign read-only SA JWT");
     let parts_ro: Vec<&str> = jwt_ro.split('.').collect();
     assert_eq!(parts_ro.len(), 3);
@@ -324,7 +324,7 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
         &parsed[1].private_key,
         false,
     );
-    let jwt_rw = GoogleDriveHub::sign_service_account_jwt(&sa_rw, 1_700_000_000)
+    let jwt_rw = strmflow::gdrive::sign_service_account_jwt(&sa_rw, 1_700_000_000)
         .expect("sign read-write SA JWT");
     let claims_rw: Value = serde_json::from_slice(
         &URL_SAFE_NO_PAD
@@ -387,7 +387,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "OAuth2 令牌刷新失败 (HTTP 401)",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::AuthDead,
             "expected AuthDead for: {}",
             msg
@@ -396,13 +396,13 @@ fn test_pool_error_classification_all_variants_and_precedence() {
 
     // DownloadQuota / DailyQuota / RateLimited take precedence over plain HTTP 403
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        strmflow::gdrive::classify_error(
             "下载云端文件失败 (HTTP 403)：The download quota for this file has been exceeded (downloadQuotaExceeded)"
         ),
         PoolErrorKind::DownloadQuota
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        strmflow::gdrive::classify_error(
             "Google Drive API 返回错误 (HTTP 403)：Daily Limit Exceeded (dailyLimitExceeded)"
         ),
         PoolErrorKind::DailyQuota
@@ -413,7 +413,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "Google Drive API 返回错误 (HTTP 403)：rateLimitExceeded",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::RateLimited,
             "expected RateLimited for: {}",
             msg
@@ -426,7 +426,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "insufficientFilePermissions",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::DriveDenied,
             "expected DriveDenied on read for: {}",
             msg
@@ -437,13 +437,13 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "teamDriveFileNotFound",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::NotFound,
             "expected NotFound on item-scoped read for: {}",
             msg
         );
         assert_eq!(
-            GoogleDriveHub::classify_drive_scoped_error(msg),
+            strmflow::gdrive::classify_drive_scoped_error(msg),
             PoolErrorKind::DriveDenied,
             "expected DriveDenied on drive-scoped read for: {}",
             msg
@@ -457,7 +457,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "insufficientFilePermissions",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, true),
+            strmflow::gdrive::classify_error_for_op(msg, true),
             PoolErrorKind::WriteDenied,
             "expected WriteDenied on write for: {}",
             msg
@@ -468,7 +468,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "teamDriveFileNotFound",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, true),
+            strmflow::gdrive::classify_error_for_op(msg, true),
             PoolErrorKind::Fatal,
             "expected write 404 not to classify as DriveDenied or WriteDenied: {}",
             msg
@@ -487,7 +487,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "error sending request for url",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::Transient,
             "expected Transient for: {}",
             msg
@@ -496,7 +496,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
 
     // Fatal
     assert_eq!(
-        GoogleDriveHub::classify_error("unexpected json schema mismatch"),
+        strmflow::gdrive::classify_error("unexpected json schema mismatch"),
         PoolErrorKind::Fatal
     );
 }
@@ -886,7 +886,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
 #[test]
 fn test_time_shard_partitioning_bisection_and_stream_caps() {
     // 1. Half-open partition (-inf, t1), [t1, t2), ..., [t_{k-1}, +inf)
-    let shards = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_400_000, 4);
+    let shards = strmflow::gdrive::build_time_shards(1_700_000_000, 1_700_400_000, 4);
     assert_eq!(shards.len(), 4);
     assert!(shards[0].start_ts.is_none() && shards[0].start_iso.is_none());
     for pair in shards.windows(2) {
@@ -896,13 +896,13 @@ fn test_time_shard_partitioning_bisection_and_stream_caps() {
     assert!(shards[3].end_ts.is_none() && shards[3].end_iso.is_none());
 
     // Narrow span <= 60s collapses to single unbounded shard
-    let narrow = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_000_060, 8);
+    let narrow = strmflow::gdrive::build_time_shards(1_700_000_000, 1_700_000_060, 8);
     assert_eq!(narrow.len(), 1);
     assert!(narrow[0].start_ts.is_none() && narrow[0].end_ts.is_none());
 
     // 2. Dynamic work-stealing bisection
     let hot = TimeShard::new(Some(1_700_000_000), None, 0);
-    let subs = GoogleDriveHub::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
+    let subs = strmflow::gdrive::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
         .expect("should split hot shard into 3 pieces");
     assert_eq!(subs.len(), 3);
     // Returned newest-first: [b1, cursor+1), [b0, b1), [start, b0)
@@ -915,7 +915,7 @@ fn test_time_shard_partitioning_bisection_and_stream_caps() {
     // Open-bottom shard preserves start_ts = None on bottommost sub-shard
     let open_bottom = TimeShard::new(None, Some(1_700_400_000), 0);
     let subs_open =
-        GoogleDriveHub::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
+        strmflow::gdrive::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
             .expect("should split open-bottom shard");
     assert_eq!(subs_open.len(), 2);
     assert!(subs_open[1].start_ts.is_none());
@@ -923,20 +923,20 @@ fn test_time_shard_partitioning_bisection_and_stream_caps() {
     // Progress guard: cursor+1 >= orig_end refuses split
     let tight = TimeShard::new(Some(1_700_000_000), Some(1_700_100_000), 0);
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_099_999, 2)
+        strmflow::gdrive::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_099_999, 2)
             .is_none()
     );
 
     // Narrow remaining span (<= 120s) refuses split
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_000_119, 2)
+        strmflow::gdrive::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_000_119, 2)
             .is_none()
     );
 
     // Max depth guard (depth >= 16) refuses split
     let deep = TimeShard::new(Some(1_700_000_000), None, 16);
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
+        strmflow::gdrive::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
             .is_none()
     );
 
@@ -975,17 +975,17 @@ fn test_time_shard_partitioning_bisection_and_stream_caps() {
     assert_eq!(auto_cloud_write_streams(1, 0), 4);
     assert_eq!(auto_cloud_write_streams(4, 0), 8);
 
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(0), None);
+    assert_eq!(strmflow::gdrive::recommended_workers_for_nodes(0), None);
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(10_000),
+        strmflow::gdrive::recommended_workers_for_nodes(10_000),
         Some(8)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(500_000),
+        strmflow::gdrive::recommended_workers_for_nodes(500_000),
         Some(120)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(2_000_000),
+        strmflow::gdrive::recommended_workers_for_nodes(2_000_000),
         Some(200)
     );
 }
@@ -2060,7 +2060,7 @@ async fn test_shared_drive_live_calibration_scale_up_plateau_lock_and_scale_down
                 on_progress: move |_p, _n, target_w, calibrating| {
                     progress_cb.lock().push((target_w, calibrating));
                 },
-                on_calibration_log: move |msg| {
+                on_calibration_log: move |msg: String| {
                     if msg.contains("吞吐已达平台甜点") {
                         let _ = hub_for_log.reconfigure("", 500.0, false, &[]);
                     }
@@ -2161,7 +2161,7 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
                 on_progress: move |_p, _n, target_w, calibrating| {
                     progress_cb.lock().push((target_w, calibrating));
                 },
-                on_calibration_log: move |msg| {
+                on_calibration_log: move |msg: String| {
                     if msg.contains("实时扩容至 4 流") {
                         state_for_log
                             .rate_limit_tokens

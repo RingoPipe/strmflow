@@ -142,102 +142,202 @@ pub(in crate::gdrive) struct PooledCallOptions<'a> {
     pub download_quota_file_id: Option<&'a str>,
 }
 
+pub fn classify_error(err_msg: &str) -> PoolErrorKind {
+    classify_error_for_op(err_msg, false)
+}
+
+/// Classifies errors for drive-scoped calls (such as `startPageToken`, shard pulls,
+/// and drive role probes) where HTTP 404 / `teamDriveFileNotFound` indicates lost drive access.
+pub fn classify_drive_scoped_error(err_msg: &str) -> PoolErrorKind {
+    match classify_error(err_msg) {
+        PoolErrorKind::NotFound => PoolErrorKind::DriveDenied,
+        other => other,
+    }
+}
+
+fn is_not_found_error(err_msg: &str) -> bool {
+    let low = err_msg.to_ascii_lowercase();
+    low.contains("http 404") || low.contains("(404") || low.contains("teamdrivefilenotfound")
+}
+
+pub fn classify_error_for_op(err_msg: &str, require_write: bool) -> PoolErrorKind {
+    let low = err_msg.to_ascii_lowercase();
+    if low.contains("invalid_grant")
+        || low.contains("unauthorized_client")
+        || low.contains("invalid_client")
+        || low.contains("token refresh failed (400")
+        || low.contains("token refresh failed (401")
+        || low.contains("http 401")
+        || low.contains("(401")
+        || low.contains("令牌刷新失败 (http 400")
+        || low.contains("令牌刷新失败 (http 401")
+    {
+        return PoolErrorKind::AuthDead;
+    }
+    if low.contains("downloadquotaexceeded") {
+        return PoolErrorKind::DownloadQuota;
+    }
+    if low.contains("dailylimitexceeded") {
+        return PoolErrorKind::DailyQuota;
+    }
+    if low.contains("ratelimitexceeded")
+        || low.contains("userratelimitexceeded")
+        || low.contains("http 429")
+        || low.contains("(429")
+    {
+        return PoolErrorKind::RateLimited;
+    }
+    let is_forbidden = low.contains("http 403")
+        || low.contains("(403")
+        || low.contains("insufficientfilepermissions");
+    let is_not_found =
+        low.contains("http 404") || low.contains("(404") || low.contains("teamdrivefilenotfound");
+    if require_write {
+        if is_forbidden {
+            return PoolErrorKind::WriteDenied;
+        }
+        // Write HTTP 404 (missing file or expired upload session) must not poison drive state.
+        if is_not_found {
+            return PoolErrorKind::Fatal;
+        }
+    } else {
+        if is_forbidden {
+            return PoolErrorKind::DriveDenied;
+        }
+        if is_not_found {
+            return PoolErrorKind::NotFound;
+        }
+    }
+    if low.contains("http 5")
+        || low.contains("(500")
+        || low.contains("(502")
+        || low.contains("(503")
+        || low.contains("(504")
+        || low.contains("timed out")
+        || low.contains("timeout")
+        || low.contains("connection")
+        || low.contains("interrupted")
+        || low.contains("unexpected eof")
+        || low.contains("incomplete")
+        || low.contains("reset by peer")
+        || low.contains("broken pipe")
+        || low.contains("network error")
+        || low.contains("error sending request")
+    {
+        return PoolErrorKind::Transient;
+    }
+    PoolErrorKind::Fatal
+}
+
+fn extend_cooldown_until(st: &mut AccountRuntimeState, candidate: Instant) {
+    st.cooldown_until = Some(match st.cooldown_until {
+        Some(existing) => existing.max(candidate),
+        None => candidate,
+    });
+}
+
+fn select_candidate_index_locked(
+    pool: &mut PoolState,
+    pool_key: &str,
+    strategy: PoolScheduleStrategy,
+    candidates: &[GoogleAccount],
+    drive_id: &str,
+    exclude_ids: &HashSet<String>,
+    require_write: bool,
+) -> PoolSelectionOutcome {
+    let now = Instant::now();
+
+    let eligible: Vec<usize> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.enabled && (!require_write || !a.read_only_lock))
+        .filter(|(_, a)| !exclude_ids.contains(&a.id))
+        .filter(|(_, a)| {
+            let st = pool.health.get(&a.id);
+            let is_dead = st.and_then(|s| s.dead_reason.as_ref()).is_some();
+            let is_read_denied = !drive_id.is_empty()
+                && st
+                    .and_then(|s| s.read_denied_drives.get(drive_id))
+                    .is_some_and(|&until| until > now);
+            let is_write_denied = require_write
+                && !drive_id.is_empty()
+                && st
+                    .and_then(|s| s.write_denied_drives.get(drive_id))
+                    .is_some_and(|&until| until > now);
+            !is_dead && !is_read_denied && !is_write_denied
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+
+    if eligible.is_empty() {
+        return PoolSelectionOutcome::Unavailable;
+    }
+
+    let healthy: Vec<usize> = eligible
+        .iter()
+        .copied()
+        .filter(|&idx| {
+            pool.health
+                .get(&candidates[idx].id)
+                .and_then(|s| s.cooldown_until)
+                .map(|u| u <= now)
+                .unwrap_or(true)
+        })
+        .collect();
+
+    if healthy.is_empty() {
+        let earliest_until = eligible
+            .iter()
+            .filter_map(|&idx| {
+                pool.health
+                    .get(&candidates[idx].id)
+                    .and_then(|s| s.cooldown_until)
+            })
+            .min()
+            .unwrap_or(now);
+        return PoolSelectionOutcome::AllCooling { earliest_until };
+    }
+
+    let chosen_idx = match strategy {
+        PoolScheduleStrategy::Failover => healthy[0],
+        PoolScheduleStrategy::RoundRobin => {
+            let cursor = pool.rr_cursors.entry(pool_key.to_string()).or_insert(0);
+            let pos = *cursor % healthy.len();
+            *cursor = (*cursor + 1) % healthy.len();
+            healthy[pos]
+        }
+        PoolScheduleStrategy::LeastInflight => {
+            let cursor = pool.rr_cursors.entry(pool_key.to_string()).or_insert(0);
+            let start_off = *cursor % healthy.len();
+            *cursor = (*cursor + 1) % healthy.len();
+            let mut best_idx = healthy[start_off];
+            let mut best_score = (usize::MAX, u64::MAX);
+            for i in 0..healthy.len() {
+                let idx = healthy[(start_off + i) % healthy.len()];
+                let st = pool.health.get(&candidates[idx].id);
+                let inflight = st.map(|s| s.inflight).unwrap_or(0);
+                let lat = st.map(|s| s.avg_latency_ms as u64).unwrap_or(0);
+                let score = (inflight, lat);
+                if score < best_score {
+                    best_score = score;
+                    best_idx = idx;
+                }
+            }
+            best_idx
+        }
+    };
+
+    PoolSelectionOutcome::Ready(chosen_idx)
+}
+
+pub(in crate::gdrive) fn format_all_cooling_error(remaining: Duration) -> anyhow::Error {
+    anyhow!(
+        "号池内所有可用账号均处于限流冷却中（预计 {} 秒后恢复，HTTP 429 rateLimitExceeded）",
+        remaining.as_secs().max(1)
+    )
+}
+
 impl GoogleDriveHub {
-    pub fn classify_error(err_msg: &str) -> PoolErrorKind {
-        Self::classify_error_for_op(err_msg, false)
-    }
-
-    /// Classifies errors for drive-scoped calls (such as `startPageToken`, shard pulls,
-    /// and drive role probes) where HTTP 404 / `teamDriveFileNotFound` indicates lost drive access.
-    pub fn classify_drive_scoped_error(err_msg: &str) -> PoolErrorKind {
-        match Self::classify_error(err_msg) {
-            PoolErrorKind::NotFound => PoolErrorKind::DriveDenied,
-            other => other,
-        }
-    }
-
-    fn is_not_found_error(err_msg: &str) -> bool {
-        let low = err_msg.to_ascii_lowercase();
-        low.contains("http 404") || low.contains("(404") || low.contains("teamdrivefilenotfound")
-    }
-
-    pub fn classify_error_for_op(err_msg: &str, require_write: bool) -> PoolErrorKind {
-        let low = err_msg.to_ascii_lowercase();
-        if low.contains("invalid_grant")
-            || low.contains("unauthorized_client")
-            || low.contains("invalid_client")
-            || low.contains("token refresh failed (400")
-            || low.contains("token refresh failed (401")
-            || low.contains("http 401")
-            || low.contains("(401")
-            || low.contains("令牌刷新失败 (http 400")
-            || low.contains("令牌刷新失败 (http 401")
-        {
-            return PoolErrorKind::AuthDead;
-        }
-        if low.contains("downloadquotaexceeded") {
-            return PoolErrorKind::DownloadQuota;
-        }
-        if low.contains("dailylimitexceeded") {
-            return PoolErrorKind::DailyQuota;
-        }
-        if low.contains("ratelimitexceeded")
-            || low.contains("userratelimitexceeded")
-            || low.contains("http 429")
-            || low.contains("(429")
-        {
-            return PoolErrorKind::RateLimited;
-        }
-        let is_forbidden = low.contains("http 403")
-            || low.contains("(403")
-            || low.contains("insufficientfilepermissions");
-        let is_not_found = low.contains("http 404")
-            || low.contains("(404")
-            || low.contains("teamdrivefilenotfound");
-        if require_write {
-            if is_forbidden {
-                return PoolErrorKind::WriteDenied;
-            }
-            // Write HTTP 404 (missing file or expired upload session) must not poison drive state.
-            if is_not_found {
-                return PoolErrorKind::Fatal;
-            }
-        } else {
-            if is_forbidden {
-                return PoolErrorKind::DriveDenied;
-            }
-            if is_not_found {
-                return PoolErrorKind::NotFound;
-            }
-        }
-        if low.contains("http 5")
-            || low.contains("(500")
-            || low.contains("(502")
-            || low.contains("(503")
-            || low.contains("(504")
-            || low.contains("timed out")
-            || low.contains("timeout")
-            || low.contains("connection")
-            || low.contains("interrupted")
-            || low.contains("unexpected eof")
-            || low.contains("incomplete")
-            || low.contains("reset by peer")
-            || low.contains("broken pipe")
-            || low.contains("network error")
-            || low.contains("error sending request")
-        {
-            return PoolErrorKind::Transient;
-        }
-        PoolErrorKind::Fatal
-    }
-
-    fn extend_cooldown_until(st: &mut AccountRuntimeState, candidate: Instant) {
-        st.cooldown_until = Some(match st.cooldown_until {
-            Some(existing) => existing.max(candidate),
-            None => candidate,
-        });
-    }
-
     pub(in crate::gdrive) fn apply_retry_after_cooldown(
         &self,
         account_id: &str,
@@ -249,7 +349,7 @@ impl GoogleDriveHub {
         let deadline = Instant::now() + retry_after;
         let mut pool = self.inner.pool.lock();
         let st = pool.health.entry(account_id.to_string()).or_default();
-        Self::extend_cooldown_until(st, deadline);
+        extend_cooldown_until(st, deadline);
     }
 
     pub(in crate::gdrive) fn is_account_cooling(&self, account_id: &str) -> bool {
@@ -296,13 +396,13 @@ impl GoogleDriveHub {
                             Duration::from_secs(secs)
                         }
                     };
-                    Self::extend_cooldown_until(st, now + dur);
+                    extend_cooldown_until(st, now + dur);
                 }
                 PoolErrorKind::DailyQuota => {
-                    Self::extend_cooldown_until(st, now + Duration::from_secs(3600));
+                    extend_cooldown_until(st, now + Duration::from_secs(3600));
                 }
                 PoolErrorKind::DownloadQuota => {
-                    Self::extend_cooldown_until(st, now + Duration::from_secs(base * 2));
+                    extend_cooldown_until(st, now + Duration::from_secs(base * 2));
                 }
                 PoolErrorKind::AuthDead => {
                     st.dead_reason = Some(raw_err.chars().take(180).collect());
@@ -324,7 +424,7 @@ impl GoogleDriveHub {
                 PoolErrorKind::NotFound => {}
                 PoolErrorKind::Transient => {
                     if st.consecutive_failures >= 3 {
-                        Self::extend_cooldown_until(st, now + Duration::from_secs(30));
+                        extend_cooldown_until(st, now + Duration::from_secs(30));
                     }
                 }
                 PoolErrorKind::Fatal => {}
@@ -353,100 +453,6 @@ impl GoogleDriveHub {
         }
     }
 
-    fn select_candidate_index_locked(
-        pool: &mut PoolState,
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        candidates: &[GoogleAccount],
-        drive_id: &str,
-        exclude_ids: &HashSet<String>,
-        require_write: bool,
-    ) -> PoolSelectionOutcome {
-        let now = Instant::now();
-
-        let eligible: Vec<usize> = candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.enabled && (!require_write || !a.read_only_lock))
-            .filter(|(_, a)| !exclude_ids.contains(&a.id))
-            .filter(|(_, a)| {
-                let st = pool.health.get(&a.id);
-                let is_dead = st.and_then(|s| s.dead_reason.as_ref()).is_some();
-                let is_read_denied = !drive_id.is_empty()
-                    && st
-                        .and_then(|s| s.read_denied_drives.get(drive_id))
-                        .is_some_and(|&until| until > now);
-                let is_write_denied = require_write
-                    && !drive_id.is_empty()
-                    && st
-                        .and_then(|s| s.write_denied_drives.get(drive_id))
-                        .is_some_and(|&until| until > now);
-                !is_dead && !is_read_denied && !is_write_denied
-            })
-            .map(|(idx, _)| idx)
-            .collect();
-
-        if eligible.is_empty() {
-            return PoolSelectionOutcome::Unavailable;
-        }
-
-        let healthy: Vec<usize> = eligible
-            .iter()
-            .copied()
-            .filter(|&idx| {
-                pool.health
-                    .get(&candidates[idx].id)
-                    .and_then(|s| s.cooldown_until)
-                    .map(|u| u <= now)
-                    .unwrap_or(true)
-            })
-            .collect();
-
-        if healthy.is_empty() {
-            let earliest_until = eligible
-                .iter()
-                .filter_map(|&idx| {
-                    pool.health
-                        .get(&candidates[idx].id)
-                        .and_then(|s| s.cooldown_until)
-                })
-                .min()
-                .unwrap_or(now);
-            return PoolSelectionOutcome::AllCooling { earliest_until };
-        }
-
-        let chosen_idx = match strategy {
-            PoolScheduleStrategy::Failover => healthy[0],
-            PoolScheduleStrategy::RoundRobin => {
-                let cursor = pool.rr_cursors.entry(pool_key.to_string()).or_insert(0);
-                let pos = *cursor % healthy.len();
-                *cursor = (*cursor + 1) % healthy.len();
-                healthy[pos]
-            }
-            PoolScheduleStrategy::LeastInflight => {
-                let cursor = pool.rr_cursors.entry(pool_key.to_string()).or_insert(0);
-                let start_off = *cursor % healthy.len();
-                *cursor = (*cursor + 1) % healthy.len();
-                let mut best_idx = healthy[start_off];
-                let mut best_score = (usize::MAX, u64::MAX);
-                for i in 0..healthy.len() {
-                    let idx = healthy[(start_off + i) % healthy.len()];
-                    let st = pool.health.get(&candidates[idx].id);
-                    let inflight = st.map(|s| s.inflight).unwrap_or(0);
-                    let lat = st.map(|s| s.avg_latency_ms as u64).unwrap_or(0);
-                    let score = (inflight, lat);
-                    if score < best_score {
-                        best_score = score;
-                        best_idx = idx;
-                    }
-                }
-                best_idx
-            }
-        };
-
-        PoolSelectionOutcome::Ready(chosen_idx)
-    }
-
     /// Selects the best healthy account from `candidates` using the pool's scheduling strategy.
     /// Returns `None` when all eligible candidates are cooling down or unavailable.
     pub fn select_from_pool(
@@ -460,7 +466,7 @@ impl GoogleDriveHub {
     ) -> Option<GoogleAccount> {
         let outcome = {
             let mut pool = self.inner.pool.lock();
-            Self::select_candidate_index_locked(
+            select_candidate_index_locked(
                 &mut pool,
                 pool_key,
                 strategy,
@@ -489,7 +495,7 @@ impl GoogleDriveHub {
     ) -> PoolBeginOutcome {
         let idx = {
             let mut pool = self.inner.pool.lock();
-            match Self::select_candidate_index_locked(
+            match select_candidate_index_locked(
                 &mut pool,
                 pool_key,
                 strategy,
@@ -528,7 +534,7 @@ impl GoogleDriveHub {
         require_write: bool,
     ) -> PoolSelectionOutcome {
         let mut pool = self.inner.pool.lock();
-        Self::select_candidate_index_locked(
+        select_candidate_index_locked(
             &mut pool,
             pool_key,
             strategy,
@@ -536,13 +542,6 @@ impl GoogleDriveHub {
             drive_id,
             exclude_ids,
             require_write,
-        )
-    }
-
-    pub(in crate::gdrive) fn format_all_cooling_error(remaining: Duration) -> anyhow::Error {
-        anyhow!(
-            "号池内所有可用账号均处于限流冷却中（预计 {} 秒后恢复，HTTP 429 rateLimitExceeded）",
-            remaining.as_secs().max(1)
         )
     }
 
@@ -598,7 +597,7 @@ impl GoogleDriveHub {
                         continue;
                     }
                     if attempts == 0 {
-                        last_err = Self::format_all_cooling_error(remaining);
+                        last_err = format_all_cooling_error(remaining);
                     }
                     break;
                 }
@@ -652,7 +651,7 @@ impl GoogleDriveHub {
                 }
                 Err(e) => {
                     let msg = format!("{:#}", e);
-                    let kind = Self::classify_error_for_op(&msg, opts.require_writable);
+                    let kind = classify_error_for_op(&msg, opts.require_writable);
                     last_error_kind = Some(kind);
                     // Count at most one consecutive-failure increment per account per pooled call
                     // so internal single-account retries do not self-trip the 3-failure cooldown.
@@ -702,7 +701,7 @@ impl GoogleDriveHub {
                     }
                     if opts.require_writable
                         && kind == PoolErrorKind::Fatal
-                        && Self::is_not_found_error(&msg)
+                        && is_not_found_error(&msg)
                     {
                         write_not_found_hits += 1;
                         if write_not_found_hits < 2 {

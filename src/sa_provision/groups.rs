@@ -1,4 +1,3 @@
-use crate::gdrive::GoogleDriveHub;
 use crate::models::{DriveRecord, GcpProjectBrief, GoogleAccount, OrgGroupBrief};
 use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
@@ -75,7 +74,7 @@ impl SaProvisionService {
     /// Saves a free `@googlegroups.com` email into local KV history (most-recent-first, max 30).
     pub async fn record_free_group_history(&self, email: &str) -> Result<()> {
         let norm = email.trim().to_ascii_lowercase();
-        if !GoogleDriveHub::is_free_google_group_email(&norm) {
+        if !crate::gdrive::is_free_google_group_email(&norm) {
             return Ok(());
         }
         let mut items = self.list_free_group_history().await?;
@@ -94,7 +93,7 @@ impl SaProvisionService {
         Ok(list
             .into_iter()
             .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| GoogleDriveHub::is_free_google_group_email(s))
+            .filter(|s| crate::gdrive::is_free_google_group_email(s))
             .collect())
     }
 
@@ -114,7 +113,7 @@ impl SaProvisionService {
         for p in perms {
             let em = p.email_address.trim().to_ascii_lowercase();
             if !p.perm_type.eq_ignore_ascii_case("group")
-                || !GoogleDriveHub::is_free_google_group_email(&em)
+                || !crate::gdrive::is_free_google_group_email(&em)
             {
                 continue;
             }
@@ -165,7 +164,7 @@ impl SaProvisionService {
         let mut out: Vec<serde_json::Value> = by_email
             .into_iter()
             .map(|(email, (drive_names, from_history))| {
-                let manage_url = GoogleDriveHub::free_google_group_manage_url(&email);
+                let manage_url = crate::gdrive::free_google_group_manage_url(&email);
                 let source = if !drive_names.is_empty() {
                     "drive_permissions"
                 } else if from_history {

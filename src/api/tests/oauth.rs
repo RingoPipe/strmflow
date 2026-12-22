@@ -11,7 +11,7 @@ use std::sync::Arc;
 #[test]
 fn test_custom_oauth_scopes_and_inplace_reauth_preserves_identity() {
     // 1. Composable scope resolution deduplicates and appends userinfo.email
-    let resolved = GoogleDriveHub::resolve_oauth_scopes(
+    let resolved = crate::gdrive::resolve_oauth_scopes(
         "readonly",
         &[
             "https://www.googleapis.com/auth/drive".to_string(),
@@ -25,7 +25,7 @@ fn test_custom_oauth_scopes_and_inplace_reauth_preserves_identity() {
     assert!(!resolved.contains("cloud-platform"));
 
     // 2. URL includes custom scope + login_hint
-    let url = GoogleDriveHub::build_oauth_authorize_url_with_options(
+    let url = crate::gdrive::build_oauth_authorize_url_with_options(
         "cid-1",
         "https://strmflow.example.com/api/oauth/callback",
         "readonly",

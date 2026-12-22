@@ -543,7 +543,7 @@ async fn test_resumable_truncated_completion_json_exhaustion_classifies_transien
         chunk_msg
     );
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(&chunk_msg, true),
+        crate::gdrive::classify_error_for_op(&chunk_msg, true),
         PoolErrorKind::Transient
     );
 
@@ -569,7 +569,7 @@ async fn test_resumable_truncated_completion_json_exhaustion_classifies_transien
         empty_msg
     );
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(&empty_msg, true),
+        crate::gdrive::classify_error_for_op(&empty_msg, true),
         PoolErrorKind::Transient
     );
 }

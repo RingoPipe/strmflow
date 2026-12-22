@@ -957,7 +957,7 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
         .await
         .expect_err("pooled download must not bypass active cooldown when all members are cooling");
     assert_eq!(
-        GoogleDriveHub::classify_error(&rl_err.to_string()),
+        strmflow::gdrive::classify_error(&rl_err.to_string()),
         PoolErrorKind::RateLimited
     );
     let seen = mock_state.seen_bearers.lock().clone();

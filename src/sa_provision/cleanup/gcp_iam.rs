@@ -1,5 +1,4 @@
 use super::{CleanupFailureTracker, CleanupJobCtx};
-use crate::gdrive::GoogleDriveHub;
 use crate::models::{
     GcpSaCleanupItem, GoogleAccount, SaCleanupReport, SaCleanupReq, SaProvisionStepLog,
 };
@@ -136,7 +135,7 @@ impl SaProvisionService {
         let mut by_project: HashMap<String, Vec<String>> = HashMap::new();
         for acc in target_sa_accounts {
             let em = acc.email.trim().to_string();
-            if !GoogleDriveHub::is_user_managed_sa_email(&em) {
+            if !crate::gdrive::is_user_managed_sa_email(&em) {
                 failure_tracker.block_email(&em);
                 report.errors.push(format!(
                     "安全跳过非用户自建 SA（{}），避免误删 Google 系统账号",
@@ -146,7 +145,7 @@ impl SaProvisionService {
             }
             let pid = if !acc.sa_project_id.trim().is_empty() {
                 acc.sa_project_id.trim().to_string()
-            } else if let Some(inferred) = GoogleDriveHub::extract_gcp_project_from_sa_email(&em) {
+            } else if let Some(inferred) = crate::gdrive::extract_gcp_project_from_sa_email(&em) {
                 inferred
             } else {
                 failure_tracker.block_email(&em);

@@ -1,5 +1,4 @@
 use super::{CleanupFailureTracker, CleanupJobCtx};
-use crate::gdrive::GoogleDriveHub;
 use crate::models::{
     DrivePermissionBrief, DriveRecord, GoogleAccount, SaCleanupReport, SaCleanupReq,
     SaProvisionStepLog, SaRevokeItem,
@@ -148,7 +147,7 @@ impl SaProvisionService {
                 return;
             }
         };
-        let matched = GoogleDriveHub::match_permissions_for_revoke(&perms, drive_targets);
+        let matched = crate::gdrive::match_permissions_for_revoke(&perms, drive_targets);
         for perm in matched {
             if !self
                 .cleanup_revoke_single_permission(

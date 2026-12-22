@@ -6,6 +6,115 @@ use axum::body::Bytes;
 use chrono::{DateTime, Utc};
 use serde_json::json;
 
+pub(in crate::gdrive) fn parse_file_json(
+    f: &serde_json::Value,
+    drive_id: &str,
+) -> Option<CloudNode> {
+    let id = f.get("id")?.as_str()?.to_string();
+    let name = f.get("name")?.as_str().unwrap_or_default().to_string();
+    let raw_mime = f
+        .get("mimeType")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let shortcut_target_id = f
+        .pointer("/shortcutDetails/targetId")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let shortcut_target_mime = f
+        .pointer("/shortcutDetails/targetMimeType")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    let effective_mime =
+        if raw_mime == "application/vnd.google-apps.shortcut" && !shortcut_target_mime.is_empty() {
+            shortcut_target_mime.as_str()
+        } else {
+            raw_mime
+        };
+    let is_dir = effective_mime == "application/vnd.google-apps.folder";
+
+    let parent_id = f
+        .get("parents")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or(if drive_id == "root" { "root" } else { "" })
+        .to_string();
+
+    let size = f
+        .get("size")
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .or_else(|| v.as_i64())
+        })
+        .unwrap_or(0);
+    let md5_checksum = f
+        .get("md5Checksum")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let modified_time = f
+        .get("modifiedTime")
+        .and_then(|v| v.as_str())
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.timestamp())
+        .unwrap_or(0);
+
+    Some(CloudNode {
+        id,
+        drive_id: drive_id.to_string(),
+        parent_id,
+        name,
+        mime_type: effective_mime.to_string(),
+        is_dir,
+        size,
+        md5_checksum,
+        modified_time,
+        shortcut_target_id,
+        shortcut_target_mime,
+        trashed: false,
+    })
+}
+
+/// Maps Google Drive `capabilities` object into `(role, can_read, can_upload, can_trash_move)`.
+pub fn classify_drive_capabilities(
+    caps: &serde_json::Value,
+    is_team_drive: bool,
+) -> (String, bool, bool, bool) {
+    let b = |k: &str| caps.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let can_manage = b("canManageMembers");
+    let can_trash =
+        b("canTrashChildren") || b("canDeleteChildren") || b("canMoveChildrenWithinDrive");
+    let can_add = b("canAddChildren");
+    let can_comment = b("canComment");
+    let can_edit = b("canEdit");
+
+    if is_team_drive {
+        if can_manage {
+            ("manager".to_string(), true, true, true)
+        } else if can_trash {
+            ("content_manager".to_string(), true, true, true)
+        } else if can_add {
+            ("contributor".to_string(), true, true, false)
+        } else if can_comment {
+            ("commenter".to_string(), true, false, false)
+        } else {
+            ("viewer".to_string(), true, false, false)
+        }
+    } else if can_trash || can_edit {
+        ("manager".to_string(), true, true, true)
+    } else if can_add {
+        ("contributor".to_string(), true, true, false)
+    } else if can_comment {
+        ("commenter".to_string(), true, false, false)
+    } else {
+        ("viewer".to_string(), true, false, false)
+    }
+}
+
 impl GoogleDriveHub {
     /// Uploads or overwrites a metadata file on Google Drive.
     /// Guarded by `account.read_only_lock`; never modifies video files or deletes remote files.
@@ -108,7 +217,7 @@ impl GoogleDriveHub {
                     }
                 };
                 let val: serde_json::Value = serde_json::from_str(&txt)?;
-                let node = Self::parse_file_json(&val, drive_id)
+                let node = parse_file_json(&val, drive_id)
                     .ok_or_else(|| anyhow!("解析已上传的元数据节点信息失败"))?;
                 Ok(TransferSuccessOutcome::Done(node))
             },
@@ -208,7 +317,7 @@ impl GoogleDriveHub {
             let val = self.get_json_with_retry(acc, &files_url, &q).await?;
             if let Some(files) = val.get("files").and_then(|v| v.as_array()) {
                 for f in files {
-                    if let Some(mut node) = Self::parse_file_json(f, drive_id) {
+                    if let Some(mut node) = parse_file_json(f, drive_id) {
                         if node.parent_id.is_empty() {
                             node.parent_id = pid.to_string();
                         }
@@ -259,8 +368,8 @@ impl GoogleDriveHub {
         });
         let url = self.drive_v3_url("/files");
         let val = self.post_json_with_retry(acc, &url, &q, &body).await?;
-        let mut node = Self::parse_file_json(&val, drive_id)
-            .ok_or_else(|| anyhow!("解析新建文件夹节点信息失败"))?;
+        let mut node =
+            parse_file_json(&val, drive_id).ok_or_else(|| anyhow!("解析新建文件夹节点信息失败"))?;
         if node.parent_id.is_empty() {
             node.parent_id = pid.to_string();
         }
@@ -294,8 +403,8 @@ impl GoogleDriveHub {
         }
         let url = self.drive_v3_url(&format!("/files/{}/copy", file_id));
         let val = self.post_json_with_retry(acc, &url, &q, &body).await?;
-        let mut node = Self::parse_file_json(&val, drive_id)
-            .ok_or_else(|| anyhow!("解析复制文件节点信息失败"))?;
+        let mut node =
+            parse_file_json(&val, drive_id).ok_or_else(|| anyhow!("解析复制文件节点信息失败"))?;
         if node.parent_id.is_empty() {
             node.parent_id = pid.to_string();
         }
@@ -334,116 +443,6 @@ impl GoogleDriveHub {
         Ok(has)
     }
 
-    pub(in crate::gdrive) fn parse_file_json(
-        f: &serde_json::Value,
-        drive_id: &str,
-    ) -> Option<CloudNode> {
-        let id = f.get("id")?.as_str()?.to_string();
-        let name = f.get("name")?.as_str().unwrap_or_default().to_string();
-        let raw_mime = f
-            .get("mimeType")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        let shortcut_target_id = f
-            .pointer("/shortcutDetails/targetId")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let shortcut_target_mime = f
-            .pointer("/shortcutDetails/targetMimeType")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-
-        let effective_mime = if raw_mime == "application/vnd.google-apps.shortcut"
-            && !shortcut_target_mime.is_empty()
-        {
-            shortcut_target_mime.as_str()
-        } else {
-            raw_mime
-        };
-        let is_dir = effective_mime == "application/vnd.google-apps.folder";
-
-        let parent_id = f
-            .get("parents")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_str())
-            .unwrap_or(if drive_id == "root" { "root" } else { "" })
-            .to_string();
-
-        let size = f
-            .get("size")
-            .and_then(|v| {
-                v.as_str()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .or_else(|| v.as_i64())
-            })
-            .unwrap_or(0);
-        let md5_checksum = f
-            .get("md5Checksum")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let modified_time = f
-            .get("modifiedTime")
-            .and_then(|v| v.as_str())
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.timestamp())
-            .unwrap_or(0);
-
-        Some(CloudNode {
-            id,
-            drive_id: drive_id.to_string(),
-            parent_id,
-            name,
-            mime_type: effective_mime.to_string(),
-            is_dir,
-            size,
-            md5_checksum,
-            modified_time,
-            shortcut_target_id,
-            shortcut_target_mime,
-            trashed: false,
-        })
-    }
-
-    /// Maps Google Drive `capabilities` object into `(role, can_read, can_upload, can_trash_move)`.
-    pub fn classify_drive_capabilities(
-        caps: &serde_json::Value,
-        is_team_drive: bool,
-    ) -> (String, bool, bool, bool) {
-        let b = |k: &str| caps.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
-        let can_manage = b("canManageMembers");
-        let can_trash =
-            b("canTrashChildren") || b("canDeleteChildren") || b("canMoveChildrenWithinDrive");
-        let can_add = b("canAddChildren");
-        let can_comment = b("canComment");
-        let can_edit = b("canEdit");
-
-        if is_team_drive {
-            if can_manage {
-                ("manager".to_string(), true, true, true)
-            } else if can_trash {
-                ("content_manager".to_string(), true, true, true)
-            } else if can_add {
-                ("contributor".to_string(), true, true, false)
-            } else if can_comment {
-                ("commenter".to_string(), true, false, false)
-            } else {
-                ("viewer".to_string(), true, false, false)
-            }
-        } else if can_trash || can_edit {
-            ("manager".to_string(), true, true, true)
-        } else if can_add {
-            ("contributor".to_string(), true, true, false)
-        } else if can_comment {
-            ("commenter".to_string(), true, false, false)
-        } else {
-            ("viewer".to_string(), true, false, false)
-        }
-    }
-
     /// Probes an account's real Google Drive role/capabilities on a specific drive.
     pub async fn probe_account_drive_role(
         &self,
@@ -469,7 +468,7 @@ impl GoogleDriveHub {
             Ok(val) => {
                 let caps = val.get("capabilities").unwrap_or(&serde_json::Value::Null);
                 let (role, can_read, can_upload, can_trash_move) =
-                    Self::classify_drive_capabilities(caps, is_team_drive);
+                    classify_drive_capabilities(caps, is_team_drive);
                 AccountDriveRole {
                     account_id: acc.id.clone(),
                     drive_id: drive_id.to_string(),
@@ -483,7 +482,7 @@ impl GoogleDriveHub {
             }
             Err(e) => {
                 let msg = e.to_string();
-                let kind = Self::classify_drive_scoped_error(&msg);
+                let kind = super::super::classify_drive_scoped_error(&msg);
                 let role = if kind == PoolErrorKind::DriveDenied {
                     "no_access".to_string()
                 } else {

@@ -21,7 +21,7 @@ fn test_service_account_json_parse_and_rs256_jwt_signing() {
     ]))
     .unwrap();
 
-    let parsed = GoogleDriveHub::parse_service_account_jsons(&raw_json).unwrap();
+    let parsed = crate::gdrive::parse_service_account_jsons(&raw_json).unwrap();
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].project_id, "proj-alpha");
 
@@ -31,7 +31,7 @@ fn test_service_account_json_parse_and_rs256_jwt_signing() {
     acc.sa_private_key = parsed[0].private_key.clone();
     acc.sa_project_id = parsed[0].project_id.clone();
 
-    let jwt = GoogleDriveHub::sign_service_account_jwt(&acc, 1700000000).unwrap();
+    let jwt = crate::gdrive::sign_service_account_jwt(&acc, 1700000000).unwrap();
     let parts: Vec<&str> = jwt.split('.').collect();
     assert_eq!(parts.len(), 3);
     let claims_bytes = URL_SAFE_NO_PAD.decode(parts[1]).unwrap();
@@ -281,7 +281,7 @@ async fn test_get_access_token_rejects_disallowed_token_uri_and_redacts_upstream
         err_msg
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(&err_msg),
+        crate::gdrive::classify_error(&err_msg),
         PoolErrorKind::AuthDead,
         "400 token refresh failure must still classify as AuthDead"
     );
@@ -506,7 +506,7 @@ async fn test_get_access_token_429_retry_after_cooldown_and_concurrent_backoff()
             .unwrap()
             .expect_err("concurrent callers during 429 backoff must fail");
         assert_eq!(
-            GoogleDriveHub::classify_error(&err.to_string()),
+            crate::gdrive::classify_error(&err.to_string()),
             PoolErrorKind::RateLimited
         );
     }

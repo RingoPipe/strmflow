@@ -366,7 +366,7 @@ impl MetadataTransferPipeline {
                     }
                     Err(e) => {
                         if !item.use_local_mount
-                            && GoogleDriveHub::classify_error(&e.to_string())
+                            && crate::gdrive::classify_error(&e.to_string())
                                 == PoolErrorKind::RateLimited
                         {
                             if let Some((prev, next)) = lim.record_rate_limit() {
@@ -1330,7 +1330,7 @@ mod tests {
         );
         for (_, err_msg) in &rl_outcome.errors {
             assert_eq!(
-                GoogleDriveHub::classify_error(err_msg),
+                crate::gdrive::classify_error(err_msg),
                 PoolErrorKind::RateLimited,
                 "unexpected error classification: {}",
                 err_msg

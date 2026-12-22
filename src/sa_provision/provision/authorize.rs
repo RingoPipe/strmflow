@@ -1,5 +1,4 @@
 use super::ProvisionJobCtx;
-use crate::gdrive::GoogleDriveHub;
 use crate::models::{
     DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRunReport, SaProvisionRunReq,
     SaProvisionStepLog,
@@ -431,7 +430,7 @@ impl SaProvisionService {
             .filter(|em| !existing_by_email.contains_key(&em.to_lowercase()))
             .count();
         if let Err(e) =
-            GoogleDriveHub::check_drive_member_headroom(existing_perms.len(), new_unique, 595)
+            crate::gdrive::check_drive_member_headroom(existing_perms.len(), new_unique, 595)
         {
             let msg = format!("网盘「{}」：{}", drv.drive_name, e);
             report.errors.push(msg.clone());

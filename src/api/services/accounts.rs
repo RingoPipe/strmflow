@@ -551,7 +551,7 @@ async fn probe_single_account_audit(
         }
         Err(e) => {
             let msg = e.to_string();
-            let kind = GoogleDriveHub::classify_error(&msg);
+            let kind = crate::gdrive::classify_error(&msg);
             guard.mark_error();
             hub.record_pool_error(&acc.id, "", kind, 60, &msg);
             let (st_str, friendly) = classify_audit_token_error(is_sa, &msg);
@@ -1078,7 +1078,7 @@ async fn validate_sa_private_keys_blocking(
                 read_only_lock: item.read_only_lock,
                 created_at: Utc::now(),
             };
-            GoogleDriveHub::sign_service_account_jwt(&dry_acc, now_ts)?;
+            crate::gdrive::sign_service_account_jwt(&dry_acc, now_ts)?;
         }
         Ok(())
     })
@@ -1091,7 +1091,7 @@ pub(in crate::api) async fn import_service_accounts_service(
     coord: &SyncCoordinator,
     input: ImportServiceAccountsInput,
 ) -> Result<ImportServiceAccountsOutcome, ServiceError> {
-    let parsed = GoogleDriveHub::parse_service_account_jsons(&input.sa_json_text)
+    let parsed = crate::gdrive::parse_service_account_jsons(&input.sa_json_text)
         .map_err(bad_request_service_err)?;
     for item in &parsed {
         crate::models::validate_google_token_uri(&item.token_uri)

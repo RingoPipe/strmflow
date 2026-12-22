@@ -1,4 +1,3 @@
-use crate::gdrive::GoogleDriveHub;
 use crate::job_control::JobControl;
 use crate::models::{
     DriveAdminCheckItem, DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRevokeReport,
@@ -417,7 +416,7 @@ impl SaProvisionService {
                 return;
             }
         };
-        let matched = GoogleDriveHub::match_permissions_for_revoke(&perms, target_emails);
+        let matched = crate::gdrive::match_permissions_for_revoke(&perms, target_emails);
         for p in matched {
             self.revoke_single_permission(admin_acc, drv, p, dry_run, report)
                 .await;
@@ -492,6 +491,7 @@ mod drop_cancel_tests {
     use super::*;
     use crate::db::Database;
     use crate::engine::SyncCoordinator;
+    use crate::gdrive::GoogleDriveHub;
     use crate::integrations::IntegrationDispatcher;
     use crate::models::GoogleAuthType;
     use axum::{routing::get, Json, Router};
