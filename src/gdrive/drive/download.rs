@@ -1,7 +1,10 @@
+use super::super::http::{read_bounded_error_text, MAX_GDRIVE_ERROR_BODY_BYTES};
+use super::super::{ControlledTokenOutcome, RequestAbortCtx};
 use super::GdriveDriveClient;
 use super::{
     is_retryable_transfer_status, TransferRetryCtx, TransferSuccessOutcome, TRANSFER_MAX_RETRIES,
 };
+use crate::job_control::JobControl;
 use crate::models::GoogleAccount;
 use crate::path_utils::{compact_temp_token, to_windows_io_path};
 use anyhow::{anyhow, bail, Result};
@@ -111,18 +114,53 @@ impl Drop for PartFileGuard {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::gdrive) struct StreamDownloadOptions<'a> {
+    pub range_header: Option<&'a str>,
+    pub policy: StreamDownloadRetryPolicy,
+    pub control: Option<&'a JobControl>,
+}
+
 impl GdriveDriveClient<'_> {
     pub async fn download_file_bytes(&self, acc: &GoogleAccount, file_id: &str) -> Result<Vec<u8>> {
-        self.download_file_bytes_with_limit(acc, file_id, MAX_DOWNLOAD_FILE_BYTES)
+        self.download_file_bytes_controlled(acc, file_id, None)
             .await
     }
 
+    pub async fn download_file_bytes_controlled(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        control: Option<&JobControl>,
+    ) -> Result<Vec<u8>> {
+        self.download_file_bytes_with_limit_controlled(
+            acc,
+            file_id,
+            MAX_DOWNLOAD_FILE_BYTES,
+            control,
+        )
+        .await
+    }
+
+    #[cfg(test)]
     pub(in crate::gdrive) async fn download_file_bytes_with_limit(
         &self,
         acc: &GoogleAccount,
         file_id: &str,
         max_bytes: usize,
     ) -> Result<Vec<u8>> {
+        self.download_file_bytes_with_limit_controlled(acc, file_id, max_bytes, None)
+            .await
+    }
+
+    pub(in crate::gdrive) async fn download_file_bytes_with_limit_controlled(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        max_bytes: usize,
+        control: Option<&JobControl>,
+    ) -> Result<Vec<u8>> {
+        let abort_ctx = control.map(|c| RequestAbortCtx::from_control(Some(c)));
         let client = self.inner.get_client();
         let file_url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
         let network_prefix = format!("Download file {}", file_id);
@@ -132,6 +170,7 @@ impl GdriveDriveClient<'_> {
             target_label: file_id,
             http_err_prefix: "下载云端文件失败",
             network_err_prefix: &network_prefix,
+            abort_ctx,
         };
 
         self.execute_transfer_with_retry(
@@ -175,7 +214,19 @@ impl GdriveDriveClient<'_> {
                         .unwrap_or(0),
                 );
                 let mut stream = resp.bytes_stream();
-                while let Some(chunk) = stream.next().await {
+                loop {
+                    let next_chunk = if let Some(ac) = abort_ctx.filter(|c| c.is_active()) {
+                        tokio::select! {
+                            biased;
+                            _ = ac.wait_aborted() => bail!("任务已取消"),
+                            chunk = stream.next() => chunk,
+                        }
+                    } else {
+                        stream.next().await
+                    };
+                    let Some(chunk) = next_chunk else {
+                        break;
+                    };
                     match chunk {
                         Ok(bytes) => {
                             let received_bytes = buf.len().saturating_add(bytes.len());
@@ -240,8 +291,17 @@ impl GdriveDriveClient<'_> {
         policy: StreamDownloadRetryPolicy,
     ) -> Result<reqwest::Response> {
         let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
-        self.download_file_stream_from_url_with_raw_range(acc, &url, file_id, range_header, policy)
-            .await
+        self.download_file_stream_from_url_with_options(
+            acc,
+            &url,
+            file_id,
+            StreamDownloadOptions {
+                range_header,
+                policy,
+                control: None,
+            },
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -251,12 +311,15 @@ impl GdriveDriveClient<'_> {
         url: &str,
         file_id: &str,
     ) -> Result<reqwest::Response> {
-        self.download_file_stream_from_url_with_raw_range(
+        self.download_file_stream_from_url_with_options(
             acc,
             url,
             file_id,
-            None,
-            StreamDownloadRetryPolicy::full(),
+            StreamDownloadOptions {
+                range_header: None,
+                policy: StreamDownloadRetryPolicy::full(),
+                control: None,
+            },
         )
         .await
     }
@@ -267,51 +330,102 @@ impl GdriveDriveClient<'_> {
         url: &str,
         file_id: &str,
         range_start: Option<u64>,
-        policy: StreamDownloadRetryPolicy,
+        opts: StreamDownloadOptions<'_>,
     ) -> Result<reqwest::Response> {
         let raw = range_start
             .filter(|&s| s > 0)
             .map(|s| format!("bytes={}-", s));
-        self.download_file_stream_from_url_with_raw_range(acc, url, file_id, raw.as_deref(), policy)
-            .await
+        self.download_file_stream_from_url_with_options(
+            acc,
+            url,
+            file_id,
+            StreamDownloadOptions {
+                range_header: raw.as_deref(),
+                policy: opts.policy,
+                control: opts.control,
+            },
+        )
+        .await
     }
 
-    async fn download_file_stream_from_url_with_raw_range(
+    pub(in crate::gdrive) async fn download_file_stream_from_url_with_options(
         &self,
         acc: &GoogleAccount,
         url: &str,
         file_id: &str,
-        range_header: Option<&str>,
-        policy: StreamDownloadRetryPolicy,
+        opts: StreamDownloadOptions<'_>,
     ) -> Result<reqwest::Response> {
+        let abort_ctx = opts.control.map(|c| RequestAbortCtx::from_control(Some(c)));
         let client = self.inner.get_transfer_client();
-        let max_attempts = policy.max_http_attempts.max(1);
+        let max_attempts = opts.policy.max_http_attempts.max(1);
         let mut attempt = 0u32;
         let mut refreshed_auth = false;
         loop {
-            self.inner.acquire_rate_slot_for(acc).await;
-            let token = self.inner.auth().get_access_token(acc, false).await?;
+            if abort_ctx.and_then(|ctx| ctx.check_aborted()).is_some() {
+                bail!("任务已取消");
+            }
+            if self
+                .inner
+                .acquire_rate_slot_for_controlled(acc, abort_ctx)
+                .await
+                .is_err()
+            {
+                bail!("任务已取消");
+            }
+            let token = match self
+                .inner
+                .auth()
+                .get_access_token_controlled(acc, false, abort_ctx)
+                .await?
+            {
+                ControlledTokenOutcome::Token(tok) => tok,
+                ControlledTokenOutcome::Aborted(_) => bail!("任务已取消"),
+            };
             let mut req = client
                 .get(url)
                 .bearer_auth(&token)
                 .query(&[("alt", "media"), ("supportsAllDrives", "true")]);
-            if let Some(r) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(r) = opts.range_header.map(str::trim).filter(|s| !s.is_empty()) {
                 req = req.header(reqwest::header::RANGE, r);
             }
-            match req.send().await {
+            let req_fut = req.send();
+            let send_res = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    _ = ctx.wait_aborted() => bail!("任务已取消"),
+                    r = req_fut => r,
+                }
+            } else {
+                req_fut.await
+            };
+            match send_res {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
                         return Ok(resp);
                     }
                     let retry_after = self.inner.parse_retry_after_headers(resp.headers());
-                    let txt = resp.text().await.unwrap_or_default();
+                    let txt =
+                        match read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, abort_ctx)
+                            .await
+                        {
+                            Ok(t) => t,
+                            Err(_) => bail!("任务已取消"),
+                        };
                     let can_refresh_auth =
                         !refreshed_auth && (attempt == 0 || attempt + 1 < max_attempts);
                     if status == reqwest::StatusCode::UNAUTHORIZED && can_refresh_auth {
                         refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("GET", "401");
-                        self.inner.auth().get_access_token(acc, true).await?;
+                        match self
+                            .inner
+                            .auth()
+                            .get_access_token_controlled(acc, true, abort_ctx)
+                            .await?
+                        {
+                            ControlledTokenOutcome::Token(_) => {}
+                            ControlledTokenOutcome::Aborted(_) => bail!("任务已取消"),
+                        }
                         continue;
                     }
                     let is_retryable = is_retryable_transfer_status(status, &txt);
@@ -332,13 +446,20 @@ impl GdriveDriveClient<'_> {
                             "5xx"
                         };
                         crate::metrics::record_gdrive_retry("GET", reason);
-                        if policy.sleep_on_retry {
+                        if opts.policy.sleep_on_retry {
                             let local_dur = self.transfer_backoff_duration(attempt);
                             let dur = super::super::http::compute_rate_limit_delay(
                                 local_dur,
                                 retry_after,
                             );
-                            tokio::time::sleep(dur).await;
+                            if self
+                                .inner
+                                .sleep_retry_backoff(dur, abort_ctx)
+                                .await
+                                .is_some()
+                            {
+                                bail!("任务已取消");
+                            }
                         }
                         attempt += 1;
                         continue;
@@ -348,8 +469,17 @@ impl GdriveDriveClient<'_> {
                 Err(e) => {
                     if attempt + 1 < max_attempts {
                         crate::metrics::record_gdrive_retry("GET", "network");
-                        if policy.sleep_on_retry {
-                            tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        if opts.policy.sleep_on_retry
+                            && self
+                                .inner
+                                .sleep_retry_backoff(
+                                    self.transfer_backoff_duration(attempt),
+                                    abort_ctx,
+                                )
+                                .await
+                                .is_some()
+                        {
+                            bail!("任务已取消");
                         }
                         attempt += 1;
                         continue;
@@ -367,24 +497,39 @@ impl GdriveDriveClient<'_> {
         file_id: &str,
         target: &Path,
     ) -> Result<u64> {
-        self.download_file_to_path_with_policy(
-            acc,
-            file_id,
-            target,
-            StreamDownloadRetryPolicy::full(),
-        )
-        .await
+        self.download_file_to_path_controlled(acc, file_id, target, None)
+            .await
     }
 
-    pub(in crate::gdrive) async fn download_file_to_path_with_policy(
+    pub async fn download_file_to_path_controlled(
         &self,
         acc: &GoogleAccount,
         file_id: &str,
         target: &Path,
-        policy: StreamDownloadRetryPolicy,
+        control: Option<&JobControl>,
+    ) -> Result<u64> {
+        self.download_file_to_path_with_options(
+            acc,
+            file_id,
+            target,
+            StreamDownloadOptions {
+                range_header: None,
+                policy: StreamDownloadRetryPolicy::full(),
+                control,
+            },
+        )
+        .await
+    }
+
+    pub(in crate::gdrive) async fn download_file_to_path_with_options(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        target: &Path,
+        opts: StreamDownloadOptions<'_>,
     ) -> Result<u64> {
         let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
-        self.download_file_to_path_from_url_with_policy(acc, &url, file_id, target, policy)
+        self.download_file_to_path_from_url_with_options(acc, &url, file_id, target, opts)
             .await
     }
 
@@ -396,26 +541,31 @@ impl GdriveDriveClient<'_> {
         file_id: &str,
         target: &Path,
     ) -> Result<u64> {
-        self.download_file_to_path_from_url_with_policy(
+        self.download_file_to_path_from_url_with_options(
             acc,
             url,
             file_id,
             target,
-            StreamDownloadRetryPolicy::full(),
+            StreamDownloadOptions {
+                range_header: None,
+                policy: StreamDownloadRetryPolicy::full(),
+                control: None,
+            },
         )
         .await
     }
 
-    pub(in crate::gdrive) async fn download_file_to_path_from_url_with_policy(
+    pub(in crate::gdrive) async fn download_file_to_path_from_url_with_options(
         &self,
         acc: &GoogleAccount,
         url: &str,
         file_id: &str,
         target: &Path,
-        policy: StreamDownloadRetryPolicy,
+        opts: StreamDownloadOptions<'_>,
     ) -> Result<u64> {
+        let abort_ctx = opts.control.map(|c| RequestAbortCtx::from_control(Some(c)));
         let initial_resp = self
-            .download_file_stream_from_url_with_range(acc, url, file_id, None, policy)
+            .download_file_stream_from_url_with_range(acc, url, file_id, None, opts)
             .await?;
         let mut expected_len: Option<u64> = if initial_resp.status() == reqwest::StatusCode::OK {
             initial_resp.content_length()
@@ -434,7 +584,7 @@ impl GdriveDriveClient<'_> {
         let io_target = to_windows_io_path(target).into_owned();
         let mut guard = PartFileGuard::new(part_path.clone());
 
-        let max_stream_attempts = policy.max_stream_attempts.max(1);
+        let max_stream_attempts = opts.policy.max_stream_attempts.max(1);
         let write_result: Result<u64> = async {
             let file = tokio::fs::File::create(&io_part_path).await?;
             let mut writer = BufWriter::with_capacity(STREAM_FILE_WRITE_BUF_BYTES, file);
@@ -445,7 +595,19 @@ impl GdriveDriveClient<'_> {
                 let mut stream = current_resp.bytes_stream();
                 let mut stream_err: Option<anyhow::Error> = None;
 
-                while let Some(chunk_res) = stream.next().await {
+                loop {
+                    let next_chunk = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                        tokio::select! {
+                            biased;
+                            _ = ctx.wait_aborted() => bail!("任务已取消"),
+                            chunk = stream.next() => chunk,
+                        }
+                    } else {
+                        stream.next().await
+                    };
+                    let Some(chunk_res) = next_chunk else {
+                        break;
+                    };
                     match chunk_res {
                         Ok(chunk) => {
                             writer.write_all(&chunk).await?;
@@ -480,8 +642,17 @@ impl GdriveDriveClient<'_> {
                     }
                     let _ = writer.flush().await;
                     crate::metrics::record_gdrive_retry("GET", "stream_resume");
-                    if policy.sleep_on_retry {
-                        tokio::time::sleep(self.transfer_backoff_duration(stream_attempt)).await;
+                    if opts.policy.sleep_on_retry
+                        && self
+                            .inner
+                            .sleep_retry_backoff(
+                                self.transfer_backoff_duration(stream_attempt),
+                                abort_ctx,
+                            )
+                            .await
+                            .is_some()
+                    {
+                        bail!("任务已取消");
                     }
 
                     let range_start = (total_bytes > 0).then_some(total_bytes);
@@ -491,7 +662,7 @@ impl GdriveDriveClient<'_> {
                             url,
                             file_id,
                             range_start,
-                            policy,
+                            opts,
                         )
                         .await
                     {
@@ -505,6 +676,9 @@ impl GdriveDriveClient<'_> {
                             continue;
                         }
                         Err(retry_err) => {
+                            if abort_ctx.and_then(|ctx| ctx.check_aborted()).is_some() {
+                                return Err(retry_err);
+                            }
                             if range_start.is_some()
                                 && retry_err.to_string().contains("(416")
                             {
@@ -512,7 +686,7 @@ impl GdriveDriveClient<'_> {
                                 total_bytes = 0;
                                 let fresh_resp = self
                                     .download_file_stream_from_url_with_range(
-                                        acc, url, file_id, None, policy,
+                                        acc, url, file_id, None, opts,
                                     )
                                     .await?;
                                 expected_len = fresh_resp.content_length();
