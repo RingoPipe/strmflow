@@ -1,0 +1,92 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { EmbyServerConfig } from '../../types/config';
+import { integrationsApi } from '../../api/integrations';
+import { useFieldErrors } from '../../hooks/useFieldErrors';
+import { notify } from '../../stores/toastStore';
+import { getErrorMessage } from '../../utils/error';
+import { validateForceRefreshPath } from './embyPluginHelpers';
+
+export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
+  const [rawForceServerId, setForceServerId] = useState('');
+  const forceServerId = useMemo(() => {
+    if (!rawForceServerId) return '';
+    return servers.some((s) => s.id === rawForceServerId) ? rawForceServerId : '';
+  }, [servers, rawForceServerId]);
+
+  useEffect(() => {
+    if (rawForceServerId && !servers.some((s) => s.id === rawForceServerId)) {
+      setForceServerId('');
+    }
+  }, [servers, rawForceServerId]);
+
+  const [forcePath, setForcePathState] = useState('');
+  const forceFieldErrors = useFieldErrors<'forcePath'>();
+  const setForcePath = (value: string) => {
+    setForcePathState(value);
+    forceFieldErrors.clearField('forcePath');
+  };
+  const [replaceAllMeta, setReplaceAllMeta] = useState(false);
+  const [replaceAllImages, setReplaceAllImages] = useState(true);
+  const [syncExternalSubtitles, setSyncExternalSubtitles] = useState(false);
+  const [extractMissingMediaInfo, setExtractMissingMediaInfo] = useState(false);
+  const [forcing, setForcing] = useState(false);
+  const [forceLogs, setForceLogs] = useState<string[]>([]);
+
+  const runForceRefresh = async () => {
+    const selectedServer = forceServerId ? servers.find((s) => s.id === forceServerId) : undefined;
+    if (selectedServer && !selectedServer.enabled) {
+      notify('error', `服务器「${selectedServer.name}」已禁用，请先启用或切换目标服务器`);
+      return;
+    }
+    const pathError = validateForceRefreshPath(forcePath);
+    if (
+      !forceFieldErrors.validate(() => ({
+        forcePath: pathError || undefined,
+      }))
+    ) {
+      if (pathError) notify('error', pathError);
+      return;
+    }
+    setForcing(true);
+    try {
+      const res = await integrationsApi.embyForceRefresh({
+        server_id: forceServerId || undefined,
+        target_path: forcePath.trim(),
+        replace_all_metadata: replaceAllMeta,
+        replace_all_images: replaceAllImages,
+        sync_external_subtitles: syncExternalSubtitles,
+        extract_missing_media_info: extractMissingMediaInfo,
+      });
+      setForceLogs(res.results);
+      if (res.partial_failure) {
+        const failedCount = res.failed_count ?? 1;
+        notify('error', `部分服务器刷新失败（${failedCount} 台失败），请查看下方日志`);
+      } else {
+        notify('success', '已下发刷新指令');
+      }
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setForcing(false);
+    }
+  };
+
+  return {
+    forceServerId,
+    setForceServerId,
+    forcePath,
+    setForcePath,
+    forcePathError: forceFieldErrors.errors.forcePath,
+    replaceAllMeta,
+    setReplaceAllMeta,
+    replaceAllImages,
+    setReplaceAllImages,
+    syncExternalSubtitles,
+    setSyncExternalSubtitles,
+    extractMissingMediaInfo,
+    setExtractMissingMediaInfo,
+    forcing,
+    forceLogs,
+    runForceRefresh,
+  };
+}
