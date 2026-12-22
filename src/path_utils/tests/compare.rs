@@ -1,0 +1,235 @@
+use super::super::compare::{path_eq_case_insensitive, path_strictly_within_case_insensitive};
+use super::super::*;
+use std::path::Path;
+
+#[test]
+fn test_path_comparison_helpers_verbatim_and_case_behavior() {
+    // Verbatim prefixes are stripped before component comparison on all platforms.
+    assert!(path_eq(
+        Path::new(r"\\?\C:\Media\strm"),
+        Path::new(r"C:\Media\strm")
+    ));
+    assert!(path_eq(
+        Path::new("//?/C:/Media/strm"),
+        Path::new("C:/Media/strm")
+    ));
+    assert!(path_eq(
+        Path::new(r"\\?\UNC\nas\media\strm"),
+        Path::new(r"\\nas\media\strm")
+    ));
+    assert!(path_eq_or_starts_with(
+        Path::new(r"\\?\/media/strm/show.mkv"),
+        Path::new("/media/strm")
+    ));
+    assert!(path_strictly_within(
+        Path::new(r"\\?\/media/strm/show.mkv"),
+        Path::new("/media/strm")
+    ));
+    assert!(!path_strictly_within(
+        Path::new(r"\\?\/media/strm"),
+        Path::new("/media/strm")
+    ));
+
+    // Empty prefix/ancestor edge cases.
+    assert!(path_eq_or_starts_with(Path::new(""), Path::new("")));
+    assert!(!path_eq_or_starts_with(Path::new("/media"), Path::new("")));
+    assert!(!path_strictly_within(Path::new(""), Path::new("")));
+    assert!(!path_strictly_within(Path::new("/media"), Path::new("")));
+
+    // Sibling prefix must never match.
+    assert!(!path_eq_or_starts_with(
+        Path::new("/media2/show"),
+        Path::new("/media")
+    ));
+    assert!(!path_strictly_within(
+        Path::new("/media2/show"),
+        Path::new("/media")
+    ));
+    assert!(path_strictly_within(
+        Path::new("/media/show"),
+        Path::new("/")
+    ));
+    assert!(!path_strictly_within(Path::new("/"), Path::new("/")));
+
+    // Case-insensitive helpers handle differing casing, verbatim prefixes, and trailing dots/spaces.
+    assert!(path_eq_or_starts_with_case_insensitive(
+        Path::new(r"\\?\/app/data/strmflow.db"),
+        Path::new("/App/Data"),
+        true
+    ));
+    assert!(path_eq_case_insensitive(
+        Path::new(r"\\?\/app/data"),
+        Path::new("/App/Data"),
+        false
+    ));
+    assert!(!path_eq_case_insensitive(
+        Path::new("/app/data/strmflow.db"),
+        Path::new("/App/Data"),
+        false
+    ));
+    assert!(path_strictly_within_case_insensitive(
+        Path::new("/app/data/strmflow.db"),
+        Path::new("/App/Data"),
+        true
+    ));
+    assert!(!path_strictly_within_case_insensitive(
+        Path::new("/app/data"),
+        Path::new("/App/Data"),
+        true
+    ));
+    assert!(path_strictly_within_case_insensitive(
+        Path::new("/app/data. /strmflow.db"),
+        Path::new("/App/Data"),
+        true
+    ));
+    assert!(!path_strictly_within_case_insensitive(
+        Path::new("/app/data. /strmflow.db"),
+        Path::new("/App/Data"),
+        false
+    ));
+
+    // Platform-specific case sensitivity.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        assert!(!path_eq(Path::new("/App/Data"), Path::new("/app/data")));
+        assert!(!path_eq_or_starts_with(
+            Path::new("/app/data/strmflow.db"),
+            Path::new("/App/Data")
+        ));
+        assert!(!path_strictly_within(
+            Path::new("/app/data/strmflow.db"),
+            Path::new("/App/Data")
+        ));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        assert!(path_eq(Path::new("/App/Data"), Path::new("/app/data")));
+        assert!(path_eq_or_starts_with(
+            Path::new("/app/data/strmflow.db"),
+            Path::new("/App/Data")
+        ));
+        assert!(path_strictly_within(
+            Path::new("/app/data/strmflow.db"),
+            Path::new("/App/Data")
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        assert!(path_eq(
+            Path::new(r"\\?\C:\App\data"),
+            Path::new(r"c:\app\data")
+        ));
+        assert!(path_strictly_within(
+            Path::new(r"c:\app\data\strmflow.db"),
+            Path::new(r"C:\App\data")
+        ));
+        assert!(path_strictly_within(
+            Path::new(r"\\?\C:\Media\strm\NewShow"),
+            Path::new(r"c:\media\strm")
+        ));
+    }
+}
+
+#[test]
+fn test_path_lookup_key_for_mode_rules() {
+    // Case-insensitive modes fold folder and filename case; Unix mode stays case-sensitive.
+    let upper = Path::new("/Media/Anime/Season 1/Episode 01.STRM");
+    let lower = Path::new("/media/anime/season 1/episode 01.strm");
+    assert_eq!(
+        path_lookup_key_for_mode(upper, PathLookupMode::WindowsCaseInsensitive),
+        path_lookup_key_for_mode(lower, PathLookupMode::WindowsCaseInsensitive)
+    );
+    assert_eq!(
+        path_lookup_key_for_mode(upper, PathLookupMode::CaseInsensitive),
+        path_lookup_key_for_mode(lower, PathLookupMode::CaseInsensitive)
+    );
+    assert_ne!(
+        path_lookup_key_for_mode(upper, PathLookupMode::CaseSensitive),
+        path_lookup_key_for_mode(lower, PathLookupMode::CaseSensitive)
+    );
+
+    // Windows verbatim and UNC prefixes are normalized away across all modes.
+    assert_eq!(
+        path_lookup_key_for_mode(
+            Path::new(r"\\?\C:\Media\Show\Ep1.strm"),
+            PathLookupMode::WindowsCaseInsensitive
+        ),
+        path_lookup_key_for_mode(
+            Path::new("c:/media/show/ep1.strm"),
+            PathLookupMode::WindowsCaseInsensitive
+        )
+    );
+    assert_eq!(
+        path_lookup_key_for_mode(
+            Path::new(r"\\?\UNC\NAS\Media\Show\Ep1.strm"),
+            PathLookupMode::WindowsCaseInsensitive
+        ),
+        path_lookup_key_for_mode(
+            Path::new("//nas/media/show/ep1.strm"),
+            PathLookupMode::WindowsCaseInsensitive
+        )
+    );
+    assert_eq!(
+        path_lookup_key_for_mode(
+            Path::new(r"\\?\/media/Show/Ep1.strm"),
+            PathLookupMode::CaseSensitive
+        ),
+        path_lookup_key_for_mode(
+            Path::new("/media/Show/Ep1.strm"),
+            PathLookupMode::CaseSensitive
+        )
+    );
+
+    // Trailing dots and spaces on path segments are trimmed only in Windows mode.
+    let trailing = Path::new("/Media/Show. /Ep1.strm ");
+    let clean = Path::new("/media/show/ep1.strm");
+    assert_eq!(
+        path_lookup_key_for_mode(trailing, PathLookupMode::WindowsCaseInsensitive),
+        path_lookup_key_for_mode(clean, PathLookupMode::WindowsCaseInsensitive)
+    );
+    assert_ne!(
+        path_lookup_key_for_mode(trailing, PathLookupMode::CaseInsensitive),
+        path_lookup_key_for_mode(clean, PathLookupMode::CaseInsensitive)
+    );
+    assert_ne!(
+        path_lookup_key_for_mode(trailing, PathLookupMode::CaseSensitive),
+        path_lookup_key_for_mode(clean, PathLookupMode::CaseSensitive)
+    );
+}
+
+#[test]
+fn test_path_lookup_set_membership_and_platform_default() {
+    let mut win_set = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+    assert!(win_set.is_empty());
+    assert!(win_set.insert(r"\\?\C:\Library\Movies. \Inception.strm"));
+    assert!(!win_set.insert("c:/library/movies/inception.strm"));
+    assert_eq!(win_set.len(), 1);
+    assert!(win_set.contains(r"C:\LIBRARY\MOVIES\INCEPTION.STRM"));
+    assert!(win_set.contains("c:/library/movies. /inception.strm "));
+    assert!(!win_set.contains("c:/library/movies/interstellar.strm"));
+
+    let mut win_extra = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+    win_extra.insert("C:/Library/TV/Pilot.strm");
+    win_set.extend_from(win_extra);
+    assert_eq!(win_set.len(), 2);
+    assert!(win_set.contains(r"c:\library\tv\pilot.strm"));
+
+    let mut mac_set = PathLookupSet::with_mode(PathLookupMode::CaseInsensitive);
+    assert!(mac_set.insert("/Volumes/Media/Show/Ep1.strm"));
+    assert!(mac_set.contains("/volumes/media/show/ep1.strm"));
+    assert!(!mac_set.contains("/volumes/media/show. /ep1.strm"));
+
+    let mut unix_set = PathLookupSet::with_mode(PathLookupMode::CaseSensitive);
+    assert!(unix_set.insert("/srv/Media/Show/Ep1.strm"));
+    assert!(unix_set.contains("/srv/Media/Show/Ep1.strm"));
+    assert!(!unix_set.contains("/srv/media/show/ep1.strm"));
+
+    let default_key_a = path_lookup_key(Path::new("/App/Data/Show.strm"));
+    let default_key_b = path_lookup_key(Path::new("/app/data/show.strm"));
+    #[cfg(any(windows, target_os = "macos"))]
+    assert_eq!(default_key_a, default_key_b);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    assert_ne!(default_key_a, default_key_b);
+}
