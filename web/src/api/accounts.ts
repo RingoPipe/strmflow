@@ -74,10 +74,11 @@ export const accountsApi = {
         role,
       }),
     }),
-  auditAccounts: (poolId = '') =>
+  auditAccounts: (poolId = '', opts?: ApiRequestOptions) =>
     req<AccountAuditResp>('/api/accounts/audit', {
       method: 'POST',
       body: JSON.stringify({ pool_id: poolId }),
+      signal: opts?.signal,
     }),
   cleanupInvalidAccounts: (payload: {
     account_ids: string[];
@@ -132,7 +133,7 @@ export const accountsApi = {
     ),
   resetPoolHealth: (id: string) =>
     req<{ ok: boolean; reset_count: number }>(`/api/pools/${id}/reset-health`, { method: 'POST' }),
-  testPoolAccounts: (id: string) =>
+  testPoolAccounts: (id: string, opts?: ApiRequestOptions) =>
     req<{
       pool_id: string;
       total: number;
@@ -145,8 +146,8 @@ export const accountsApi = {
         latency_ms: number;
         message: string;
       }[];
-    }>(`/api/pools/${id}/test`, { method: 'POST' }),
-  probePoolRoles: (id: string, driveId = '') =>
+    }>(`/api/pools/${id}/test`, { method: 'POST', signal: opts?.signal }),
+  probePoolRoles: (id: string, driveId = '', opts?: ApiRequestOptions) =>
     req<{
       pool_id: string;
       drives_probed: number;
@@ -165,6 +166,7 @@ export const accountsApi = {
     }>(`/api/pools/${id}/probe-roles`, {
       method: 'POST',
       body: JSON.stringify({ drive_id: driveId }),
+      signal: opts?.signal,
     }),
   getPoolSaEmails: (id: string, opts?: ApiRequestOptions) =>
     req<PoolSaEmailsResp>(`/api/pools/${id}/sa-emails`, { signal: opts?.signal }),
@@ -177,15 +179,19 @@ export const accountsApi = {
       signal: opts?.signal,
     });
   },
-  checkSaProvisionDrives: (payload: {
-    drive_admin_account_id: string;
-    drive_ids?: string[];
-    pool_id?: string;
-    candidate_emails?: string[];
-  }) =>
+  checkSaProvisionDrives: (
+    payload: {
+      drive_admin_account_id: string;
+      drive_ids?: string[];
+      pool_id?: string;
+      candidate_emails?: string[];
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<DriveAdminCheckItem[]>('/api/sa-provision/check-drives', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal: opts?.signal,
     }),
   runSaProvision: (payload: SaProvisionRunReq) =>
     req<SaProvisionRunReport>('/api/sa-provision/run', {

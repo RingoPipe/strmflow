@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
+import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
 import {
@@ -57,11 +58,33 @@ export function useSaAuthModeState({
   const isWizard = variant === 'wizard';
 
   const [orgGroups, setOrgGroups] = useState<OrgGroupBrief[]>([]);
-  const [loadingOrgGroups, setLoadingOrgGroups] = useState(false);
+  const {
+    loading: loadingOrgGroups,
+    run: runLoadOrgGroups,
+    cancel: cancelLoadOrgGroups,
+  } = useAbortableRequest();
   const [freeGroups, setFreeGroups] = useState<FreeGroupCandidate[]>([]);
-  const [loadingFreeGroups, setLoadingFreeGroups] = useState(false);
+  const {
+    loading: loadingFreeGroups,
+    run: runLoadFreeGroups,
+    cancel: cancelLoadFreeGroups,
+  } = useAbortableRequest();
   const [driveChecks, setDriveChecks] = useState<DriveAdminCheckItem[]>([]);
-  const [checkingDrives, setCheckingDrives] = useState(false);
+  const {
+    loading: checkingDrives,
+    run: runCheckDrives,
+    cancel: cancelCheckDrives,
+  } = useAbortableRequest();
+
+  const clearOrgGroups = useCallback(() => {
+    cancelLoadOrgGroups();
+    setOrgGroups([]);
+  }, [cancelLoadOrgGroups]);
+
+  const clearDriveChecks = useCallback(() => {
+    cancelCheckDrives();
+    setDriveChecks([]);
+  }, [cancelCheckDrives]);
 
   const handleLoadOrgGroups = async (accId: string) => {
     const validationErr = validateOrgGroupLoadAccount(accId);
@@ -69,48 +92,51 @@ export function useSaAuthModeState({
       notify('error', validationErr);
       return;
     }
-    setLoadingOrgGroups(true);
-    try {
-      const list = await accountsApi.listOrgGroups(accId);
-      setOrgGroups(list);
-      if (list.length === 0) {
-        notify('info', '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）');
-      } else {
-        notify('success', `已读取 ${list.length} 个域名群组`);
-      }
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '读取域名群组失败'));
-    } finally {
-      setLoadingOrgGroups(false);
-    }
+    await runLoadOrgGroups((signal) => accountsApi.listOrgGroups(accId, { signal }), {
+      onSuccess: (list) => {
+        setOrgGroups(list);
+        if (list.length === 0) {
+          notify('info', '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）');
+        } else {
+          notify('success', `已读取 ${list.length} 个域名群组`);
+        }
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e, '读取域名群组失败'));
+      },
+    });
   };
 
   const handleLoadFreeGroups = async (adminAccId = '', showToast = false) => {
-    setLoadingFreeGroups(true);
-    try {
-      const list = await accountsApi.listFreeGroups(adminAccId);
-      setFreeGroups(list);
-      if (showToast) {
-        notify(
-          list.length > 0 ? 'success' : 'info',
-          list.length > 0
-            ? `已读取 ${list.length} 个已有免费群组（来自共享盘权限反查/本地历史）`
-            : '暂未在已录入共享盘权限或本地历史中发现 @googlegroups.com 群组，可点击「查看我的免费群」直接查询'
-        );
-      }
-    } catch (e: unknown) {
-      if (showToast) notify('error', getErrorMessage(e, '反查免费群组失败'));
-    } finally {
-      setLoadingFreeGroups(false);
-    }
+    await runLoadFreeGroups((signal) => accountsApi.listFreeGroups(adminAccId, { signal }), {
+      onSuccess: (list) => {
+        setFreeGroups(list);
+        if (showToast) {
+          notify(
+            list.length > 0 ? 'success' : 'info',
+            list.length > 0
+              ? `已读取 ${list.length} 个已有免费群组（来自共享盘权限反查/本地历史）`
+              : '暂未在已录入共享盘权限或本地历史中发现 @googlegroups.com 群组，可点击「查看我的免费群」直接查询'
+          );
+        }
+      },
+      onError: (e) => {
+        if (showToast) notify('error', getErrorMessage(e, '反查免费群组失败'));
+      },
+    });
   };
 
   useEffect(() => {
     if (isWizard && authMode === 'free_group') {
       void handleLoadFreeGroups(driveAdminAccountId, false);
+      return () => {
+        cancelLoadFreeGroups();
+      };
     }
+    cancelLoadFreeGroups();
+    return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isWizard, authMode, driveAdminAccountId]);
+  }, [isWizard, authMode, driveAdminAccountId, cancelLoadFreeGroups]);
 
   const handleCheckDrives = async () => {
     const validationErr = validateDriveCheckAccount(driveAdminAccountId);
@@ -118,22 +144,20 @@ export function useSaAuthModeState({
       notify('error', validationErr);
       return;
     }
-    setCheckingDrives(true);
-    try {
-      const items = await accountsApi.checkSaProvisionDrives(
-        buildDriveCheckPayload({
-          driveAdminAccountId,
-          selectedDriveIds,
-          checkPoolId,
-        })
-      );
-      setDriveChecks(items);
-      notify('success', `已完成 ${items.length} 个共享盘的管理权限与 600 成员水位预检`);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    } finally {
-      setCheckingDrives(false);
-    }
+    const payload = buildDriveCheckPayload({
+      driveAdminAccountId,
+      selectedDriveIds,
+      checkPoolId,
+    });
+    await runCheckDrives((signal) => accountsApi.checkSaProvisionDrives(payload, { signal }), {
+      onSuccess: (items) => {
+        setDriveChecks(items);
+        notify('success', `已完成 ${items.length} 个共享盘的管理权限与 600 成员水位预检`);
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e));
+      },
+    });
   };
 
   const toggleDrive = (driveId: string) => {
@@ -148,14 +172,14 @@ export function useSaAuthModeState({
     isWizard,
     orgGroups,
     loadingOrgGroups,
-    clearOrgGroups: () => setOrgGroups([]),
+    clearOrgGroups,
     handleLoadOrgGroups,
     freeGroups,
     loadingFreeGroups,
     handleLoadFreeGroups,
     driveChecks,
     checkingDrives,
-    clearDriveChecks: () => setDriveChecks([]),
+    clearDriveChecks,
     handleCheckDrives,
     driveCheckMap,
     toggleDrive,

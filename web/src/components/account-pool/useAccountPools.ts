@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AccountDriveRole,
   AccountHealthSnapshot,
@@ -7,6 +7,7 @@ import type {
   GoogleAccount,
 } from '../../types';
 import { accountsApi } from '../../api/accounts';
+import { useAbortableRequest } from '../../hooks/useAbortableRequest';
 import { serializeNormalized } from '../../hooks/useConfigDraft';
 import type { EditingPoolDraft } from '../accounts/modals/PoolEditorModal';
 import { getErrorMessage } from '../../utils/error';
@@ -134,6 +135,20 @@ export function useAccountPools({
     emails: string[];
   } | null>(null);
   const [loadingCopyPoolId, setLoadingCopyPoolId] = useState('');
+  const { run: runCopyEmails } = useAbortableRequest();
+  const { run: runTestPool } = useAbortableRequest();
+  const { run: runProbePoolRoles } = useAbortableRequest();
+  const copyEmailsReqIdRef = useRef(0);
+  const testPoolReqIdRef = useRef(0);
+  const probeRolesReqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Pool Shared Drive Auth / Full-Chain Cleanup Modal State
   const [authModalState, setAuthModalState] = useState<{
@@ -149,19 +164,27 @@ export function useAccountPools({
   const [deletingPoolBusy, setDeletingPoolBusy] = useState(false);
 
   const handleOpenCopyEmails = async (pool: AccountPool) => {
+    const reqId = ++copyEmailsReqIdRef.current;
     setLoadingCopyPoolId(pool.id);
-    try {
-      const res = await accountsApi.getPoolSaEmails(pool.id);
-      if (res.emails.length === 0) {
-        notify('info', `号池「${pool.name}」内没有 Service Account 成员`);
-        return;
-      }
-      setCopyEmailsModal({ poolName: pool.name, emails: res.emails });
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    } finally {
-      setLoadingCopyPoolId('');
-    }
+    await runCopyEmails((signal) => accountsApi.getPoolSaEmails(pool.id, { signal }), {
+      onSuccess: (res) => {
+        if (copyEmailsReqIdRef.current !== reqId) return;
+        if (res.emails.length === 0) {
+          notify('info', `号池「${pool.name}」内没有 Service Account 成员`);
+          return;
+        }
+        setCopyEmailsModal({ poolName: pool.name, emails: res.emails });
+      },
+      onError: (e) => {
+        if (copyEmailsReqIdRef.current !== reqId) return;
+        notify('error', getErrorMessage(e));
+      },
+      onFinally: () => {
+        if (copyEmailsReqIdRef.current === reqId) {
+          setLoadingCopyPoolId('');
+        }
+      },
+    });
   };
 
   const handleConfirmDeletePool = async () => {
@@ -241,21 +264,36 @@ export function useAccountPools({
   };
 
   const handleTestPool = async (poolId: string) => {
+    const reqId = ++testPoolReqIdRef.current;
     setTestingPoolId(poolId);
     try {
-      const res = await accountsApi.testPoolAccounts(poolId);
-      setTestReports((prev) => ({ ...prev, [poolId]: res }));
-      updateCollapsedPools((prev) => (prev[poolId] ? { ...prev, [poolId]: false } : prev));
-      if (res.ok_count === res.total) {
-        notify('success', `测活完成：${res.ok_count} / ${res.total} 个账号令牌签发正常`);
-      } else {
-        notify('error', `测活完成：正常 ${res.ok_count}，异常 ${res.total - res.ok_count}`);
+      const res = await runTestPool((signal) => accountsApi.testPoolAccounts(poolId, { signal }), {
+        onSuccess: (data) => {
+          if (testPoolReqIdRef.current !== reqId) return;
+          setTestReports((prev) => ({ ...prev, [poolId]: data }));
+          updateCollapsedPools((prev) => (prev[poolId] ? { ...prev, [poolId]: false } : prev));
+          if (data.ok_count === data.total) {
+            notify('success', `测活完成：${data.ok_count} / ${data.total} 个账号令牌签发正常`);
+          } else {
+            notify('error', `测活完成：正常 ${data.ok_count}，异常 ${data.total - data.ok_count}`);
+          }
+        },
+        onError: (e) => {
+          if (testPoolReqIdRef.current !== reqId) return;
+          notify('error', getErrorMessage(e, '批量测活失败'));
+        },
+      });
+      if (res && mountedRef.current && testPoolReqIdRef.current === reqId) {
+        await onRefreshAll();
       }
-      await onRefreshAll();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '批量测活失败'));
+      if (mountedRef.current && testPoolReqIdRef.current === reqId) {
+        notify('error', getErrorMessage(e, '批量测活失败'));
+      }
     } finally {
-      setTestingPoolId('');
+      if (mountedRef.current && testPoolReqIdRef.current === reqId) {
+        setTestingPoolId('');
+      }
     }
   };
 
@@ -270,21 +308,39 @@ export function useAccountPools({
   };
 
   const handleProbePoolRoles = async (pool: AccountPool, targetDriveId = '') => {
+    const reqId = ++probeRolesReqIdRef.current;
     setProbingRolesPoolId(pool.id);
     try {
-      const res = await accountsApi.probePoolRoles(pool.id, targetDriveId);
-      const firstSum = res.summary_by_drive[0];
-      const desc = firstSum
-        ? `${firstSum.drive_name}：管理员 ${firstSum.manager} · 内容管理员 ${firstSum.content_manager} · 查看者 ${firstSum.viewer}${
-            firstSum.no_access > 0 ? ` · 无权限 ${firstSum.no_access}` : ''
-          }`
-        : `已检测 ${res.drives_probed} 个网盘`;
-      notify('success', `权限检测完成（${res.drives_probed} 盘）：${desc}`);
-      await onRefreshAll();
+      const res = await runProbePoolRoles(
+        (signal) => accountsApi.probePoolRoles(pool.id, targetDriveId, { signal }),
+        {
+          onSuccess: (data) => {
+            if (probeRolesReqIdRef.current !== reqId) return;
+            const firstSum = data.summary_by_drive[0];
+            const desc = firstSum
+              ? `${firstSum.drive_name}：管理员 ${firstSum.manager} · 内容管理员 ${firstSum.content_manager} · 查看者 ${firstSum.viewer}${
+                  firstSum.no_access > 0 ? ` · 无权限 ${firstSum.no_access}` : ''
+                }`
+              : `已检测 ${data.drives_probed} 个网盘`;
+            notify('success', `权限检测完成（${data.drives_probed} 盘）：${desc}`);
+          },
+          onError: (e) => {
+            if (probeRolesReqIdRef.current !== reqId) return;
+            notify('error', getErrorMessage(e, '检测网盘权限失败'));
+          },
+        }
+      );
+      if (res && mountedRef.current && probeRolesReqIdRef.current === reqId) {
+        await onRefreshAll();
+      }
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '检测网盘权限失败'));
+      if (mountedRef.current && probeRolesReqIdRef.current === reqId) {
+        notify('error', getErrorMessage(e, '检测网盘权限失败'));
+      }
     } finally {
-      setProbingRolesPoolId('');
+      if (mountedRef.current && probeRolesReqIdRef.current === reqId) {
+        setProbingRolesPoolId('');
+      }
     }
   };
 

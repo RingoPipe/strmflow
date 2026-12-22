@@ -2,8 +2,18 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
-import type { AccountDriveRole, AccountHealthSnapshot } from '../../types';
+import type { AccountDriveRole, AccountHealthSnapshot, PoolSaEmailsResp } from '../../types';
 import { useAccountPools, type UseAccountPoolsParams } from './useAccountPools';
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 function makeHealth(overrides: Partial<AccountHealthSnapshot> = {}): AccountHealthSnapshot {
   return {
@@ -298,7 +308,7 @@ describe('useAccountPools', () => {
     await act(async () => {
       await result.current.handleTestPool('pool-1');
     });
-    expect(testSpy).toHaveBeenCalledWith('pool-1');
+    expect(testSpy).toHaveBeenCalledWith('pool-1', { signal: expect.any(AbortSignal) });
     expect(result.current.testingPoolId).toBe('');
     expect(result.current.collapsedPools['pool-1']).toBe(false);
     expect(result.current.testReports['pool-1']?.ok_count).toBe(2);
@@ -436,5 +446,179 @@ describe('useAccountPools', () => {
       result.current.handleOpenAuthModal(pool2, 'cleanup');
     });
     expect(result.current.authModalState).toEqual({ pool: pool2, initialTab: 'cleanup' });
+  });
+
+  it('aborts superseded handleOpenCopyEmails requests and preserves newer pool spinner and modal', async () => {
+    const notify = vi.fn();
+    const first = createDeferred<PoolSaEmailsResp>();
+    const second = createDeferred<PoolSaEmailsResp>();
+    const signals: (AbortSignal | undefined)[] = [];
+
+    vi.spyOn(accountsApi, 'getPoolSaEmails').mockImplementation((_id, opts) => {
+      signals.push(opts?.signal);
+      return signals.length === 1 ? first.promise : second.promise;
+    });
+
+    const { result } = renderHook(() => useAccountPools(makeParams({ notify })));
+
+    let req1!: Promise<void>;
+    let req2!: Promise<void>;
+    act(() => {
+      req1 = result.current.handleOpenCopyEmails(pool1);
+    });
+    expect(result.current.loadingCopyPoolId).toBe('pool-1');
+    expect(signals[0]?.aborted).toBe(false);
+
+    act(() => {
+      req2 = result.current.handleOpenCopyEmails(pool2);
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+    expect(result.current.loadingCopyPoolId).toBe('pool-2');
+
+    await act(async () => {
+      first.resolve({
+        pool_id: 'pool-1',
+        pool_name: pool1.name,
+        count: 1,
+        emails: ['stale@proj.iam.gserviceaccount.com'],
+        chunks: [['stale@proj.iam.gserviceaccount.com']],
+      });
+      await req1;
+    });
+
+    expect(result.current.loadingCopyPoolId).toBe('pool-2');
+    expect(result.current.copyEmailsModal).toBeNull();
+
+    await act(async () => {
+      second.resolve({
+        pool_id: 'pool-2',
+        pool_name: pool2.name,
+        count: 1,
+        emails: ['fresh@proj.iam.gserviceaccount.com'],
+        chunks: [['fresh@proj.iam.gserviceaccount.com']],
+      });
+      await req2;
+    });
+
+    expect(result.current.loadingCopyPoolId).toBe('');
+    expect(result.current.copyEmailsModal).toEqual({
+      poolName: pool2.name,
+      emails: ['fresh@proj.iam.gserviceaccount.com'],
+    });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('aborts superseded handleTestPool requests and preserves newer pool spinner and report', async () => {
+    const notify = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const first = createDeferred<Awaited<ReturnType<typeof accountsApi.testPoolAccounts>>>();
+    const second = createDeferred<Awaited<ReturnType<typeof accountsApi.testPoolAccounts>>>();
+    const signals: (AbortSignal | undefined)[] = [];
+
+    vi.spyOn(accountsApi, 'testPoolAccounts').mockImplementation((_id, opts) => {
+      signals.push(opts?.signal);
+      return signals.length === 1 ? first.promise : second.promise;
+    });
+
+    const { result } = renderHook(() => useAccountPools(makeParams({ notify, onRefreshAll })));
+
+    let req1!: Promise<void>;
+    let req2!: Promise<void>;
+    act(() => {
+      req1 = result.current.handleTestPool('pool-1');
+    });
+    expect(result.current.testingPoolId).toBe('pool-1');
+
+    act(() => {
+      req2 = result.current.handleTestPool('pool-2');
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(result.current.testingPoolId).toBe('pool-2');
+
+    await act(async () => {
+      first.resolve({ pool_id: 'pool-1', total: 1, ok_count: 0, results: [] });
+      await req1;
+    });
+
+    expect(result.current.testingPoolId).toBe('pool-2');
+    expect(result.current.testReports['pool-1']).toBeUndefined();
+    expect(onRefreshAll).not.toHaveBeenCalled();
+
+    await act(async () => {
+      second.resolve({ pool_id: 'pool-2', total: 2, ok_count: 2, results: [] });
+      await req2;
+    });
+
+    expect(result.current.testingPoolId).toBe('');
+    expect(result.current.testReports['pool-2']?.ok_count).toBe(2);
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith('success', '测活完成：2 / 2 个账号令牌签发正常');
+  });
+
+  it('aborts superseded handleProbePoolRoles requests and suppresses post-unmount toasts', async () => {
+    const notify = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const first = createDeferred<Awaited<ReturnType<typeof accountsApi.probePoolRoles>>>();
+    const second = createDeferred<Awaited<ReturnType<typeof accountsApi.probePoolRoles>>>();
+    const third = createDeferred<Awaited<ReturnType<typeof accountsApi.probePoolRoles>>>();
+    const signals: (AbortSignal | undefined)[] = [];
+
+    vi.spyOn(accountsApi, 'probePoolRoles').mockImplementation((_id, _driveId, opts) => {
+      signals.push(opts?.signal);
+      if (signals.length === 1) return first.promise;
+      if (signals.length === 2) return second.promise;
+      return third.promise;
+    });
+
+    const { result, unmount } = renderHook(() =>
+      useAccountPools(makeParams({ notify, onRefreshAll }))
+    );
+
+    let req1!: Promise<void>;
+    let req2!: Promise<void>;
+    act(() => {
+      req1 = result.current.handleProbePoolRoles(pool1);
+    });
+    expect(result.current.probingRolesPoolId).toBe('pool-1');
+
+    act(() => {
+      req2 = result.current.handleProbePoolRoles(pool2);
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(result.current.probingRolesPoolId).toBe('pool-2');
+
+    await act(async () => {
+      first.reject(new Error('stale probe failure'));
+      await req1;
+    });
+
+    expect(result.current.probingRolesPoolId).toBe('pool-2');
+    expect(notify).not.toHaveBeenCalled();
+
+    await act(async () => {
+      second.resolve({ pool_id: 'pool-2', drives_probed: 1, roles: [], summary_by_drive: [] });
+      await req2;
+    });
+
+    expect(result.current.probingRolesPoolId).toBe('');
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith('success', '权限检测完成（1 盘）：已检测 1 个网盘');
+
+    let req3!: Promise<void>;
+    act(() => {
+      req3 = result.current.handleProbePoolRoles(pool1);
+    });
+    expect(signals[2]?.aborted).toBe(false);
+
+    unmount();
+    expect(signals[2]?.aborted).toBe(true);
+
+    await act(async () => {
+      third.reject(new Error('post-unmount probe failure'));
+      await req3;
+    });
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 });
