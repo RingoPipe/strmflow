@@ -4463,13 +4463,15 @@ async fn test_apply_update_inner_compose_drift_guard_cross_platform() {
     )
     .await;
 
+    let tmp = tempfile::tempdir().unwrap();
     let mut cfg = AppConfig::default();
     cfg.server.block_private_outbound = false;
     let mgr = UpdateManager::new()
         .with_github_api_base(gh_base)
         .with_docker_runtime_override(Some(sample_docker_runtime(
             "ghcr.io/ringopipe/strmflow:latest",
-        )));
+        )))
+        .with_docker_socket_path(tmp.path().join("nonexistent-docker.sock").to_string_lossy());
 
     let err = mgr
         .apply_update(&cfg, Some("dev"), false, false, false, || {})
@@ -4478,17 +4480,17 @@ async fn test_apply_update_inner_compose_drift_guard_cross_platform() {
     assert!(err.to_string().contains("跨通道更新为 :dev"));
     assert!(!mgr.is_applying());
 
-    // Allowing channel switch must pass the drift guard and proceed to DockerSocket dispatch.
-    let res = mgr
+    // Allowing channel switch must pass the drift guard and fail locally on the nonexistent socket.
+    let err = mgr
         .apply_update(&cfg, Some("dev"), true, false, false, || {})
-        .await;
-    if let Err(err) = res {
-        assert!(
-            !err.to_string().contains("跨通道更新"),
-            "allow_channel_switch=true must bypass drift guard, got: {}",
-            err
-        );
-    }
+        .await
+        .expect_err("nonexistent docker socket must fail locally without hitting host socket");
+    assert!(
+        !err.to_string().contains("跨通道更新"),
+        "allow_channel_switch=true must bypass drift guard, got: {}",
+        err
+    );
+    assert!(!mgr.is_applying());
 }
 
 #[tokio::test]
@@ -4736,24 +4738,43 @@ async fn test_trigger_watchtower_update_rejects_empty_and_ssrf_urls() {
 
     cfg.server.block_private_outbound = true;
     cfg.server.outbound_allowlist.clear();
-    for blocked in [
-        "http://127.0.0.1:8080/v1/update",
-        "http://localhost:8080/v1/update",
-        "http://10.0.0.5:8080/v1/update",
-        "http://192.168.1.10:8080/v1/update",
-        "http://169.254.169.254/latest/meta-data/",
-        "file:///etc/passwd",
+    for (blocked, expected_fragments) in [
+        (
+            "http://127.0.0.1:8080/v1/update",
+            &["Outbound request blocked"][..],
+        ),
+        (
+            "http://localhost:8080/v1/update",
+            &["Outbound request blocked"][..],
+        ),
+        (
+            "http://10.0.0.5:8080/v1/update",
+            &["Outbound request blocked"][..],
+        ),
+        (
+            "http://192.168.1.10:8080/v1/update",
+            &["Outbound request blocked"][..],
+        ),
+        (
+            "http://169.254.169.254/latest/meta-data/",
+            &["Outbound request blocked", "link-local/metadata"][..],
+        ),
+        ("file:///etc/passwd", &["scheme"][..]),
     ] {
         cfg.update.watchtower_url = blocked.to_string();
         let err = trigger_watchtower_update(&cfg)
             .await
             .expect_err("SSRF or non-http watchtower url must be rejected");
-        assert!(
-            !err.to_string().contains("HTTP "),
-            "blocked URL {} should fail before receiving HTTP status, got: {}",
-            blocked,
-            err
-        );
+        let chain = format!("{:#}", err);
+        for expected in expected_fragments {
+            assert!(
+                chain.contains(expected),
+                "blocked URL {} error chain must contain {:?}, got: {}",
+                blocked,
+                expected,
+                chain
+            );
+        }
     }
 
     // Allow initial loopback hop so the redirect policy is exercised against a metadata target.
@@ -4776,6 +4797,13 @@ async fn test_trigger_watchtower_update_rejects_empty_and_ssrf_urls() {
     assert!(redirect_err
         .to_string()
         .contains("调用 Watchtower 更新接口失败"));
+    let redirect_chain = format!("{:#}", redirect_err);
+    assert!(
+        redirect_chain.contains("Outbound request blocked")
+            && redirect_chain.contains("link-local/metadata"),
+        "redirect error chain must confirm OutboundPolicy metadata block, got: {}",
+        redirect_chain
+    );
 }
 
 #[tokio::test]

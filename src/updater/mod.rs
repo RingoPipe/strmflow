@@ -216,7 +216,7 @@ impl UpdateManager {
         self
     }
 
-    #[cfg(all(unix, test))]
+    #[cfg(test)]
     pub(crate) fn with_docker_socket_path(mut self, path: impl Into<String>) -> Self {
         self.docker_socket_path = path.into();
         self

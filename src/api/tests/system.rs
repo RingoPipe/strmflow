@@ -3626,7 +3626,8 @@ async fn test_system_update_apply_route_guards_forwarding_and_errors() {
     state.coord.updater = Arc::new(
         crate::updater::UpdateManager::new()
             .with_github_api_base(gh_base)
-            .with_docker_runtime_override(Some(runtime)),
+            .with_docker_runtime_override(Some(runtime))
+            .with_docker_socket_path(tmp.path().join("nonexistent-docker.sock").to_string_lossy()),
     );
     let (st_drift, _, body_drift) = call_router(
         state.clone(),
@@ -3651,8 +3652,14 @@ async fn test_system_update_apply_route_guards_forwarding_and_errors() {
         ),
     )
     .await;
+    assert_eq!(
+        st_switch,
+        StatusCode::BAD_REQUEST,
+        "nonexistent docker socket must fail locally without hitting host socket, body={}",
+        body_switch
+    );
     assert!(
-        st_switch == StatusCode::OK || !body_switch.contains("跨通道更新"),
+        !body_switch.contains("跨通道更新"),
         "allow_channel_switch=true must bypass drift guard, status={}, body={}",
         st_switch,
         body_switch
