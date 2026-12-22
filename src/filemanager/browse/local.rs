@@ -287,7 +287,9 @@ fn list_local_directory_blocking(
     data_dir: Option<&Path>,
     req_path: &str,
     allowed_roots: Vec<PathBuf>,
+    cancel: &AtomicBool,
 ) -> Result<FmListResp> {
+    check_blocking_fs_cancelled(cancel, "本地目录浏览")?;
     let target = resolve_local_list_target(data_dir, req_path, &allowed_roots)?;
     if !target.is_dir() {
         bail!("'{}' 不是目录", path_to_display_slash(&target));
@@ -296,11 +298,13 @@ fn list_local_directory_blocking(
     let cur_norm = path_to_display_slash(&target);
     let mut entries = Vec::new();
     for rd in std::fs::read_dir(&target)? {
+        check_blocking_fs_cancelled(cancel, "本地目录浏览")?;
         let Ok(ent) = rd else { continue };
         if let Some(item) = build_local_dir_entry(&confinement, ent, &cur_norm) {
             entries.push(item);
         }
     }
+    check_blocking_fs_cancelled(cancel, "本地目录浏览")?;
     entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
     Ok(FmListResp {
         medium: "local".into(),
@@ -328,11 +332,13 @@ pub(super) async fn list_local_directory(
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let data_dir = coord.db.data_dir().map(Path::to_path_buf);
     let req_path = q.path.clone();
-    run_blocking_fs(
+    run_blocking_fs_cancellable(
         coord,
         BlockingFsTier::Interactive,
         "本地目录浏览",
-        move || list_local_directory_blocking(data_dir.as_deref(), &req_path, allowed_roots),
+        move |cancel| {
+            list_local_directory_blocking(data_dir.as_deref(), &req_path, allowed_roots, &cancel)
+        },
     )
     .await
 }
@@ -590,10 +596,12 @@ mod tests {
         let canon_allowed = canonicalize_clean(&allowed_root).unwrap();
         let allowed_roots = vec![canon_allowed.clone()];
 
+        let no_cancel = AtomicBool::new(false);
         let list_resp = list_local_directory_blocking(
             Some(&nested_data_dir),
             &allowed_root.to_string_lossy(),
             allowed_roots.clone(),
+            &no_cancel,
         )
         .unwrap();
 
@@ -622,7 +630,6 @@ mod tests {
         );
 
         // Search must prune nested data_dir and exclude escaping/dangling/data symlinks
-        let no_cancel = AtomicBool::new(false);
         let secret_search = search_local_files_blocking(
             Some(&nested_data_dir),
             &allowed_root.to_string_lossy(),
@@ -708,6 +715,29 @@ mod tests {
             super::super::super::blocking::is_blocking_fs_timeout_error(&cancel_err.to_string()),
             "expected timeout cancellation error, got: {}",
             cancel_err
+        );
+    }
+
+    #[test]
+    fn test_list_local_directory_blocking_aborts_when_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed_root = tmp.path().join("media");
+        std::fs::create_dir_all(&allowed_root).unwrap();
+        std::fs::write(allowed_root.join("alpha.mkv"), b"video").unwrap();
+
+        let canon_allowed = canonicalize_clean(&allowed_root).unwrap();
+        let cancelled = AtomicBool::new(true);
+        let err = list_local_directory_blocking(
+            None,
+            &allowed_root.to_string_lossy(),
+            vec![canon_allowed],
+            &cancelled,
+        )
+        .unwrap_err();
+        assert!(
+            super::super::super::blocking::is_blocking_fs_timeout_error(&err.to_string()),
+            "expected timeout cancellation error, got: {}",
+            err
         );
     }
 }

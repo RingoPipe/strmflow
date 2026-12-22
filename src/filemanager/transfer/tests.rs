@@ -4813,3 +4813,148 @@ fn test_atomic_copy_file_no_clobber_preserves_existing_and_cleans_tmp_on_error()
         leftover_tmps
     );
 }
+
+#[test]
+fn test_atomic_copy_file_no_clobber_cancellable_aborts_mid_copy_and_cleans_tmp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("src");
+    let dst_dir = tmp.path().join("dst");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+
+    let src_file = src_dir.join("large.mkv");
+    let dst_file = dst_dir.join("large.mkv");
+    let payload = vec![0xABu8; crate::path_utils::ATOMIC_COPY_CHUNK_BYTES * 2 + 123];
+    std::fs::write(&src_file, &payload).unwrap();
+
+    // Check 1 is upfront before open; check 2 is before chunk 1; check 3 cancels before chunk 2.
+    let mut checks = 0usize;
+    let err =
+        crate::path_utils::atomic_copy_file_no_clobber_cancellable(&src_file, &dst_file, || {
+            checks += 1;
+            checks >= 3
+        })
+        .expect_err("mid-copy cancellation must abort copy");
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(checks, 3);
+    assert!(
+        !dst_file.exists(),
+        "cancelled copy must not leave partial destination file"
+    );
+
+    let leftover_tmps: Vec<_> = std::fs::read_dir(&dst_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
+                && n.ends_with(crate::path_utils::ATOMIC_TMP_FILE_SUFFIX)
+        })
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "cancelled copy must clean up sibling temp file: {:?}",
+        leftover_tmps
+    );
+}
+
+#[tokio::test]
+async fn test_cross_fs_move_cancellation_preserves_source() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let root = tmp.path().join("media");
+    let src_dir = root.join("src");
+    let dst_dir = root.join("dst");
+    let nested_dir = src_dir.join("folder");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&nested_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+
+    let src_file = src_dir.join("ep01.mkv");
+    std::fs::write(&src_file, b"KEEP_ME").unwrap();
+    let nested_file = nested_dir.join("ep02.mkv");
+    std::fs::write(&nested_file, b"KEEP_DIR").unwrap();
+
+    // Post-copy source removal must abort when cancelled, preserving both files and directories.
+    let cancelled = AtomicBool::new(true);
+    let file_err = local::remove_moved_local_source_cancellable(&src_file, false, &cancelled)
+        .expect_err("cancelled move must not delete source file");
+    assert!(
+        is_blocking_fs_timeout_error(&file_err.to_string()),
+        "expected timeout error, got: {}",
+        file_err
+    );
+    assert!(src_file.exists(), "source file must remain intact");
+
+    let dir_err = local::remove_moved_local_source_cancellable(&nested_dir, true, &cancelled)
+        .expect_err("cancelled move must not delete source directory");
+    assert!(
+        is_blocking_fs_timeout_error(&dir_err.to_string()),
+        "expected timeout error, got: {}",
+        dir_err
+    );
+    assert!(
+        nested_file.exists(),
+        "source directory contents must remain intact"
+    );
+
+    // Cross-FS fallback triggered when rename fails while cancel flips true must preserve source.
+    let db = Database::open(&data_dir.join("move_cancel.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r-media".into(),
+        name: "Media".into(),
+        path: root.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+    let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+    let allowed_roots = vec![crate::path_utils::canonicalize_clean(&root).unwrap()];
+
+    let dst_file = dst_dir.join("ep01.mkv");
+    let item = local::LocalTransferItem {
+        raw: src_file.to_string_lossy().to_string(),
+        src: src_file.clone(),
+        dst: dst_file.clone(),
+        fname: std::ffi::OsString::from("ep01.mkv"),
+    };
+    let cancel_flag = AtomicBool::new(false);
+    let mut out = FmOpResult {
+        succeeded: 0,
+        failed: 0,
+        messages: Vec::new(),
+        errors: Vec::new(),
+    };
+    local::execute_local_move_item_with_rename_cancellable(
+        &coord,
+        &item,
+        false,
+        &allowed_roots,
+        &mut out,
+        &cancel_flag,
+        |_src, _dst| {
+            cancel_flag.store(true, Ordering::Release);
+            Err(std::io::Error::other("simulated EXDEV"))
+        },
+    );
+    assert_eq!(out.succeeded, 0);
+    assert_eq!(out.failed, 1);
+    assert!(
+        out.errors
+            .iter()
+            .any(|e| e.contains(BLOCKING_FS_TIMEOUT_PREFIX)),
+        "expected timeout cancellation error in out.errors, got: {:?}",
+        out.errors
+    );
+    assert!(
+        src_file.exists(),
+        "source file must remain after cancelled fallback"
+    );
+    assert!(
+        !dst_file.exists(),
+        "destination file must not exist after cancelled fallback"
+    );
+}

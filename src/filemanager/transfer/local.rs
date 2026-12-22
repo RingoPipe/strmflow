@@ -14,7 +14,7 @@ use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_LOCAL_COPY_DEPTH: usize = 64;
 
@@ -242,12 +242,19 @@ fn copy_local_recursive_inner(
             path_to_display_slash(&resolved_dst)
         );
     }
-    if let Err(err) = crate::path_utils::atomic_copy_file_no_clobber(&canon_src, &resolved_dst) {
+    if let Err(err) = crate::path_utils::atomic_copy_file_no_clobber_cancellable(
+        &canon_src,
+        &resolved_dst,
+        || cancel.load(Ordering::Acquire),
+    ) {
         if err.kind() == std::io::ErrorKind::AlreadyExists {
             bail!(
                 "目标路径 '{}' 已存在，拒绝覆盖",
                 path_to_display_slash(&resolved_dst)
             );
+        }
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            check_blocking_fs_cancelled(cancel, "本地复制")?;
         }
         return Err(err.into());
     }
@@ -331,7 +338,21 @@ fn plan_local_transfers(
     Ok(plan)
 }
 
-fn execute_local_move_item_with_rename_cancellable<F>(
+pub(super) fn remove_moved_local_source_cancellable(
+    src: &Path,
+    src_is_dir: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    check_blocking_fs_cancelled(cancel, "本地移动")?;
+    if src_is_dir {
+        std::fs::remove_dir_all(src)?;
+    } else {
+        std::fs::remove_file(src)?;
+    }
+    Ok(())
+}
+
+pub(super) fn execute_local_move_item_with_rename_cancellable<F>(
     coord: &SyncCoordinator,
     item: &LocalTransferItem,
     src_is_dir: bool,
@@ -352,16 +373,8 @@ fn execute_local_move_item_with_rename_cancellable<F>(
         Ok(_) => Ok(()),
         Err(_) => {
             // Cross-filesystem move fallback: copy + remove
-            copy_local_recursive(coord, &item.src, &item.dst, allowed_roots, cancel).and_then(
-                |_| {
-                    if src_is_dir {
-                        std::fs::remove_dir_all(&item.src)?;
-                    } else {
-                        std::fs::remove_file(&item.src)?;
-                    }
-                    Ok(())
-                },
-            )
+            copy_local_recursive(coord, &item.src, &item.dst, allowed_roots, cancel)
+                .and_then(|_| remove_moved_local_source_cancellable(&item.src, src_is_dir, cancel))
         }
     };
     match res {
