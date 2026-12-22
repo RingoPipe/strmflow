@@ -64,7 +64,6 @@ pub(super) const INCREMENTAL_DELETE_WINDOW: Duration = Duration::from_secs(15 * 
 pub(super) const INCREMENTAL_DELETE_WINDOW_MINS: u16 = 15;
 pub(super) const MAX_SAMPLE_ACTIONS: usize = 100;
 pub(super) const MAX_CONSECUTIVE_TOKEN_DEFERRALS: usize = 3;
-type RecentTaskDeletesMap = HashMap<String, VecDeque<(Instant, usize)>>;
 
 /// Callback injected at startup (e.g. from `main.rs`) to forward internal engine events
 /// (`drive_push_completed`, `task_completed`, `circuit_breaker_triggered`) to the workflow
@@ -100,7 +99,6 @@ pub struct SyncCoordinator {
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    recent_emby_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
     consecutive_token_deferrals: Arc<Mutex<HashMap<String, (String, usize)>>>,
     strm_dir_locks: StrmDirLockManager,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
@@ -166,7 +164,6 @@ impl SyncCoordinator {
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
-            recent_emby_deletes: Arc::new(Mutex::new(HashMap::new())),
             consecutive_token_deferrals: Arc::new(Mutex::new(HashMap::new())),
             strm_dir_locks: StrmDirLockManager::new(),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),

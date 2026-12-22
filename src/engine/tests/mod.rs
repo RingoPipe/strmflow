@@ -1,4 +1,5 @@
 mod dedupe;
+mod emby_delete;
 mod full_sync;
 mod helpers;
 mod incremental;
