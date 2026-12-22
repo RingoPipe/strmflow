@@ -21,10 +21,12 @@ pub use cleanup::{
 };
 #[cfg(test)]
 pub(crate) use download::{download_file_with_sha256, download_text_with_limit};
+#[cfg(test)]
+pub(crate) use swap::rollback_rename_with_retry;
+#[cfg(all(unix, test))]
+pub(crate) use swap::smoke_test_binary_with_timeout;
 pub use swap::{
     backup_path_for, cleanup_stale_backup, perform_self_restart, replace_executable_atomically,
     resolve_canonical_current_exe, resolve_canonical_exe, restore_backup_executable,
     smoke_test_binary,
 };
-#[cfg(test)]
-pub(crate) use swap::{rollback_rename_with_retry, smoke_test_binary_with_timeout};

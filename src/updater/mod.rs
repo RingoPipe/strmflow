@@ -29,7 +29,9 @@ use serde_json::Value;
 #[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(all(unix, test))]
+use std::time::Instant;
 pub use types::{
     current_build_channel, current_build_commit, current_version, process_boot_id,
     UpdateApplyResult, UpdateCapability, UpdateCheckInfo, UpdateStatusSnapshot,
