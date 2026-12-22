@@ -301,7 +301,7 @@ impl BlockingReadDb {
         name: &str,
     ) -> Result<Vec<CloudNode>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
              FROM gd_nodes
@@ -311,6 +311,68 @@ impl BlockingReadDb {
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_sibling_ids_by_parent_and_names(
+        &self,
+        drive_id: &str,
+        parent_name_pairs: &[(String, String)],
+    ) -> Result<HashMap<(String, String), Vec<String>>> {
+        let mut out: HashMap<(String, String), Vec<String>> = HashMap::new();
+        if parent_name_pairs.is_empty() {
+            return Ok(out);
+        }
+
+        let mut names_by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut seen_by_parent: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for (parent_id, name) in parent_name_pairs {
+            if parent_id.is_empty() || name.is_empty() {
+                continue;
+            }
+            if seen_by_parent
+                .entry(parent_id.as_str())
+                .or_default()
+                .insert(name.as_str())
+            {
+                names_by_parent
+                    .entry(parent_id.as_str())
+                    .or_default()
+                    .push(name.as_str());
+            }
+        }
+        if names_by_parent.is_empty() {
+            return Ok(out);
+        }
+
+        let conn = self.read_conn();
+        for (parent_id, names) in names_by_parent {
+            for chunk in names.chunks(SQLITE_IN_CHUNK_SIZE) {
+                let placeholders = (3..=chunk.len() + 2)
+                    .map(|i| format!("?{}", i))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT id, name
+                     FROM gd_nodes
+                     WHERE drive_id = ?1 AND parent_id = ?2 AND name IN ({}) AND trashed = 0",
+                    placeholders
+                );
+                let mut stmt = conn.prepare_cached(&sql)?;
+                let params_iter = [drive_id, parent_id]
+                    .into_iter()
+                    .chain(chunk.iter().copied());
+                let rows = stmt.query_map(rusqlite::params_from_iter(params_iter), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for r in rows {
+                    let (id, name) = r?;
+                    out.entry((parent_id.to_string(), name))
+                        .or_default()
+                        .push(id);
+                }
+            }
         }
         Ok(out)
     }

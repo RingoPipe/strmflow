@@ -32,8 +32,10 @@ pub(crate) struct ResolvedCloudChange {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct StagedTreeOverlay {
     pub(crate) upserted: HashMap<String, CloudNode>,
+    pub(super) upserted_by_parent: HashMap<(String, String), HashSet<String>>,
     upserted_by_parent_name: HashMap<(String, String, String), HashSet<String>>,
     pub(super) resolved_paths: HashMap<String, Option<String>>,
+    pub(super) unresolved_path_ids: HashSet<String>,
     resolved_children: HashMap<String, Vec<String>>,
     pub(crate) deleted_dir_ids: Vec<String>,
     pub(crate) deleted_file_ids: Vec<String>,
@@ -42,32 +44,47 @@ pub(crate) struct StagedTreeOverlay {
 
 impl StagedTreeOverlay {
     pub(super) fn index_upserted_node(&mut self, node: &CloudNode) {
-        if node.trashed || node.parent_id.is_empty() || node.name.is_empty() {
+        if node.trashed || node.parent_id.is_empty() {
             return;
         }
-        self.upserted_by_parent_name
-            .entry((
-                node.drive_id.clone(),
-                node.parent_id.clone(),
-                node.name.clone(),
-            ))
+        self.upserted_by_parent
+            .entry((node.drive_id.clone(), node.parent_id.clone()))
             .or_default()
             .insert(node.id.clone());
+        if !node.name.is_empty() {
+            self.upserted_by_parent_name
+                .entry((
+                    node.drive_id.clone(),
+                    node.parent_id.clone(),
+                    node.name.clone(),
+                ))
+                .or_default()
+                .insert(node.id.clone());
+        }
     }
 
     pub(super) fn unindex_upserted_node(&mut self, node: &CloudNode) {
-        if node.parent_id.is_empty() || node.name.is_empty() {
+        if node.parent_id.is_empty() {
             return;
         }
-        let key = (
-            node.drive_id.clone(),
-            node.parent_id.clone(),
-            node.name.clone(),
-        );
-        if let Some(bucket) = self.upserted_by_parent_name.get_mut(&key) {
+        let parent_key = (node.drive_id.clone(), node.parent_id.clone());
+        if let Some(bucket) = self.upserted_by_parent.get_mut(&parent_key) {
             bucket.remove(&node.id);
             if bucket.is_empty() {
-                self.upserted_by_parent_name.remove(&key);
+                self.upserted_by_parent.remove(&parent_key);
+            }
+        }
+        if !node.name.is_empty() {
+            let key = (
+                node.drive_id.clone(),
+                node.parent_id.clone(),
+                node.name.clone(),
+            );
+            if let Some(bucket) = self.upserted_by_parent_name.get_mut(&key) {
+                bucket.remove(&node.id);
+                if bucket.is_empty() {
+                    self.upserted_by_parent_name.remove(&key);
+                }
             }
         }
     }
@@ -76,25 +93,21 @@ impl StagedTreeOverlay {
         self.deleted_id_set.remove(&node.id);
         let id = node.id.clone();
         let is_dir = node.is_dir;
-        self.index_upserted_node(&node);
-        let prev = self.upserted.insert(id.clone(), node);
+        let prev = self.upserted.remove(&id);
         let prev_was_dir = prev.as_ref().map(|p| p.is_dir).unwrap_or(false);
         if let Some(old) = prev {
-            // Re-index if key changed or node became trashed
-            if old.drive_id != self.upserted[&id].drive_id
-                || old.parent_id != self.upserted[&id].parent_id
-                || old.name != self.upserted[&id].name
-                || self.upserted[&id].trashed
-            {
-                self.unindex_upserted_node(&old);
-            }
+            self.unindex_upserted_node(&old);
         }
+        self.index_upserted_node(&node);
+        self.upserted.insert(id.clone(), node);
         if !self.resolved_paths.is_empty() {
             if is_dir || prev_was_dir {
                 self.resolved_paths.clear();
+                self.unresolved_path_ids.clear();
                 self.resolved_children.clear();
             } else {
                 self.resolved_paths.remove(&id);
+                self.unresolved_path_ids.remove(&id);
             }
         }
     }
@@ -106,18 +119,15 @@ impl StagedTreeOverlay {
     pub(crate) fn upsert_backfilled_ancestor(&mut self, node: CloudNode) {
         self.deleted_id_set.remove(&node.id);
         let id = node.id.clone();
-        self.index_upserted_node(&node);
-        if let Some(old) = self.upserted.insert(id.clone(), node) {
-            if old.drive_id != self.upserted[&id].drive_id
-                || old.parent_id != self.upserted[&id].parent_id
-                || old.name != self.upserted[&id].name
-                || self.upserted[&id].trashed
-            {
-                self.unindex_upserted_node(&old);
-            }
+        if let Some(old) = self.upserted.remove(&id) {
+            self.unindex_upserted_node(&old);
         }
-        if !self.resolved_paths.is_empty() {
-            self.resolved_paths.retain(|_, v| v.is_some());
+        self.index_upserted_node(&node);
+        self.upserted.insert(id, node);
+        if !self.unresolved_path_ids.is_empty() {
+            for unresolved_id in self.unresolved_path_ids.drain() {
+                self.resolved_paths.remove(&unresolved_id);
+            }
         }
     }
 
@@ -126,6 +136,7 @@ impl StagedTreeOverlay {
             self.unindex_upserted_node(&old);
         }
         self.resolved_paths.remove(&file_id);
+        self.unresolved_path_ids.remove(&file_id);
         self.deleted_id_set.insert(file_id.clone());
         self.deleted_file_ids.push(file_id);
     }
@@ -135,11 +146,13 @@ impl StagedTreeOverlay {
             self.unindex_upserted_node(&old);
         }
         if !self.resolved_paths.is_empty() {
+            self.unresolved_path_ids.remove(&folder_id);
             if let Some(Some(_)) = self.resolved_paths.remove(&folder_id) {
                 let mut stack = vec![folder_id.clone()];
                 while let Some(cur) = stack.pop() {
                     if let Some(children) = self.resolved_children.remove(&cur) {
                         for child_id in children {
+                            self.unresolved_path_ids.remove(&child_id);
                             if self.resolved_paths.remove(&child_id).is_some() {
                                 stack.push(child_id);
                             }
@@ -150,6 +163,10 @@ impl StagedTreeOverlay {
         }
         self.deleted_id_set.insert(folder_id.clone());
         self.deleted_dir_ids.push(folder_id);
+    }
+
+    pub(crate) fn has_resolved_path(&self, id: &str) -> bool {
+        matches!(self.resolved_paths.get(id), Some(Some(_)))
     }
 
     pub(super) fn get_effective_node(
@@ -169,6 +186,7 @@ impl StagedTreeOverlay {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve_node_path(
         &self,
         db: &BlockingReadDb,
@@ -229,13 +247,16 @@ impl StagedTreeOverlay {
                 break None;
             }
             let Some(node) = self.get_effective_node(db, &cur)? else {
-                self.resolved_paths.insert(cur, None);
+                self.resolved_paths.insert(cur.clone(), None);
+                self.unresolved_path_ids.insert(cur);
                 break None;
             };
             let seg = Database::sanitize_drive_segment(&node.name);
             if node.parent_id.is_empty() || node.id == node.drive_id {
                 let root_path = format!("/{}", seg);
-                self.resolved_paths.insert(node.id, Some(root_path.clone()));
+                self.resolved_paths
+                    .insert(node.id.clone(), Some(root_path.clone()));
+                self.unresolved_path_ids.remove(&node.id);
                 break Some(root_path);
             }
             let parent_id = node.parent_id;
@@ -248,6 +269,7 @@ impl StagedTreeOverlay {
                 for (nid, parent_id, seg) in chain.into_iter().rev() {
                     acc = format!("{}/{}", acc, seg);
                     self.resolved_paths.insert(nid.clone(), Some(acc.clone()));
+                    self.unresolved_path_ids.remove(&nid);
                     self.resolved_children
                         .entry(parent_id)
                         .or_default()
@@ -257,7 +279,8 @@ impl StagedTreeOverlay {
             }
             None => {
                 for (nid, _, _) in chain {
-                    self.resolved_paths.insert(nid, None);
+                    self.resolved_paths.insert(nid.clone(), None);
+                    self.unresolved_path_ids.insert(nid);
                 }
                 Ok(None)
             }
@@ -298,6 +321,9 @@ impl StagedTreeOverlay {
             if !visited.insert(cur_pid.clone()) || failed_parent_ids.contains(&cur_pid) {
                 return Ok((None, hops));
             }
+            if self.has_resolved_path(&cur_pid) {
+                return Ok((None, hops));
+            }
             if let Some(existing) = self.get_effective_node(db, &cur_pid)? {
                 cur_pid = existing.parent_id;
                 hops += 1;
@@ -312,6 +338,7 @@ impl StagedTreeOverlay {
         Ok((None, hops))
     }
 
+    #[cfg(test)]
     pub(crate) fn find_surviving_sibling(
         &self,
         db: &BlockingReadDb,
@@ -358,32 +385,118 @@ impl StagedTreeOverlay {
         Ok(false)
     }
 
-    pub(crate) fn list_subtree_files_with_rel_path(
+    pub(crate) fn find_surviving_siblings_batch(
+        &mut self,
+        db: &BlockingReadDb,
+        drive_id: &str,
+        queries: &[(String, String, String)],
+    ) -> Result<HashMap<(String, String, String), bool>> {
+        let mut out: HashMap<(String, String, String), bool> =
+            HashMap::with_capacity(queries.len());
+        let mut pending_db_queries: Vec<(String, String, String)> = Vec::new();
+        let mut db_lookup_pairs: Vec<(String, String)> = Vec::new();
+
+        for (parent_id, name, excluded_id) in queries {
+            let result_key = (parent_id.clone(), name.clone(), excluded_id.clone());
+            if out.contains_key(&result_key) {
+                continue;
+            }
+            if parent_id.is_empty() || name.is_empty() {
+                out.insert(result_key, false);
+                continue;
+            }
+
+            let ov_key = (drive_id.to_string(), parent_id.clone(), name.clone());
+            let mut found_in_overlay = false;
+            if let Some(candidates) = self.upserted_by_parent_name.get(&ov_key) {
+                for id in candidates {
+                    if id != excluded_id && !self.deleted_id_set.contains(id) {
+                        if let Some(n) = self.upserted.get(id) {
+                            if !n.trashed {
+                                found_in_overlay = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if found_in_overlay {
+                out.insert(result_key, true);
+                continue;
+            }
+
+            db_lookup_pairs.push((parent_id.clone(), name.clone()));
+            pending_db_queries.push(result_key);
+        }
+
+        if !pending_db_queries.is_empty() {
+            let db_candidates =
+                db.list_sibling_ids_by_parent_and_names(drive_id, &db_lookup_pairs)?;
+            for (parent_id, name, excluded_id) in pending_db_queries {
+                let mut found = false;
+                if let Some(cand_ids) = db_candidates.get(&(parent_id.clone(), name.clone())) {
+                    for cand_id in cand_ids {
+                        if cand_id == &excluded_id || self.deleted_id_set.contains(cand_id) {
+                            continue;
+                        }
+                        if let Some(updated) = self.upserted.get(cand_id) {
+                            if updated.trashed
+                                || updated.parent_id != parent_id
+                                || updated.name != name
+                            {
+                                continue;
+                            }
+                        }
+                        if self.resolve_node_path_cached(db, cand_id)?.is_some() {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                out.insert((parent_id, name, excluded_id), found);
+            }
+        }
+
+        Ok(out)
+    }
+
+    pub(crate) fn list_subtrees_files_with_rel_path_batch(
         &self,
         db: &BlockingReadDb,
         drive_id: &str,
-        root_folder_id: &str,
-    ) -> Result<Vec<(CloudNode, String)>> {
-        // Pre-index overlay upserts by parent_id for O(1) lookup per folder
-        let mut upserted_by_parent: HashMap<&str, Vec<&CloudNode>> = HashMap::new();
-        for n in self.upserted.values() {
-            if n.drive_id == drive_id && !n.trashed && !self.deleted_id_set.contains(&n.id) {
-                upserted_by_parent
-                    .entry(n.parent_id.as_str())
-                    .or_default()
-                    .push(n);
+        root_folder_ids: &[String],
+    ) -> Result<HashMap<String, Vec<(CloudNode, String)>>> {
+        if root_folder_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut unique_roots: Vec<String> = Vec::with_capacity(root_folder_ids.len());
+        let mut seen_roots: HashSet<&str> = HashSet::with_capacity(root_folder_ids.len());
+        for root_id in root_folder_ids {
+            if seen_roots.insert(root_id.as_str()) {
+                unique_roots.push(root_id.clone());
             }
         }
 
         let mut db_by_parent: HashMap<String, Vec<CloudNode>> = HashMap::new();
         let mut queried_db_dirs: HashSet<String> = HashSet::new();
         let mut seen_db_ids: HashSet<String> = HashSet::new();
-        let mut pending_db_query_dirs: Vec<String> = vec![root_folder_id.to_string()];
+        let mut pending_db_query_dirs: Vec<String> = unique_roots.clone();
 
-        let mut out = Vec::new();
-        let mut frontier: Vec<(String, String)> = vec![(root_folder_id.to_string(), String::new())];
-        let mut visited_dirs: HashSet<String> = HashSet::new();
-        visited_dirs.insert(root_folder_id.to_string());
+        let mut outs: Vec<Vec<(CloudNode, String)>> = vec![Vec::new(); unique_roots.len()];
+        let mut visited_dirs_per_root: Vec<HashSet<String>> = unique_roots
+            .iter()
+            .map(|root_id| {
+                let mut s = HashSet::new();
+                s.insert(root_id.clone());
+                s
+            })
+            .collect();
+        let mut frontier: Vec<(usize, String, String)> = unique_roots
+            .iter()
+            .enumerate()
+            .map(|(idx, root_id)| (idx, root_id.clone(), String::new()))
+            .collect();
 
         while !frontier.is_empty() {
             if !pending_db_query_dirs.is_empty() {
@@ -408,10 +521,10 @@ impl StagedTreeOverlay {
                 }
             }
 
-            let mut next_frontier: Vec<(String, String)> = Vec::new();
-            for (dir_id, prefix) in frontier {
+            let mut next_frontier: Vec<(usize, String, String)> = Vec::new();
+            for (root_idx, dir_id, prefix) in frontier {
                 let mut children: HashMap<String, CloudNode> = HashMap::new();
-                if let Some(db_children) = db_by_parent.remove(&dir_id) {
+                if let Some(db_children) = db_by_parent.get(&dir_id) {
                     for db_child in db_children {
                         if self.deleted_id_set.contains(&db_child.id) {
                             continue;
@@ -420,15 +533,24 @@ impl StagedTreeOverlay {
                             if !ov.trashed && ov.parent_id == dir_id {
                                 children.insert(ov.id.clone(), ov.clone());
                             }
-                            // Otherwise it was moved to another parent or trashed
                         } else {
-                            children.insert(db_child.id.clone(), db_child);
+                            children.insert(db_child.id.clone(), db_child.clone());
                         }
                     }
                 }
-                if let Some(ov_list) = upserted_by_parent.get(dir_id.as_str()) {
-                    for ov in ov_list {
-                        children.insert(ov.id.clone(), (*ov).clone());
+                if let Some(ov_ids) = self
+                    .upserted_by_parent
+                    .get(&(drive_id.to_string(), dir_id.clone()))
+                {
+                    for ov_id in ov_ids {
+                        if self.deleted_id_set.contains(ov_id) {
+                            continue;
+                        }
+                        if let Some(ov) = self.upserted.get(ov_id) {
+                            if !ov.trashed {
+                                children.insert(ov.id.clone(), ov.clone());
+                            }
+                        }
                     }
                 }
 
@@ -439,18 +561,37 @@ impl StagedTreeOverlay {
                     } else {
                         format!("{}/{}", prefix, seg)
                     };
-                    if child.is_dir && visited_dirs.insert(child.id.clone()) {
+                    if child.is_dir && visited_dirs_per_root[root_idx].insert(child.id.clone()) {
                         if !queried_db_dirs.contains(&child.id) {
                             pending_db_query_dirs.push(child.id.clone());
                         }
-                        next_frontier.push((child.id.clone(), rel.clone()));
+                        next_frontier.push((root_idx, child.id.clone(), rel.clone()));
                     }
-                    out.push((child, rel));
+                    outs[root_idx].push((child, rel));
                 }
             }
             frontier = next_frontier;
         }
-        Ok(out)
+
+        let mut result = HashMap::with_capacity(unique_roots.len());
+        for (root_id, entries) in unique_roots.into_iter().zip(outs) {
+            result.insert(root_id, entries);
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn list_subtree_files_with_rel_path(
+        &self,
+        db: &BlockingReadDb,
+        drive_id: &str,
+        root_folder_id: &str,
+    ) -> Result<Vec<(CloudNode, String)>> {
+        let mut batched = self.list_subtrees_files_with_rel_path_batch(
+            db,
+            drive_id,
+            &[root_folder_id.to_string()],
+        )?;
+        Ok(batched.remove(root_folder_id).unwrap_or_default())
     }
 
     pub(crate) fn find_folder_id_by_path(
@@ -474,16 +615,24 @@ impl StagedTreeOverlay {
         let mut cur_id = drive_id.to_string();
         for seg in &segments[idx..] {
             let mut found: Option<String> = None;
-            for ov in self.upserted.values() {
-                if ov.drive_id == drive_id
-                    && ov.parent_id == cur_id
-                    && ov.is_dir
-                    && !ov.trashed
-                    && !self.deleted_id_set.contains(&ov.id)
-                    && (ov.name == *seg || Database::sanitize_drive_segment(&ov.name) == *seg)
-                {
-                    found = Some(ov.id.clone());
-                    break;
+            if let Some(child_ids) = self
+                .upserted_by_parent
+                .get(&(drive_id.to_string(), cur_id.clone()))
+            {
+                for child_id in child_ids {
+                    if self.deleted_id_set.contains(child_id) {
+                        continue;
+                    }
+                    if let Some(ov) = self.upserted.get(child_id) {
+                        if ov.is_dir
+                            && !ov.trashed
+                            && (ov.name == *seg
+                                || Database::sanitize_drive_segment(&ov.name) == *seg)
+                        {
+                            found = Some(ov.id.clone());
+                            break;
+                        }
+                    }
                 }
             }
             if found.is_none() {
