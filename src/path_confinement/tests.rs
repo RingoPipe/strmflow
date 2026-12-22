@@ -214,3 +214,82 @@ fn test_mixed_case_allowed_roots_and_allowlists_match_on_case_insensitive_os() {
         validate_mount_sign_file_with_policy(&sign_policy, &nested_file.to_string_lossy()).is_ok()
     );
 }
+
+#[test]
+fn test_macos_temp_dir_carve_out_and_protected_roots() {
+    use super::guard::is_allowed_macos_temp_path;
+    use std::path::Path;
+
+    // Cross-platform verification of macOS temp directory carve-out helper.
+    assert!(is_allowed_macos_temp_path(Path::new(
+        "/var/folders/ab/cd1234/T/strmflow"
+    )));
+    assert!(is_allowed_macos_temp_path(Path::new(
+        "/private/var/folders/ab/cd1234/T/strmflow"
+    )));
+    assert!(is_allowed_macos_temp_path(Path::new(
+        "/Private/Var/Folders/ab/cd1234/T/strmflow"
+    )));
+    assert!(!is_allowed_macos_temp_path(Path::new("/var/folders2/tmp")));
+    assert!(!is_allowed_macos_temp_path(Path::new("/var/root")));
+    assert!(!is_allowed_macos_temp_path(Path::new("/var/db")));
+    assert!(!is_allowed_macos_temp_path(Path::new("/var/run")));
+    assert!(!is_allowed_macos_temp_path(Path::new("/private/var/db")));
+
+    // On macOS, tempfile::tempdir() under /var/folders is allowed while /System, /Library,
+    // and non-temp /var subtrees remain protected (case-insensitively).
+    #[cfg(target_os = "macos")]
+    {
+        use super::{is_protected_system_path, is_protected_system_path_lexical};
+
+        let tmp = tempfile::tempdir().expect("create macOS tempdir");
+        assert!(
+            !is_protected_system_path(tmp.path()),
+            "macOS tempdir '{}' must not be treated as a protected system path",
+            tmp.path().display()
+        );
+        assert!(!is_protected_system_path_lexical(tmp.path()));
+        assert!(!is_protected_system_path(Path::new(
+            "/var/folders/xx/yyyy/T/test"
+        )));
+        assert!(!is_protected_system_path(Path::new(
+            "/private/var/folders/xx/yyyy/T/test"
+        )));
+
+        for blocked in [
+            "/System",
+            "/system",
+            "/System/Library/CoreServices",
+            "/Library",
+            "/library",
+            "/Library/Preferences",
+            "/var/root",
+            "/var/db",
+            "/var/run",
+            "/var/folders/../db",
+            "/private/var/db",
+        ] {
+            assert!(
+                is_protected_system_path(Path::new(blocked)),
+                "macOS is_protected_system_path must block '{}'",
+                blocked
+            );
+        }
+        for blocked_lex in [
+            "/System",
+            "/system",
+            "/Library",
+            "/library",
+            "/var/root",
+            "/var/db",
+            "/var/run",
+            "/var/folders/../db",
+        ] {
+            assert!(
+                is_protected_system_path_lexical(Path::new(blocked_lex)),
+                "macOS is_protected_system_path_lexical must block '{}'",
+                blocked_lex
+            );
+        }
+    }
+}

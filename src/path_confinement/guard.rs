@@ -1,7 +1,9 @@
 pub use crate::path_utils::{
     canonicalize_clean, strip_windows_verbatim_prefix, strip_windows_verbatim_prefix_str,
 };
-use crate::path_utils::{path_eq_or_starts_with, path_strictly_within, to_windows_io_path};
+use crate::path_utils::{
+    path_eq, path_eq_or_starts_with, path_strictly_within, to_windows_io_path,
+};
 use anyhow::{bail, Result};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -28,23 +30,52 @@ pub fn validate_single_name(name: &str) -> Result<String> {
 }
 
 const PROTECTED_UNIX_ROOTS: &[&str] = &[
-    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys",
-    "/usr", "/var",
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/sys",
+    "/usr",
+    "/var",
+    #[cfg(target_os = "macos")]
+    "/System",
+    #[cfg(target_os = "macos")]
+    "/Library",
 ];
+
+#[cfg(any(test, target_os = "macos"))]
+const ALLOWED_MACOS_VAR_SUBTREE_ROOTS: &[&str] = &["/var/folders", "/private/var/folders"];
+
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn is_allowed_macos_temp_path(candidate: &Path) -> bool {
+    ALLOWED_MACOS_VAR_SUBTREE_ROOTS.iter().any(|allowed| {
+        crate::path_utils::path_eq_or_starts_with_case_insensitive(
+            candidate,
+            Path::new(allowed),
+            false,
+        )
+    })
+}
 
 static PROTECTED_UNIX_ROOT_PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
 fn protected_unix_root_paths() -> &'static [PathBuf] {
     PROTECTED_UNIX_ROOT_PATHS
         .get_or_init(|| {
-            let mut roots = Vec::with_capacity(PROTECTED_UNIX_ROOTS.len() * 2);
+            let mut roots: Vec<PathBuf> = Vec::with_capacity(PROTECTED_UNIX_ROOTS.len() * 2);
             for sys in PROTECTED_UNIX_ROOTS {
                 let sys_p = PathBuf::from(sys);
-                if !roots.contains(&sys_p) {
+                if !roots.iter().any(|existing| path_eq(existing, &sys_p)) {
                     roots.push(sys_p.clone());
                 }
                 if let Ok(canon_sys) = canonicalize_clean(&sys_p) {
-                    if !roots.contains(&canon_sys) {
+                    if !roots.iter().any(|existing| path_eq(existing, &canon_sys)) {
                         roots.push(canon_sys);
                     }
                 }
@@ -195,12 +226,13 @@ pub fn is_protected_system_path_lexical(p: &Path) -> bool {
     if is_protected_windows_path_str(&cs) {
         return true;
     }
-    for sys in PROTECTED_UNIX_ROOTS {
-        if lex.starts_with(Path::new(sys)) {
-            return true;
-        }
+    #[cfg(target_os = "macos")]
+    if is_allowed_macos_temp_path(&lex) {
+        return false;
     }
-    false
+    PROTECTED_UNIX_ROOTS
+        .iter()
+        .any(|sys| path_eq_or_starts_with(&lex, Path::new(sys)))
 }
 
 fn is_protected_candidate_path(candidate: &Path) -> bool {
@@ -212,9 +244,13 @@ fn is_protected_candidate_path(candidate: &Path) -> bool {
     if is_protected_windows_path_str(&cs) {
         return true;
     }
+    #[cfg(target_os = "macos")]
+    if is_allowed_macos_temp_path(candidate) {
+        return false;
+    }
     protected_unix_root_paths()
         .iter()
-        .any(|sys_p| candidate.starts_with(sys_p))
+        .any(|sys_p| path_eq_or_starts_with(candidate, sys_p))
 }
 
 pub(super) fn is_protected_canonical_path(p: &Path) -> bool {

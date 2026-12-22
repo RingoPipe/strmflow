@@ -1221,4 +1221,47 @@ fn test_confinement_helpers_handle_verbatim_prefixes_and_platform_casing() {
             std::slice::from_ref(&allowed_media_root),
         ));
     }
+
+    // On macOS, case-variant APFS paths must enforce data-dir isolation and allow mixed-case roots.
+    #[cfg(target_os = "macos")]
+    {
+        let data_dir = Path::new("/Users/Test/AppData");
+        let case_variant_db = Path::new("/users/test/appdata/strmflow.db");
+        let case_variant_ancestor = Path::new("/users/test");
+        let allowed_media_root = PathBuf::from("/Users/Test/Media");
+        let mixed_case_root = Path::new("/users/test/media");
+        let mixed_case_child = Path::new("/users/test/media/NewShow");
+
+        assert!(is_in_data_dir_lexical(Some(data_dir), case_variant_db));
+        assert!(is_in_data_dir_path(Some(data_dir), case_variant_db));
+        assert!(is_ancestor_of_data_dir_path(
+            Some(data_dir),
+            case_variant_ancestor
+        ));
+        assert!(overlaps_data_dir_path(Some(data_dir), case_variant_db));
+        assert!(overlaps_data_dir_path(
+            Some(data_dir),
+            case_variant_ancestor
+        ));
+
+        let mac_ctx = LocalConfinementContext::new(
+            Some(data_dir),
+            vec![PathBuf::from("/Users/Test"), allowed_media_root.clone()],
+        );
+        assert!(!mac_ctx.is_canonical_path_allowed(case_variant_db));
+        assert!(!mac_ctx.is_canonical_path_allowed(Path::new("/users/test/appdata")));
+        assert!(mac_ctx.is_canonical_path_allowed(mixed_case_root));
+        assert!(mac_ctx.is_canonical_path_allowed(mixed_case_child));
+
+        assert!(!is_path_within_allowed_roots_for_data_dir(
+            Some(data_dir),
+            case_variant_db,
+            &[PathBuf::from("/Users/Test")],
+        ));
+        assert!(is_path_within_allowed_roots_for_data_dir(
+            Some(data_dir),
+            mixed_case_child,
+            std::slice::from_ref(&allowed_media_root),
+        ));
+    }
 }

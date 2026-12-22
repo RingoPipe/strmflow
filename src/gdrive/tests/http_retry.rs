@@ -242,7 +242,7 @@ async fn test_rate_slot_zero_poisoning_after_future_drop() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
     // Reconfigure with higher qps_limit clears stale wait delay immediately.
     let hub = GoogleDriveHub::new("", 0.2).unwrap();
@@ -262,14 +262,15 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
         "reconfigure should clear cached account rate-slot pacers"
     );
 
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     assert!(hub
         .inner
         .acquire_rate_slot_for_controlled(&acc_reconfig, None)
         .await
         .is_ok());
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
+    assert_eq!(
+        started.elapsed(),
+        Duration::ZERO,
         "reconfigure should clear stale 5s rate-slot delay immediately"
     );
 
@@ -290,14 +291,15 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
             .contains_key(&acc_invalidate.id),
         "invalidate_account_cache should remove cached pacer entry"
     );
-    let started_inv = Instant::now();
+    let started_inv = tokio::time::Instant::now();
     assert!(hub
         .inner
         .acquire_rate_slot_for_controlled(&acc_invalidate, None)
         .await
         .is_ok());
-    assert!(
-        started_inv.elapsed() < Duration::from_secs(2),
+    assert_eq!(
+        started_inv.elapsed(),
+        Duration::ZERO,
         "invalidate_account_cache should clear stale 5s rate-slot delay"
     );
 
@@ -315,14 +317,15 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
         !hub.inner.account_slots.lock().contains_key(&acc_reset.id),
         "reset_accounts_health should remove cached pacer entry"
     );
-    let started_reset = Instant::now();
+    let started_reset = tokio::time::Instant::now();
     assert!(hub
         .inner
         .acquire_rate_slot_for_controlled(&acc_reset, None)
         .await
         .is_ok());
-    assert!(
-        started_reset.elapsed() < Duration::from_secs(2),
+    assert_eq!(
+        started_reset.elapsed(),
+        Duration::ZERO,
         "reset_accounts_health should clear stale 5s rate-slot delay"
     );
 }
