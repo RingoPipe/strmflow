@@ -347,6 +347,10 @@ async fn test_get_access_token_honors_expires_in_and_default_fallback_ttl() {
             "absent" => axum::Json(serde_json::json!({
                 "access_token": format!("absent-tok-{}", hit)
             })),
+            "huge" => axum::Json(serde_json::json!({
+                "access_token": format!("huge-tok-{}", hit),
+                "expires_in": u64::MAX
+            })),
             _ => axum::Json(serde_json::json!({
                 "access_token": format!("long-tok-{}", hit),
                 "expires_in": 3600
@@ -410,6 +414,32 @@ async fn test_get_access_token_honors_expires_in_and_default_fallback_ttl() {
             Duration::from_secs(3600 - TOKEN_EXPIRY_SAFETY_MARGIN_SECS)
         );
     }
+
+    // Unbounded expires_in (e.g. u64::MAX) is clamped to MAX_TOKEN_TTL_SECS and never panics Instant::add.
+    state.hits.store(0, Ordering::SeqCst);
+    *state.mode.lock() = "huge".to_string();
+    let huge_acc = make_sa_account_with_token_uri("sa-ttl-huge", true, String::new());
+    let h1 = hub.get_access_token(&huge_acc, false).await.unwrap();
+    assert_eq!(h1, "huge-tok-1");
+    {
+        let tokens = hub.inner.tokens.read();
+        let cached = tokens.get(&huge_acc.id).unwrap();
+        let ttl = cached
+            .expires_at
+            .saturating_duration_since(cached.obtained_at);
+        assert_eq!(
+            ttl,
+            Duration::from_secs(MAX_TOKEN_TTL_SECS - TOKEN_EXPIRY_SAFETY_MARGIN_SECS)
+        );
+    }
+
+    // Direct CachedToken::new with an overflowing Duration falls back cleanly instead of panicking.
+    let now = Instant::now();
+    let overflow_tok = CachedToken::new("overflow".to_string(), now, Duration::MAX);
+    assert_eq!(
+        overflow_tok.expires_at.saturating_duration_since(now),
+        Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)
+    );
 }
 
 #[tokio::test]

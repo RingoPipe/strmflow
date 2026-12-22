@@ -394,7 +394,10 @@ impl GoogleDriveHub {
                 .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
         });
         match expires_in {
-            Some(secs) => Duration::from_secs(secs.saturating_sub(TOKEN_EXPIRY_SAFETY_MARGIN_SECS)),
+            Some(secs) => {
+                let clamped = secs.min(super::MAX_TOKEN_TTL_SECS);
+                Duration::from_secs(clamped.saturating_sub(TOKEN_EXPIRY_SAFETY_MARGIN_SECS))
+            }
             None => Duration::from_secs(DEFAULT_TOKEN_TTL_SECS),
         }
     }
@@ -494,24 +497,28 @@ impl GoogleDriveHub {
                     .unwrap_or_else(|| self.compute_backoff_duration(DEFAULT_AUTH_429_BACKOFF_MS));
                 if !backoff.is_zero() {
                     self.apply_retry_after_cooldown(&acc.id, backoff);
-                    self.inner.auth_backoffs.write().insert(
-                        acc.id.clone(),
-                        AuthBackoffState {
-                            until: Instant::now() + backoff,
-                            rate_limited: true,
-                        },
-                    );
+                    if let Some(until) = Instant::now().checked_add(backoff) {
+                        self.inner.auth_backoffs.write().insert(
+                            acc.id.clone(),
+                            AuthBackoffState {
+                                until,
+                                rate_limited: true,
+                            },
+                        );
+                    }
                 }
             } else if status.is_server_error() {
                 let backoff = self.compute_backoff_duration(DEFAULT_AUTH_5XX_BACKOFF_MS);
                 if !backoff.is_zero() {
-                    self.inner.auth_backoffs.write().insert(
-                        acc.id.clone(),
-                        AuthBackoffState {
-                            until: Instant::now() + backoff,
-                            rate_limited: false,
-                        },
-                    );
+                    if let Some(until) = Instant::now().checked_add(backoff) {
+                        self.inner.auth_backoffs.write().insert(
+                            acc.id.clone(),
+                            AuthBackoffState {
+                                until,
+                                rate_limited: false,
+                            },
+                        );
+                    }
                 }
             }
             tracing::warn!(

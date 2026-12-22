@@ -351,7 +351,8 @@ impl GoogleDriveHub {
         })
     }
 
-    pub async fn register_watch_channel(
+    #[allow(clippy::too_many_arguments)]
+    async fn register_watch_channel_inner(
         &self,
         acc: &GoogleAccount,
         drive_id: &str,
@@ -359,6 +360,9 @@ impl GoogleDriveHub {
         page_token: &str,
         callback_url: &str,
         channel_token: &str,
+        max_attempts: u32,
+        retry_transient: bool,
+        max_retry_delay: Option<Duration>,
     ) -> Result<WatchRegistration> {
         let mut q = vec![
             ("pageToken", page_token.to_string()),
@@ -370,26 +374,84 @@ impl GoogleDriveHub {
         }
 
         let watch_url = self.api_url("/drive/v3/changes/watch");
-        let channel_id = uuid::Uuid::new_v4().to_string();
-        let exp_ms = (chrono::Utc::now().timestamp() + 6 * 86400 + 12 * 3600) * 1000;
-        let body = json!({
-            "id": channel_id,
-            "type": "web_hook",
-            "address": callback_url,
-            "token": channel_token,
-            "expiration": exp_ms,
-        });
+        let mut channel_id = String::new();
+        let mut exp_ms = 0i64;
+        let mut build_body = || {
+            channel_id = uuid::Uuid::new_v4().to_string();
+            exp_ms = (chrono::Utc::now().timestamp() + 6 * 86400 + 12 * 3600) * 1000;
+            json!({
+                "id": channel_id,
+                "type": "web_hook",
+                "address": callback_url,
+                "token": channel_token,
+                "expiration": exp_ms,
+            })
+        };
         let val = self
             .post_json_unrestricted_with_retry(
                 acc,
                 &watch_url,
                 &q,
-                &body,
-                RetryResponseMode::StrictJsonOk,
-                "Google Drive Watch",
+                crate::gdrive::http::RetryJsonBody::PerAttempt(&mut build_body),
+                crate::gdrive::http::UnrestrictedPostOptions {
+                    max_attempts,
+                    retry_transient,
+                    max_retry_delay,
+                    response_mode: RetryResponseMode::StrictJsonOkNoBodyRetry,
+                    exhaust_label: "Google Drive Watch",
+                    abort_ctx: None,
+                },
             )
             .await?;
         Self::parse_watch_registration(&val, channel_id, exp_ms)
+    }
+
+    pub async fn register_watch_channel(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        page_token: &str,
+        callback_url: &str,
+        channel_token: &str,
+    ) -> Result<WatchRegistration> {
+        self.register_watch_channel_inner(
+            acc,
+            drive_id,
+            is_team_drive,
+            page_token,
+            callback_url,
+            channel_token,
+            4,
+            true,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+    }
+
+    /// Interactive-safe watch registration: at most one forced 401 token refresh,
+    /// without retrying transient 429/5xx/network errors on user-facing HTTP routes.
+    pub async fn register_watch_channel_interactive(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        page_token: &str,
+        callback_url: &str,
+        channel_token: &str,
+    ) -> Result<WatchRegistration> {
+        self.register_watch_channel_inner(
+            acc,
+            drive_id,
+            is_team_drive,
+            page_token,
+            callback_url,
+            channel_token,
+            2,
+            false,
+            None,
+        )
+        .await
     }
 
     /// Single-attempt watch registration with 401 refresh and typed `WatchRegisterHttpError`
@@ -489,11 +551,14 @@ impl GoogleDriveHub {
         }
     }
 
-    pub async fn stop_watch_channel(
+    async fn stop_watch_channel_inner(
         &self,
         acc: &GoogleAccount,
         channel_id: &str,
         resource_id: &str,
+        max_attempts: u32,
+        retry_transient: bool,
+        max_retry_delay: Option<Duration>,
     ) -> Result<()> {
         if channel_id.is_empty() || resource_id.is_empty() {
             return Ok(());
@@ -507,11 +572,46 @@ impl GoogleDriveHub {
             acc,
             &stop_url,
             &[],
-            &body,
-            RetryResponseMode::EmptyOrNotFoundSuccess,
-            "Google Drive Watch Stop",
+            crate::gdrive::http::RetryJsonBody::Static(&body),
+            crate::gdrive::http::UnrestrictedPostOptions {
+                max_attempts,
+                retry_transient,
+                max_retry_delay,
+                response_mode: RetryResponseMode::EmptyOrNotFoundSuccess,
+                exhaust_label: "Google Drive Watch Stop",
+                abort_ctx: None,
+            },
         )
         .await?;
         Ok(())
+    }
+
+    pub async fn stop_watch_channel(
+        &self,
+        acc: &GoogleAccount,
+        channel_id: &str,
+        resource_id: &str,
+    ) -> Result<()> {
+        self.stop_watch_channel_inner(
+            acc,
+            channel_id,
+            resource_id,
+            3,
+            true,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+    }
+
+    /// Interactive-safe watch channel stop: at most one forced 401 token refresh,
+    /// without retrying transient 429/5xx/network errors on user-facing HTTP routes.
+    pub async fn stop_watch_channel_interactive(
+        &self,
+        acc: &GoogleAccount,
+        channel_id: &str,
+        resource_id: &str,
+    ) -> Result<()> {
+        self.stop_watch_channel_inner(acc, channel_id, resource_id, 2, false, None)
+            .await
     }
 }

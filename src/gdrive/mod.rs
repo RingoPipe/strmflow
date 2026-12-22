@@ -265,6 +265,7 @@ enum ControlledJsonOutcome {
 }
 
 pub(in crate::gdrive) const DEFAULT_TOKEN_TTL_SECS: u64 = 2400;
+pub(in crate::gdrive) const MAX_TOKEN_TTL_SECS: u64 = 86_400;
 pub(in crate::gdrive) const TOKEN_EXPIRY_SAFETY_MARGIN_SECS: u64 = 120;
 
 #[derive(Clone, Copy)]
@@ -282,10 +283,14 @@ struct CachedToken {
 
 impl CachedToken {
     fn new(access_token: String, obtained_at: Instant, ttl: Duration) -> Self {
+        let expires_at = obtained_at
+            .checked_add(ttl)
+            .or_else(|| obtained_at.checked_add(Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)))
+            .unwrap_or(obtained_at);
         Self {
             access_token,
             obtained_at,
-            expires_at: obtained_at + ttl,
+            expires_at,
         }
     }
 

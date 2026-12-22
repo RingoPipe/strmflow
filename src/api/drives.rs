@@ -326,7 +326,11 @@ pub(super) async fn stop_cleared_watch_targets(
         };
         if let Err(err) = coord
             .gdrive
-            .stop_watch_channel(acc, &target.watch.channel_id, &target.watch.resource_id)
+            .stop_watch_channel_interactive(
+                acc,
+                &target.watch.channel_id,
+                &target.watch.resource_id,
+            )
             .await
         {
             tracing::warn!(
@@ -497,7 +501,7 @@ async fn register_drive_watch(
     let reg = st
         .coord
         .gdrive
-        .register_watch_channel(
+        .register_watch_channel_interactive(
             &acc,
             &drive.drive_id,
             drive.is_team_drive,
@@ -534,7 +538,7 @@ async fn register_drive_watch(
                 if let Err(stop_err) = st
                     .coord
                     .gdrive
-                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
+                    .stop_watch_channel_interactive(&acc, &reg.channel_id, &reg.resource_id)
                     .await
                 {
                     tracing::warn!(
@@ -555,7 +559,7 @@ async fn register_drive_watch(
                 if let Err(stop_err) = st
                     .coord
                     .gdrive
-                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
+                    .stop_watch_channel_interactive(&acc, &reg.channel_id, &reg.resource_id)
                     .await
                 {
                     tracing::warn!(
@@ -578,7 +582,7 @@ async fn register_drive_watch(
         if let Err(stop_err) = st
             .coord
             .gdrive
-            .stop_watch_channel(&acc, &old_channel_id, &old_resource_id)
+            .stop_watch_channel_interactive(&acc, &old_channel_id, &old_resource_id)
             .await
         {
             tracing::warn!(
@@ -637,7 +641,7 @@ async fn stop_drive_watch(
             if let Err(stop_err) = st
                 .coord
                 .gdrive
-                .stop_watch_channel(&acc, &cleared.channel_id, &cleared.resource_id)
+                .stop_watch_channel_interactive(&acc, &cleared.channel_id, &cleared.resource_id)
                 .await
             {
                 tracing::warn!(
@@ -1959,7 +1963,7 @@ mod import_concurrency_tests {
                         stopped.lock().push((id.to_string(), res_id.to_string()));
                     }
                     if fail.load(Ordering::SeqCst) {
-                        StatusCode::BAD_REQUEST
+                        StatusCode::INTERNAL_SERVER_ERROR
                     } else {
                         StatusCode::NO_CONTENT
                     }

@@ -773,7 +773,11 @@ pub(super) async fn update_drive_remark_service(
             if !cleared.channel_id.is_empty() && !cleared.resource_id.is_empty() {
                 if let Err(stop_err) = coord
                     .gdrive
-                    .stop_watch_channel(&old_acc, &cleared.channel_id, &cleared.resource_id)
+                    .stop_watch_channel_interactive(
+                        &old_acc,
+                        &cleared.channel_id,
+                        &cleared.resource_id,
+                    )
                     .await
                 {
                     tracing::warn!(
