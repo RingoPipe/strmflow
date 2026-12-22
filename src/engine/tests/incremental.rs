@@ -7031,6 +7031,8 @@ async fn test_incremental_post_commit_cancellation_completes_committed_task_appl
     db.upsert_task(&task).await.unwrap();
 
     let ctrl = Arc::new(JobControl::new());
+    let entered_apply_notify = Arc::new(tokio::sync::Notify::new());
+    coord.set_test_post_token_check_notify(Arc::clone(&entered_apply_notify));
     let coord_bg = coord.clone();
     let ctrl_bg = Arc::clone(&ctrl);
     let handle = tokio::spawn(async move {
@@ -7044,19 +7046,15 @@ async fn test_incremental_post_commit_cancellation_completes_committed_task_appl
             .await
     });
 
-    // Wait until pre-commit metadata download has acquired strm_dir_locks so local apply
-    // is blocked on our held strm_dir_locks guard before CAS commit.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if held_guard.lock().is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("metadata download handler must acquire held_guard");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Wait deterministically until pre-apply token check has passed and the sync has entered
+    // the non-cancellable local apply phase (where it blocks on our held strm_dir_locks guard).
+    tokio::time::timeout(Duration::from_secs(5), entered_apply_notify.notified())
+        .await
+        .expect("sync must reach post-token-check local apply phase");
+    assert!(
+        held_guard.lock().is_some(),
+        "metadata download handler must have acquired held_guard before local apply"
+    );
     assert_eq!(
         db.get_drive("drv_pc")
             .await
