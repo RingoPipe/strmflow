@@ -185,5 +185,6 @@ async fn sa_provision_cleanup(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/sa_provision.rs"]
 mod tests;
