@@ -150,6 +150,10 @@ pub(crate) fn is_non_retryable_apply_error(err: &str) -> bool {
         || trimmed.contains("unsafe relative path")
         || trimmed.contains("escapes root")
         || trimmed.contains("path traversal")
+        || trimmed.contains("越界超出根目录")
+        || trimmed.contains("经过无法解析的符号链接")
+        || trimmed.contains("相对路径包含")
+        || trimmed.contains("相对路径不能")
         || trimmed.contains("只读保护")
     {
         return true;

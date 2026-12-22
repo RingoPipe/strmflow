@@ -2080,3 +2080,42 @@ async fn test_telegram_entity_parse_failed_plain_text_fallback() {
         assert!(!reqs[3].contains("\\(2024\\)"));
     }
 }
+
+#[tokio::test]
+async fn test_dns_blocked_outbound_error_is_not_retryable() {
+    use crate::outbound::{OutboundPolicy, ValidatingDnsResolver};
+    use parking_lot::RwLock;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let policy = Arc::new(RwLock::new(OutboundPolicy::from_options(true, &[])));
+    let resolver = ValidatingDnsResolver::with_lookup(policy, |_host| async {
+        Ok(vec![SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            80,
+        )])
+    });
+    let client = reqwest::Client::builder()
+        .dns_resolver(Arc::new(resolver))
+        .build()
+        .expect("build client with validating dns resolver");
+
+    let err = client
+        .get("http://blocked-dns.example.test/check")
+        .send()
+        .await
+        .expect_err("DNS-blocked metadata IP must fail");
+
+    assert!(
+        err.is_connect(),
+        "expected connect error wrapping DNS policy block, got: {err:?}"
+    );
+    assert!(
+        !super::super::http::is_retryable_reqwest_error(&err),
+        "DNS-blocked outbound policy error must not be retryable: {err:?}"
+    );
+    let chain = format!("{:#}", anyhow::Error::from(err));
+    assert!(
+        chain.contains("出站请求已拦截"),
+        "expected localized outbound block error in chain, got: {chain}"
+    );
+}
