@@ -551,7 +551,7 @@ impl GoogleDriveHub {
             }
             Err(e) => {
                 let msg = e.to_string();
-                let kind = Self::classify_error(&msg);
+                let kind = Self::classify_drive_scoped_error(&msg);
                 let role = if kind == PoolErrorKind::DriveDenied {
                     "no_access".to_string()
                 } else {

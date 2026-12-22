@@ -251,4 +251,43 @@ describe('DashboardKpiGrid', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('surfaces warning attention item when accounts are restricted and navigates to accounts', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+
+    render(
+      <DashboardKpiGrid
+        overview={makeOverview({ total_drives: 1 })}
+        config={makeConfig()}
+        mediaData={CONNECTED_MEDIA}
+        drives={[makeDrive()]}
+        tasks={[makeTask()]}
+        accountHealth={[
+          {
+            account_id: 'sa-restricted',
+            status: 'restricted',
+            inflight: 0,
+            total_requests: 25,
+            total_errors: 2,
+            avg_latency_ms: 90,
+            consecutive_failures: 1,
+            cooldown_remaining_secs: 0,
+            denied_drives: ['drv-1'],
+          },
+        ]}
+        totalSeries={1}
+        totalEpisodes={10}
+        totalMovies={2}
+        activeIntegrations={0}
+        onNavigate={onNavigate}
+      />
+    );
+
+    expect(screen.getByText('账号存在网盘访问受限')).toBeInTheDocument();
+    expect(screen.getByText('1 个账号在部分网盘读取受限')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /账号存在网盘访问受限/ }));
+    expect(onNavigate).toHaveBeenCalledWith('accounts');
+  });
 });

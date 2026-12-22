@@ -68,6 +68,10 @@ export function AccountsListTab({
   const [busyAccountId, setBusyAccountId] = useState('');
 
   const healthMap = useMemo(() => buildHealthMap(accountHealth), [accountHealth]);
+  const driveNamesById = useMemo(
+    () => new Map(drives.map((d) => [d.drive_id, d.drive_name])),
+    [drives]
+  );
 
   const handleScanDrives = useCallback(
     async (accId: string) => {
@@ -305,6 +309,7 @@ export function AccountsListTab({
                       key={acc.id}
                       account={acc}
                       health={healthMap.get(acc.id)}
+                      driveNamesById={driveNamesById}
                       personalDrive={isSa ? undefined : findPersonalDrive(drives, acc.id)}
                       saChecked={isSa && listState.selectedSaIds.includes(acc.id)}
                       isScanning={busyAccountId === acc.id}
@@ -387,6 +392,7 @@ export function AccountsListTab({
                       key={acc.id}
                       account={acc}
                       health={healthMap.get(acc.id)}
+                      driveNamesById={driveNamesById}
                       personalDrive={isSa ? undefined : findPersonalDrive(drives, acc.id)}
                       saChecked={isSa && listState.selectedSaIds.includes(acc.id)}
                       isScanning={busyAccountId === acc.id}

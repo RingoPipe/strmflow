@@ -162,4 +162,32 @@ describe('AccountTableRow', () => {
     await user.click(await screen.findByRole('menuitem', { name: /清理流/ }));
     expect(props.onDirectCleanup).toHaveBeenCalledWith(saAccount);
   });
+
+  it('renders restricted status badge with drive tooltip and exposes reset button', async () => {
+    const user = userEvent.setup();
+    const saAccount = makeAccount({
+      id: 'sa-restricted',
+      name: 'sa-worker-03',
+      auth_type: 'service_account',
+    });
+
+    const { props } = renderRow({
+      account: saAccount,
+      health: makeHealth({
+        account_id: 'sa-restricted',
+        status: 'restricted',
+        denied_drives: ['drv-movies'],
+      }),
+      driveNamesById: new Map([['drv-movies', '电影主盘']]),
+    });
+
+    const badge = screen.getByText('部分受限');
+    expect(badge).toHaveAttribute(
+      'title',
+      '受限网盘：电影主盘（读取受限）· 点击重置健康可立即恢复'
+    );
+
+    await user.click(screen.getByTitle('重置冷却/异常状态'));
+    expect(props.onResetHealth).toHaveBeenCalledWith(saAccount);
+  });
 });

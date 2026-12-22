@@ -107,6 +107,7 @@ pub enum PoolErrorKind {
     AuthDead,
     DriveDenied,
     WriteDenied,
+    NotFound,
     Transient,
     Fatal,
 }
@@ -126,6 +127,15 @@ pub(in crate::gdrive) struct PooledCallOptions<'a> {
 impl GoogleDriveHub {
     pub fn classify_error(err_msg: &str) -> PoolErrorKind {
         Self::classify_error_for_op(err_msg, false)
+    }
+
+    /// Classifies errors for drive-scoped calls (such as `startPageToken`, shard pulls,
+    /// and drive role probes) where HTTP 404 / `teamDriveFileNotFound` indicates lost drive access.
+    pub fn classify_drive_scoped_error(err_msg: &str) -> PoolErrorKind {
+        match Self::classify_error(err_msg) {
+            PoolErrorKind::NotFound => PoolErrorKind::DriveDenied,
+            other => other,
+        }
     }
 
     fn is_not_found_error(err_msg: &str) -> bool {
@@ -174,8 +184,13 @@ impl GoogleDriveHub {
             if is_not_found {
                 return PoolErrorKind::Fatal;
             }
-        } else if is_forbidden || is_not_found {
-            return PoolErrorKind::DriveDenied;
+        } else {
+            if is_forbidden {
+                return PoolErrorKind::DriveDenied;
+            }
+            if is_not_found {
+                return PoolErrorKind::NotFound;
+            }
         }
         if low.contains("http 5")
             || low.contains("(500")
@@ -288,6 +303,7 @@ impl GoogleDriveHub {
                             .insert(drive_id.to_string(), now + denial_ttl);
                     }
                 }
+                PoolErrorKind::NotFound => {}
                 PoolErrorKind::Transient => {
                     if st.consecutive_failures >= 3 {
                         Self::extend_cooldown_until(st, now + Duration::from_secs(30));
@@ -526,6 +542,8 @@ impl GoogleDriveHub {
         let mut failure_counted_accounts = HashSet::new();
         let mut download_quota_hits = 0usize;
         let mut rate_limit_hits = 0usize;
+        let mut read_not_found_hits = 0usize;
+        let mut first_not_found: Option<(String, String)> = None;
         let mut write_not_found_hits = 0usize;
         let mut cooldown_waits = 0usize;
         let mut same_account_retries = 0usize;
@@ -596,6 +614,22 @@ impl GoogleDriveHub {
                 Ok(val) => {
                     guard.mark_success();
                     self.clear_drive_denial(acc_id, opts.drive_id, opts.require_writable);
+                    if !opts.require_writable
+                        && opts.record_drive_denied
+                        && !opts.drive_id.is_empty()
+                    {
+                        if let Some((denied_acc_id, denied_msg)) = first_not_found {
+                            if denied_acc_id != *acc_id {
+                                self.record_pool_error(
+                                    &denied_acc_id,
+                                    opts.drive_id,
+                                    PoolErrorKind::DriveDenied,
+                                    opts.cooldown_base_secs,
+                                    &denied_msg,
+                                );
+                            }
+                        }
+                    }
                     return Ok(val);
                 }
                 Err(e) => {
@@ -637,6 +671,16 @@ impl GoogleDriveHub {
                         if rate_limit_hits >= MAX_RATE_LIMIT_FAILOVER_HITS {
                             return Err(last_err);
                         }
+                    }
+                    if kind == PoolErrorKind::NotFound {
+                        read_not_found_hits += 1;
+                        if first_not_found.is_none() {
+                            first_not_found = Some((acc_id.clone(), msg));
+                        }
+                        if read_not_found_hits < 2 {
+                            continue;
+                        }
+                        return Err(last_err);
                     }
                     if opts.require_writable
                         && kind == PoolErrorKind::Fatal

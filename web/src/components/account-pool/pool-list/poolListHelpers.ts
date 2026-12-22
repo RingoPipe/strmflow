@@ -42,11 +42,21 @@ export function resolvePoolMembers(
 
 export function countHealthyMembers(
   members: GoogleAccount[],
-  healthMap: Map<string, AccountHealthSnapshot>
+  healthMap: Map<string, AccountHealthSnapshot>,
+  activeDriveId?: string
 ): number {
-  return members.filter(
-    (m) => (healthMap.get(m.id)?.status || 'healthy') === 'healthy' && m.enabled !== false
-  ).length;
+  return members.filter((m) => {
+    if (m.enabled === false) return false;
+    const health = healthMap.get(m.id);
+    if (!health) return true;
+    const deniedDrives = health.denied_drives ?? [];
+    if (activeDriveId) {
+      if (deniedDrives.includes(activeDriveId)) return false;
+      return health.status === 'healthy' || health.status === 'restricted';
+    }
+    if (health.status === 'restricted' || deniedDrives.length > 0) return false;
+    return health.status === 'healthy';
+  }).length;
 }
 
 export function resolvePoolDrives(

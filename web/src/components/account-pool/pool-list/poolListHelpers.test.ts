@@ -75,6 +75,23 @@ describe('poolListHelpers', () => {
     expect(countHealthyMembers(members, healthMap)).toBe(1);
   });
 
+  it('excludes restricted members generally and per activeDriveId in countHealthyMembers', () => {
+    const members = [
+      makeAccount({ id: 'a1', enabled: true }),
+      makeAccount({ id: 'a2', enabled: true }),
+      makeAccount({ id: 'a3', enabled: true }),
+    ];
+    const healthMap = new Map<string, AccountHealthSnapshot>([
+      ['a1', makeHealth('a1', { status: 'healthy', denied_drives: [] })],
+      ['a2', makeHealth('a2', { status: 'restricted', denied_drives: ['drv-1'] })],
+      ['a3', makeHealth('a3', { status: 'cooling', cooldown_remaining_secs: 15 })],
+    ]);
+
+    expect(countHealthyMembers(members, healthMap)).toBe(1);
+    expect(countHealthyMembers(members, healthMap, 'drv-1')).toBe(1);
+    expect(countHealthyMembers(members, healthMap, 'drv-2')).toBe(2);
+  });
+
   it('selects bound drives over unbound drives and computes maxBoundNodes + poolRec', () => {
     const pool = makePool({ id: 'pool-1' });
     const d1 = makeDrive({
