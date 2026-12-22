@@ -7,6 +7,13 @@ use uuid::Uuid;
 
 fn normalize_loaded_config_secrets(cfg: &mut AppConfig) -> bool {
     let mut updated = false;
+    if cfg.auth.username.trim().is_empty() {
+        tracing::warn!(
+            "Persisted auth.username is empty or whitespace; repairing to default \"admin\""
+        );
+        cfg.auth.username = "admin".to_string();
+        updated = true;
+    }
     if cfg.auth.api_token.trim().is_empty() {
         cfg.auth.api_token = Uuid::new_v4().to_string();
         updated = true;
@@ -507,5 +514,42 @@ mod tests {
             db.get_kv("config").unwrap().as_deref(),
             Some(raw_before.as_str())
         );
+    }
+
+    #[test]
+    fn test_startup_repairs_empty_and_whitespace_auth_username_preserving_credentials() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("repair_username.db");
+        let db = Database::open(&db_path).unwrap().blocking();
+
+        let mut cfg = db.load_config().unwrap();
+        let saved_password = cfg.auth.password.clone();
+        cfg.auth.api_token = "tok-preserve-on-repair".to_string();
+        let saved_token = cfg.auth.api_token.clone();
+
+        for bad_username in ["", " \t\n "] {
+            cfg.auth.username = bad_username.to_string();
+            let raw_broken = serde_json::to_string(&cfg).unwrap();
+            db.corrupt_kv_for_test("config", &raw_broken).unwrap();
+
+            // Reloading repairs the in-memory username while keeping credentials intact.
+            let reloaded = db.reload_config().unwrap();
+            assert_eq!(reloaded.auth.username, "admin");
+            assert_eq!(reloaded.auth.password, saved_password);
+            assert_eq!(reloaded.auth.api_token, saved_token);
+
+            // Reopening persists the repaired username to SQLite without rotating credentials.
+            let reopened = Database::open(&db_path).unwrap().blocking();
+            let loaded = reopened.load_config().unwrap();
+            assert_eq!(loaded.auth.username, "admin");
+            assert_eq!(loaded.auth.password, saved_password);
+            assert_eq!(loaded.auth.api_token, saved_token);
+
+            let raw_persisted = reopened.get_kv("config").unwrap().unwrap();
+            let parsed_persisted: AppConfig = serde_json::from_str(&raw_persisted).unwrap();
+            assert_eq!(parsed_persisted.auth.username, "admin");
+            assert_eq!(parsed_persisted.auth.password, saved_password);
+            assert_eq!(parsed_persisted.auth.api_token, saved_token);
+        }
     }
 }

@@ -2732,3 +2732,152 @@ fn test_validate_app_config_checks_moviepilot_host_and_timeout_bounds() {
         err
     );
 }
+
+#[test]
+fn test_validate_app_config_rejects_empty_and_whitespace_auth_username() {
+    let base = AppConfig::default();
+
+    for enabled in [true, false] {
+        for bad_username in ["", "   ", "\t\n "] {
+            let mut cfg = base.clone();
+            cfg.auth.enabled = enabled;
+            cfg.auth.username = bad_username.to_string();
+            let err = validate_app_config(&cfg).unwrap_err();
+            assert!(
+                err.contains("auth.username"),
+                "expected auth.username error for enabled={}, username={:?}, got: {}",
+                enabled,
+                bad_username,
+                err
+            );
+        }
+    }
+
+    let mut valid_cfg = base;
+    valid_cfg.auth.username = "ops_admin".to_string();
+    assert!(validate_app_config(&valid_cfg).is_ok());
+}
+
+#[test]
+fn test_prepare_preserved_config_secrets_trims_username_before_rotation_check() {
+    let mut existing = AppConfig::default();
+    existing.auth.username = "admin".to_string();
+    existing.auth.api_token = "tok-stable-123".to_string();
+
+    let mut padded_same = redact_config(existing.clone());
+    padded_same.auth.username = "  admin \t ".to_string();
+    let merged_same = merge_preserved_config_secrets(padded_same, &existing);
+    assert_eq!(merged_same.auth.username, "admin");
+    assert_eq!(merged_same.auth.api_token, "tok-stable-123");
+
+    let mut padded_renamed = redact_config(existing.clone());
+    padded_renamed.auth.username = "  ops_admin  ".to_string();
+    let merged_renamed = merge_preserved_config_secrets(padded_renamed, &existing);
+    assert_eq!(merged_renamed.auth.username, "ops_admin");
+    assert_ne!(merged_renamed.auth.api_token, "tok-stable-123");
+    assert!(!merged_renamed.auth.api_token.trim().is_empty());
+}
+
+#[tokio::test]
+async fn test_http_put_config_and_restore_validate_and_trim_auth_username() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = true;
+    init_cfg.auth.username = "admin".to_string();
+    init_cfg.auth.api_token = "tok-username-guard".to_string();
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    let now = Utc::now();
+    state.auth_sessions.lock().insert(
+        "sess-active".to_string(),
+        AuthSession {
+            auth_fingerprint: [0u8; 32],
+            created_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        },
+    );
+    let app = build_router(state.clone());
+
+    for uri in ["/api/config", "/api/config?restore=true"] {
+        for bad_username in ["", "   "] {
+            let mut bad_cfg = redact_config(init_cfg.clone());
+            bad_cfg.auth.username = bad_username.to_string();
+            let req = Request::builder()
+                .method("PUT")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer tok-username-guard")
+                .body(Body::from(serde_json::to_vec(&bad_cfg).unwrap()))
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "expected 400 for {} with username {:?}",
+                uri,
+                bad_username
+            );
+        }
+    }
+
+    let after_rejected = state.coord.db.load_config().unwrap();
+    assert_eq!(after_rejected.auth.username, "admin");
+    assert_eq!(after_rejected.auth.api_token, "tok-username-guard");
+    assert!(state.auth_sessions.lock().contains_key("sess-active"));
+
+    // Backup JSON omitting auth.username relies on serde default "admin".
+    let mut backup_value = serde_json::to_value(redact_config(init_cfg.clone())).unwrap();
+    backup_value["auth"]
+        .as_object_mut()
+        .unwrap()
+        .remove("username");
+    let restore_req = Request::builder()
+        .method("PUT")
+        .uri("/api/config?restore=true")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer tok-username-guard")
+        .body(Body::from(serde_json::to_vec(&backup_value).unwrap()))
+        .unwrap();
+    let restore_resp = app.clone().oneshot(restore_req).await.unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+    let after_restore = state.coord.db.load_config().unwrap();
+    assert_eq!(after_restore.auth.username, "admin");
+    assert_eq!(after_restore.auth.api_token, "tok-username-guard");
+
+    // Whitespace padding around the existing username trims without rotating token or sessions.
+    let mut padded_same = redact_config(after_restore);
+    padded_same.auth.username = "  admin  ".to_string();
+    let padded_req = Request::builder()
+        .method("PUT")
+        .uri("/api/config")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer tok-username-guard")
+        .body(Body::from(serde_json::to_vec(&padded_same).unwrap()))
+        .unwrap();
+    let padded_resp = app.clone().oneshot(padded_req).await.unwrap();
+    assert_eq!(padded_resp.status(), StatusCode::OK);
+    let after_padded = state.coord.db.load_config().unwrap();
+    assert_eq!(after_padded.auth.username, "admin");
+    assert_eq!(after_padded.auth.api_token, "tok-username-guard");
+    assert!(state.auth_sessions.lock().contains_key("sess-active"));
+
+    // A genuine rename trims whitespace, rotates api_token, and invalidates active sessions.
+    let mut renamed = redact_config(after_padded);
+    renamed.auth.username = "  ops_admin  ".to_string();
+    let rename_req = Request::builder()
+        .method("PUT")
+        .uri("/api/config")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer tok-username-guard")
+        .body(Body::from(serde_json::to_vec(&renamed).unwrap()))
+        .unwrap();
+    let rename_resp = app.oneshot(rename_req).await.unwrap();
+    assert_eq!(rename_resp.status(), StatusCode::OK);
+    let after_rename = state.coord.db.load_config().unwrap();
+    assert_eq!(after_rename.auth.username, "ops_admin");
+    assert_ne!(after_rename.auth.api_token, "tok-username-guard");
+    assert!(state.auth_sessions.lock().is_empty());
+
+    state.coord.shutdown_log_writer().await;
+}
