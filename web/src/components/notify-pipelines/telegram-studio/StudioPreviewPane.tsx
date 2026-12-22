@@ -1,13 +1,9 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import { FilePlus2, FolderPlus, HelpCircle, RefreshCw } from 'lucide-react';
-import {
-  DisclosureButton,
-  DisclosureChevron,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnPrimaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { DisclosureButton } from '../../ui/DisclosureButton';
+import { DisclosureChevron } from '../../ui/CollapsiblePanel';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnPrimaryCls, inputCls } from '../../ui/styles';
 import { TelegramRichPreview, type TelegramPosterStyle } from '../TelegramRichPreview';
 import type {
   PreviewInlineButton,

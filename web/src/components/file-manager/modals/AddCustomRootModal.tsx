@@ -2,14 +2,9 @@ import React, { useRef, useState } from 'react';
 import { FolderPlus, Loader2 } from 'lucide-react';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
-import {
-  FieldInput,
-  FormField,
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { FieldInput, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../../ui/styles';
 import { getErrorMessage } from '../../../utils/error';
 
 export function AddCustomRootModal({

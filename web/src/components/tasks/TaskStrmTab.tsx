@@ -1,5 +1,6 @@
 import type { CloudLinkType, StrmMode, SyncTask } from '../../types';
-import { FieldInput, FieldSelect, FormRow, inputCls, selectCls } from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
+import { inputCls, selectCls } from '../ui/styles';
 import { previewStrmLine } from './taskFormHelpers';
 import type { TaskFieldErrors } from './useTaskEditor';
 

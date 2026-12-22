@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { req, resetServerBuildTrackerForTest } from './api/client';
-import { ConfirmProvider } from './components/UiPrimitives';
+import { ConfirmProvider } from './components/ui/ConfirmDialog';
 import {
   installFetchRouter,
   type MockRouteHandler,

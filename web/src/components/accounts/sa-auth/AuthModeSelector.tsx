@@ -1,5 +1,5 @@
 import type { SaProvisionAuthMode } from '../../../types';
-import { FormRow } from '../../UiPrimitives';
+import { FormRow } from '../../ui/FormControls';
 import { POOL_MODAL_AUTH_MODES, WIZARD_AUTH_MODES } from './saAuthHelpers';
 import type { SaAuthModeVariant } from './types';
 

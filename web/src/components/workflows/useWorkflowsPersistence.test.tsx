@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { resetActiveJobsStore } from '../../stores/activeJobsStore';
 import { installFetchRouter, jsonResponse, makeWorkflow } from '../../test/fixtures';
 import type { WorkflowDefinition, WorkflowRunRecord } from '../../types';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useWorkflowsPersistence } from './useWorkflowsPersistence';
 
 function makeRun(overrides: Partial<WorkflowRunRecord> = {}): WorkflowRunRecord {

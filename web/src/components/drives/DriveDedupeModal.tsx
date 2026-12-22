@@ -2,18 +2,10 @@ import { useMemo, useRef } from 'react';
 import { AlertTriangle, Eye, Loader2, Play, Square } from 'lucide-react';
 import type { SizeMismatchPolicy } from '../../types';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
-import {
-  FieldInput,
-  FormRow,
-  Modal,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FormRow, Switch } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
 import { DriveDedupeReportCard } from './DriveDedupeReportCard';
 import { resolveDedupeWriteAccess } from './dedupeWriteAccess';
 import type { DriveTreeController } from './useDriveTree';
@@ -25,7 +17,7 @@ const SIZE_MISMATCH_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: 'smart_by_type',
-    title: '按类型智能保留（推荐）',
+    title: '按文件类型保留（推荐）',
     desc: 'NFO/海报/字幕留最新且正常(非0B)，视频留体积最大',
   },
   {

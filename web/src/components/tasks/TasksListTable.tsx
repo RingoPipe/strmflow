@@ -1,17 +1,10 @@
 import { useMemo } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
-import {
-  MetricStrip,
-  MetricStripCell,
-  PageHeader,
-  Panel,
-  ScrollableTable,
-  StatusDotLabel,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  stickyActionThCls,
-  tableThCls,
-} from '../UiPrimitives';
+import { MetricStrip, MetricStripCell, StatusDotLabel } from '../ui/PrecisionPrimitives';
+import { PageHeader } from '../ui/PageHeader';
+import { Panel } from '../ui/Layout';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { btnPrimaryCls, btnSecondaryCls, stickyActionThCls, tableThCls } from '../ui/styles';
 import { stickyActionScrollCls } from '../ui/styles';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { hasLocalMountTarget } from '../../utils/taskHelpers';

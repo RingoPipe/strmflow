@@ -1,17 +1,10 @@
 import { useState } from 'react';
 import { Film, MessageSquare, Sparkles } from 'lucide-react';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Panel,
-  SecretInput,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
+import { Panel } from '../ui/Layout';
+import { SecretInput } from '../ui/SecretInput';
+import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
+import { inputCls, selectCls } from '../ui/styles';
 import type { WeChatConfig } from './types';
 
 const WECHAT_MSG_TYPES = [

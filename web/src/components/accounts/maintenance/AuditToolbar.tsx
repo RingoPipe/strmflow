@@ -1,5 +1,5 @@
 import type { AccountAuditResp } from '../../../types';
-import { ToggleButton, ToggleButtonGroup } from '../../UiPrimitives';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { getAuditFilterTabs, type AuditCleanupMode, type AuditFilterMode } from './auditHelpers';
 
 interface AuditToolbarProps {

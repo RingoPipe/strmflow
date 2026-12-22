@@ -10,18 +10,14 @@ import { accountsApi } from '../../api/accounts';
 import { drivesApi } from '../../api/drives';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
-import {
-  CapsuleBar,
-  Checkbox,
-  MetricStrip,
-  MetricStripCell,
-  Panel,
-  RingGauge,
-  ScrollableTable,
-  btnGhostCls,
-  tableThCls,
-  useConfirm,
-} from '../UiPrimitives';
+import { CapsuleBar } from '../ui/CapsuleBar';
+import { Checkbox } from '../ui/FormControls';
+import { MetricStrip, MetricStripCell } from '../ui/PrecisionPrimitives';
+import { Panel } from '../ui/Layout';
+import { RingGauge } from '../ui/RingGauge';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { btnGhostCls, tableThCls } from '../ui/styles';
+import { useConfirm } from '../ui/ConfirmDialog';
 import { isServiceAccount } from '../accounts/accountFilters';
 import type { DiscoveredDrivesData } from '../accounts/modals/DiscoveredDrivesModal';
 import { useIsMobile } from '../../hooks/useMediaQuery';

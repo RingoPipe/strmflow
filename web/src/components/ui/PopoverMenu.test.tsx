@@ -8,7 +8,7 @@ import {
   PopoverMenuItem,
   PopoverMenuRadioGroup,
   PopoverMenuRadioItem,
-} from '../UiPrimitives';
+} from '../ui/PopoverMenu';
 
 function MenuHarness({
   initialOpen = false,

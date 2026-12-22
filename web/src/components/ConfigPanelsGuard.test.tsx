@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import { SystemSettingsPanel } from './system-settings';
 import { NotifyPipelinesPanel } from './notify-pipelines';
 import { StoragePanel } from './StoragePanel';

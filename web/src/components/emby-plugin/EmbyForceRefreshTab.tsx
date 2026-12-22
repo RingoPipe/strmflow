@@ -1,16 +1,9 @@
 import { RefreshCw } from 'lucide-react';
 import type { EmbyServerConfig } from '../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  LiveStatus,
-  Panel,
-  Switch,
-  btnPrimaryCls,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
+import { LiveStatus } from '../ui/Status';
+import { Panel } from '../ui/Layout';
+import { btnPrimaryCls, inputCls, selectCls } from '../ui/styles';
 
 interface EmbyForceRefreshTabProps {
   servers: EmbyServerConfig[];

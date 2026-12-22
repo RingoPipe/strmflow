@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
 import { makeTask } from '../../../test/fixtures';
-import { TooltipProvider } from '../../UiPrimitives';
+import { TooltipProvider } from '../../ui/Tooltip';
 import { TaskMappingsCell } from './TaskMappingsCell';
 
 describe('TaskMappingsCell', () => {

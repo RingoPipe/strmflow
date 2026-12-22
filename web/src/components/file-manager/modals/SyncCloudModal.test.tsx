@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry, makeTask } from '../../../test/fixtures';
 import type { FmSyncSelectedResp } from '../../../types';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { SyncCloudModal } from './SyncCloudModal';
 
 afterEach(() => {

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { CarrierSummary } from '../../utils/streamCalibration';
-import { TooltipProvider } from '../UiPrimitives';
+import { TooltipProvider } from '../ui/Tooltip';
 import { DedupeWritePolicySection } from './DedupeWritePolicySection';
 import { MetaDownloadPolicySection } from './MetaDownloadPolicySection';
 import { MetaUploadPolicySection } from './MetaUploadPolicySection';

@@ -10,13 +10,9 @@ import {
   Wand2,
 } from 'lucide-react';
 import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
-import {
-  FloatingActionDock,
-  PopoverMenu,
-  PopoverMenuItem,
-  btnDangerCls,
-  btnGhostCls,
-} from '../UiPrimitives';
+import { FloatingActionDock } from '../ui/PrecisionPrimitives';
+import { PopoverMenu, PopoverMenuItem } from '../ui/PopoverMenu';
+import { btnDangerCls, btnGhostCls } from '../ui/styles';
 import type { FilePaneController } from './hooks/useFilePaneState';
 
 export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
@@ -116,7 +112,7 @@ export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
           {!readOnly && (
             <button type="button" onClick={() => setShowBatchRename(true)} className={btnGhostCls}>
               <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
-              智能重命名
+              批量重命名
             </button>
           )}
           <button

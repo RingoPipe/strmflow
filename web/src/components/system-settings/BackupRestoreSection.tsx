@@ -1,7 +1,8 @@
 import React, { useRef } from 'react';
 import { Download, Upload } from 'lucide-react';
 import type { AppConfig } from '../../types';
-import { FormRow, btnSecondaryCls } from '../UiPrimitives';
+import { FormRow } from '../ui/FormControls';
+import { btnSecondaryCls } from '../ui/styles';
 import { getErrorMessage } from '../../utils/error';
 import { buildConfigBackupFilename } from './systemSettingsHelpers';
 import type { SettingsNotifyFn } from './systemSettingsTypes';

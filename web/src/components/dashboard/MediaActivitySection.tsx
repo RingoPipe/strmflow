@@ -2,7 +2,8 @@ import { memo, useId, useState } from 'react';
 import { ArrowRight, ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { DashboardMediaResp, MediaActivityRecord, ModuleTabKey } from '../../types';
 import { formatShortTime } from '../../utils/format';
-import { CollapsiblePanel, Skeleton } from '../UiPrimitives';
+import { CollapsiblePanel } from '../ui/CollapsiblePanel';
+import { Skeleton } from '../ui/Status';
 import { formatActivitySecondaryLabel, formatDashboardBytes } from './dashboardHelpers';
 
 function PosterThumb({

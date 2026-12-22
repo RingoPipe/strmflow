@@ -10,7 +10,8 @@ import {
   Undo2,
 } from 'lucide-react';
 import type { WorkflowDefinition } from '../../types';
-import { Switch, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { Switch } from '../ui/FormControls';
+import { btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { AddNodePopover } from './AddNodePopover';
 
 export function WorkflowEditorToolbar({

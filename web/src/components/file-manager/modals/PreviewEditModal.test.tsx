@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry } from '../../../test/fixtures';
 import type { FmPreviewResp } from '../../../types';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { PreviewEditModal } from './PreviewEditModal';
 
 function makePreviewResp(overrides: Partial<FmPreviewResp> = {}): FmPreviewResp {

@@ -3,21 +3,21 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
+import { ActivityPulseStrip } from './ActivityPulseStrip';
+import { CapsuleBar } from './CapsuleBar';
+import { DeliveryDotMatrix } from './DeliveryDotMatrix';
+import { MicroSparkline } from './MicroSparkline';
 import {
-  ActivityPulseStrip,
-  CapsuleBar,
-  DeliveryDotMatrix,
   FloatingActionDock,
   FormattedPath,
   MetaTag,
   MetricStrip,
   MetricStripCell,
-  MicroSparkline,
-  RingGauge,
   RowActionMenu,
-  SegmentedControl,
   StatusDotLabel,
 } from './PrecisionPrimitives';
+import { RingGauge } from './RingGauge';
+import { SegmentedControl } from './SegmentedControl';
 
 describe('PrecisionPrimitives', () => {
   afterEach(() => {

@@ -1,17 +1,10 @@
 import { useState } from 'react';
 import type { EmbyServerConfig, EmbyTestResult, SyncTask } from '../../types';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
-import {
-  FieldInput,
-  FormRow,
-  Modal,
-  SecretInput,
-  Switch,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FormRow, Switch } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { SecretInput } from '../ui/SecretInput';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
 import { PathRulesEditor } from '../editors/RuleEditors';
 import { buildTaskPathMapping } from './embyPluginHelpers';
 

@@ -1,5 +1,6 @@
 import { Trash2 } from 'lucide-react';
-import { FloatingActionDock, btnDangerCls, btnGhostCls } from '../UiPrimitives';
+import { FloatingActionDock } from '../ui/PrecisionPrimitives';
+import { btnDangerCls, btnGhostCls } from '../ui/styles';
 
 interface SelectedSaBatchBarProps {
   selectedCount: number;

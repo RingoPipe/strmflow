@@ -3,18 +3,9 @@ import { FolderUp, Loader2, ShieldCheck } from 'lucide-react';
 import type { AccountPool } from '../../../types';
 import { accountsApi } from '../../../api/accounts';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
-import {
-  FieldInput,
-  FieldTextarea,
-  FormRow,
-  Panel,
-  Switch,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-  textareaCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldTextarea, FormRow, Switch } from '../../ui/FormControls';
+import { Panel } from '../../ui/Layout';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls, textareaCls } from '../../ui/styles';
 import { getErrorMessage } from '../../../utils/error';
 
 export function ServiceAccountImportTab({

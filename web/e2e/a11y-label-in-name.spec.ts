@@ -170,9 +170,9 @@ test.describe('WCAG 2.2 SC 2.5.3 label-content-name-mismatch regression guard', 
     const fileRow = page.locator('tbody tr[data-index="0"]');
     await expect(fileRow).toBeVisible();
     await fileRow.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: /智能批量重命名/ }).click();
+    await page.getByRole('menuitem', { name: /批量重命名/ }).click();
 
-    const renameDialog = page.getByRole('dialog', { name: /智能批量重命名/ });
+    const renameDialog = page.getByRole('dialog', { name: /批量重命名/ });
     await expect(renameDialog).toBeVisible();
     await renameDialog.getByRole('tab', { name: '积木模板' }).click();
 

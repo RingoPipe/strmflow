@@ -1,18 +1,9 @@
 import { AlertTriangle, Check, Loader2, RefreshCw } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import {
-  AlertBanner,
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { AlertBanner } from '../../ui/AlertBanner';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
 import { GcpApiEnableCard } from '../GcpApiEnableCard';
 import { getAccountScopeTags } from '../accountFilters';
 import {

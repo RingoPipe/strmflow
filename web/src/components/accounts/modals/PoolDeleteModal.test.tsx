@@ -66,11 +66,11 @@ describe('PoolDeleteModal', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it('closes and triggers full cleanup workflow when clicking 打开全链路清理', async () => {
+  it('closes and triggers full cleanup workflow when clicking 打开云端与本地清理', async () => {
     const user = userEvent.setup();
     const { pool, onClose, onOpenFullCleanup } = renderModal();
 
-    await user.click(screen.getByRole('button', { name: /打开全链路清理/ }));
+    await user.click(screen.getByRole('button', { name: /打开云端与本地清理/ }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenFullCleanup).toHaveBeenCalledWith(pool);
   });
@@ -103,7 +103,7 @@ describe('PoolDeleteModal', () => {
   it('wraps deletion scope radios in a semantic fieldset/legend and passes axe', async () => {
     renderModal();
 
-    const scopeGroup = screen.getByRole('group', { name: /请选择对池内本地账号的处理方式/ });
+    const scopeGroup = screen.getByRole('group', { name: /选择本地账号处理方式/ });
     expect(scopeGroup.tagName).toBe('FIELDSET');
 
     const results = await axe.run(screen.getByRole('dialog'), {

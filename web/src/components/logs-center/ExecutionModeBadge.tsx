@@ -1,4 +1,4 @@
-import { MetaTag } from '../UiPrimitives';
+import { MetaTag } from '../ui/PrecisionPrimitives';
 import { EXECUTION_MODE_BADGE_MAP } from './logsCenterHelpers';
 
 export function ExecutionModeBadge({ mode, dryRun }: { mode: string; dryRun?: boolean }) {

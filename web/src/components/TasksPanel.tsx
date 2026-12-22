@@ -10,7 +10,7 @@ import type {
 import { integrationsApi } from '../api/integrations';
 import { useActiveJobs } from '../stores/activeJobsStore';
 import { getErrorMessage } from '../utils/error';
-import { LazyModalPresence } from './UiPrimitives';
+import { LazyModalPresence } from './ui/LazyModalPresence';
 import { createRetryableLazy } from './shell/retryableLazy';
 import { TasksListTable } from './tasks/TasksListTable';
 import { useTaskEditor } from './tasks/useTaskEditor';

@@ -1,12 +1,6 @@
-import {
-  FieldInput,
-  FieldTextarea,
-  FormRow,
-  SecretInput,
-  Switch,
-  inputCls,
-  textareaCls,
-} from '../../../UiPrimitives';
+import { FieldInput, FieldTextarea, FormRow, Switch } from '../../../ui/FormControls';
+import { SecretInput } from '../../../ui/SecretInput';
+import { inputCls, textareaCls } from '../../../ui/styles';
 import type { EditingAccountState } from './editAccountTypes';
 
 interface AccountCredentialsSectionProps {

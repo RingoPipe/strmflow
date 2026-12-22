@@ -13,14 +13,9 @@ import {
 import type { LogLevelStatus } from '../../api/logs';
 import type { SseConnectionStatus } from '../../stores/sseLogStore';
 import { SseStatusBadge } from '../SseStatusBadge';
-import {
-  FilterSelect,
-  PageHeader,
-  PopoverMenu,
-  PopoverMenuItem,
-  PopoverMenuSeparator,
-  SearchField,
-} from '../UiPrimitives';
+import { FilterSelect, SearchField } from '../ui/FormControls';
+import { PageHeader } from '../ui/PageHeader';
+import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from '../ui/PopoverMenu';
 
 interface LiveLogsToolbarProps {
   count: number;

@@ -3,14 +3,10 @@ import { Plus, RefreshCw, Save } from 'lucide-react';
 import type { AppConfig, SyncTask } from '../types';
 import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
-import {
-  LazyModalPresence,
-  PageHeader,
-  TabPanel,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-} from './UiPrimitives';
+import { LazyModalPresence } from './ui/LazyModalPresence';
+import { PageHeader } from './ui/PageHeader';
+import { TabPanel, UnderlineTabs } from './ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls } from './ui/styles';
 import { AlistTargetModal } from './storage/AlistTargetModal';
 import { AlistTargetsTab } from './storage/AlistTargetsTab';
 import { MountCheckModal } from './storage/MountCheckModal';
