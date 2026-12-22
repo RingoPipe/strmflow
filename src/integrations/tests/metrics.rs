@@ -1,4 +1,6 @@
-use super::super::http::{send_measured, send_measured_deferred, IntegrationTarget};
+use super::super::http::{
+    send_measured, send_measured_deferred, IntegrationOutcome, IntegrationTarget,
+};
 use super::super::*;
 use axum::{http::StatusCode, routing::get, routing::post, Json, Router};
 use serde_json::json;
@@ -875,4 +877,206 @@ async fn test_workflow_http_and_mount_probe_metrics() {
     assert!(req_after("mount_probe", "http_5xx") - mp_5xx_before >= 1.0);
     assert!(req_after("mount_probe", "timeout") - mp_timeout_before >= 1.0);
     assert!(req_after("mount_probe", "policy_blocked") - mp_blocked_before >= 1.0);
+}
+
+#[tokio::test]
+async fn test_pending_measurement_drop_guard_records_aborted_without_double_counting() {
+    assert_eq!(IntegrationOutcome::Aborted.as_str(), "aborted");
+
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+    let app = Router::new().route("/ok", get(|| async { StatusCode::OK }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let req_before = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_before = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    let tmdb_aborted_before = req_before("tmdb", "aborted");
+    let tmdb_aborted_hist_before = hist_before("tmdb", "aborted");
+    let probe_aborted_before = req_before("mount_probe", "aborted");
+    let probe_ok_before = req_before("mount_probe", "success");
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    let (_resp_aborted, pending_aborted) = send_measured_deferred(
+        IntegrationTarget::Tmdb,
+        dispatcher.lan_client.get(format!("{}/ok", base_url)),
+    )
+    .await
+    .unwrap();
+    assert!(pending_aborted.is_some());
+    drop(pending_aborted);
+
+    let (_resp_ok, pending_ok) = send_measured_deferred(
+        IntegrationTarget::MountProbe,
+        dispatcher.lan_client.get(format!("{}/ok", base_url)),
+    )
+    .await
+    .unwrap();
+    pending_ok
+        .expect("2xx response must return a pending measurement")
+        .record(IntegrationOutcome::Success);
+
+    let snap_after = handle.render();
+    let req_after = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_after = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    assert!(req_after("tmdb", "aborted") - tmdb_aborted_before >= 1.0);
+    assert!(hist_after("tmdb", "aborted") - tmdb_aborted_hist_before >= 1.0);
+    assert_eq!(
+        req_after("mount_probe", "aborted"),
+        probe_aborted_before,
+        "explicitly recorded PendingMeasurement must not emit aborted on drop"
+    );
+    assert!(req_after("mount_probe", "success") - probe_ok_before >= 1.0);
+}
+
+#[tokio::test]
+async fn test_emby_and_tmdb_post_2xx_body_failures_record_app_error() {
+    use axum::http::header;
+
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+    let app = Router::new()
+        .route(
+            "/bad-json/emby/System/Info",
+            get(|| async { (StatusCode::OK, "not-valid-json") }),
+        )
+        .route(
+            "/bad-img/emby/Items/1/Images/Primary",
+            get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<html>nope</html>") }),
+        )
+        .route(
+            "/empty-img/emby/Items/2/Images/Backdrop/0",
+            get(|| async { ([(header::CONTENT_TYPE, "image/jpeg")], Vec::<u8>::new()) }),
+        )
+        .route(
+            "/3/movie/999",
+            get(|| async { (StatusCode::OK, "{broken-json") }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let req_before = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_before = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    let emby_app_err_before = req_before("emby", "app_error");
+    let emby_app_err_hist_before = hist_before("emby", "app_error");
+    let tmdb_app_err_before = req_before("tmdb", "app_error");
+    let tmdb_app_err_hist_before = hist_before("tmdb", "app_error");
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_tmdb_bases(base_url.clone(), base_url.clone());
+
+    let make_srv = |id: &str, prefix: &str| -> EmbyServerConfig {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "enabled": true,
+            "host": format!("{}{}", base_url, prefix),
+            "api_key": "secret"
+        }))
+        .unwrap()
+    };
+
+    assert!(dispatcher
+        .test_emby_server(&make_srv("e-bad-json", "/bad-json"))
+        .await
+        .is_err());
+    assert!(dispatcher
+        .proxy_emby_poster(&make_srv("e-bad-img", "/bad-img"), "1")
+        .await
+        .is_err());
+    assert!(emby_dashboard::proxy_emby_image_variant(
+        &dispatcher,
+        &make_srv("e-empty-img", "/empty-img"),
+        "2",
+        "Backdrop/0",
+        340,
+        85,
+    )
+    .await
+    .is_err());
+    assert!(emby::fetch_tmdb_cover_bytes(
+        &dispatcher,
+        &dispatcher.lan_client,
+        "test-api-key",
+        "movie",
+        "999",
+        true,
+    )
+    .await
+    .is_none());
+
+    let snap_after = handle.render();
+    let req_after = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_after = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    assert!(req_after("emby", "app_error") - emby_app_err_before >= 3.0);
+    assert!(hist_after("emby", "app_error") - emby_app_err_hist_before >= 3.0);
+    assert!(req_after("tmdb", "app_error") - tmdb_app_err_before >= 1.0);
+    assert!(hist_after("tmdb", "app_error") - tmdb_app_err_hist_before >= 1.0);
 }

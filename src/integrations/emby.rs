@@ -21,9 +21,10 @@ use super::emby_dashboard::{
 };
 use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
 use super::http::{
-    drain_and_discard, join_url, normalize_base_url, read_bounded_json, read_bounded_text,
-    send_measured, validate_target_url, IntegrationTarget, MAX_CONTROL_RESPONSE_BYTES,
-    MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
+    drain_and_discard, join_url, normalize_base_url, outcome_for_body_error, read_bounded_json,
+    read_bounded_text, send_measured_deferred, validate_target_url, IntegrationOutcome,
+    IntegrationTarget, PendingMeasurement, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
+    MAX_JSON_RESPONSE_BYTES,
 };
 use super::mapping::{apply_prefix_rules, reverse_apply_prefix_rules_with_score};
 use super::notifications::EmbyMediaNotifyCard;
@@ -107,7 +108,7 @@ impl<'a> EmbyClient<'a> {
         path: &str,
         extra_query: &[(&str, &str)],
         timeout: Option<Duration>,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<(reqwest::Response, Option<PendingMeasurement>)> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
@@ -120,7 +121,7 @@ impl<'a> EmbyClient<'a> {
         if let Some(t) = timeout {
             req = req.timeout(t);
         }
-        Ok(send_measured(IntegrationTarget::Emby, req)
+        Ok(send_measured_deferred(IntegrationTarget::Emby, req)
             .await
             .map_err(|e| e.without_url())?)
     }
@@ -131,14 +132,22 @@ impl<'a> EmbyClient<'a> {
         extra_query: &[(&str, &str)],
         timeout: Duration,
     ) -> Option<T> {
-        let resp = self.get(path, extra_query, Some(timeout)).await.ok()?;
+        let (resp, mut pending_metric) = self.get(path, extra_query, Some(timeout)).await.ok()?;
         if !resp.status().is_success() {
             drain_and_discard(resp, MAX_DRAIN_BYTES).await;
             return None;
         }
         match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
-            Ok(val) => Some(val),
+            Ok(val) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(IntegrationOutcome::Success);
+                }
+                Some(val)
+            }
             Err(err) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(outcome_for_body_error(&err));
+                }
                 tracing::warn!(
                     server_id = %self.server_id,
                     path = %path,
@@ -155,7 +164,7 @@ impl<'a> EmbyClient<'a> {
         path: &str,
         body: &serde_json::Value,
         timeout: Duration,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<(reqwest::Response, Option<PendingMeasurement>)> {
         self.post_json_with_query(path, &[], body, timeout).await
     }
 
@@ -165,7 +174,7 @@ impl<'a> EmbyClient<'a> {
         extra_query: &[(&str, &str)],
         body: &serde_json::Value,
         timeout: Duration,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<(reqwest::Response, Option<PendingMeasurement>)> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
@@ -177,7 +186,7 @@ impl<'a> EmbyClient<'a> {
             req = req.query(extra_query);
         }
         req = req.json(body);
-        Ok(send_measured(IntegrationTarget::Emby, req)
+        Ok(send_measured_deferred(IntegrationTarget::Emby, req)
             .await
             .map_err(|e| e.without_url())?)
     }
@@ -187,7 +196,7 @@ impl<'a> EmbyClient<'a> {
         path: &str,
         extra_query: &[(&str, &str)],
         timeout: Duration,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<(reqwest::Response, Option<PendingMeasurement>)> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
@@ -198,7 +207,7 @@ impl<'a> EmbyClient<'a> {
         if !extra_query.is_empty() {
             req = req.query(extra_query);
         }
-        Ok(send_measured(IntegrationTarget::Emby, req)
+        Ok(send_measured_deferred(IntegrationTarget::Emby, req)
             .await
             .map_err(|e| e.without_url())?)
     }
@@ -212,7 +221,7 @@ pub(super) async fn test_emby_server(
     if client.base.is_empty() || client.api_key.is_empty() {
         bail!("请先填写 Emby 地址与 API Key");
     }
-    let info_resp = client
+    let (info_resp, mut info_pending) = client
         .get("/emby/System/Info", &[], Some(Duration::from_secs(15)))
         .await?;
     let info_status = info_resp.status();
@@ -228,7 +237,21 @@ pub(super) async fn test_emby_server(
         );
         bail!("连接 Emby 失败 (HTTP {})", info_status.as_u16());
     }
-    let info: serde_json::Value = read_bounded_json(info_resp, MAX_JSON_RESPONSE_BYTES).await?;
+    let info: serde_json::Value = match read_bounded_json(info_resp, MAX_JSON_RESPONSE_BYTES).await
+    {
+        Ok(val) => {
+            if let Some(m) = info_pending.take() {
+                m.record(IntegrationOutcome::Success);
+            }
+            val
+        }
+        Err(err) => {
+            if let Some(m) = info_pending.take() {
+                m.record(outcome_for_body_error(&err));
+            }
+            return Err(err);
+        }
+    };
     let server_name = info
         .get("ServerName")
         .and_then(|v| v.as_str())
@@ -254,13 +277,25 @@ pub(super) async fn test_emby_server(
         )
         .await
     {
-        Ok(vf_resp) if vf_resp.status().is_success() => {
-            read_bounded_json::<Vec<serde_json::Value>>(vf_resp, MAX_JSON_RESPONSE_BYTES)
+        Ok((vf_resp, mut vf_pending)) if vf_resp.status().is_success() => {
+            match read_bounded_json::<Vec<serde_json::Value>>(vf_resp, MAX_JSON_RESPONSE_BYTES)
                 .await
-                .map(|arr| parse_virtual_folders(arr).0)
-                .unwrap_or_default()
+            {
+                Ok(arr) => {
+                    if let Some(m) = vf_pending.take() {
+                        m.record(IntegrationOutcome::Success);
+                    }
+                    parse_virtual_folders(arr).0
+                }
+                Err(err) => {
+                    if let Some(m) = vf_pending.take() {
+                        m.record(outcome_for_body_error(&err));
+                    }
+                    Vec::new()
+                }
+            }
         }
-        Ok(vf_resp) => {
+        Ok((vf_resp, _)) => {
             drain_and_discard(vf_resp, MAX_DRAIN_BYTES).await;
             Vec::new()
         }
@@ -469,8 +504,11 @@ pub(super) async fn notify_emby_changes_preoptimized(
                         )
                         .await
                     {
-                        Ok(r) if r.status().is_success() => {
+                        Ok((r, pending)) if r.status().is_success() => {
                             drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                            if let Some(m) = pending {
+                                m.record(IntegrationOutcome::Success);
+                            }
                             srv_logs.push(format!(
                                 "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
                                 srv.name,
@@ -479,7 +517,7 @@ pub(super) async fn notify_emby_changes_preoptimized(
                                 srv.time_delay
                             ));
                         }
-                        Ok(r) => {
+                        Ok((r, _)) => {
                             let status = r.status();
                             drain_and_discard(r, MAX_DRAIN_BYTES).await;
                             srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, status));
@@ -702,7 +740,7 @@ async fn sync_single_item_via_strm_assistant(
         if !extract_missing_media_info {
             return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
         }
-        let resp = client
+        let (resp, pending) = client
             .post_json_with_query(
                 "/emby/Items/SyncMediaInfo",
                 &[("Id", item_id)],
@@ -718,10 +756,13 @@ async fn sync_single_item_via_strm_assistant(
         if !status.is_success() {
             bail!("SyncMediaInfo 提取失败 HTTP {}", status.as_u16());
         }
+        if let Some(m) = pending {
+            m.record(IntegrationOutcome::Success);
+        }
         return Ok(StrmAssistantSyncOutcome::ExtractedMediaInfo);
     }
 
-    let read_resp = client
+    let (read_resp, mut read_pending) = client
         .post_json_with_query(
             "/emby/Items/SyncMediaInfo",
             &[("Id", item_id)],
@@ -738,12 +779,26 @@ async fn sync_single_item_via_strm_assistant(
         drain_and_discard(read_resp, MAX_DRAIN_BYTES).await;
         bail!("SyncMediaInfo 读取失败 HTTP {}", read_status.as_u16());
     }
-    let bundles: serde_json::Value = read_bounded_json(read_resp, MAX_JSON_RESPONSE_BYTES).await?;
+    let bundles: serde_json::Value =
+        match read_bounded_json(read_resp, MAX_JSON_RESPONSE_BYTES).await {
+            Ok(val) => {
+                if let Some(m) = read_pending.take() {
+                    m.record(IntegrationOutcome::Success);
+                }
+                val
+            }
+            Err(err) => {
+                if let Some(m) = read_pending.take() {
+                    m.record(outcome_for_body_error(&err));
+                }
+                return Err(err);
+            }
+        };
     if !bundles.as_array().is_some_and(|arr| !arr.is_empty()) {
         return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
     }
 
-    let write_resp = client
+    let (write_resp, write_pending) = client
         .post_json_with_query(
             "/emby/Items/SyncMediaInfo",
             &[("Id", item_id)],
@@ -761,6 +816,9 @@ async fn sync_single_item_via_strm_assistant(
             "SyncMediaInfo 回写外挂字幕失败 HTTP {}",
             write_status.as_u16()
         );
+    }
+    if let Some(m) = write_pending {
+        m.record(IntegrationOutcome::Success);
     }
     Ok(StrmAssistantSyncOutcome::UpdatedSubtitles)
 }
@@ -1069,7 +1127,7 @@ async fn force_refresh_single_server(
     let mut parts: Vec<String> = Vec::new();
 
     if run_native_refresh {
-        let resp = client
+        let (resp, mut pending) = client
             .get(
                 "/emby/Items",
                 &[
@@ -1084,14 +1142,28 @@ async fn force_refresh_single_server(
         let mut native_done = false;
         if resp.status().is_success() {
             let item_ids: Vec<String> =
-                read_bounded_json::<serde_json::Value>(resp, MAX_JSON_RESPONSE_BYTES)
-                    .await
-                    .ok()
-                    .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|it| it.get("Id").and_then(|v| v.as_str()).map(String::from))
-                    .collect();
+                match read_bounded_json::<serde_json::Value>(resp, MAX_JSON_RESPONSE_BYTES).await {
+                    Ok(v) => {
+                        if let Some(m) = pending.take() {
+                            m.record(IntegrationOutcome::Success);
+                        }
+                        v.get("Items")
+                            .and_then(|x| x.as_array())
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|it| {
+                                it.get("Id").and_then(|v| v.as_str()).map(String::from)
+                            })
+                            .collect()
+                    }
+                    Err(err) => {
+                        if let Some(m) = pending.take() {
+                            m.record(outcome_for_body_error(&err));
+                        }
+                        Vec::new()
+                    }
+                };
             if !item_ids.is_empty() {
                 let client_ref = &client;
                 let meta_flag = if opts.replace_all_metadata {
@@ -1121,9 +1193,14 @@ async fn force_refresh_single_server(
                             )
                             .await;
                         match res {
-                            Ok(r) => {
+                            Ok((r, refresh_pending)) => {
                                 let status = r.status();
                                 drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                                if status.is_success() {
+                                    if let Some(m) = refresh_pending {
+                                        m.record(IntegrationOutcome::Success);
+                                    }
+                                }
                                 (id, Ok(status))
                             }
                             Err(e) => (id, Err(e)),
@@ -1174,7 +1251,7 @@ async fn force_refresh_single_server(
         }
 
         if !native_done {
-            let r = client
+            let (r, update_pending) = client
                 .post_json(
                     "/emby/Library/Media/Updated",
                     &json!({ "Updates": [{ "Path": emby_path, "UpdateType": "Modified" }] }),
@@ -1195,6 +1272,9 @@ async fn force_refresh_single_server(
                 bail!("Emby [{}] 刷新失败 (HTTP {})", srv.name, status.as_u16());
             }
             drain_and_discard(r, MAX_DRAIN_BYTES).await;
+            if let Some(m) = update_pending {
+                m.record(IntegrationOutcome::Success);
+            }
             parts.push(format!(
                 "Emby [{}] 已通过 /Library/Media/Updated 触发局部扫描 '{}'",
                 srv.name, emby_path
@@ -2502,11 +2582,33 @@ pub(super) async fn fetch_tmdb_cover_bytes(
     } else {
         req = req.query(&[("api_key", key)]);
     }
-    let resp = send_measured(IntegrationTarget::Tmdb, req).await.ok()?;
+    let (resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::Tmdb, req)
+        .await
+        .ok()?;
     if !resp.status().is_success() {
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
         return None;
     }
-    let body: serde_json::Value = resp.json().await.ok()?;
+    let body: serde_json::Value = match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
+        Ok(val) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::Success);
+            }
+            val
+        }
+        Err(err) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(outcome_for_body_error(&err));
+            }
+            tracing::warn!(
+                media_kind = %kind,
+                tmdb_id = %tid,
+                error = %err,
+                "TMDB metadata JSON response read or parse failed"
+            );
+            return None;
+        }
+    };
     let backdrop_path = body
         .get("backdrop_path")
         .and_then(|v| v.as_str())
