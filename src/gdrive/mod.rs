@@ -142,6 +142,7 @@ pub(in crate::gdrive) struct HubInner {
     account_slots: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Instant>>>>,
     // Pool scheduling and health subsystem
     pool: Arc<Mutex<PoolState>>,
+    clock_offset_ns: Arc<AtomicU64>,
     #[cfg(test)]
     test_overrides: RwLock<TestOverrides>,
 }
@@ -260,25 +261,6 @@ impl<'a> RequestAbortCtx<'a> {
             _ = tokio::time::sleep(dur) => None,
         }
     }
-
-    async fn sleep_until_interruptible(&self, deadline: Instant) -> Option<AbortReason> {
-        if let Some(reason) = self.check_aborted() {
-            return Some(reason);
-        }
-        if deadline <= Instant::now() {
-            return None;
-        }
-        let target = tokio::time::Instant::from_std(deadline);
-        if !self.is_active() {
-            tokio::time::sleep_until(target).await;
-            return None;
-        }
-        tokio::select! {
-            biased;
-            reason = self.wait_aborted() => Some(reason),
-            _ = tokio::time::sleep_until(target) => None,
-        }
-    }
 }
 
 enum ControlledJsonOutcome {
@@ -323,6 +305,17 @@ impl CachedToken {
 
     fn is_fresh(&self, now: Instant) -> bool {
         now < self.expires_at
+    }
+}
+
+pub(in crate::gdrive) fn clock_now(clock_offset_ns: &AtomicU64) -> Instant {
+    let offset_ns = clock_offset_ns.load(Ordering::Acquire);
+    let base = Instant::now();
+    if offset_ns == 0 {
+        base
+    } else {
+        base.checked_add(Duration::from_nanos(offset_ns))
+            .unwrap_or(base)
     }
 }
 
@@ -448,9 +441,13 @@ impl HubInner {
         *self.max_pool_cooldown_wait.read()
     }
 
+    pub(in crate::gdrive) fn now(&self) -> Instant {
+        clock_now(&self.clock_offset_ns)
+    }
+
     pub(in crate::gdrive) fn reset_all_account_slots(&self) {
         let mut slots = self.account_slots.lock();
-        let now = Instant::now();
+        let now = self.now();
         for pacer in slots.values() {
             if let Ok(mut next_slot) = pacer.try_lock() {
                 if *next_slot > now {
@@ -463,7 +460,7 @@ impl HubInner {
 
     pub(in crate::gdrive) fn reset_account_slots(&self, account_ids: &[&str]) {
         let mut slots = self.account_slots.lock();
-        let now = Instant::now();
+        let now = self.now();
         for id in account_ids {
             if let Some(pacer) = slots.remove(*id) {
                 if let Ok(mut next_slot) = pacer.try_lock() {
@@ -573,6 +570,7 @@ impl GoogleDriveHub {
                 token_locks: Mutex::new(HashMap::new()),
                 account_slots: Mutex::new(HashMap::new()),
                 pool: Arc::new(Mutex::new(PoolState::default())),
+                clock_offset_ns: Arc::new(AtomicU64::new(0)),
                 #[cfg(test)]
                 test_overrides: RwLock::new(TestOverrides::default()),
             }),
@@ -822,6 +820,17 @@ impl GoogleDriveHub {
     #[cfg(test)]
     pub fn get_transfer_client(&self) -> Client {
         self.inner.get_transfer_client()
+    }
+
+    #[doc(hidden)]
+    pub fn advance_clock(&self, delta: Duration) {
+        let add_ns = u64::try_from(delta.as_nanos()).unwrap_or(u64::MAX);
+        let _ = self
+            .inner
+            .clock_offset_ns
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                Some(cur.saturating_add(add_ns))
+            });
     }
 
     #[doc(hidden)]

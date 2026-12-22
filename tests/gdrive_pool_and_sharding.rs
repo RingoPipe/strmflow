@@ -2657,7 +2657,7 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
     let (base_url, _server) = spawn_router(app).await;
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
-    hub.pool().set_drive_denial_ttl(Duration::from_millis(35));
+    hub.pool().set_drive_denial_ttl(Duration::from_secs(60));
 
     let viewer = make_oauth_account("acc_viewer", false);
     let writer = make_oauth_account("acc_writer", false);
@@ -2728,7 +2728,7 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
     assert_eq!(dl, b"read-ok-tok_viewer");
 
     // After TTL expires, viewer becomes eligible for writes again without reset_accounts_health.
-    tokio::time::sleep(Duration::from_millis(55)).await;
+    hub.advance_clock(Duration::from_secs(61));
     state.viewer_write_restored.store(true, Ordering::SeqCst);
     assert_eq!(
         hub.pool()

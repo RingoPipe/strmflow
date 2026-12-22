@@ -540,7 +540,7 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
     );
 
     // Expired read and write denials recover automatically without reset_accounts_health.
-    hub.pool().set_drive_denial_ttl(Duration::from_millis(25));
+    hub.pool().set_drive_denial_ttl(Duration::from_secs(60));
     hub.pool()
         .record_pool_error("w-a1", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 403");
     hub.pool()
@@ -572,7 +572,7 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
         )
         .is_none());
 
-    tokio::time::sleep(Duration::from_millis(45)).await;
+    hub.advance_clock(Duration::from_secs(61));
 
     let snaps_after = hub.pool().get_account_health_snapshots(&accts);
     assert!(snaps_after
@@ -2449,7 +2449,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
 
     // TTL expiry also restores status from restricted back to healthy.
     hub.seed_test_access_token(&a1.id, "tok-a1");
-    hub.pool().set_drive_denial_ttl(Duration::from_millis(40));
+    hub.pool().set_drive_denial_ttl(Duration::from_secs(60));
     let _ = hub
         .pool()
         .download_file_bytes_pooled(
@@ -2469,7 +2469,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
         .unwrap();
     assert_eq!(s1_restricted.status, "restricted");
 
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    hub.advance_clock(Duration::from_secs(61));
     let s1_expired = hub
         .pool()
         .get_account_health_snapshots(std::slice::from_ref(&a1))
@@ -2507,4 +2507,64 @@ async fn test_probe_account_drive_role_treats_drive_404_as_no_access() {
         .await;
     assert_eq!(role.role, "no_access");
     assert!(!role.can_read);
+}
+
+#[tokio::test]
+async fn test_execute_pooled_cooldown_wait_and_mark_success_honor_offset_clock() {
+    let hub = GoogleDriveHub::new("", 200.0).unwrap();
+    hub.advance_clock(Duration::from_secs(61));
+    hub.pool()
+        .set_max_pool_cooldown_wait(Duration::from_secs(5));
+
+    let acc = make_acc("acc-offset", true);
+    let candidates = vec![acc.clone()];
+
+    // Verify AccountCallGuard::mark_success clears a cooldown expired via advance_clock.
+    let guard = hub.pool().begin_account_call(&acc.id);
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_secs(30));
+    assert!(hub.account_cooldown_until(&acc.id).is_some());
+    hub.advance_clock(Duration::from_secs(31));
+    guard.mark_success();
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "mark_success must clear cooldown_until expired in the offset clock domain"
+    );
+
+    // Verify execute_pooled sleeps only for `remaining` (not `clock_offset_ns + remaining`).
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_millis(20));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_c = Arc::clone(&attempts);
+    let result: String = tokio::time::timeout(
+        Duration::from_secs(3),
+        hub.pool().execute_pooled(
+            &candidates,
+            crate::gdrive::pool::PooledCallOptions {
+                pool_key: "offset-clock-pool",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv-offset",
+                max_attempt_cap: 3,
+                require_writable: false,
+                record_drive_denied: false,
+                empty_pool_msg: "no account",
+                download_quota_file_id: None,
+                control: None,
+            },
+            move |_acc| {
+                let attempts_c = Arc::clone(&attempts_c);
+                async move {
+                    attempts_c.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, anyhow::Error>("ok".to_string())
+                }
+            },
+        ),
+    )
+    .await
+    .expect("execute_pooled must not hang for clock_offset_ns after advance_clock")
+    .unwrap();
+
+    assert_eq!(result, "ok");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
 }
