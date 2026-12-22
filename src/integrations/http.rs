@@ -365,6 +365,24 @@ pub(super) fn circuit_breaker_host_key(raw_url: &str) -> String {
     normalize_base_url(raw_url).to_ascii_lowercase()
 }
 
+pub(super) fn circuit_breaker_endpoint_key(raw_url: &str) -> String {
+    let host_key = circuit_breaker_host_key(raw_url);
+    if let Ok(parsed) = url::Url::parse(raw_url.trim()) {
+        let path = parsed.path().trim_end_matches('/');
+        if !path.is_empty() {
+            return format!("{}{}", host_key, path);
+        }
+    }
+    host_key
+}
+
+pub(super) fn circuit_breaker_key_for(target: IntegrationTarget, raw_url: &str) -> String {
+    match target {
+        IntegrationTarget::Rclone => circuit_breaker_endpoint_key(raw_url),
+        _ => circuit_breaker_host_key(raw_url),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RetryPolicy {
     pub(super) max_attempts: usize,
@@ -755,7 +773,7 @@ where
     if cancel.is_cancelled() {
         return Err(RetrySendError::Cancelled);
     }
-    let host_key = circuit_breaker_host_key(raw_url);
+    let host_key = circuit_breaker_key_for(target, raw_url);
     let permit = dispatcher
         .circuit_breakers
         .acquire(target, &host_key, policy.breaker)

@@ -1188,7 +1188,7 @@ async fn test_rclone_refresh_aborts_promptly_on_cancellation() {
             }),
         )
         .route(
-            "/retry-after/rc/noop",
+            "/retry-after/vfs/refresh",
             post(|| async {
                 (
                     StatusCode::TOO_MANY_REQUESTS,
@@ -1277,7 +1277,7 @@ async fn test_rclone_refresh_aborts_promptly_on_cancellation() {
 
     let t1 = Instant::now();
     let err = shutdown_dispatcher
-        .test_or_full_refresh_rclone(&retry_target, false)
+        .test_or_full_refresh_rclone(&retry_target, true)
         .await
         .expect_err("shutdown cancellation during Retry-After sleep must fail");
     let elapsed_retry_cancel = t1.elapsed();

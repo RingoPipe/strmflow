@@ -8,10 +8,10 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 use super::http::{
-    circuit_breaker_host_key, clamp_timeout_secs, classify_reqwest_error, drain_and_discard,
-    join_url, read_bounded_text, send_measured_with_retry, validate_target_url, CancelSignal,
-    IntegrationOutcome, IntegrationTarget, ResiliencePolicy, RetrySendError,
-    MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
+    circuit_breaker_endpoint_key, clamp_timeout_secs, classify_reqwest_error, drain_and_discard,
+    join_url, read_bounded_text, send_measured_deferred, send_measured_with_retry,
+    validate_target_url, CancelSignal, IntegrationOutcome, IntegrationTarget, ResiliencePolicy,
+    RetrySendError, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
 };
 use super::mapping::{
     compile_regex_rules, parent_dir_str, CompiledPathMappings, CompiledRegexRule,
@@ -336,7 +336,7 @@ async fn dispatch_rclone_target_batch(
         return target_report;
     }
 
-    let host_key = circuit_breaker_host_key(&url);
+    let host_key = circuit_breaker_endpoint_key(&url);
     if let Some(remaining) = dispatcher
         .circuit_breakers
         .is_open(IntegrationTarget::Rclone, &host_key)
@@ -566,35 +566,49 @@ pub(super) async fn test_or_full_refresh_rclone(
         json!({ "ping": "strmflow" })
     };
     let timeout = clamp_timeout_secs(target.timeout_seconds, 5, 120);
+    let build_req = || {
+        let mut req = dispatcher
+            .lan_client
+            .post(&url)
+            .timeout(timeout)
+            .json(&payload);
+        if !target.username.is_empty() {
+            req = req.basic_auth(&target.username, Some(&target.password));
+        }
+        req
+    };
     let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
-    let (resp, mut pending_metric) = send_measured_with_retry(
-        dispatcher,
-        IntegrationTarget::Rclone,
-        &url,
-        ResiliencePolicy::rclone_default(),
-        &mut cancel,
-        || {
-            let mut req = dispatcher
-                .lan_client
-                .post(&url)
-                .timeout(timeout)
-                .json(&payload);
-            if !target.username.is_empty() {
-                req = req.basic_auth(&target.username, Some(&target.password));
+    let (resp, mut pending_metric) = if full_refresh {
+        send_measured_with_retry(
+            dispatcher,
+            IntegrationTarget::Rclone,
+            &url,
+            ResiliencePolicy::rclone_default(),
+            &mut cancel,
+            build_req,
+        )
+        .await
+        .map_err(|e| match e {
+            RetrySendError::Transport(err) => anyhow::Error::new(err.without_url()),
+            RetrySendError::CircuitOpen { retry_after } => anyhow::anyhow!(
+                "Rclone [{}] 熔断保护中，请 {} 秒后重试",
+                target.name,
+                retry_after.as_secs().max(1)
+            ),
+            RetrySendError::Cancelled => anyhow::anyhow!("Rclone [{}] 请求已取消", target.name),
+        })?
+    } else {
+        if cancel.is_cancelled() {
+            bail!("Rclone [{}] 请求已取消", target.name);
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("Rclone [{}] 请求已取消", target.name),
+            res = send_measured_deferred(IntegrationTarget::Rclone, build_req()) => {
+                res.map_err(|e| anyhow::Error::new(e.without_url()))?
             }
-            req
-        },
-    )
-    .await
-    .map_err(|e| match e {
-        RetrySendError::Transport(err) => anyhow::Error::new(err.without_url()),
-        RetrySendError::CircuitOpen { retry_after } => anyhow::anyhow!(
-            "Rclone [{}] 熔断保护中，请 {} 秒后重试",
-            target.name,
-            retry_after.as_secs().max(1)
-        ),
-        RetrySendError::Cancelled => anyhow::anyhow!("Rclone [{}] 请求已取消", target.name),
-    })?;
+        }
+    };
     let status = resp.status();
     let txt = match read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES).await {
         Ok(text) => text,
