@@ -650,7 +650,8 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
         .route(
             "/non-json-post",
             post(|| async { (AxumStatus::OK, "plain text ok") }),
-        );
+        )
+        .route("/empty-200-post", post(|| async { (AxumStatus::OK, "") }));
 
     let base_url = spawn_axum_mock_server(router).await;
     let hub = GoogleDriveHub::new("", 100.0).unwrap();
@@ -690,8 +691,8 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
         .expect_err("read_only_lock must block Drive POST");
     assert!(drive_post_err.to_string().contains("只读保护"));
 
-    // 3. post_json_with_retry allows non-Drive endpoints (e.g. GCP IAM / loopback) even with read_only_lock
-    let non_json_val = hub
+    // Non-Drive POST is allowed even with read_only_lock, and non-empty plain-text 200 fails strictly.
+    let non_json_err = hub
         .post_json_with_retry(
             &ro_acc,
             &format!("{}/non-json-post", base_url),
@@ -699,8 +700,25 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
             &json!({}),
         )
         .await
+        .expect_err("non-empty plain-text HTTP 200 must return an explicit JSON parse error");
+    assert!(!non_json_err.to_string().contains("只读保护"));
+    assert!(
+        non_json_err.to_string().contains("invalid JSON"),
+        "unexpected non-JSON error: {}",
+        non_json_err
+    );
+
+    // Genuinely empty HTTP 200 body on POST still falls back to {}.
+    let empty_post_val = hub
+        .post_json_with_retry(
+            &ro_acc,
+            &format!("{}/empty-200-post", base_url),
+            &[],
+            &json!({}),
+        )
+        .await
         .unwrap();
-    assert_eq!(non_json_val, json!({}));
+    assert_eq!(empty_post_val, json!({}));
 
     // 4. Empty 204 body on PATCH falls back to {}
     let mut rw_acc = make_acc("rw-1", false);
@@ -1306,4 +1324,399 @@ async fn test_fetch_account_email_blocks_userinfo_fallback_on_429() {
         .expect("non-429 scope error should fall back to userinfo");
     assert_eq!(email, "fallback@example.com");
     assert_eq!(userinfo_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn test_strict_json_ok_retries_mid_body_disconnect_and_truncated_json() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let hits = hits_srv.clone();
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 4096];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let attempt = hits.fetch_add(1, Ordering::SeqCst) + 1;
+
+                if req_str.starts_with("GET /recover ") {
+                    match attempt {
+                        1 => {
+                            let partial = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 120\r\nConnection: close\r\n\r\n{\"files\":[";
+                            let _ = stream.write_all(partial.as_bytes()).await;
+                            let _ = stream.shutdown().await;
+                        }
+                        2 => {
+                            let body = "{\"files\":[{\"id\":\"1";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            let _ = stream.shutdown().await;
+                        }
+                        _ => {
+                            let body = r#"{"ok":true}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            let _ = stream.shutdown().await;
+                        }
+                    }
+                } else if req_str.starts_with("GET /always-truncated ") {
+                    let body = "{\"files\":[";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                } else {
+                    let body = "<html>not json</html>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let hub = GoogleDriveHub::new("", 500.0).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    let mut acc = make_acc("strict-body-fault", true);
+    acc.qps_limit = Some(500.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let val = hub
+        .get_json_with_retry(&acc, &format!("http://{}/recover", addr), &[])
+        .await
+        .expect("StrictJsonOk should recover after mid-body disconnect and truncated JSON");
+    assert_eq!(val["ok"], true);
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+    hits.store(0, Ordering::SeqCst);
+    let eof_err = hub
+        .get_json_with_retry(&acc, &format!("http://{}/always-truncated", addr), &[])
+        .await
+        .expect_err("persistent truncated JSON should exhaust retries");
+    assert_eq!(hits.load(Ordering::SeqCst), 7);
+    assert_eq!(
+        GoogleDriveHub::classify_error(&format!("{:#}", eof_err)),
+        PoolErrorKind::Transient
+    );
+
+    hits.store(0, Ordering::SeqCst);
+    let syntax_err = hub
+        .get_json_with_retry(&acc, &format!("http://{}/malformed", addr), &[])
+        .await
+        .expect_err("non-EOF malformed JSON should fail immediately");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(syntax_err.to_string().contains("invalid JSON"));
+}
+
+#[tokio::test]
+async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
+    use crate::gdrive::http::{read_bounded_bytes, BoundedBodyError};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let oversize_hits = Arc::new(AtomicUsize::new(0));
+    let oversize_hits_srv = oversize_hits.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let oversize_hits = oversize_hits_srv.clone();
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 4096];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+
+                if req_str.starts_with("GET /oversize ") {
+                    oversize_hits.fetch_add(1, Ordering::SeqCst);
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16777217\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                } else if req_str.starts_with("GET /chunked-oversize ") {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n14\r\n01234567890123456789\r\n0\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                } else {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"partial\":";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            });
+        }
+    });
+
+    let hub = GoogleDriveHub::new("", 500.0).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    let mut acc = make_acc("strict-bounds", true);
+    acc.qps_limit = Some(500.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let err = hub
+        .get_json_with_retry(&acc, &format!("http://{}/oversize", addr), &[])
+        .await
+        .expect_err("oversized Content-Length must be rejected");
+    assert_eq!(oversize_hits.load(Ordering::SeqCst), 1);
+    assert!(err.to_string().contains("exceeds"));
+
+    let chunked_resp = reqwest::Client::new()
+        .get(format!("http://{}/chunked-oversize", addr))
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_bounded_bytes(chunked_resp, 10, None).await,
+        Err(BoundedBodyError::TooLarge {
+            max_bytes: 10,
+            actual: None
+        })
+    ));
+
+    let ctrl = Arc::new(crate::job_control::JobControl::new());
+    let ctrl_trigger = ctrl.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        ctrl_trigger.cancel();
+    });
+    let started = Instant::now();
+    let outcome = hub
+        .get_json_with_retry_controlled(
+            &acc,
+            &format!("http://{}/stall-body", addr),
+            &[],
+            Some(RequestAbortCtx::from_control(Some(&ctrl))),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
+    ));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "stalled body read should abort promptly on JobControl::cancel()"
+    );
+}
+
+#[tokio::test]
+async fn test_lenient_json_success_rejects_body_faults_without_retrying_writes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let post_hits = Arc::new(AtomicUsize::new(0));
+    let post_hits_srv = post_hits.clone();
+    let patch_hits = Arc::new(AtomicUsize::new(0));
+    let patch_hits_srv = patch_hits.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let post_hits = post_hits_srv.clone();
+            let patch_hits = patch_hits_srv.clone();
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 4096];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+
+                if req_str.starts_with("POST /disconnect ") {
+                    post_hits.fetch_add(1, Ordering::SeqCst);
+                    let partial = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{\"name\":\"op/1";
+                    let _ = stream.write_all(partial.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                } else if req_str.starts_with("PATCH /truncated ") {
+                    patch_hits.fetch_add(1, Ordering::SeqCst);
+                    let body = "{\"id\":\"file-1";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let hub = GoogleDriveHub::new("", 500.0).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    let mut acc = make_acc("lenient-write-fault", false);
+    acc.qps_limit = Some(500.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let post_err = hub
+        .post_json_with_retry(
+            &acc,
+            &format!("http://{}/disconnect", addr),
+            &[],
+            &json!({"projectId": "p1"}),
+        )
+        .await
+        .expect_err("mid-body disconnect on POST 200 must return an error instead of {}");
+    assert_eq!(
+        post_hits.load(Ordering::SeqCst),
+        1,
+        "non-idempotent POST must not be retried after response headers arrive"
+    );
+    assert!(post_err.to_string().contains("body read"));
+
+    let patch_err = hub
+        .patch_json_with_retry(
+            &acc,
+            &format!("http://{}/truncated", addr),
+            &[],
+            &json!({"name": "renamed"}),
+        )
+        .await
+        .expect_err("truncated JSON on PATCH 200 must return an error instead of {}");
+    assert_eq!(
+        patch_hits.load(Ordering::SeqCst),
+        1,
+        "non-idempotent PATCH must not be retried after response headers arrive"
+    );
+    assert!(patch_err.to_string().contains("invalid JSON"));
+}
+
+#[tokio::test]
+async fn test_empty_or_not_found_success_drains_bounded_body_for_keep_alive() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted_conns = Arc::new(AtomicUsize::new(0));
+    let accepted_conns_srv = accepted_conns.clone();
+    let handled_reqs = Arc::new(AtomicUsize::new(0));
+    let handled_reqs_srv = handled_reqs.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            accepted_conns_srv.fetch_add(1, Ordering::SeqCst);
+            let handled_reqs = handled_reqs_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                loop {
+                    let n = match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let req_str = String::from_utf8_lossy(&buf[..n]);
+                    handled_reqs.fetch_add(1, Ordering::SeqCst);
+                    let (status, body) = if req_str.contains("/item-404") {
+                        ("404 Not Found", r#"{"error":{"message":"file not found"}}"#)
+                    } else {
+                        ("200 OK", r#"{"deleted":true}"#)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                        status,
+                        body.len(),
+                        body
+                    );
+                    if stream.write_all(resp.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let hub = GoogleDriveHub::new("", 500.0).unwrap();
+    let mut acc = make_acc("drain-keepalive", false);
+    acc.qps_limit = Some(500.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    hub.delete_generic_with_retry(&acc, &format!("http://{}/item-404", addr), &[])
+        .await
+        .expect("404 DELETE should drain body and succeed");
+    hub.delete_generic_with_retry(&acc, &format!("http://{}/item-200", addr), &[])
+        .await
+        .expect("200 DELETE should drain body and succeed");
+
+    assert_eq!(handled_reqs.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        accepted_conns.load(Ordering::SeqCst),
+        1,
+        "draining bounded DELETE bodies should keep HTTP/1.1 connection reusable"
+    );
+}
+
+#[tokio::test]
+async fn test_http_retry_401_propagates_oauth_refresh_failure_without_stale_retry() {
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::{get, post};
+
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits_srv = token_hits.clone();
+    let api_hits = Arc::new(AtomicUsize::new(0));
+    let api_hits_srv = api_hits.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/token",
+            post(move || {
+                let c = token_hits_srv.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (
+                        AxumStatus::BAD_REQUEST,
+                        r#"{"error":"invalid_grant","error_description":"Token has been revoked"}"#,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/api/resource",
+            get(move || {
+                let c = api_hits_srv.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#)
+                }
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+    let acc = make_sa_account_with_token_uri("sa-401-refresh-fail", false, String::new());
+    hub.seed_test_access_token(&acc.id, "stale_tok");
+
+    let err = hub
+        .get_json_with_retry(&acc, &format!("{}/api/resource", base_url), &[])
+        .await
+        .expect_err("failing OAuth refresh on 401 must propagate immediately");
+    let msg = format!("{:#}", err);
+    assert!(
+        msg.contains("OAuth token refresh failed after HTTP 401") && msg.contains("HTTP 400"),
+        "expected refresh error cause to be preserved, got: {}",
+        msg
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error(&msg),
+        PoolErrorKind::AuthDead
+    );
+    assert_eq!(token_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        api_hits.load(Ordering::SeqCst),
+        1,
+        "must not retry API call with stale token after OAuth refresh fails"
+    );
 }

@@ -1,3 +1,7 @@
+use super::super::http::{
+    drain_and_discard_response, read_bounded_bytes, read_bounded_error_text, BoundedBodyError,
+    MAX_GDRIVE_DRAIN_BYTES, MAX_GDRIVE_ERROR_BODY_BYTES, MAX_GDRIVE_JSON_RESPONSE_BYTES,
+};
 use super::super::GoogleDriveHub;
 use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
 use crate::models::{CloudNode, GoogleAccount};
@@ -16,7 +20,11 @@ enum ResumableQueryOutcome {
     Completed(CloudNode),
     CommittedOffset(u64),
     SessionGone(String),
-    RateLimited(Option<Duration>),
+    Unauthorized,
+    RateLimited {
+        retry_after: Option<Duration>,
+        reason: &'static str,
+    },
     TransientError,
 }
 
@@ -89,11 +97,13 @@ impl GoogleDriveHub {
                 .and_then(parse_resumable_range_next_offset)
                 .unwrap_or(0)
                 .min(session.total_size);
+            let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
             return ResumableQueryOutcome::CommittedOffset(committed);
         }
         if status.is_success() {
-            if let Ok(txt) = resp.text().await {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+            if let Ok(bytes) = read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await
+            {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                     if let Some(node) = Self::parse_file_json(&val, session.drive_id) {
                         return ResumableQueryOutcome::Completed(node);
                     }
@@ -101,20 +111,47 @@ impl GoogleDriveHub {
             }
             return ResumableQueryOutcome::TransientError;
         }
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
+            return ResumableQueryOutcome::Unauthorized;
+        }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let retry_after = self.parse_retry_after_headers(resp.headers());
+            let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
             if let Some(ra) = retry_after {
                 self.apply_retry_after_cooldown(&session.acc.id, ra);
             }
-            return ResumableQueryOutcome::RateLimited(retry_after);
+            return ResumableQueryOutcome::RateLimited {
+                retry_after,
+                reason: "429",
+            };
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            let retry_after = self.parse_retry_after_headers(resp.headers());
+            let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
+                .await
+                .unwrap_or_default();
+            if is_retryable_transfer_status(status, &txt) {
+                if let Some(ra) = retry_after {
+                    self.apply_retry_after_cooldown(&session.acc.id, ra);
+                }
+                return ResumableQueryOutcome::RateLimited {
+                    retry_after,
+                    reason: "403_rate_limit",
+                };
+            }
+            return ResumableQueryOutcome::TransientError;
         }
         if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
-            let txt = resp.text().await.unwrap_or_default();
+            let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
+                .await
+                .unwrap_or_default();
             return ResumableQueryOutcome::SessionGone(format!(
                 "Resumable upload session expired or gone ({}): {}",
                 status, txt
             ));
         }
+        let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
         ResumableQueryOutcome::TransientError
     }
 
@@ -280,7 +317,9 @@ impl GoogleDriveHub {
                         break;
                     }
                     let retry_after = self.parse_retry_after_headers(init_resp.headers());
-                    let txt = init_resp.text().await.unwrap_or_default();
+                    let txt = read_bounded_error_text(init_resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
+                        .await
+                        .unwrap_or_default();
                     if init_status == reqwest::StatusCode::UNAUTHORIZED
                         && !init_refreshed_auth
                         && attempt + 1 < TRANSFER_MAX_RETRIES
@@ -367,13 +406,54 @@ impl GoogleDriveHub {
             {
                 Ok(resp) => {
                     let status = resp.status();
-                    let retry_after = self.parse_retry_after_headers(resp.headers());
-                    let txt = resp.text().await.unwrap_or_default();
                     if status.is_success() {
-                        let val: serde_json::Value = serde_json::from_str(&txt)?;
-                        return Self::parse_file_json(&val, session.drive_id)
-                            .ok_or_else(|| anyhow!("Failed to parse uploaded file node"));
+                        let body_res =
+                            read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await;
+                        let bytes = match body_res {
+                            Ok(b) => b,
+                            Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                                bail!(
+                                    "Resumable empty file upload {}",
+                                    BoundedBodyError::format_too_large(max_bytes, actual)
+                                );
+                            }
+                            Err(BoundedBodyError::Transport(e)) => {
+                                if attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
+                                    crate::metrics::record_gdrive_retry("PUT", "network");
+                                    tokio::time::sleep(self.transfer_backoff_duration(attempt))
+                                        .await;
+                                    continue;
+                                }
+                                return Err(anyhow::Error::new(e).context(
+                                    "Resumable empty file upload response body read network error",
+                                ));
+                            }
+                            Err(BoundedBodyError::Aborted(_)) => {
+                                bail!("Resumable empty file upload aborted");
+                            }
+                        };
+                        match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                            Ok(val) => {
+                                return Self::parse_file_json(&val, session.drive_id)
+                                    .ok_or_else(|| anyhow!("Failed to parse uploaded file node"));
+                            }
+                            Err(e) => {
+                                if attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
+                                    crate::metrics::record_gdrive_retry("PUT", "empty_retry");
+                                    tokio::time::sleep(self.transfer_backoff_duration(attempt))
+                                        .await;
+                                    continue;
+                                }
+                                return Err(anyhow::Error::new(e).context(
+                                    "Resumable empty file upload invalid completion JSON",
+                                ));
+                            }
+                        }
                     }
+                    let retry_after = self.parse_retry_after_headers(resp.headers());
+                    let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
+                        .await
+                        .unwrap_or_default();
                     if status == reqwest::StatusCode::UNAUTHORIZED
                         && !empty_refreshed_auth
                         && attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES
@@ -421,42 +501,62 @@ impl GoogleDriveHub {
         session: &mut ResumableUploadSession<'_>,
         file: &mut tokio::fs::File,
     ) -> Result<ReconcileOutcome> {
-        match self.query_resumable_upload_offset(session).await {
-            ResumableQueryOutcome::Completed(node) => {
-                Ok(ReconcileOutcome::Completed(Box::new(node)))
-            }
-            ResumableQueryOutcome::CommittedOffset(committed) => {
-                if committed > session.offset {
-                    session.stall_count = 0;
-                    file.seek(SeekFrom::Start(committed)).await?;
-                    session.offset = committed;
-                    Ok(ReconcileOutcome::Adjusted)
-                } else if committed < session.offset {
-                    session.stall_count += 1;
-                    if session.stall_count > RESUMABLE_MAX_STALL_RETRIES {
-                        bail!(
-                            "Resumable upload stalled at offset {}/{} (server rolled back to {})",
-                            session.offset,
-                            session.total_size,
-                            committed
-                        );
+        let mut refreshed_auth = false;
+        loop {
+            match self.query_resumable_upload_offset(session).await {
+                ResumableQueryOutcome::Completed(node) => {
+                    return Ok(ReconcileOutcome::Completed(Box::new(node)));
+                }
+                ResumableQueryOutcome::CommittedOffset(committed) => {
+                    if committed > session.offset {
+                        session.stall_count = 0;
+                        file.seek(SeekFrom::Start(committed)).await?;
+                        session.offset = committed;
+                        return Ok(ReconcileOutcome::Adjusted);
+                    } else if committed < session.offset {
+                        session.stall_count += 1;
+                        if session.stall_count > RESUMABLE_MAX_STALL_RETRIES {
+                            bail!(
+                                "Resumable upload stalled at offset {}/{} (server rolled back to {})",
+                                session.offset,
+                                session.total_size,
+                                committed
+                            );
+                        }
+                        file.seek(SeekFrom::Start(committed)).await?;
+                        session.offset = committed;
+                        return Ok(ReconcileOutcome::Adjusted);
+                    } else {
+                        return Ok(ReconcileOutcome::RetrySameChunk);
                     }
-                    file.seek(SeekFrom::Start(committed)).await?;
-                    session.offset = committed;
-                    Ok(ReconcileOutcome::Adjusted)
-                } else {
-                    Ok(ReconcileOutcome::RetrySameChunk)
+                }
+                ResumableQueryOutcome::SessionGone(msg) => bail!("{}", msg),
+                ResumableQueryOutcome::Unauthorized => {
+                    if !refreshed_auth {
+                        refreshed_auth = true;
+                        crate::metrics::record_gdrive_retry("PUT", "401");
+                        session.token = self
+                            .get_access_token(session.acc, true)
+                            .await
+                            .context("Resumable upload offset query OAuth token refresh failed")?;
+                        continue;
+                    }
+                    return Ok(ReconcileOutcome::RetrySameChunk);
+                }
+                ResumableQueryOutcome::RateLimited {
+                    retry_after,
+                    reason,
+                } => {
+                    crate::metrics::record_gdrive_retry("PUT", reason);
+                    let local_dur = self.transfer_backoff_duration(0);
+                    let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                    tokio::time::sleep(dur).await;
+                    return Ok(ReconcileOutcome::RetrySameChunk);
+                }
+                ResumableQueryOutcome::TransientError => {
+                    return Ok(ReconcileOutcome::RetrySameChunk);
                 }
             }
-            ResumableQueryOutcome::SessionGone(msg) => bail!("{}", msg),
-            ResumableQueryOutcome::RateLimited(retry_after) => {
-                crate::metrics::record_gdrive_retry("PUT", "429");
-                let local_dur = self.transfer_backoff_duration(0);
-                let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
-                tokio::time::sleep(dur).await;
-                Ok(ReconcileOutcome::RetrySameChunk)
-            }
-            ResumableQueryOutcome::TransientError => Ok(ReconcileOutcome::RetrySameChunk),
         }
     }
 
@@ -526,14 +626,63 @@ impl GoogleDriveHub {
                         return Ok(ChunkSendOutcome::Progressed);
                     }
                     if status.is_success() {
-                        let txt = resp.text().await?;
-                        let val: serde_json::Value = serde_json::from_str(&txt)?;
-                        let node = Self::parse_file_json(&val, session.drive_id)
-                            .ok_or_else(|| anyhow!("Failed to parse uploaded file node"))?;
-                        return Ok(ChunkSendOutcome::Completed(Box::new(node)));
+                        let body_res =
+                            read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await;
+                        let body_err: anyhow::Error = match body_res {
+                            Ok(bytes) => {
+                                match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                                    Ok(val) => {
+                                        let node = Self::parse_file_json(&val, session.drive_id)
+                                            .ok_or_else(|| {
+                                                anyhow!("Failed to parse uploaded file node")
+                                            })?;
+                                        return Ok(ChunkSendOutcome::Completed(Box::new(node)));
+                                    }
+                                    Err(e) => anyhow::Error::new(e).context(format!(
+                                        "Resumable upload chunk ({}) invalid completion JSON",
+                                        content_range
+                                    )),
+                                }
+                            }
+                            Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                                bail!(
+                                    "Resumable upload chunk ({}) {}",
+                                    content_range,
+                                    BoundedBodyError::format_too_large(max_bytes, actual)
+                                );
+                            }
+                            Err(BoundedBodyError::Transport(e)) => {
+                                let msg = format!(
+                                    "Resumable upload chunk ({}) completion body read network error",
+                                    content_range
+                                );
+                                anyhow::Error::new(e).context(msg)
+                            }
+                            Err(BoundedBodyError::Aborted(_)) => {
+                                bail!("Resumable upload chunk ({}) aborted", content_range);
+                            }
+                        };
+                        crate::metrics::record_gdrive_retry("PUT", "network");
+                        if chunk_attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
+                            tokio::time::sleep(self.transfer_backoff_duration(chunk_attempt)).await;
+                        }
+                        match self.reconcile_resumable_offset(session, file).await? {
+                            ReconcileOutcome::Completed(node) => {
+                                return Ok(ChunkSendOutcome::Completed(node));
+                            }
+                            ReconcileOutcome::Adjusted => return Ok(ChunkSendOutcome::Progressed),
+                            ReconcileOutcome::RetrySameChunk => {
+                                if chunk_attempt + 1 >= RESUMABLE_CHUNK_MAX_RETRIES {
+                                    return Err(body_err);
+                                }
+                                continue;
+                            }
+                        }
                     }
                     let retry_after = self.parse_retry_after_headers(resp.headers());
-                    let txt = resp.text().await.unwrap_or_default();
+                    let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
+                        .await
+                        .unwrap_or_default();
                     if status == reqwest::StatusCode::UNAUTHORIZED
                         && !chunk_refreshed_auth
                         && chunk_attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES

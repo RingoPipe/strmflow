@@ -1,16 +1,170 @@
 use super::{AbortReason, ControlledJsonOutcome, GoogleDriveHub, RequestAbortCtx};
 use crate::models::GoogleAccount;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use rand::Rng;
 use reqwest::header::HeaderMap;
-use reqwest::{Method, StatusCode};
+use reqwest::{Method, Response, StatusCode};
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(in crate::gdrive) const DEFAULT_MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
+pub(in crate::gdrive) const MAX_GDRIVE_JSON_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+pub(in crate::gdrive) const MAX_GDRIVE_ERROR_BODY_BYTES: usize = 64 * 1024;
+pub(in crate::gdrive) const MAX_GDRIVE_DRAIN_BYTES: usize = 64 * 1024;
+
+pub(in crate::gdrive) enum BoundedBodyError {
+    Aborted(AbortReason),
+    TooLarge {
+        max_bytes: usize,
+        actual: Option<u64>,
+    },
+    Transport(reqwest::Error),
+}
+
+impl BoundedBodyError {
+    pub(in crate::gdrive) fn format_too_large(max_bytes: usize, actual: Option<u64>) -> String {
+        match actual {
+            Some(len) => format!(
+                "response body content-length {} exceeds {} byte limit",
+                len, max_bytes
+            ),
+            None => format!("response body exceeds {} byte limit", max_bytes),
+        }
+    }
+}
+
+pub(in crate::gdrive) async fn read_bounded_bytes(
+    mut resp: Response,
+    max_bytes: usize,
+    abort_ctx: Option<RequestAbortCtx<'_>>,
+) -> std::result::Result<Vec<u8>, BoundedBodyError> {
+    if let Some(ctx) = abort_ctx {
+        if let Some(reason) = ctx.check_aborted() {
+            return Err(BoundedBodyError::Aborted(reason));
+        }
+    }
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(BoundedBodyError::TooLarge {
+                max_bytes,
+                actual: Some(len),
+            });
+        }
+    }
+    let cap = resp
+        .content_length()
+        .map(|len| (len as usize).min(max_bytes))
+        .unwrap_or(0)
+        .min(64 * 1024);
+    let mut buf = Vec::with_capacity(cap);
+    loop {
+        let next_chunk = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+            tokio::select! {
+                biased;
+                reason = ctx.wait_aborted() => return Err(BoundedBodyError::Aborted(reason)),
+                chunk = resp.chunk() => chunk,
+            }
+        } else {
+            resp.chunk().await
+        };
+        match next_chunk {
+            Ok(Some(chunk)) => {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(BoundedBodyError::TooLarge {
+                        max_bytes,
+                        actual: None,
+                    });
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => return Err(BoundedBodyError::Transport(e.without_url())),
+        }
+    }
+    Ok(buf)
+}
+
+pub(in crate::gdrive) async fn read_bounded_error_text(
+    mut resp: Response,
+    max_bytes: usize,
+    abort_ctx: Option<RequestAbortCtx<'_>>,
+) -> std::result::Result<String, AbortReason> {
+    if let Some(ctx) = abort_ctx {
+        if let Some(reason) = ctx.check_aborted() {
+            return Err(reason);
+        }
+    }
+    let cap = resp
+        .content_length()
+        .map(|len| (len as usize).min(max_bytes))
+        .unwrap_or(0)
+        .min(64 * 1024);
+    let mut buf = Vec::with_capacity(cap);
+    while buf.len() < max_bytes {
+        let next_chunk = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+            tokio::select! {
+                biased;
+                reason = ctx.wait_aborted() => return Err(reason),
+                chunk = resp.chunk() => chunk,
+            }
+        } else {
+            resp.chunk().await
+        };
+        match next_chunk {
+            Ok(Some(chunk)) => {
+                let remaining = max_bytes - buf.len();
+                if chunk.len() <= remaining {
+                    buf.extend_from_slice(&chunk);
+                } else {
+                    buf.extend_from_slice(&chunk[..remaining]);
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+pub(in crate::gdrive) async fn drain_and_discard_response(
+    mut resp: Response,
+    max_bytes: usize,
+    abort_ctx: Option<RequestAbortCtx<'_>>,
+) -> std::result::Result<(), AbortReason> {
+    if let Some(ctx) = abort_ctx {
+        if let Some(reason) = ctx.check_aborted() {
+            return Err(reason);
+        }
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Ok(());
+    }
+    let mut drained = 0usize;
+    while drained < max_bytes {
+        let next_chunk = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+            tokio::select! {
+                biased;
+                reason = ctx.wait_aborted() => return Err(reason),
+                chunk = resp.chunk() => chunk,
+            }
+        } else {
+            resp.chunk().await
+        };
+        match next_chunk {
+            Ok(Some(chunk)) => {
+                drained = drained.saturating_add(chunk.len());
+            }
+            _ => break,
+        }
+    }
+    Ok(())
+}
 
 pub(in crate::gdrive) fn parse_retry_after_at(
     raw: &str,
@@ -35,9 +189,9 @@ pub(in crate::gdrive) fn parse_retry_after_at(
 pub(in crate::gdrive) enum RetryResponseMode {
     /// Expect HTTP 200 OK and strictly parse JSON body.
     StrictJsonOk,
-    /// Accept any 2xx status; empty or non-JSON body falls back to `{}`.
+    /// Accept any 2xx status; genuinely empty body (204 or 0 bytes) falls back to `{}`.
     LenientJsonSuccess,
-    /// Accept any 2xx status or HTTP 404 Not Found; ignore body and return `{}`.
+    /// Accept any 2xx status or HTTP 404 Not Found; drain bounded body and return `{}`.
     EmptyOrNotFoundSuccess,
 }
 
@@ -214,31 +368,163 @@ impl GoogleDriveHub {
                     let status = resp.status();
                     match spec.response_mode {
                         RetryResponseMode::StrictJsonOk if status == StatusCode::OK => {
-                            let json_val: serde_json::Value = resp.json().await?;
-                            return Ok(ControlledJsonOutcome::Value(json_val));
+                            let bytes = match read_bounded_bytes(
+                                resp,
+                                MAX_GDRIVE_JSON_RESPONSE_BYTES,
+                                spec.abort_ctx,
+                            )
+                            .await
+                            {
+                                Ok(b) => b,
+                                Err(BoundedBodyError::Aborted(reason)) => {
+                                    return Ok(ControlledJsonOutcome::Aborted(reason));
+                                }
+                                Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                                    bail!(
+                                        "{} {} for {}",
+                                        spec.exhaust_label,
+                                        BoundedBodyError::format_too_large(max_bytes, actual),
+                                        spec.url
+                                    );
+                                }
+                                Err(BoundedBodyError::Transport(e)) => {
+                                    if attempt + 1 >= max_attempts {
+                                        return Err(anyhow::Error::new(e).context(format!(
+                                            "{} response body read network error for {}",
+                                            spec.exhaust_label, spec.url
+                                        )));
+                                    }
+                                    last_retry_label = Some("body read error".to_string());
+                                    crate::metrics::record_gdrive_retry(method_label, "network");
+                                    let dur =
+                                        self.compute_backoff_duration(1000 * (attempt as u64 + 1));
+                                    if let Some(reason) =
+                                        self.sleep_retry_backoff(dur, spec.abort_ctx).await
+                                    {
+                                        return Ok(ControlledJsonOutcome::Aborted(reason));
+                                    }
+                                    continue;
+                                }
+                            };
+                            match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                                Ok(json_val) => return Ok(ControlledJsonOutcome::Value(json_val)),
+                                Err(e) if e.is_eof() => {
+                                    if attempt + 1 >= max_attempts {
+                                        return Err(anyhow::Error::new(e).context(format!(
+                                            "{} truncated JSON response (unexpected EOF) for {}",
+                                            spec.exhaust_label, spec.url
+                                        )));
+                                    }
+                                    last_retry_label = Some("truncated JSON".to_string());
+                                    crate::metrics::record_gdrive_retry(
+                                        method_label,
+                                        "truncated_json",
+                                    );
+                                    let dur =
+                                        self.compute_backoff_duration(1000 * (attempt as u64 + 1));
+                                    if let Some(reason) =
+                                        self.sleep_retry_backoff(dur, spec.abort_ctx).await
+                                    {
+                                        return Ok(ControlledJsonOutcome::Aborted(reason));
+                                    }
+                                    continue;
+                                }
+                                Err(e) => {
+                                    return Err(anyhow::Error::new(e).context(format!(
+                                        "{} invalid JSON response for {}",
+                                        spec.exhaust_label, spec.url
+                                    )));
+                                }
+                            }
                         }
                         RetryResponseMode::LenientJsonSuccess if status.is_success() => {
-                            let txt = resp.text().await.unwrap_or_default();
-                            let val = if txt.trim().is_empty() {
-                                json!({})
-                            } else {
-                                serde_json::from_str(&txt).unwrap_or_else(|_| json!({}))
+                            if status == StatusCode::NO_CONTENT {
+                                if let Err(reason) = drain_and_discard_response(
+                                    resp,
+                                    MAX_GDRIVE_DRAIN_BYTES,
+                                    spec.abort_ctx,
+                                )
+                                .await
+                                {
+                                    return Ok(ControlledJsonOutcome::Aborted(reason));
+                                }
+                                return Ok(ControlledJsonOutcome::Value(json!({})));
+                            }
+                            let bytes = match read_bounded_bytes(
+                                resp,
+                                MAX_GDRIVE_JSON_RESPONSE_BYTES,
+                                spec.abort_ctx,
+                            )
+                            .await
+                            {
+                                Ok(b) => b,
+                                Err(BoundedBodyError::Aborted(reason)) => {
+                                    return Ok(ControlledJsonOutcome::Aborted(reason));
+                                }
+                                Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                                    bail!(
+                                        "{} {} for {}",
+                                        spec.exhaust_label,
+                                        BoundedBodyError::format_too_large(max_bytes, actual),
+                                        spec.url
+                                    );
+                                }
+                                Err(BoundedBodyError::Transport(e)) => {
+                                    // Do not re-send non-idempotent POST/PATCH writes after response headers arrive.
+                                    return Err(anyhow::Error::new(e).context(format!(
+                                        "{} response body read network error for {}",
+                                        spec.exhaust_label, spec.url
+                                    )));
+                                }
                             };
+                            if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+                                return Ok(ControlledJsonOutcome::Value(json!({})));
+                            }
+                            let val: serde_json::Value = serde_json::from_slice(&bytes)
+                                .with_context(|| {
+                                    format!(
+                                        "{} invalid JSON response for {}",
+                                        spec.exhaust_label, spec.url
+                                    )
+                                })?;
                             return Ok(ControlledJsonOutcome::Value(val));
                         }
                         RetryResponseMode::EmptyOrNotFoundSuccess
                             if status.is_success() || status == StatusCode::NOT_FOUND =>
                         {
+                            if let Err(reason) = drain_and_discard_response(
+                                resp,
+                                MAX_GDRIVE_DRAIN_BYTES,
+                                spec.abort_ctx,
+                            )
+                            .await
+                            {
+                                return Ok(ControlledJsonOutcome::Aborted(reason));
+                            }
                             return Ok(ControlledJsonOutcome::Value(json!({})));
                         }
                         _ => {}
                     }
 
                     let retry_after = self.parse_retry_after_headers(resp.headers());
-                    let err_text = resp.text().await.unwrap_or_default();
+                    let err_text = match read_bounded_error_text(
+                        resp,
+                        MAX_GDRIVE_ERROR_BODY_BYTES,
+                        spec.abort_ctx,
+                    )
+                    .await
+                    {
+                        Ok(t) => t,
+                        Err(reason) => return Ok(ControlledJsonOutcome::Aborted(reason)),
+                    };
                     if status == StatusCode::UNAUTHORIZED && attempt < 2 {
                         crate::metrics::record_gdrive_retry(method_label, "401");
-                        let _ = self.get_access_token(acc, true).await;
+                        self.get_access_token(acc, true).await.with_context(|| {
+                            format!(
+                                "{} OAuth token refresh failed after HTTP 401 for {}",
+                                spec.exhaust_label, spec.url
+                            )
+                        })?;
                         continue;
                     }
                     if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
