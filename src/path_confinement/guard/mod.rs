@@ -19,7 +19,7 @@ pub(crate) use normalize::lexical_normalize;
 pub use normalize::{
     default_log_dir_canonical, is_direct_symlink, path_to_display_slash, strip_trailing_separators,
 };
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 pub(super) use protected::is_allowed_macos_temp_path;
 pub(super) use protected::is_protected_canonical_path;
 pub use protected::{is_protected_system_path, is_protected_system_path_lexical};
