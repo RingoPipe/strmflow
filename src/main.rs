@@ -150,7 +150,18 @@ async fn checkpoint_wal_for_shutdown(
     db: &Database,
     timeout: Duration,
 ) -> (bool, Option<(i64, i64, i64)>) {
-    match db.checkpoint_wal_with_timeout(timeout).await {
+    let deadline = Instant::now() + timeout;
+    let reader_drain_budget = timeout / 2;
+    let readers_drained = db.drain_and_close_readers(reader_drain_budget).await;
+    if !readers_drained {
+        tracing::warn!(
+            "Timed out draining active SQLite readers after {:?}; proceeding with shutdown WAL checkpoint",
+            reader_drain_budget
+        );
+    }
+
+    let checkpoint_budget = deadline.saturating_duration_since(Instant::now());
+    match db.checkpoint_wal_with_timeout(checkpoint_budget).await {
         Ok((busy, log_frames, checkpointed_frames)) => {
             if busy != 0 {
                 tracing::warn!(

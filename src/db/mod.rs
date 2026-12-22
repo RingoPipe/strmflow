@@ -125,9 +125,16 @@ struct QueryStatsInner {
     blocking_write_calls: AtomicUsize,
 }
 
+struct ReaderPoolState {
+    conns: Vec<Connection>,
+    closing: bool,
+    checked_out: usize,
+}
+
 struct ReaderPool {
-    conns: Mutex<Vec<Connection>>,
+    state: Mutex<ReaderPoolState>,
     available: Condvar,
+    drained: Condvar,
 }
 
 impl ReaderPool {
@@ -137,18 +144,25 @@ impl ReaderPool {
             "ReaderPool requires at least one connection"
         );
         Self {
-            conns: Mutex::new(conns),
+            state: Mutex::new(ReaderPoolState {
+                conns,
+                closing: false,
+                checked_out: 0,
+            }),
             available: Condvar::new(),
+            drained: Condvar::new(),
         }
     }
 
     fn acquire_with_metrics(&self, record_wait: bool, track_active: bool) -> ReaderGuard<'_> {
         let wait_start = record_wait.then(Instant::now);
-        let mut guard = self.conns.lock();
-        while guard.is_empty() {
+        let mut guard = self.state.lock();
+        while guard.conns.is_empty() {
             self.available.wait(&mut guard);
         }
-        let conn = guard.pop().expect("reader pool non-empty after wait");
+        let conn = guard.conns.pop().expect("reader pool non-empty after wait");
+        guard.checked_out += 1;
+        drop(guard);
         if let Some(start) = wait_start {
             crate::metrics::record_sqlite_reader_wait(start.elapsed());
         }
@@ -160,6 +174,31 @@ impl ReaderPool {
             conn: Some(conn),
             track_active,
         }
+    }
+
+    fn close_and_drain(&self, wait_timeout: std::time::Duration) -> bool {
+        let deadline = Instant::now() + wait_timeout;
+        let idle_conns = {
+            let mut guard = self.state.lock();
+            guard.closing = true;
+            std::mem::take(&mut guard.conns)
+        };
+        // Drop idle read-only connections outside the pool mutex so SQLite releases
+        // WAL/SHM read marks promptly without blocking returning readers.
+        drop(idle_conns);
+
+        let mut guard = self.state.lock();
+        while guard.checked_out > 0 {
+            if self.drained.wait_until(&mut guard, deadline).timed_out() {
+                break;
+            }
+        }
+        guard.checked_out == 0
+    }
+
+    fn open_connection_count(&self) -> usize {
+        let guard = self.state.lock();
+        guard.conns.len() + guard.checked_out
     }
 }
 
@@ -186,9 +225,21 @@ impl DerefMut for ReaderGuard<'_> {
 impl Drop for ReaderGuard<'_> {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            let mut guard = self.pool.conns.lock();
-            guard.push(conn);
-            self.pool.available.notify_one();
+            let dropped_conn = {
+                let mut guard = self.pool.state.lock();
+                guard.checked_out = guard.checked_out.saturating_sub(1);
+                if guard.closing {
+                    if guard.checked_out == 0 {
+                        self.pool.drained.notify_all();
+                    }
+                    Some(conn)
+                } else {
+                    guard.conns.push(conn);
+                    self.pool.available.notify_one();
+                    None
+                }
+            };
+            drop(dropped_conn);
             if self.track_active {
                 crate::metrics::dec_sqlite_active_readers();
             }
@@ -234,6 +285,35 @@ struct RestoreBusyTimeoutGuard<'a>(&'a Connection);
 impl Drop for RestoreBusyTimeoutGuard<'_> {
     fn drop(&mut self) {
         let _ = self.0.busy_timeout(SQLITE_WRITER_BUSY_TIMEOUT);
+    }
+}
+
+struct CancelWalCheckpointOnDrop<'a> {
+    inner: &'a DatabaseInner,
+    checkpoint_id: u64,
+    cancelled: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl CancelWalCheckpointOnDrop<'_> {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    fn cancel_now(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let state = self.inner.wal_checkpoint_state.lock();
+        if *state == Some(self.checkpoint_id) {
+            self.inner.writer_interrupt.interrupt();
+        }
+    }
+}
+
+impl Drop for CancelWalCheckpointOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cancel_now();
+        }
     }
 }
 
@@ -358,7 +438,7 @@ impl Database {
         writer.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA journal_size_limit = 67108864;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;
              PRAGMA recursive_triggers = ON;
              PRAGMA temp_store = MEMORY;
@@ -559,6 +639,10 @@ impl Database {
         self.inner.writer_sem.available_permits()
     }
 
+    pub fn open_reader_connections(&self) -> usize {
+        self.inner.readers.open_connection_count()
+    }
+
     fn wal_path(&self) -> PathBuf {
         let mut wal_os = self.inner.db_path.as_os_str().to_os_string();
         wal_os.push("-wal");
@@ -688,6 +772,43 @@ impl Database {
         self.run_blocking(|db| db.health_check()).await
     }
 
+    /// Stops accepting new async readers, waits for in-flight readers to finish within
+    /// `timeout`, and drops all read-only `ReaderPool` connections so a subsequent
+    /// shutdown `PRAGMA wal_checkpoint(TRUNCATE)` is not blocked by open reader handles.
+    ///
+    /// Safe to call more than once; returns `true` when all reader connections are closed.
+    pub async fn drain_and_close_readers(&self, timeout: std::time::Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let async_drained = match tokio::time::timeout(
+            timeout,
+            self.inner
+                .reader_sem
+                .clone()
+                .acquire_many_owned(READER_POOL_SIZE as u32),
+        )
+        .await
+        {
+            Ok(Ok(permits)) => {
+                self.inner.reader_sem.close();
+                drop(permits);
+                true
+            }
+            Ok(Err(_)) => true,
+            Err(_) => {
+                self.inner.reader_sem.close();
+                false
+            }
+        };
+
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let inner = Arc::clone(&self.inner);
+        let pool_drained =
+            tokio::task::spawn_blocking(move || inner.readers.close_and_drain(remaining))
+                .await
+                .unwrap_or(false);
+        async_drained && pool_drained
+    }
+
     pub async fn checkpoint_wal(&self) -> Result<(i64, i64, i64)> {
         self.run_blocking_write(|db| db.checkpoint_wal()).await
     }
@@ -723,12 +844,26 @@ impl Database {
             anyhow::bail!("SQLite WAL checkpoint timed out after {:?}", timeout);
         }
 
+        // Keep SQLite's busy-retry budget strictly shorter than the async timeout so
+        // contended checkpoints unwind and release writer_sem before timeout expiry.
+        let busy_budget = if remaining > std::time::Duration::from_millis(20) {
+            remaining.saturating_sub(std::time::Duration::from_millis(10))
+        } else {
+            (remaining / 2).max(std::time::Duration::from_millis(1))
+        };
+
         let checkpoint_id = self
             .inner
             .wal_checkpoint_seq
             .fetch_add(1, Ordering::Relaxed);
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancelled_worker = Arc::clone(&cancelled);
+        let mut cancel_guard = CancelWalCheckpointOnDrop {
+            inner: &self.inner,
+            checkpoint_id,
+            cancelled: Arc::clone(&cancelled),
+            armed: true,
+        };
         let db = BlockingWriteDb {
             read: BlockingReadDb {
                 inner: Arc::clone(&self.inner),
@@ -757,11 +892,19 @@ impl Database {
                 id: checkpoint_id,
             };
             // SQLite's default busy_timeout handler does not check sqlite3_interrupt
-            // while waiting on WAL read-mark locks, so install a cancellable handler
-            // that exits promptly once the timeout fires and restore busy_timeout on drop.
+            // while waiting on WAL read-mark locks, so install a bounded, cancellable
+            // handler that exits before the async timeout and restores busy_timeout on drop.
+            let busy_deadline = Instant::now() + busy_budget;
+            let busy_timed_out = Arc::new(AtomicBool::new(false));
+            let busy_timed_out_cb = Arc::clone(&busy_timed_out);
             let cancelled_busy = Arc::clone(&cancelled_worker);
             let _ = conn.busy_handler(Some(move |tries: i32| {
                 if cancelled_busy.load(Ordering::Acquire) {
+                    return false;
+                }
+                let left = busy_deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    busy_timed_out_cb.store(true, Ordering::Release);
                     return false;
                 }
                 let step_ms: u64 = match tries {
@@ -771,28 +914,39 @@ impl Database {
                     3 => 10,
                     _ => 20,
                 };
-                std::thread::sleep(std::time::Duration::from_millis(step_ms));
-                !cancelled_busy.load(Ordering::Acquire)
+                std::thread::sleep(std::time::Duration::from_millis(step_ms).min(left));
+                if cancelled_busy.load(Ordering::Acquire) {
+                    return false;
+                }
+                if Instant::now() >= busy_deadline {
+                    busy_timed_out_cb.store(true, Ordering::Release);
+                    return false;
+                }
+                true
             }));
             let _restore_busy_timeout = RestoreBusyTimeoutGuard(&conn);
             let (busy, log_frames, checkpointed_frames): (i64, i64, i64) =
                 conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                 })?;
+            if busy != 0
+                && (busy_timed_out.load(Ordering::Acquire)
+                    || cancelled_worker.load(Ordering::Acquire))
+            {
+                anyhow::bail!("SQLite WAL checkpoint timed out after {:?}", timeout);
+            }
             Ok((busy, log_frames, checkpointed_frames))
         });
 
         match tokio::time::timeout(remaining, &mut join_handle).await {
-            Ok(join_res) => join_res
-                .map_err(|e| anyhow::anyhow!("Database blocking write task failed: {}", e))?,
+            Ok(join_res) => {
+                cancel_guard.disarm();
+                join_res
+                    .map_err(|e| anyhow::anyhow!("Database blocking write task failed: {}", e))?
+            }
             Err(_) => {
-                cancelled.store(true, Ordering::Release);
-                {
-                    let state = self.inner.wal_checkpoint_state.lock();
-                    if *state == Some(checkpoint_id) {
-                        self.inner.writer_interrupt.interrupt();
-                    }
-                }
+                cancel_guard.cancel_now();
+                cancel_guard.disarm();
                 // Wait briefly for the interrupted blocking task to unwind so writer_sem
                 // and SQLite WAL/SHM handles release promptly before returning.
                 if tokio::time::timeout(WAL_CHECKPOINT_INTERRUPT_GRACE, &mut join_handle)

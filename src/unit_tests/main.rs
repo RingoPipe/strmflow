@@ -759,6 +759,101 @@ async fn test_run_shutdown_teardown_flushes_logs_before_wal_checkpoint_truncates
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_shutdown_teardown_drains_and_closes_readers_before_wal_checkpoint() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("shutdown_reader_drain.db");
+    let db = Database::open(&db_path).unwrap();
+    db.set_kv("reader_drain_seed", "initial").await.unwrap();
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let db_reader = db.clone();
+    let active_reader = tokio::spawn(async move {
+        db_reader
+            .run_blocking(move |bdb| {
+                let _ = bdb.get_kv("reader_drain_seed")?;
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                Ok(())
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), entered_rx)
+        .await
+        .expect("active reader should enter run_blocking")
+        .unwrap();
+
+    // Append WAL frames while the active reader is checked out.
+    db.set_kv("reader_drain_pending", "wal_frame")
+        .await
+        .unwrap();
+    assert!(
+        db.wal_size_bytes() > 0,
+        "WAL file should contain frames before shutdown checkpoint"
+    );
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_disk_logging_disabled()
+    .with_shutdown_rx(shutdown_rx.clone());
+
+    let budgets = ShutdownBudgets {
+        total: Duration::from_secs(6),
+        http_drain_cap: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(300),
+        wal_checkpoint_timeout: Duration::from_secs(3),
+    };
+    let scheduler_handle = spawn_background_schedulers(
+        coord.clone(),
+        shutdown_rx,
+        budgets.background_drain_budget(),
+    );
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+
+    // Release the active reader shortly after shutdown teardown starts so it finishes
+    // within the reader drain window before PRAGMA wal_checkpoint(TRUNCATE) runs.
+    let releaser = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = release_tx.send(());
+    });
+
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord,
+        db: db.clone(),
+        scheduler_handle,
+        webhook_tasks,
+        shutdown_started_at: Some(Instant::now()),
+        budgets,
+    })
+    .await;
+
+    releaser.await.unwrap();
+    active_reader.await.unwrap().unwrap();
+
+    assert_eq!(
+        db.open_reader_connections(),
+        0,
+        "all ReaderPool connections must be closed before shutdown completes"
+    );
+    assert!(
+        report.wal_checkpoint_ok && matches!(report.wal_checkpoint, Some((0, _, _))),
+        "shutdown WAL checkpoint must complete with busy == 0: {:?}",
+        report.wal_checkpoint
+    );
+    assert_eq!(
+        db.wal_size_bytes(),
+        0,
+        "WAL file must truncate to 0 bytes after ReaderPool close and shutdown checkpoint"
+    );
+}
+
 fn parse_prometheus_counter(snapshot: &str, metric_prefix: &str) -> u64 {
     snapshot
         .lines()
@@ -1021,8 +1116,12 @@ async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_b
         "shutdown teardown should complete promptly once polls observe cancellation, took {:?}",
         elapsed
     );
+    // ReaderPool is intentionally closed during shutdown teardown before WAL checkpointing;
+    // reopen the database file to verify persisted tokens did not advance.
+    let reopened = Database::open(&db_path).unwrap();
     assert_eq!(
-        db.get_drive("drv_sched_sd")
+        reopened
+            .get_drive("drv_sched_sd")
             .await
             .unwrap()
             .unwrap()
@@ -1030,7 +1129,8 @@ async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_b
         "tok_sched_1"
     );
     assert_eq!(
-        db.get_drive("drv_fallback_sd")
+        reopened
+            .get_drive("drv_fallback_sd")
             .await
             .unwrap()
             .unwrap()

@@ -810,3 +810,148 @@ async fn test_journal_size_limit_pragma_and_bulk_drive_ops_truncate_wal() {
         "WAL must be truncated to 0 bytes after delete_drive checkpoint"
     );
 }
+
+#[test]
+fn test_database_open_configures_full_synchronous_wal_and_reader_pool() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("full_sync_wal.db")).unwrap();
+
+    let (journal_mode, synchronous, busy_timeout): (String, i64, i64) = {
+        let writer = db.lock_writer_raw();
+        let jm: String = writer
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let sync_val: i64 = writer
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy_ms: i64 = writer
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        (jm, sync_val, busy_ms)
+    };
+
+    assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    assert_eq!(
+        synchronous, 2,
+        "PRAGMA synchronous must be FULL (2) for WAL crash durability"
+    );
+    assert_eq!(busy_timeout, SQLITE_WRITER_BUSY_TIMEOUT.as_millis() as i64);
+    assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
+    assert_eq!(db.open_reader_connections(), READER_POOL_SIZE);
+}
+
+#[tokio::test]
+async fn test_checkpoint_wal_with_timeout_restores_busy_timeout_after_contention_and_bulk() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("wal_restore_busy.db")).unwrap();
+    db.set_kv("seed", "1").await.unwrap();
+
+    let blocking = db.blocking();
+    let reader_conn = blocking.inner.readers.acquire_with_metrics(false, false);
+    reader_conn.execute_batch("BEGIN DEFERRED").unwrap();
+    let _: i64 = reader_conn
+        .query_row("SELECT COUNT(*) FROM app_kv", [], |r| r.get(0))
+        .unwrap();
+
+    db.set_kv("pending", "2").await.unwrap();
+
+    let err = db
+        .checkpoint_wal_with_timeout(Duration::from_millis(120))
+        .await
+        .expect_err("contended checkpoint must time out cleanly");
+    assert!(err.to_string().contains("timed out"));
+    assert_eq!(
+        db.writer_available_permits(),
+        1,
+        "writer_sem permit must be released with no leaked blocking task"
+    );
+
+    let busy_after_timeout: i64 = {
+        let writer = db.lock_writer_raw();
+        writer
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        busy_after_timeout,
+        SQLITE_WRITER_BUSY_TIMEOUT.as_millis() as i64,
+        "PRAGMA busy_timeout must be restored after timed-out checkpoint"
+    );
+
+    reader_conn.execute_batch("COMMIT").unwrap();
+    drop(reader_conn);
+
+    let (busy_ok, _, _) = db
+        .checkpoint_wal_with_timeout(BULK_WAL_CHECKPOINT_TIMEOUT)
+        .await
+        .expect("uncontended bulk checkpoint must succeed");
+    assert_eq!(busy_ok, 0);
+
+    let busy_after_bulk: i64 = {
+        let writer = db.lock_writer_raw();
+        writer
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        busy_after_bulk,
+        SQLITE_WRITER_BUSY_TIMEOUT.as_millis() as i64,
+        "PRAGMA busy_timeout must be restored after non-shutdown bulk checkpoint"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_drain_and_close_readers_waits_for_active_reader_and_drops_pool() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("drain_readers.db")).unwrap();
+    db.set_kv("k", "v").await.unwrap();
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+    let db_reader = db.clone();
+    let reader_task = tokio::spawn(async move {
+        db_reader
+            .run_blocking(move |bdb| {
+                let _ = bdb.get_kv("k")?;
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                Ok(())
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), entered_rx)
+        .await
+        .expect("active reader should enter run_blocking")
+        .unwrap();
+    assert_eq!(db.open_reader_connections(), READER_POOL_SIZE);
+
+    let db_drain = db.clone();
+    let drain_task = tokio::spawn(async move {
+        db_drain
+            .drain_and_close_readers(Duration::from_secs(2))
+            .await
+    });
+
+    // Release the active reader shortly after drain starts so it finishes within budget.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    release_tx.send(()).unwrap();
+
+    reader_task.await.unwrap().unwrap();
+    let drained = drain_task.await.unwrap();
+    assert!(drained, "active reader should drain cleanly within budget");
+    assert_eq!(
+        db.open_reader_connections(),
+        0,
+        "all ReaderPool connections must be dropped after drain"
+    );
+    assert!(
+        db.run_blocking(|bdb| bdb.get_kv("k")).await.is_err(),
+        "new async reads must fail after reader_sem is closed"
+    );
+    assert!(
+        db.drain_and_close_readers(Duration::from_millis(50)).await,
+        "drain_and_close_readers must be idempotent"
+    );
+}
