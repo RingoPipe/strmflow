@@ -64,6 +64,7 @@ interface AppHeaderProps {
   dark: boolean;
   theme?: ThemeId;
   themeMode?: ThemeMode;
+  systemTheme?: ThemeId;
   onSelectTheme?: (theme: ThemeId) => void;
   onSelectSystemTheme?: () => void;
   onToggleDark: () => void;
@@ -86,6 +87,7 @@ export const AppHeader = memo(function AppHeader({
   dark,
   theme,
   themeMode,
+  systemTheme,
   onSelectTheme,
   onSelectSystemTheme,
   onToggleDark,
@@ -98,6 +100,11 @@ export const AppHeader = memo(function AppHeader({
   const activeTheme: ThemeId = theme ?? (dark ? 'soft-graphite' : 'fog-light');
   const activePreset = getThemePreset(activeTheme);
   const isSystemMode = themeMode === 'system';
+  const systemPresetName = systemTheme
+    ? getThemePreset(systemTheme).name
+    : isSystemMode
+      ? activePreset.name
+      : null;
   const menuValue = isSystemMode && onSelectSystemTheme ? 'system' : activeTheme;
 
   return (
@@ -228,7 +235,9 @@ export const AppHeader = memo(function AppHeader({
                         <span className="truncate">跟随系统</span>
                       </span>
                       <span className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[11px] text-ink-muted">{activePreset.name}</span>
+                        {systemPresetName && (
+                          <span className="text-[11px] text-ink-muted">{systemPresetName}</span>
+                        )}
                         {isSystemMode && (
                           <Check
                             className="h-3.5 w-3.5 text-ink-primary shrink-0"

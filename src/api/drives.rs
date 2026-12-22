@@ -13,7 +13,7 @@ use chrono::Utc;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -645,29 +645,42 @@ async fn import_existing_sqlite_tree(
     State(st): State<ApiState>,
     Json(req): Json<ImportBenchDbReq>,
 ) -> ApiResult<serde_json::Value> {
+    import_existing_sqlite_tree_impl(
+        &st,
+        req,
+        crate::filemanager::BLOCKING_FS_BULK_TIMEOUT,
+        #[cfg(test)]
+        None,
+    )
+    .await
+}
+
+async fn import_existing_sqlite_tree_impl(
+    st: &ApiState,
+    req: ImportBenchDbReq,
+    fs_timeout: Duration,
+    #[cfg(test)] on_sqlite_scan: Option<Box<dyn FnOnce() + Send>>,
+) -> ApiResult<serde_json::Value> {
     let raw_sqlite_path = req.sqlite_path.clone();
     let import_root = st.import_root.clone();
-    let fs_permit = Arc::clone(&st.blocking_fs_semaphore)
-        .acquire_owned()
-        .await
-        .map_err(|_| {
+    let account_id = req.account_id.clone();
+    let sem = Arc::clone(&st.blocking_fs_semaphore);
+    type ImportedDriveBatch = (Vec<(DriveRecord, Vec<CloudNode>)>, usize);
+
+    // Hold a single blocking_fs_semaphore permit across path confinement and the external
+    // SQLite scan under a bounded timeout, then release it before awaiting any drive locks.
+    let read_res = tokio::time::timeout(fs_timeout, async move {
+        let fs_permit = sem.acquire_owned().await.map_err(|_| {
             err_resp(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "blocking fs semaphore closed",
             )
         })?;
-    let canonical_path = tokio::task::spawn_blocking(move || {
-        let _permit = fs_permit;
-        resolve_confined_sqlite_import_path(&raw_sqlite_path, &import_root)
-    })
-    .await
-    .map_err(|e| internal_err(anyhow::anyhow!("sqlite import path check failed: {}", e)))?
-    .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+        match tokio::task::spawn_blocking(move || -> anyhow::Result<ImportedDriveBatch> {
+            let _permit = fs_permit;
+            let canonical_path =
+                resolve_confined_sqlite_import_path(&raw_sqlite_path, &import_root)?;
 
-    let account_id = req.account_id.clone();
-    type ImportedDriveBatch = (Vec<(DriveRecord, Vec<CloudNode>)>, usize);
-    let (prepared, total_imported) = tokio::task::spawn_blocking(
-        move || -> anyhow::Result<ImportedDriveBatch> {
             // Open strictly read-only without SQLITE_OPEN_CREATE or SQLITE_OPEN_URI.
             // Imported snapshots should be closed or in rollback journal mode so SQLite
             // does not need to create WAL/SHM sidecar files.
@@ -676,15 +689,24 @@ async fn import_existing_sqlite_tree(
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
                     | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?;
+            #[cfg(test)]
+            if let Some(hook) = on_sqlite_scan {
+                hook();
+            }
+
             let mut d_stmt =
                 src_conn.prepare("SELECT drive_id, drive_name, start_page_token FROM gd_drives")?;
             let drives: Vec<(String, String, String)> = d_stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
 
+            let mut seen_drive_ids: HashSet<&str> = HashSet::with_capacity(drives.len());
             let mut prepared: Vec<(DriveRecord, Vec<CloudNode>)> = Vec::with_capacity(drives.len());
             let mut total_imported = 0usize;
             for (did, dname, tok) in &drives {
+                if !seen_drive_ids.insert(did.as_str()) {
+                    anyhow::bail!("外部快照包含重复的共享盘 drive_id: {}", did);
+                }
                 validate_imported_drive_name(dname)
                     .map_err(|e| anyhow::anyhow!("导入的共享盘名称不合法 ({}): {}", did, e))?;
 
@@ -746,15 +768,54 @@ async fn import_existing_sqlite_tree(
             }
 
             Ok((prepared, total_imported))
-        },
-    )
-    .await
-    .map_err(|e| internal_err(anyhow::anyhow!("导入外部快照任务异常: {}", e)))?
-    .map_err(bad_request_err)?;
+        })
+        .await
+        {
+            Ok(Ok(batch)) => Ok(batch),
+            Ok(Err(e)) => Err(bad_request_err(e)),
+            Err(join_err) => Err(internal_err(anyhow::anyhow!(
+                "导入外部快照任务异常: {}",
+                join_err
+            ))),
+        }
+    })
+    .await;
+
+    let (mut prepared, total_imported) = match read_res {
+        Ok(Ok(batch)) => batch,
+        Ok(Err(err)) => return Err(err),
+        Err(_) => {
+            return Err(err_resp(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!(
+                    "导入外部 SQLite 快照超时（{}s）",
+                    fs_timeout.as_secs().max(1)
+                ),
+            ));
+        }
+    };
 
     let drives_imported = prepared.len();
     if !prepared.is_empty() {
-        st.coord
+        // Acquire maintenance_lock_for_drive before lock_for_drive in lexicographical drive_id
+        // order to match SyncCoordinator's lock hierarchy and avoid AB-BA deadlocks.
+        prepared.sort_by(|(a, _), (b, _)| a.drive_id.cmp(&b.drive_id));
+        let mut maintenance_guards = Vec::with_capacity(prepared.len());
+        for (rec, _) in &prepared {
+            maintenance_guards.push(
+                st.coord
+                    .maintenance_lock_for_drive(&rec.drive_id)
+                    .lock_owned()
+                    .await,
+            );
+        }
+        let mut drive_guards = Vec::with_capacity(prepared.len());
+        for (rec, _) in &prepared {
+            drive_guards.push(st.coord.lock_for_drive(&rec.drive_id).lock_owned().await);
+        }
+
+        let write_res = st
+            .coord
             .db
             .run_blocking_write(move |db| {
                 for (rec, nodes) in &prepared {
@@ -763,8 +824,11 @@ async fn import_existing_sqlite_tree(
                 }
                 Ok(())
             })
-            .await
-            .map_err(internal_err)?;
+            .await;
+        drop(drive_guards);
+        drop(maintenance_guards);
+        write_res.map_err(internal_err)?;
+
         st.coord
             .db
             .checkpoint_wal_best_effort(
@@ -1001,3 +1065,355 @@ pub(super) async fn handle_gd_webhook(
 #[cfg(test)]
 #[path = "tests/drives.rs"]
 mod tests;
+
+#[cfg(test)]
+mod import_concurrency_tests {
+    use super::*;
+    use crate::api::build_router;
+    use crate::api::test_support::build_test_api_state;
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use tower::ServiceExt;
+
+    fn create_external_snapshot_db(
+        path: &Path,
+        allow_duplicate_drive_ids: bool,
+        drives: &[(&str, &str, &str)],
+        nodes: &[(&str, &str, &str, &str, i64, i64)],
+    ) {
+        let conn = rusqlite::Connection::open(path).expect("create external snapshot db");
+        let drive_id_col = if allow_duplicate_drive_ids {
+            "drive_id TEXT NOT NULL"
+        } else {
+            "drive_id TEXT PRIMARY KEY"
+        };
+        let schema = format!(
+            "PRAGMA journal_mode = DELETE;
+             CREATE TABLE gd_drives (
+                 {},
+                 drive_name TEXT NOT NULL,
+                 start_page_token TEXT NOT NULL
+             );
+             CREATE TABLE gd_nodes (
+                 id TEXT NOT NULL,
+                 drive_id TEXT NOT NULL,
+                 parent_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 is_dir INTEGER NOT NULL,
+                 size INTEGER NOT NULL
+             );",
+            drive_id_col
+        );
+        conn.execute_batch(&schema)
+            .expect("init external snapshot schema");
+        for (drive_id, drive_name, tok) in drives {
+            conn.execute(
+                "INSERT INTO gd_drives (drive_id, drive_name, start_page_token) VALUES (?1, ?2, ?3)",
+                rusqlite::params![drive_id, drive_name, tok],
+            )
+            .expect("insert drive row");
+        }
+        for (id, drive_id, parent_id, name, is_dir, size) in nodes {
+            conn.execute(
+                "INSERT INTO gd_nodes (id, drive_id, parent_id, name, is_dir, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![id, drive_id, parent_id, name, is_dir, size],
+            )
+            .expect("insert node row");
+        }
+    }
+
+    async fn post_import_bench_db(
+        state: ApiState,
+        api_token: &str,
+        sqlite_path: &str,
+        account_id: &str,
+    ) -> StatusCode {
+        let app = build_router(state);
+        let payload = json!({
+            "sqlite_path": sqlite_path,
+            "account_id": account_id,
+        });
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/drives/import-bench-db")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+                    .body(Body::from(payload.to_string()))
+                    .expect("build import request"),
+            )
+            .await
+            .expect("dispatch import request");
+        resp.status()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_retains_blocking_fs_semaphore_across_scan() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        let snap_path = state.import_root.join("scan_hold.db");
+        create_external_snapshot_db(
+            &snap_path,
+            false,
+            &[("drv-scan", "Scan Drive", "tok-1")],
+            &[("n1", "drv-scan", "drv-scan", "movie.mkv", 0, 1024)],
+        );
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let sem_in_hook = Arc::clone(&bounded_sem);
+
+        let state_bg = state.clone();
+        let handle = tokio::spawn(async move {
+            import_existing_sqlite_tree_impl(
+                &state_bg,
+                ImportBenchDbReq {
+                    sqlite_path: "scan_hold.db".into(),
+                    account_id: "acc1".into(),
+                },
+                Duration::from_secs(5),
+                Some(Box::new(move || {
+                    assert!(
+                        sem_in_hook.try_acquire().is_err(),
+                        "blocking_fs_semaphore must stay held during SQLite scan"
+                    );
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                })),
+            )
+            .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), entered_rx)
+            .await
+            .expect("import should enter SQLite scan phase")
+            .expect("scan entry signal");
+
+        assert!(
+            bounded_sem.try_acquire().is_err(),
+            "blocking_fs_semaphore must remain unavailable while SQLite scan is in progress"
+        );
+
+        release_tx.send(()).unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("import should complete once scan unblocks")
+            .unwrap();
+        assert!(res.is_ok(), "import should succeed: {:?}", res);
+        assert_eq!(bounded_sem.available_permits(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_rejects_duplicate_drive_ids() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let snap_path = state.import_root.join("dup_drives.db");
+        create_external_snapshot_db(
+            &snap_path,
+            true,
+            &[
+                ("drv-dup", "Drive One", "tok-1"),
+                ("drv-dup", "Drive Two", "tok-2"),
+            ],
+            &[("n1", "drv-dup", "drv-dup", "video.mkv", 0, 128)],
+        );
+
+        let status = tokio::time::timeout(
+            Duration::from_secs(2),
+            post_import_bench_db(state.clone(), &api_token, "dup_drives.db", "acc1"),
+        )
+        .await
+        .expect("duplicate drive_id import must not deadlock");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(state.coord.db.list_drives().await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_waits_for_maintenance_lock_and_releases_semaphore() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        let snap_path = state.import_root.join("maint_lock.db");
+        create_external_snapshot_db(
+            &snap_path,
+            false,
+            &[("drv-b", "Drive B", "tok-b"), ("drv-a", "Drive A", "tok-a")],
+            &[
+                ("na", "drv-a", "drv-a", "a.mkv", 0, 10),
+                ("nb", "drv-b", "drv-b", "b.mkv", 0, 20),
+            ],
+        );
+
+        let held_maint = state
+            .coord
+            .maintenance_lock_for_drive("drv-a")
+            .lock_owned()
+            .await;
+
+        let state_bg = state.clone();
+        let token_bg = api_token.clone();
+        let mut handle = tokio::spawn(async move {
+            post_import_bench_db(state_bg, &token_bg, "maint_lock.db", "acc1").await
+        });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut handle)
+                .await
+                .is_err(),
+            "import must block while maintenance_lock_for_drive is held"
+        );
+        assert!(
+            state.coord.db.list_drives().await.unwrap().is_empty(),
+            "import must not commit drives before acquiring maintenance_lock_for_drive"
+        );
+        let free_permit = bounded_sem.try_acquire();
+        assert!(
+            free_permit.is_ok(),
+            "blocking_fs_semaphore must be released before awaiting maintenance_lock_for_drive"
+        );
+        drop(free_permit);
+
+        drop(held_maint);
+        let status = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("import must finish once maintenance_lock_for_drive is released")
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state.coord.db.list_drives().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_waits_for_drive_lock_and_releases_semaphore() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        let snap_path = state.import_root.join("drive_lock.db");
+        create_external_snapshot_db(
+            &snap_path,
+            false,
+            &[("drv-b", "Drive B", "tok-b"), ("drv-a", "Drive A", "tok-a")],
+            &[
+                ("na", "drv-a", "drv-a", "a.mkv", 0, 10),
+                ("nb", "drv-b", "drv-b", "b.mkv", 0, 20),
+            ],
+        );
+
+        let held_drive = state.coord.lock_for_drive("drv-b").lock_owned().await;
+
+        let state_bg = state.clone();
+        let token_bg = api_token.clone();
+        let mut handle = tokio::spawn(async move {
+            post_import_bench_db(state_bg, &token_bg, "drive_lock.db", "acc1").await
+        });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut handle)
+                .await
+                .is_err(),
+            "import must block while lock_for_drive is held"
+        );
+        assert!(
+            state.coord.db.list_drives().await.unwrap().is_empty(),
+            "import must not commit drives before acquiring lock_for_drive"
+        );
+        let free_permit = bounded_sem.try_acquire();
+        assert!(
+            free_permit.is_ok(),
+            "blocking_fs_semaphore must be released before awaiting lock_for_drive"
+        );
+        drop(free_permit);
+
+        drop(held_drive);
+        let status = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("import must finish once lock_for_drive is released")
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state.coord.db.list_drives().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_concurrent_overlapping_imports_no_deadlock() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let snap_ab = state.import_root.join("snap_ab.db");
+        create_external_snapshot_db(
+            &snap_ab,
+            false,
+            &[
+                ("drv-a", "Drive A1", "tok-a1"),
+                ("drv-z", "Drive Z1", "tok-z1"),
+            ],
+            &[("n1", "drv-a", "drv-a", "f1.mkv", 0, 10)],
+        );
+        let snap_za = state.import_root.join("snap_za.db");
+        create_external_snapshot_db(
+            &snap_za,
+            false,
+            &[
+                ("drv-z", "Drive Z2", "tok-z2"),
+                ("drv-a", "Drive A2", "tok-a2"),
+            ],
+            &[("n2", "drv-z", "drv-z", "f2.mkv", 0, 20)],
+        );
+
+        let (s1, s2) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                post_import_bench_db(state.clone(), &api_token, "snap_ab.db", "acc1"),
+                post_import_bench_db(state.clone(), &api_token, "snap_za.db", "acc1"),
+            )
+        })
+        .await
+        .expect("overlapping multi-drive imports must not AB-BA deadlock");
+
+        assert_eq!(s1, StatusCode::OK);
+        assert_eq!(s2, StatusCode::OK);
+        assert_eq!(state.coord.db.list_drives().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_times_out_when_semaphore_exhausted() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+        let res = import_existing_sqlite_tree_impl(
+            &state,
+            ImportBenchDbReq {
+                sqlite_path: "unused.db".into(),
+                account_id: "acc1".into(),
+            },
+            Duration::from_millis(80),
+            None,
+        )
+        .await;
+
+        let (status, _) = res.expect_err("exhausted semaphore should time out");
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+
+        drop(held_permit);
+        assert_eq!(bounded_sem.available_permits(), 1);
+    }
+}

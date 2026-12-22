@@ -90,13 +90,23 @@ export function App() {
 
 function AppShell() {
   const { hasUnsavedChanges, confirmLeave } = useUnsavedChanges();
-  const { dark, theme, mode, setTheme, setMode, toggleDark: handleToggleDark } = useTheme();
+  const {
+    dark,
+    theme,
+    mode,
+    systemTheme,
+    setTheme,
+    setMode,
+    toggleDark: handleToggleDark,
+  } = useTheme();
   const handleSelectSystemTheme = useCallback(() => setMode('system'), [setMode]);
 
   const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
   const [authRequired, setAuthRequired] = useState(false);
   const authRequiredRef = useRef(authRequired);
   authRequiredRef.current = authRequired;
+  const [loggingOut, setLoggingOut] = useState(false);
+  const loggingOutRef = useRef(false);
   const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
   const [presetDupDriveId, setPresetDupDriveId] = useState<string>('');
   const [showApprovalsModal, setShowApprovalsModal] = useState(false);
@@ -213,10 +223,11 @@ function AppShell() {
     setShowApprovalsModal(false);
     setCommandPaletteOpen(false);
     setMobileNavOpen(false);
+    setPendingServerBuild(null);
   }, [resetDomains]);
 
   const handleUnauthorized = useCallback(() => {
-    if (authRequiredRef.current) return;
+    if (authRequiredRef.current || loggingOutRef.current) return;
     authRequiredRef.current = true;
     resetSessionState();
     setAuthRequired(true);
@@ -355,7 +366,7 @@ function AppShell() {
   );
 
   const hasConfig = Boolean(config);
-  const pollingEnabled = !authRequired && hasConfig;
+  const pollingEnabled = !authRequired && hasConfig && !loggingOut;
 
   const handleCompletedJobs = useCallback(
     (completedKinds: string[]) => {
@@ -394,11 +405,11 @@ function AppShell() {
   }, [activeTab, pollingEnabled, triggerJobPoll]);
 
   useEffect(() => {
-    syncSseConnection(!authRequired);
+    syncSseConnection(pollingEnabled);
     return () => {
       syncSseConnection(false);
     };
-  }, [authRequired]);
+  }, [pollingEnabled]);
 
   const handleSaveConfig = useCallback(
     async (next: AppConfig, opts?: { restore?: boolean }) => {
@@ -425,15 +436,20 @@ function AppShell() {
       try {
         const allowed = await confirmLeave();
         if (!allowed) return;
-        authRequiredRef.current = true;
-        resetSessionState();
-        setAuthRequired(true);
+        loggingOutRef.current = true;
+        setLoggingOut(true);
+        syncSseConnection(false);
         try {
           await authApi.logout();
         } catch {
           // Clear client auth state even if the session was already invalidated
         }
+        authRequiredRef.current = true;
+        resetSessionState();
+        setAuthRequired(true);
       } finally {
+        loggingOutRef.current = false;
+        setLoggingOut(false);
         logoutInFlightRef.current = false;
       }
     })();
@@ -613,6 +629,7 @@ function AppShell() {
           dark={dark}
           theme={theme}
           themeMode={mode}
+          systemTheme={systemTheme}
           onSelectTheme={setTheme}
           onSelectSystemTheme={handleSelectSystemTheme}
           onToggleDark={handleToggleDark}
