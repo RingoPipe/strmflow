@@ -1,4 +1,4 @@
-import { Modal } from '../../UiPrimitives';
+import { Modal } from '../../ui/Modal';
 import { AccountCredentialsSection } from './edit-account/AccountCredentialsSection';
 import { EditAccountFooter } from './edit-account/EditAccountFooter';
 import { OAuthScopeReauthSection } from './edit-account/OAuthScopeReauthSection';

@@ -228,94 +228,100 @@ impl SyncCoordinator {
             .clone()
     }
 
-    pub(super) fn normalize_strm_dir_key(dir: &Path) -> String {
+    pub(super) fn normalize_strm_dir_key_for_platform(dir: &Path, is_windows: bool) -> String {
         let raw_trimmed = dir.to_string_lossy().trim().to_string();
         if raw_trimmed.is_empty() {
             return String::new();
         }
-        let mut s = raw_trimmed.replace('\\', "/");
+        let explicit_unc = crate::path_utils::has_windows_unc_device_prefix(&raw_trimmed)
+            || raw_trimmed.starts_with(r"\\");
+        let stripped = crate::path_utils::strip_windows_verbatim_prefix_str(&raw_trimmed);
+        let s = stripped.replace('\\', "/");
 
-        // Strip Windows verbatim prefixes (`\\?\UNC\` / `//?/UNC/` -> `//`, `\\?\` / `//?/` -> stripped).
-        if s.len() >= 8 && s[..8].eq_ignore_ascii_case("//?/unc/") {
-            s = format!("//{}", &s[8..]);
-        } else if let Some(rest) = s.strip_prefix("//?/") {
-            s = rest.to_string();
-        }
-
-        // Detect root prefix (UNC `//`, Windows drive `C:`/`C:/`, or POSIX `/`).
-        let is_unc = s.starts_with("//");
-        let (drive_prefix, has_drive_root_slash, rest): (Option<String>, bool, &str) = if is_unc {
-            (None, false, &s[2..])
-        } else {
-            let bytes = s.as_bytes();
-            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-                let dp = s[..2].to_string();
-                let after = &s[2..];
-                if let Some(after_slash) = after.strip_prefix('/') {
-                    (Some(dp), true, after_slash)
-                } else {
-                    (Some(dp), false, after)
+        fn normalize_comps(rest: &str, is_rooted: bool) -> Vec<&str> {
+            let mut comps: Vec<&str> = Vec::new();
+            for seg in rest.split('/') {
+                if seg.is_empty() || seg == "." {
+                    continue;
                 }
-            } else {
-                (None, false, s.as_str())
-            }
-        };
-        let is_posix_abs = !is_unc && drive_prefix.is_none() && rest.starts_with('/');
-        let is_rooted = is_unc || is_posix_abs || (drive_prefix.is_some() && has_drive_root_slash);
-
-        // Lexical normalization: collapse duplicate `/`, drop `.`, resolve `..`.
-        let mut comps: Vec<&str> = Vec::new();
-        for seg in rest.split('/') {
-            if seg.is_empty() || seg == "." {
-                continue;
-            }
-            if seg == ".." {
-                if let Some(&last) = comps.last() {
-                    if last != ".." {
-                        comps.pop();
-                        continue;
+                if seg == ".." {
+                    if let Some(&last) = comps.last() {
+                        if last != ".." {
+                            comps.pop();
+                            continue;
+                        }
                     }
+                    if !is_rooted {
+                        comps.push("..");
+                    }
+                } else {
+                    comps.push(seg);
                 }
-                if !is_rooted {
-                    comps.push("..");
-                }
-            } else {
-                comps.push(seg);
             }
+            comps
         }
 
-        #[allow(unused_mut)]
-        let mut normalized = if is_unc {
-            format!("//{}", comps.join("/"))
-        } else if let Some(dp) = drive_prefix {
-            if has_drive_root_slash {
+        let mut normalized = match crate::path_utils::classify_slash_path_root(&s) {
+            crate::path_utils::SlashPathRoot::Unc { root, rest, .. }
+                if is_windows || explicit_unc =>
+            {
+                let comps = normalize_comps(rest, true);
                 if comps.is_empty() {
-                    format!("{}/", dp)
+                    root.to_string()
                 } else {
-                    format!("{}/{}", dp, comps.join("/"))
+                    format!("{}/{}", root, comps.join("/"))
                 }
-            } else if comps.is_empty() {
-                dp
-            } else {
-                format!("{}{}", dp, comps.join("/"))
             }
-        } else if is_posix_abs {
-            if comps.is_empty() {
-                "/".to_string()
-            } else {
-                format!("/{}", comps.join("/"))
+            crate::path_utils::SlashPathRoot::Unc { .. } => {
+                let comps = normalize_comps(s.trim_start_matches('/'), true);
+                if comps.is_empty() {
+                    "/".to_string()
+                } else {
+                    format!("/{}", comps.join("/"))
+                }
             }
-        } else if comps.is_empty() {
-            ".".to_string()
-        } else {
-            comps.join("/")
+            crate::path_utils::SlashPathRoot::Posix { rest } => {
+                let comps = normalize_comps(rest, true);
+                if comps.is_empty() {
+                    "/".to_string()
+                } else {
+                    format!("/{}", comps.join("/"))
+                }
+            }
+            crate::path_utils::SlashPathRoot::WindowsDrive { drive, rest } => {
+                let comps = normalize_comps(rest, true);
+                if comps.is_empty() {
+                    format!("{}/", drive)
+                } else {
+                    format!("{}/{}", drive, comps.join("/"))
+                }
+            }
+            crate::path_utils::SlashPathRoot::WindowsDriveRelative { drive, rest } => {
+                let comps = normalize_comps(rest, false);
+                if comps.is_empty() {
+                    drive.to_string()
+                } else {
+                    format!("{}{}", drive, comps.join("/"))
+                }
+            }
+            crate::path_utils::SlashPathRoot::Relative { rest } => {
+                let comps = normalize_comps(rest, false);
+                if comps.is_empty() {
+                    ".".to_string()
+                } else {
+                    comps.join("/")
+                }
+            }
         };
 
-        #[cfg(windows)]
-        {
+        if is_windows {
             normalized = normalized.to_lowercase();
         }
         normalized
+    }
+
+    pub(super) fn normalize_strm_dir_key(dir: &Path) -> String {
+        Self::normalize_strm_dir_key_for_platform(dir, cfg!(windows))
     }
 
     /// Collects all effective local STRM root directories for a task, including `task.strm_output_dir`

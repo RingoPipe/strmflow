@@ -1,11 +1,7 @@
 import { useId } from 'react';
-import {
-  AlertBanner,
-  FormRow,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-} from '../../../UiPrimitives';
+import { AlertBanner } from '../../../ui/AlertBanner';
+import { FormRow, Switch } from '../../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../../ui/ToggleButtonGroup';
 import { buildCustomOAuthScopes, type OAuthPermSelection } from '../../oauthScopeHelpers';
 import { DRIVE_SCOPE_OPTIONS } from './addAccountHelpers';
 

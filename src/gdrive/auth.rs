@@ -1,6 +1,7 @@
 use super::http::{read_bounded_bytes, BoundedBodyError, MAX_GDRIVE_JSON_RESPONSE_BYTES};
 use super::{
-    CachedSigningKey, CachedToken, ControlledTokenOutcome, GoogleDriveHub, RequestAbortCtx,
+    AbortReason, AuthBackoffState, CachedSigningKey, CachedToken, ControlledTokenOutcome,
+    GoogleDriveHub, RequestAbortCtx, DEFAULT_TOKEN_TTL_SECS, TOKEN_EXPIRY_SAFETY_MARGIN_SECS,
 };
 use crate::models::GoogleAccount;
 use anyhow::{anyhow, bail, Context, Result};
@@ -16,6 +17,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+const DEFAULT_AUTH_429_BACKOFF_MS: u64 = 5_000;
+const DEFAULT_AUTH_5XX_BACKOFF_MS: u64 = 200;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ParsedServiceAccountJson {
@@ -385,6 +389,55 @@ impl GoogleDriveHub {
             .context("连接 Google OAuth2 令牌端点失败")
     }
 
+    fn token_ttl_from_response(val: &serde_json::Value) -> Duration {
+        let expires_in = val.get("expires_in").and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        });
+        match expires_in {
+            Some(secs) => {
+                let clamped = secs.min(super::MAX_TOKEN_TTL_SECS);
+                Duration::from_secs(clamped.saturating_sub(TOKEN_EXPIRY_SAFETY_MARGIN_SECS))
+            }
+            None => Duration::from_secs(DEFAULT_TOKEN_TTL_SECS),
+        }
+    }
+
+    async fn check_auth_backoff_locked(
+        &self,
+        account_id: &str,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<Option<AbortReason>> {
+        let active = {
+            let mut backoffs = self.inner.auth_backoffs.write();
+            let now = Instant::now();
+            match backoffs.get(account_id).copied() {
+                Some(entry) if entry.until > now => Some((entry, entry.until - now)),
+                Some(_) => {
+                    backoffs.remove(account_id);
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some((entry, remaining)) = active {
+            if entry.rate_limited {
+                bail!("OAuth2 令牌刷新失败 (HTTP 429)");
+            }
+            if let Some(reason) = self.sleep_retry_backoff(remaining, abort_ctx).await {
+                return Ok(Some(reason));
+            }
+            let mut backoffs = self.inner.auth_backoffs.write();
+            if backoffs
+                .get(account_id)
+                .is_some_and(|cur| cur.until <= Instant::now())
+            {
+                backoffs.remove(account_id);
+            }
+        }
+        Ok(None)
+    }
+
     pub async fn get_access_token(
         &self,
         acc: &GoogleAccount,
@@ -410,11 +463,12 @@ impl GoogleDriveHub {
                 return Ok(ControlledTokenOutcome::Aborted(reason));
             }
         }
+        let now = Instant::now();
         let prev_obtained_at = {
             let tokens = self.inner.tokens.read();
             if !force_refresh {
                 if let Some(tok) = tokens.get(&acc.id) {
-                    if tok.obtained_at.elapsed() < Duration::from_secs(2400) {
+                    if tok.is_fresh(now) {
                         return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
                     }
                 }
@@ -463,7 +517,7 @@ impl GoogleDriveHub {
         {
             let tokens = self.inner.tokens.read();
             if let Some(tok) = tokens.get(&acc.id) {
-                let fresh = tok.obtained_at.elapsed() < Duration::from_secs(2400);
+                let fresh = tok.is_fresh(Instant::now());
                 let refreshed_by_peer = if force_refresh {
                     tok.obtained_at > before_lock
                         || prev_obtained_at.is_none_or(|prev| tok.obtained_at > prev)
@@ -474,6 +528,10 @@ impl GoogleDriveHub {
                     return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
                 }
             }
+        }
+
+        if let Some(reason) = self.check_auth_backoff_locked(&acc.id, abort_ctx).await? {
+            return Ok(ControlledTokenOutcome::Aborted(reason));
         }
 
         let client = self.get_client();
@@ -502,6 +560,11 @@ impl GoogleDriveHub {
         };
 
         let status = resp.status();
+        let retry_after = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            self.parse_retry_after_headers(resp.headers())
+        } else {
+            None
+        };
         let bytes = match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, abort_ctx).await
         {
             Ok(b) => b,
@@ -520,9 +583,40 @@ impl GoogleDriveHub {
         };
         let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                let backoff = retry_after
+                    .filter(|d| !d.is_zero())
+                    .unwrap_or_else(|| self.compute_backoff_duration(DEFAULT_AUTH_429_BACKOFF_MS));
+                if !backoff.is_zero() {
+                    self.apply_retry_after_cooldown(&acc.id, backoff);
+                    if let Some(until) = Instant::now().checked_add(backoff) {
+                        self.inner.auth_backoffs.write().insert(
+                            acc.id.clone(),
+                            AuthBackoffState {
+                                until,
+                                rate_limited: true,
+                            },
+                        );
+                    }
+                }
+            } else if status.is_server_error() {
+                let backoff = self.compute_backoff_duration(DEFAULT_AUTH_5XX_BACKOFF_MS);
+                if !backoff.is_zero() {
+                    if let Some(until) = Instant::now().checked_add(backoff) {
+                        self.inner.auth_backoffs.write().insert(
+                            acc.id.clone(),
+                            AuthBackoffState {
+                                until,
+                                rate_limited: false,
+                            },
+                        );
+                    }
+                }
+            }
             tracing::warn!(
                 account_id = %acc.id,
                 status = status.as_u16(),
+                retry_after_secs = retry_after.map(|d| d.as_secs()),
                 body_snippet = %crate::outbound::truncate_body_for_log(&body, 256),
                 "OAuth2 token refresh returned non-success status"
             );
@@ -534,13 +628,12 @@ impl GoogleDriveHub {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("OAuth2 响应缺少 access_token"))?
             .to_string();
+        let ttl = Self::token_ttl_from_response(&val);
 
+        self.inner.auth_backoffs.write().remove(&acc.id);
         self.inner.tokens.write().insert(
             acc.id.clone(),
-            CachedToken {
-                access_token: token.clone(),
-                obtained_at: Instant::now(),
-            },
+            CachedToken::new(token.clone(), Instant::now(), ttl),
         );
         Ok(ControlledTokenOutcome::Token(token))
     }

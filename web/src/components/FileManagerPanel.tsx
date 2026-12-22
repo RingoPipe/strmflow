@@ -3,14 +3,11 @@ import { Columns2, FolderPlus, RefreshCw, PanelTop } from 'lucide-react';
 import type { DriveRecord, FmStorageMedium, SyncTask } from '../types';
 import { isAbortError } from '../api/client';
 import { fileManagerApi } from '../api/filemanager';
-import {
-  LazyModalPresence,
-  PageHeader,
-  Skeleton,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnSecondaryCls,
-} from './UiPrimitives';
+import { LazyModalPresence } from './ui/LazyModalPresence';
+import { PageHeader } from './ui/PageHeader';
+import { Skeleton } from './ui/Status';
+import { ToggleButton, ToggleButtonGroup } from './ui/ToggleButtonGroup';
+import { btnSecondaryCls } from './ui/styles';
 import { FilePaneView } from './file-manager/FilePaneView';
 import type { FmDragPayload, PaneLocation } from './file-manager/fileManagerTypes';
 import { getErrorMessage } from '../utils/error';

@@ -27,7 +27,7 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
 
       const [{ OAuthStudioPanel }, { ConfirmProvider }] = await Promise.all([
         import('./OAuthStudioPanel'),
-        import('./UiPrimitives'),
+        import('./ui/ConfirmDialog'),
       ]);
 
       render(
@@ -108,7 +108,7 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
 
       const [{ OAuthStudioPanel }, { ConfirmProvider }] = await Promise.all([
         import('./OAuthStudioPanel'),
-        import('./UiPrimitives'),
+        import('./ui/ConfirmDialog'),
       ]);
 
       render(
@@ -173,9 +173,10 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
       'POST /api/oauth/exchange': () =>
         makeAccount({ id: 'acc-new', name: 'Desktop OAuth', email: 'desk@example.com' }),
     });
-    const [{ OAuthStudioPanel }, { ConfirmProvider, TooltipProvider }] = await Promise.all([
+    const [{ OAuthStudioPanel }, { ConfirmProvider }, { TooltipProvider }] = await Promise.all([
       import('./OAuthStudioPanel'),
-      import('./UiPrimitives'),
+      import('./ui/ConfirmDialog'),
+      import('./ui/Tooltip'),
     ]);
 
     render(
@@ -246,9 +247,10 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
           oauth_scopes: 'https://www.googleapis.com/auth/drive',
         }),
     });
-    const [{ OAuthStudioPanel }, { ConfirmProvider, TooltipProvider }] = await Promise.all([
+    const [{ OAuthStudioPanel }, { ConfirmProvider }, { TooltipProvider }] = await Promise.all([
       import('./OAuthStudioPanel'),
-      import('./UiPrimitives'),
+      import('./ui/ConfirmDialog'),
+      import('./ui/Tooltip'),
     ]);
 
     const initialAccount = makeAccount({

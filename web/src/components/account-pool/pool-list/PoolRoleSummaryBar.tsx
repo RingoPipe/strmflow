@@ -1,6 +1,7 @@
 import { AlertTriangle, Check } from 'lucide-react';
 import type { DriveRecord } from '../../../types';
-import { FilterSelect, MetaTag } from '../../UiPrimitives';
+import { FilterSelect } from '../../ui/FormControls';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
 import type { RoleBreakdown } from './poolListHelpers';
 
 interface PoolRoleSummaryBarProps {

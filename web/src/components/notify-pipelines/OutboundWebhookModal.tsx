@@ -3,14 +3,10 @@ import type { OutboundWebhookConfig, WebhookFormat } from '../../types';
 import { integrationsApi } from '../../api/integrations';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { getErrorMessage } from '../../utils/error';
+import { FieldInput, FieldSelect, FieldTextarea, FormRow, Switch } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { SecretInput } from '../ui/SecretInput';
 import {
-  FieldInput,
-  FieldSelect,
-  FieldTextarea,
-  FormRow,
-  Modal,
-  SecretInput,
-  Switch,
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -18,7 +14,7 @@ import {
   inputCls,
   selectCls,
   textareaCls,
-} from '../UiPrimitives';
+} from '../ui/styles';
 import { HeadersEditor, PathRulesEditor, RegexRulesEditor } from '../editors/RuleEditors';
 import {
   DEFAULT_WEBHOOK_TEST_ACTION,

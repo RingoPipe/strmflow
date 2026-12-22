@@ -1,5 +1,6 @@
 import { useId } from 'react';
-import { Modal, TabPanel, UnderlineTabs } from '../../UiPrimitives';
+import { Modal } from '../../ui/Modal';
+import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';
 import { ADD_ACCOUNT_TABS } from './add-account/addAccountHelpers';
 import { ManualTokenTabPanel } from './add-account/ManualTokenTabPanel';
 import { OAuthTabPanel } from './add-account/OAuthTabPanel';

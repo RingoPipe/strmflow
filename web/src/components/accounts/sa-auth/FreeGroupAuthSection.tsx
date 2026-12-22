@@ -1,12 +1,7 @@
 import { ExternalLink, Loader2, RefreshCw } from 'lucide-react';
-import {
-  FieldInput,
-  FormRow,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { FieldInput, FormRow } from '../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnSecondaryCls, inputCls } from '../../ui/styles';
 import { formatFreeGroupDriveLabel, type ParsedFreeGroupEmail } from './saAuthHelpers';
 import type { FreeGroupCandidate, SaAuthModeVariant } from './types';
 

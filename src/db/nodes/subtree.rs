@@ -22,6 +22,29 @@ const FIND_FOLDER_CHILDREN_BY_PARENT_SQL: &str = "SELECT id, name FROM gd_nodes
      WHERE drive_id = ?1 AND parent_id = ?2
        AND is_dir = 1 AND trashed = 0";
 
+const ACTIVE_DESCENDANTS_SINGLE_DIR_SQL: &str = "WITH RECURSIVE sub(id, is_dir) AS (
+        SELECT g.id, g.is_dir
+        FROM gd_nodes g
+        WHERE g.drive_id = ?1
+          AND g.parent_id = ?2
+          AND g.trashed = 0
+          AND g.id != ?1
+        UNION
+        SELECT c.id, c.is_dir
+        FROM sub s
+        CROSS JOIN gd_nodes c
+        WHERE s.is_dir = 1
+          AND c.drive_id = ?1
+          AND c.parent_id = s.id
+          AND c.trashed = 0
+          AND c.id != ?1
+    )
+    SELECT n.id, n.drive_id, n.parent_id, n.name, n.mime_type, n.is_dir, n.size,
+           n.md5_checksum, n.modified_time, n.shortcut_target_id, n.shortcut_target_mime, n.trashed
+    FROM sub s
+    CROSS JOIN gd_nodes n
+    WHERE n.id = s.id";
+
 fn segment_needs_sanitize_fallback(seg: &str) -> bool {
     segment_needs_sanitize_fallback_with_mode(seg, cfg!(windows))
 }
@@ -167,23 +190,28 @@ fn query_active_descendants_for_dirs(
 ) -> Result<Vec<CloudNode>> {
     let mut out = Vec::new();
     for chunk in dir_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+        if let [single_dir] = chunk {
+            let mut stmt = conn.prepare_cached(ACTIVE_DESCENDANTS_SINGLE_DIR_SQL)?;
+            let rows = stmt.query_map(params![drive_id, single_dir], map_cloud_node_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+            continue;
+        }
         let placeholders = (2..=chunk.len() + 1)
             .map(|i| format!("?{}", i))
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
-                               md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed) AS (
-                SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                       g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+            "WITH RECURSIVE sub(id, is_dir) AS (
+                SELECT g.id, g.is_dir
                 FROM gd_nodes g
                 WHERE g.drive_id = ?1
                   AND g.parent_id IN ({})
                   AND g.trashed = 0
                   AND g.id != ?1
                 UNION
-                SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
-                       c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
+                SELECT c.id, c.is_dir
                 FROM sub s
                 CROSS JOIN gd_nodes c
                 WHERE s.is_dir = 1
@@ -192,9 +220,11 @@ fn query_active_descendants_for_dirs(
                   AND c.trashed = 0
                   AND c.id != ?1
             )
-            SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
-                   md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-            FROM sub",
+            SELECT n.id, n.drive_id, n.parent_id, n.name, n.mime_type, n.is_dir, n.size,
+                   n.md5_checksum, n.modified_time, n.shortcut_target_id, n.shortcut_target_mime, n.trashed
+            FROM sub s
+            CROSS JOIN gd_nodes n
+            WHERE n.id = s.id",
             placeholders
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -423,6 +453,11 @@ impl BlockingReadDb {
         drive_id: &str,
         parent_id: &str,
     ) -> Result<Vec<CloudNode>> {
+        #[cfg(test)]
+        self.inner
+            .query_stats
+            .list_direct_children_alive_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let conn = self.read_conn()?;
         let mut stmt = conn.prepare_cached(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
@@ -446,6 +481,11 @@ impl BlockingReadDb {
         if dir_ids.is_empty() {
             return Ok(Vec::new());
         }
+        #[cfg(test)]
+        self.inner
+            .query_stats
+            .list_active_descendants_for_dirs_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let conn = self.read_conn()?;
         query_active_descendants_for_dirs(&conn, drive_id, dir_ids)
     }
@@ -478,7 +518,7 @@ impl BlockingReadDb {
         root_folder_id: &str,
     ) -> Result<Vec<(CloudNode, String)>> {
         let conn = self.read_conn()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT g.id, g.is_dir
                 FROM gd_nodes g

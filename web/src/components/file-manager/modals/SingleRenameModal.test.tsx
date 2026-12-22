@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { SingleRenameModal } from './SingleRenameModal';
 
 function SingleRenameHarness({

@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { EmbyPluginPanel } from './EmbyPluginPanel';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import type { AppConfig, EmbyServerConfig, SyncTask } from '../types';
 import { installFetchRouter, jsonResponse, makeConfig, makeTask } from '../test/fixtures';
 

@@ -1,13 +1,9 @@
 import React from 'react';
 import { Loader2 } from 'lucide-react';
-import {
-  FilterSelect,
-  LiveStatus,
-  SearchField,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnGhostCls,
-} from '../../UiPrimitives';
+import { FilterSelect, SearchField } from '../../ui/FormControls';
+import { LiveStatus } from '../../ui/Status';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnGhostCls } from '../../ui/styles';
 import { KIND_FILTER_OPTIONS, getSearchFieldConfig } from './toolbarHelpers';
 
 interface ToolbarSearchFilterProps {

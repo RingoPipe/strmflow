@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import { useFilePaneActions } from './useFilePaneActions';
 

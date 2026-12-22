@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountDriveRole, DriveRecord, GoogleAccount } from '../../../../types';
-import { ConfirmProvider, TooltipProvider } from '../../../UiPrimitives';
+import { ConfirmProvider } from '../../../ui/ConfirmDialog';
+import { TooltipProvider } from '../../../ui/Tooltip';
 import { EditAccountModal, type EditAccountModalProps } from '../EditAccountModal';
 
 const {

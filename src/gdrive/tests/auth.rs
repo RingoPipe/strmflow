@@ -510,3 +510,211 @@ async fn test_controlled_patch_post_delete_abort_during_retry_backoff() {
         "each verb should execute only its first attempt before backoff cancel"
     );
 }
+
+#[tokio::test]
+async fn test_get_access_token_honors_expires_in_and_default_fallback_ttl() {
+    use axum::extract::State as AxState;
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+
+    #[derive(Clone, Default)]
+    struct TtlState {
+        hits: Arc<AtomicUsize>,
+        mode: Arc<Mutex<String>>,
+    }
+
+    async fn handle_token(AxState(st): AxState<TtlState>) -> impl IntoResponse {
+        let hit = st.hits.fetch_add(1, Ordering::SeqCst) + 1;
+        let mode = st.mode.lock().clone();
+        match mode.as_str() {
+            "short" => axum::Json(serde_json::json!({
+                "access_token": format!("short-tok-{}", hit),
+                "expires_in": 30
+            })),
+            "absent" => axum::Json(serde_json::json!({
+                "access_token": format!("absent-tok-{}", hit)
+            })),
+            "huge" => axum::Json(serde_json::json!({
+                "access_token": format!("huge-tok-{}", hit),
+                "expires_in": u64::MAX
+            })),
+            _ => axum::Json(serde_json::json!({
+                "access_token": format!("long-tok-{}", hit),
+                "expires_in": 3600
+            })),
+        }
+    }
+
+    let state = TtlState::default();
+    let router = axum::Router::new()
+        .route("/token", post(handle_token))
+        .with_state(state.clone());
+    let base_url = spawn_axum_mock_server(router).await;
+
+    let hub = GoogleDriveHub::new("", 50.0).unwrap();
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+
+    // Short expires_in within the safety margin expires immediately so the next call refreshes.
+    *state.mode.lock() = "short".to_string();
+    let short_acc = make_sa_account_with_token_uri("sa-ttl-short", true, String::new());
+    let first = hub.get_access_token(&short_acc, false).await.unwrap();
+    let second = hub.get_access_token(&short_acc, false).await.unwrap();
+    assert_eq!(first, "short-tok-1");
+    assert_eq!(second, "short-tok-2");
+    assert_eq!(state.hits.load(Ordering::SeqCst), 2);
+
+    // Absent expires_in falls back to DEFAULT_TOKEN_TTL_SECS (2400s) and caches subsequent calls.
+    state.hits.store(0, Ordering::SeqCst);
+    *state.mode.lock() = "absent".to_string();
+    let absent_acc = make_sa_account_with_token_uri("sa-ttl-absent", true, String::new());
+    let a1 = hub.get_access_token(&absent_acc, false).await.unwrap();
+    let a2 = hub.get_access_token(&absent_acc, false).await.unwrap();
+    assert_eq!(a1, "absent-tok-1");
+    assert_eq!(a2, "absent-tok-1");
+    assert_eq!(state.hits.load(Ordering::SeqCst), 1);
+    {
+        let tokens = hub.inner.tokens.read();
+        let cached = tokens.get(&absent_acc.id).unwrap();
+        let ttl = cached
+            .expires_at
+            .saturating_duration_since(cached.obtained_at);
+        assert_eq!(ttl, Duration::from_secs(DEFAULT_TOKEN_TTL_SECS));
+    }
+
+    // Standard expires_in (3600s) stores expires_at = obtained_at + (3600 - margin).
+    state.hits.store(0, Ordering::SeqCst);
+    *state.mode.lock() = "long".to_string();
+    let long_acc = make_sa_account_with_token_uri("sa-ttl-long", true, String::new());
+    let l1 = hub.get_access_token(&long_acc, false).await.unwrap();
+    let l2 = hub.get_access_token(&long_acc, false).await.unwrap();
+    assert_eq!(l1, "long-tok-1");
+    assert_eq!(l2, "long-tok-1");
+    assert_eq!(state.hits.load(Ordering::SeqCst), 1);
+    {
+        let tokens = hub.inner.tokens.read();
+        let cached = tokens.get(&long_acc.id).unwrap();
+        let ttl = cached
+            .expires_at
+            .saturating_duration_since(cached.obtained_at);
+        assert_eq!(
+            ttl,
+            Duration::from_secs(3600 - TOKEN_EXPIRY_SAFETY_MARGIN_SECS)
+        );
+    }
+
+    // Unbounded expires_in (e.g. u64::MAX) is clamped to MAX_TOKEN_TTL_SECS and never panics Instant::add.
+    state.hits.store(0, Ordering::SeqCst);
+    *state.mode.lock() = "huge".to_string();
+    let huge_acc = make_sa_account_with_token_uri("sa-ttl-huge", true, String::new());
+    let h1 = hub.get_access_token(&huge_acc, false).await.unwrap();
+    assert_eq!(h1, "huge-tok-1");
+    {
+        let tokens = hub.inner.tokens.read();
+        let cached = tokens.get(&huge_acc.id).unwrap();
+        let ttl = cached
+            .expires_at
+            .saturating_duration_since(cached.obtained_at);
+        assert_eq!(
+            ttl,
+            Duration::from_secs(MAX_TOKEN_TTL_SECS - TOKEN_EXPIRY_SAFETY_MARGIN_SECS)
+        );
+    }
+
+    // Direct CachedToken::new with an overflowing Duration falls back cleanly instead of panicking.
+    let now = Instant::now();
+    let overflow_tok = CachedToken::new("overflow".to_string(), now, Duration::MAX);
+    assert_eq!(
+        overflow_tok.expires_at.saturating_duration_since(now),
+        Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)
+    );
+}
+
+#[tokio::test]
+async fn test_get_access_token_429_retry_after_cooldown_and_concurrent_backoff() {
+    use axum::extract::State as AxState;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+
+    #[derive(Clone, Default)]
+    struct RlState {
+        hits: Arc<AtomicUsize>,
+        allow_success: Arc<AtomicBool>,
+    }
+
+    async fn handle_token(AxState(st): AxState<RlState>) -> impl IntoResponse {
+        let hit = st.hits.fetch_add(1, Ordering::SeqCst) + 1;
+        if !st.allow_success.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from_static("10"),
+            );
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                headers,
+                r#"{"error":"rate_limit_exceeded"}"#.to_string(),
+            );
+        }
+        (
+            StatusCode::OK,
+            HeaderMap::new(),
+            format!(
+                r#"{{"access_token":"recovered-{}","expires_in":3600}}"#,
+                hit
+            ),
+        )
+    }
+
+    let state = RlState::default();
+    let router = axum::Router::new()
+        .route("/token", post(handle_token))
+        .with_state(state.clone());
+    let base_url = spawn_axum_mock_server(router).await;
+
+    let hub = GoogleDriveHub::new("", 50.0).unwrap();
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+    hub.set_retry_after_cap(Duration::from_millis(180));
+    let acc = make_sa_account_with_token_uri("sa-429-backoff", true, String::new());
+
+    // Concurrent callers during a 429 window fire only one token request and honor Retry-After.
+    let mut tasks = Vec::new();
+    for _ in 0..6 {
+        let h = hub.clone();
+        let a = acc.clone();
+        tasks.push(tokio::spawn(
+            async move { h.get_access_token(&a, false).await },
+        ));
+    }
+    for t in tasks {
+        let err = t
+            .await
+            .unwrap()
+            .expect_err("concurrent callers during 429 backoff must fail");
+        assert_eq!(
+            GoogleDriveHub::classify_error(&err.to_string()),
+            PoolErrorKind::RateLimited
+        );
+    }
+    assert_eq!(
+        state.hits.load(Ordering::SeqCst),
+        1,
+        "queued callers must not hammer /token during active 429 backoff"
+    );
+    assert!(
+        hub.account_cooldown_until(&acc.id)
+            .is_some_and(|until| until > Instant::now()),
+        "429 Retry-After must set account cooldown"
+    );
+
+    // Once the capped Retry-After window expires, token refresh resumes and succeeds.
+    state.allow_success.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    let tok = hub
+        .get_access_token(&acc, false)
+        .await
+        .expect("token refresh must succeed after 429 backoff expires");
+    assert_eq!(tok, "recovered-2");
+    assert_eq!(state.hits.load(Ordering::SeqCst), 2);
+}

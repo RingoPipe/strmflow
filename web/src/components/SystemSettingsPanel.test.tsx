@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SystemSettingsPanel } from './system-settings';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import type { AppConfig } from '../types';
 import { installFetchRouter, makeConfig } from '../test/fixtures';
 

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveJob, DriveDedupeReport, DriveDuplicatesSummary } from '../../types';
 import { drivesApi } from '../../api/drives';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useDriveDedupe } from './useDriveDedupe';
 
 function makeSummary(overrides: Partial<DriveDuplicatesSummary> = {}): DriveDuplicatesSummary {

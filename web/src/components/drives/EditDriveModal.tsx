@@ -4,16 +4,9 @@ import { drivesApi } from '../../api/drives';
 import { formatNodeScale } from '../../utils/format';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
 import type { DriveTreeController } from './useDriveTree';
 import { getErrorMessage } from '../../utils/error';
 

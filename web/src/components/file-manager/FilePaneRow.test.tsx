@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeFmEntry } from '../../test/fixtures';
-import { ScrollableTable } from '../UiPrimitives';
+import { ScrollableTable } from '../ui/ScrollableTable';
 import { FilePaneMobileRow, FilePaneRow } from './FilePaneRow';
 
 function makeHandlers() {

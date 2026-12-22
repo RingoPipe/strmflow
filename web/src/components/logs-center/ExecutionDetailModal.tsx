@@ -1,5 +1,7 @@
 import { formatDuration } from '../../utils/format';
-import { AlertBanner, Modal, ScrollableRegion } from '../UiPrimitives';
+import { AlertBanner } from '../ui/AlertBanner';
+import { Modal } from '../ui/Modal';
+import { ScrollableRegion } from '../ui/ScrollableRegion';
 import { ExecutionModeBadge } from './ExecutionModeBadge';
 import type { ExecutionDetailItem } from './logsCenterTypes';
 

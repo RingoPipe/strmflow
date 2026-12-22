@@ -3,13 +3,9 @@ import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmLocalOrganizeResp } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
-import {
-  Modal,
-  SkeletonKpiCard,
-  SkeletonListRows,
-  btnDangerCls,
-  btnSecondaryCls,
-} from '../../UiPrimitives';
+import { Modal } from '../../ui/Modal';
+import { SkeletonKpiCard, SkeletonListRows } from '../../ui/Status';
+import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';
 import { getErrorMessage } from '../../../utils/error';
 
 export function LocalOrganizeModal({

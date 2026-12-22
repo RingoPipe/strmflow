@@ -4,7 +4,7 @@ import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
-import { TooltipProvider } from '../../UiPrimitives';
+import { TooltipProvider } from '../../ui/Tooltip';
 import { ExistingPoolSourceSection } from './ExistingPoolSourceSection';
 import { GcpProjectQuotaSection } from './GcpProjectQuotaSection';
 import { SaAuthExecutionPanel } from './SaAuthExecutionPanel';

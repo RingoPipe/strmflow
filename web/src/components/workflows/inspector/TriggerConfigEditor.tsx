@@ -1,14 +1,8 @@
 import { Copy, RefreshCw } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowNode } from '../../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FormField,
-  IconButton,
-  btnGhostCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
+import { IconButton } from '../../ui/IconButton';
+import { btnGhostCls, inputCls, selectCls } from '../../ui/styles';
 import { CRON_PRESETS } from './inspectorHelpers';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';

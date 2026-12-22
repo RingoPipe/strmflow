@@ -1,12 +1,9 @@
 import { Search, X } from 'lucide-react';
 import type { AccountPool } from '../../types';
-import {
-  FilterSelect,
-  LiveStatus,
-  ToggleButton,
-  ToggleButtonGroup,
-  inputCls,
-} from '../UiPrimitives';
+import { FilterSelect } from '../ui/FormControls';
+import { LiveStatus } from '../ui/Status';
+import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
+import { inputCls } from '../ui/styles';
 import type { AccountTypeFilter } from './types';
 
 interface AccountListFiltersProps {

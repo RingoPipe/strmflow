@@ -10,7 +10,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { FmRenameTemplateToken } from '../../../types';
-import { FieldInput, FormField, inputCls } from '../../UiPrimitives';
+import { FieldInput, FormField } from '../../ui/FormControls';
+import { inputCls } from '../../ui/styles';
 import {
   RENAME_TEMPLATE_FIELDS,
   RENAME_TEMPLATE_PRESETS,

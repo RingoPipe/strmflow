@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, ArrowUpDown, FolderPlus, Loader2, RefreshCw } from 'lucide-react';
-import {
-  AlertBanner,
-  Checkbox,
-  ScrollableTable,
-  Skeleton,
-  btnPrimaryCls,
-  btnSecondaryCls,
-} from '../UiPrimitives';
+import { AlertBanner } from '../ui/AlertBanner';
+import { Checkbox } from '../ui/FormControls';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { Skeleton } from '../ui/Status';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { floatingDockScrollCls, stickyHeaderScrollCls } from '../ui/styles';
 import { FilePaneMobileRow, FilePaneRow } from './FilePaneRow';

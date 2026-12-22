@@ -10,7 +10,7 @@ import type {
   MetaUploadStreamPolicyProps,
   TreePullStreamPolicyProps,
 } from './streamPolicyTypes';
-import { TooltipProvider } from '../UiPrimitives';
+import { TooltipProvider } from '../ui/Tooltip';
 
 const poolCarrier: CarrierSummary = {
   accountCount: 4,

@@ -133,12 +133,10 @@ async fn validate_task_local_roots(
     let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
     let coord_bg = st.coord.clone();
     let validation_res = tokio::time::timeout(std::time::Duration::from_secs(12), async move {
-        let fs_permit = sem.acquire_owned().await.map_err(|_| {
-            err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "blocking fs semaphore closed",
-            )
-        })?;
+        let fs_permit = sem
+            .acquire_owned()
+            .await
+            .map_err(|_| err_resp(StatusCode::SERVICE_UNAVAILABLE, "文件系统并发队列已关闭"))?;
         match tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let _permit = fs_permit;
             for (field, path) in &paths_to_validate {
@@ -232,7 +230,7 @@ async fn run_task_now(
         .get_task(&id)
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "同步任务不存在"))?;
     match req.mode {
         SyncTriggerMode::IncrementalApi | SyncTriggerMode::RealtimeWebhook => {
             st.coord
@@ -240,7 +238,7 @@ async fn run_task_now(
                 .get_drive(&task.drive_id)
                 .await
                 .map_err(internal_err)?
-                .ok_or_else(|| bad_request_err(format!("Drive not found: {}", task.drive_id)))?;
+                .ok_or_else(|| bad_request_err(format!("网盘不存在: {}", task.drive_id)))?;
             let mut list = st
                 .coord
                 .run_drive_incremental_sync(&task.drive_id, "TaskIncremental", req.dry_run)
@@ -267,9 +265,7 @@ async fn run_task_now(
                     .get_drive(&task.drive_id)
                     .await
                     .map_err(internal_err)?
-                    .ok_or_else(|| {
-                        bad_request_err(format!("Drive not found: {}", task.drive_id))
-                    })?;
+                    .ok_or_else(|| bad_request_err(format!("网盘不存在: {}", task.drive_id)))?;
             }
             let rep = st
                 .coord
@@ -298,7 +294,7 @@ async fn start_task_run(
         .get_task(&id)
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "同步任务不存在"))?;
     let resp = st
         .coord
         .spawn_task_run(
@@ -319,7 +315,7 @@ async fn get_task_run_status(
     let outcome = st
         .coord
         .get_task_run_outcome(&job_id)
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task run job not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "任务运行记录不存在"))?;
     Ok(Json(outcome))
 }
 

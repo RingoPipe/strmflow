@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ScrollableRegion } from '../UiPrimitives';
+import { ScrollableRegion } from '../ui/ScrollableRegion';
 
 interface ParsedInlineLink {
   label: string;

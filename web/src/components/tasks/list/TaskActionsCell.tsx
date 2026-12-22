@@ -3,13 +3,9 @@ import type { SyncTask, SyncTriggerMode } from '../../../types';
 import { tasksApi } from '../../../api/tasks';
 import { runMutation } from '../../../utils/runMutation';
 import { hasLocalMountTarget } from '../../../utils/taskHelpers';
-import {
-  RowActionMenu,
-  type RowActionItem,
-  btnGhostCls,
-  stickyActionTdCls,
-  useConfirm,
-} from '../../UiPrimitives';
+import { RowActionMenu, type RowActionItem } from '../../ui/PrecisionPrimitives';
+import { btnGhostCls, stickyActionTdCls } from '../../ui/styles';
+import { useConfirm } from '../../ui/ConfirmDialog';
 
 export function TaskActionButtons({
   task,

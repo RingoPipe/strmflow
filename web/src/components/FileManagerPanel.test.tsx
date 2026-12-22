@@ -12,7 +12,7 @@ import {
   FILE_NAME_COLLATOR,
   useFilePaneState,
 } from './file-manager/hooks/useFilePaneState';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import { installFetchRouter, makeDrive, makeFmEntry, makeMedium, makeTask } from '../test/fixtures';
 
 describe('FileManagerPanel single rename, delete confirmation, and transfer flows', () => {
@@ -519,8 +519,8 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
 
     // Select a file and open lazy BatchRenameModal from FilePaneModals
     await user.click(screen.getByRole('checkbox', { name: '选择 Inception.mkv' }));
-    await user.click(screen.getByRole('button', { name: /智能重命名/ }));
-    expect(await screen.findByText(/智能批量重命名/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /批量重命名/ }));
+    expect(await screen.findByText(/批量重命名（已选/)).toBeInTheDocument();
   });
 });
 

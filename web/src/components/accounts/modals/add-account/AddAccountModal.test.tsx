@@ -9,7 +9,7 @@ import {
   makeAccount,
   makeConfig,
 } from '../../../../test/fixtures';
-import { ConfirmProvider } from '../../../UiPrimitives';
+import { ConfirmProvider } from '../../../ui/ConfirmDialog';
 import { AddAccountModal } from '../AddAccountModal';
 
 function renderModal(overrides: Partial<React.ComponentProps<typeof AddAccountModal>> = {}) {

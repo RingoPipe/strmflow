@@ -1,5 +1,5 @@
 import type { RegexMappingRule } from '../../types';
-import { Panel } from '../UiPrimitives';
+import { Panel } from '../ui/Layout';
 import { RegexRulesEditor } from '../editors/RuleEditors';
 
 interface SharedRegexTabProps {

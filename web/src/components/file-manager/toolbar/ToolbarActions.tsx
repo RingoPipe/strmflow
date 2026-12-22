@@ -1,5 +1,5 @@
 import { FolderPlus, GitCompare, RefreshCw, Wrench } from 'lucide-react';
-import { btnGhostCls } from '../../UiPrimitives';
+import { btnGhostCls } from '../../ui/styles';
 
 interface ToolbarActionsProps {
   readOnly: boolean;

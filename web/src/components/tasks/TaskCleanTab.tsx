@@ -1,5 +1,6 @@
 import type { SyncTask } from '../../types';
-import { FieldInput, FormRow, Switch, inputCls } from '../UiPrimitives';
+import { FieldInput, FormRow, Switch } from '../ui/FormControls';
+import { inputCls } from '../ui/styles';
 
 export function TaskCleanTab({
   editing,

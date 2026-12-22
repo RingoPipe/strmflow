@@ -1,12 +1,8 @@
 import type { DriveRecord, SyncTask } from '../../../types';
-import {
-  FilterSelect,
-  LiveStatus,
-  SearchField,
-  ToggleButton,
-  ToggleButtonGroup,
-  selectInlineCls,
-} from '../../UiPrimitives';
+import { FilterSelect, SearchField } from '../../ui/FormControls';
+import { LiveStatus } from '../../ui/Status';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { selectInlineCls } from '../../ui/styles';
 import { buildStatusFilterOptions } from './tasksListHelpers';
 import type { TaskStatusFilter } from './tasksListTypes';
 

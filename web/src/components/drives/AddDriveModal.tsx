@@ -1,17 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { drivesApi } from '../../api/drives';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Modal,
-  Switch,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
 import { createDefaultNewDrive, type DriveTreeController } from './useDriveTree';
 import { getErrorMessage } from '../../utils/error';
 

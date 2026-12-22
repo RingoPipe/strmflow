@@ -1,16 +1,9 @@
 import { Trash2 } from 'lucide-react';
 import type { AppConfig } from '../../types';
 import { logsApi } from '../../api/logs';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Switch,
-  btnDangerCls,
-  inputCls,
-  selectCls,
-  useConfirm,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
+import { btnDangerCls, inputCls, selectCls } from '../ui/styles';
+import { useConfirm } from '../ui/ConfirmDialog';
 import type { SettingsNotifyFn } from './systemSettingsTypes';
 
 interface LoggingPolicySectionProps {

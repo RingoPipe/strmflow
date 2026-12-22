@@ -1,7 +1,10 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { DuplicateSiblingGroup } from '../../types';
-import { Panel, ScrollableTable, SkeletonTableRows, tableTdCls, tableThCls } from '../UiPrimitives';
+import { Panel } from '../ui/Layout';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { SkeletonTableRows } from '../ui/Status';
+import { tableTdCls, tableThCls } from '../ui/styles';
 import { formatBytes, formatEpoch } from './driveHelpers';
 
 export const DuplicatesTable = memo(function DuplicatesTable({
