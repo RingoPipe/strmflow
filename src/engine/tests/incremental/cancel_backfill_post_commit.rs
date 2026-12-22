@@ -291,7 +291,10 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
         GoogleDriveHub::new_with_base_urls("", 50.0, &gd_base, &gd_base).unwrap(),
         IntegrationDispatcher::new().unwrap(),
     );
-    coord.gdrive.seed_access_token(&acc.id, "mock_inc_token");
+    coord
+        .gdrive
+        .auth()
+        .seed_access_token(&acc.id, "mock_inc_token");
 
     // Cancel a manual drive_inc job during backfill_missing_ancestors.
     let coord_bf = coord.clone();

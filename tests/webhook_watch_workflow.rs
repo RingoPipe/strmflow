@@ -1142,6 +1142,7 @@ async fn test_watch_renewal_rejects_missing_or_blank_resource_id_without_mutatin
     })));
     let omitted_err = h
         .gdrive
+        .drive()
         .register_watch_channel(
             &acc,
             "drv_blank_res",

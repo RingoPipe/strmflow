@@ -342,11 +342,19 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
     assert_eq!(st, StatusCode::OK);
 
     // Trigger Google Drive metrics (AccountCallGuard, rate slot wait, retries, pool error)
-    let call_ok = state.coord.gdrive.begin_account_call("acc_metrics_1");
+    let call_ok = state
+        .coord
+        .gdrive
+        .pool()
+        .begin_account_call("acc_metrics_1");
     call_ok.mark_success();
-    let call_err = state.coord.gdrive.begin_account_call("acc_metrics_1");
+    let call_err = state
+        .coord
+        .gdrive
+        .pool()
+        .begin_account_call("acc_metrics_1");
     call_err.mark_error();
-    state.coord.gdrive.record_pool_error(
+    state.coord.gdrive.pool().record_pool_error(
         "acc_metrics_1",
         "drv_metrics_1",
         crate::gdrive::PoolErrorKind::RateLimited,

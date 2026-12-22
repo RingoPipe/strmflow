@@ -1034,7 +1034,10 @@ async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_b
     )
     .with_disk_logging_disabled()
     .with_shutdown_rx(shutdown_rx.clone());
-    coord.gdrive.seed_access_token(&acc.id, "mock_sd_tok");
+    coord
+        .gdrive
+        .auth()
+        .seed_access_token(&acc.id, "mock_sd_tok");
 
     let budgets = ShutdownBudgets {
         total: Duration::from_millis(5500),

@@ -1,4 +1,3 @@
-use super::GoogleDriveHub;
 use crate::models::GoogleAccount;
 use std::collections::HashSet;
 
@@ -31,9 +30,7 @@ pub fn count_distinct_projects(accounts: &[GoogleAccount]) -> usize {
             let pid = acc.sa_project_id.trim();
             if !pid.is_empty() {
                 projects.insert(format!("gcp:{}", pid.to_ascii_lowercase()));
-            } else if let Some(inferred) =
-                GoogleDriveHub::extract_gcp_project_from_sa_email(&acc.email)
-            {
+            } else if let Some(inferred) = super::extract_gcp_project_from_sa_email(&acc.email) {
                 projects.insert(format!("gcp:{}", inferred.to_ascii_lowercase()));
             } else {
                 projects.insert(format!("sa:{}", acc.id));
@@ -284,7 +281,7 @@ impl RampUpCalibrator {
         if elapsed_secs <= 8.5 {
             // Fast/short drive: already finishes in a few seconds; lock cleanly without chasing diminishing returns.
             let settled = if self.windows_seen == 0 {
-                GoogleDriveHub::recommended_workers_for_nodes(total_nodes_pulled as i64)
+                super::recommended_workers_for_nodes(total_nodes_pulled as i64)
                     .unwrap_or(reached)
                     .min(reached)
                     .clamp(1, cap)
