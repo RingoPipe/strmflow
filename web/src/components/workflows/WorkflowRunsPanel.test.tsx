@@ -100,7 +100,12 @@ describe('WorkflowRunsPanel', () => {
     expect(screen.getByText('failed · 850ms')).toBeInTheDocument();
     expect(screen.getByText('skipped · 0ms')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /manual/ }));
+    expect(screen.getByRole('group', { name: '工作流运行记录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /cron/ })).toHaveAttribute('aria-pressed', 'true');
+    const manualRunBtn = screen.getByRole('button', { name: /manual/ });
+    expect(manualRunBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(manualRunBtn);
     expect(onSelectRun).toHaveBeenCalledWith('run-2');
 
     await user.click(screen.getByRole('button', { name: /同步任务/ }));

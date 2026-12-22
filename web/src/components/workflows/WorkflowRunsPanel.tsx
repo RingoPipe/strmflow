@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import type { WorkflowRunRecord } from '../../types';
-import { SkeletonListRows } from '../UiPrimitives';
+import { SkeletonListRows, ToggleButton, ToggleButtonGroup } from '../UiPrimitives';
 
 function renderRunStatusIcon(status: WorkflowRunRecord['status']) {
   if (status === 'success') {
@@ -68,11 +68,11 @@ export function WorkflowRunsPanel({
 
   return (
     <div className="space-y-2.5">
-      <div className="space-y-1.5">
+      <ToggleButtonGroup ariaLabel="工作流运行记录" className="space-y-1.5">
         {runs.map((r) => (
-          <button
+          <ToggleButton
             key={r.id}
-            type="button"
+            pressed={activeRun?.id === r.id}
             onClick={() => onSelectRun(r.id)}
             className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors ${
               activeRun?.id === r.id
@@ -93,9 +93,9 @@ export function WorkflowRunsPanel({
             <div className="mt-0.5 font-mono tabular-nums text-[10px] text-ink-muted">
               {new Date(r.started_at).toLocaleString()}
             </div>
-          </button>
+          </ToggleButton>
         ))}
-      </div>
+      </ToggleButtonGroup>
 
       {activeRun && (
         <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 space-y-1.5">
