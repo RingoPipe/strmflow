@@ -231,18 +231,109 @@ fn test_circuit_breaker_daily_deletes_vs_real_wipeout() {
         SyncCoordinator::should_trigger_circuit_breaker(false, 200, 0.15, 500, 0, 500).is_none()
     );
 
-    // 8. Sliding-window trigger distinguishes current vs recent deletes in structured meta and reason
+    // Sliding-window trigger distinguishes current vs recent deletes in structured meta and reason
     let win_trigger =
         SyncCoordinator::evaluate_circuit_breaker_with_window(true, 200, 0.15, 1, 200, 15, 5000)
             .expect("sliding window count guard must trigger");
     assert_eq!(win_trigger.reason.as_str(), "count");
     assert_eq!(win_trigger.meta.rule, "count");
+    assert_eq!(win_trigger.meta.source, None);
     assert_eq!(win_trigger.meta.current_net_deletes, 1);
     assert_eq!(win_trigger.meta.recent_net_deletes, 200);
     assert_eq!(win_trigger.meta.window_minutes, 15);
     assert_eq!(win_trigger.meta.threshold_count, 200);
     assert!(win_trigger.message.contains("15m 累计净删 201/200"));
     assert!(win_trigger.message.contains("本次 1 / 前序 200"));
+}
+
+#[test]
+fn test_evaluate_circuit_breaker_with_window_ratio_wipeout_and_sanitized_thresholds() {
+    let ratio_win =
+        SyncCoordinator::evaluate_circuit_breaker_with_window(true, 200, 0.15, 10, 50, 15, 300)
+            .expect("sliding window ratio guard must trigger");
+    assert_eq!(ratio_win.reason.as_str(), "ratio");
+    assert_eq!(ratio_win.meta.rule, "ratio");
+    assert_eq!(ratio_win.meta.source, None);
+    assert_eq!(ratio_win.meta.current_net_deletes, 10);
+    assert_eq!(ratio_win.meta.recent_net_deletes, 50);
+    assert_eq!(ratio_win.meta.window_minutes, 15);
+    assert_eq!(ratio_win.meta.total_existing_strms, 300);
+    assert!((ratio_win.meta.threshold_ratio - 0.15).abs() < f64::EPSILON);
+    assert!(ratio_win.message.contains("20.0% > 15%"));
+
+    let wipeout_win =
+        SyncCoordinator::evaluate_circuit_breaker_with_window(true, 200, 0.15, 5, 20, 15, 25)
+            .expect("sliding window wipeout guard must trigger");
+    assert_eq!(wipeout_win.reason.as_str(), "wipeout");
+    assert_eq!(wipeout_win.meta.rule, "wipeout");
+    assert_eq!(wipeout_win.meta.window_minutes, 15);
+    assert_eq!(wipeout_win.meta.total_existing_strms, 25);
+    assert!(wipeout_win.message.contains("15m 累计净删 25/25"));
+
+    for bad_ratio in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(
+            SyncCoordinator::evaluate_circuit_breaker_with_window(
+                true, 200, bad_ratio, 60, 0, 0, 300
+            )
+            .is_none(),
+            "non-finite max_delete_ratio ({bad_ratio}) must not trigger ratio guard"
+        );
+        let count_hit = SyncCoordinator::evaluate_circuit_breaker_with_window(
+            true, 50, bad_ratio, 51, 0, 0, 300,
+        )
+        .expect("count guard must still trigger when ratio is non-finite");
+        assert_eq!(count_hit.meta.threshold_ratio, 0.0);
+        assert!(!count_hit.message.contains("inf"));
+        assert!(!count_hit.message.contains("NaN"));
+    }
+
+    let neg_ratio =
+        SyncCoordinator::evaluate_circuit_breaker_with_window(true, 200, -0.2, 60, 0, 0, 300)
+            .expect("negative max_delete_ratio clamped to 0.0 must trigger ratio guard");
+    assert_eq!(neg_ratio.reason.as_str(), "ratio");
+    assert_eq!(neg_ratio.meta.threshold_ratio, 0.0);
+    assert!(neg_ratio.message.contains("20.0% > 0%"));
+    assert!(!neg_ratio.message.contains("-20%"));
+}
+
+#[test]
+fn test_circuit_breaker_meta_partial_json_deserialization_and_source_roundtrip() {
+    let partial_json = serde_json::json!({
+        "id": "batch-partial",
+        "task_id": "t1",
+        "task_name": "Partial Task",
+        "created_at": "2026-12-20T00:00:00Z",
+        "reason": "legacy fallback",
+        "breaker_meta": {
+            "current_net_deletes": 12
+        }
+    });
+    let parsed: crate::models::PendingApprovalBatch =
+        serde_json::from_value(partial_json).expect("partial breaker_meta must deserialize");
+    let meta = parsed.breaker_meta.expect("breaker_meta must be present");
+    assert_eq!(meta.rule, "");
+    assert_eq!(meta.source, None);
+    assert_eq!(meta.current_net_deletes, 12);
+
+    let serialized = serde_json::to_value(&meta).unwrap();
+    assert!(
+        serialized.get("source").is_none(),
+        "None source must be omitted from JSON"
+    );
+
+    let emby_meta = crate::models::CircuitBreakerMeta {
+        rule: "ratio".to_string(),
+        source: Some("emby_webhook".to_string()),
+        current_net_deletes: 10,
+        recent_net_deletes: 50,
+        window_minutes: 15,
+        threshold_count: 200,
+        threshold_ratio: 0.15,
+        total_existing_strms: 300,
+    };
+    let roundtrip: crate::models::CircuitBreakerMeta =
+        serde_json::from_str(&serde_json::to_string(&emby_meta).unwrap()).unwrap();
+    assert_eq!(roundtrip.source.as_deref(), Some("emby_webhook"));
 }
 
 #[test]

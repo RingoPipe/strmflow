@@ -186,9 +186,14 @@ impl BlockingWriteDb {
                 ) {
                     if existing.task_id == batch.task_id
                         && existing.kind == ApprovalBatchKind::DeleteCircuitBreaker
-                        && existing
+                        && (existing
                             .reason
                             .starts_with(EMBY_DELETE_APPROVAL_REASON_PREFIX)
+                            || existing
+                                .breaker_meta
+                                .as_ref()
+                                .and_then(|m| m.source.as_deref())
+                                == Some("emby_webhook"))
                     {
                         for p in &existing.delete_strm_paths {
                             if seen_strms.insert(p.clone()) {
@@ -233,10 +238,24 @@ impl BlockingWriteDb {
 
         let mut to_save = match primary_existing {
             Some(mut existing) => {
+                let prev_meta = existing.breaker_meta.take();
                 existing.task_name = batch.task_name.clone();
                 existing.created_at = batch.created_at;
                 existing.reason = batch.reason.clone();
-                existing.breaker_meta = batch.breaker_meta.clone();
+                existing.breaker_meta = match (prev_meta, batch.breaker_meta.clone()) {
+                    (Some(prev), Some(mut incoming)) => {
+                        if incoming.source.is_none() {
+                            incoming.source = prev.source;
+                        }
+                        if incoming.total_existing_strms < prev.total_existing_strms {
+                            incoming.total_existing_strms = prev.total_existing_strms;
+                        }
+                        Some(incoming)
+                    }
+                    (None, Some(incoming)) => Some(incoming),
+                    (Some(prev), None) => Some(prev),
+                    (None, None) => None,
+                };
                 existing.delete_strm_paths = merged_strms;
                 existing.delete_folder_paths = merged_dirs;
                 existing.delete_meta_paths = merged_metas;
@@ -254,7 +273,18 @@ impl BlockingWriteDb {
             + to_save.delete_folder_paths.len()
             + to_save.delete_meta_paths.len();
         if let Some(ref mut meta) = to_save.breaker_meta {
+            if meta.source.is_none() {
+                meta.source = Some("emby_webhook".to_string());
+            }
             meta.current_net_deletes = total_items;
+            if matches!(meta.rule.as_str(), "ratio" | "wipeout") {
+                let effective = meta
+                    .current_net_deletes
+                    .saturating_add(meta.recent_net_deletes);
+                if meta.total_existing_strms < effective {
+                    meta.total_existing_strms = effective;
+                }
+            }
         }
         if total_items > 1 {
             to_save.reason = format!("{}（已累计 {} 项待确认删除）", batch.reason, total_items);
@@ -1606,5 +1636,141 @@ mod tests {
         let remaining = bdb.list_pending_approvals().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, "batch-keep-1");
+    }
+
+    #[test]
+    fn test_save_or_merge_emby_pending_approval_reconciles_source_and_baseline() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("emby_merge_meta.db")).unwrap();
+        let bdb = db.blocking();
+
+        let first_ratio = PendingApprovalBatch {
+            id: "emby-ratio-1".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: "task-ratio".into(),
+            task_name: "Movies".into(),
+            created_at: Utc::now(),
+            reason: format!("{}比例熔断", EMBY_DELETE_APPROVAL_REASON_PREFIX),
+            breaker_meta: Some(CircuitBreakerMeta {
+                rule: "ratio".into(),
+                source: Some("emby_webhook".into()),
+                current_net_deletes: 1,
+                recent_net_deletes: 99,
+                window_minutes: 15,
+                threshold_count: 200,
+                threshold_ratio: 0.15,
+                total_existing_strms: 100,
+            }),
+            delete_strm_paths: vec!["/strm/a.strm".into()],
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        let saved_id = bdb
+            .save_or_merge_emby_pending_approval(&first_ratio)
+            .unwrap();
+        assert_eq!(saved_id, "emby-ratio-1");
+
+        let second_ratio = PendingApprovalBatch {
+            id: "emby-ratio-2".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: "task-ratio".into(),
+            task_name: "Movies".into(),
+            created_at: Utc::now(),
+            reason: format!("{}比例熔断", EMBY_DELETE_APPROVAL_REASON_PREFIX),
+            breaker_meta: Some(CircuitBreakerMeta {
+                rule: "ratio".into(),
+                source: None,
+                current_net_deletes: 1,
+                recent_net_deletes: 99,
+                window_minutes: 15,
+                threshold_count: 200,
+                threshold_ratio: 0.15,
+                total_existing_strms: 99,
+            }),
+            delete_strm_paths: vec!["/strm/b.strm".into(), "/strm/c.strm".into()],
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        let merged_id = bdb
+            .save_or_merge_emby_pending_approval(&second_ratio)
+            .unwrap();
+        assert_eq!(merged_id, "emby-ratio-1");
+
+        let merged = bdb.get_pending_approval("emby-ratio-1").unwrap().unwrap();
+        let meta = merged.breaker_meta.expect("merged breaker_meta");
+        assert_eq!(meta.source.as_deref(), Some("emby_webhook"));
+        assert_eq!(meta.current_net_deletes, 3);
+        assert_eq!(meta.recent_net_deletes, 99);
+        assert_eq!(meta.total_existing_strms, 102);
+        assert!(
+            meta.current_net_deletes + meta.recent_net_deletes <= meta.total_existing_strms,
+            "merged ratio baseline must never produce >100% fractions"
+        );
+
+        let wipeout_first = PendingApprovalBatch {
+            id: "emby-wipe-1".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: "task-wipe".into(),
+            task_name: "Anime".into(),
+            created_at: Utc::now(),
+            reason: format!("{}清空保护", EMBY_DELETE_APPROVAL_REASON_PREFIX),
+            breaker_meta: Some(CircuitBreakerMeta {
+                rule: "wipeout".into(),
+                source: Some("emby_webhook".into()),
+                current_net_deletes: 1,
+                recent_net_deletes: 20,
+                window_minutes: 15,
+                threshold_count: 200,
+                threshold_ratio: 0.15,
+                total_existing_strms: 21,
+            }),
+            delete_strm_paths: vec!["/strm/w1.strm".into()],
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        bdb.save_or_merge_emby_pending_approval(&wipeout_first)
+            .unwrap();
+        let wipeout_second = PendingApprovalBatch {
+            id: "emby-wipe-2".into(),
+            delete_strm_paths: vec!["/strm/w2.strm".into()],
+            ..wipeout_first.clone()
+        };
+        bdb.save_or_merge_emby_pending_approval(&wipeout_second)
+            .unwrap();
+        let merged_wipe = bdb.get_pending_approval("emby-wipe-1").unwrap().unwrap();
+        let wipe_meta = merged_wipe.breaker_meta.unwrap();
+        assert_eq!(wipe_meta.source.as_deref(), Some("emby_webhook"));
+        assert_eq!(wipe_meta.current_net_deletes, 2);
+        assert_eq!(wipe_meta.total_existing_strms, 22);
+
+        // Partial breaker_meta JSON missing `rule` must still load from SQLite.
+        {
+            let conn = bdb.lock_writer();
+            let partial = serde_json::json!({
+                "id": "partial-meta-row",
+                "task_id": "t-partial",
+                "task_name": "Partial",
+                "created_at": Utc::now().to_rfc3339(),
+                "reason": "legacy reason",
+                "breaker_meta": {
+                    "current_net_deletes": 5
+                },
+                "delete_strm_paths": ["/strm/p.strm"]
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO pending_approvals (id, json) VALUES (?1, ?2)",
+                params!["partial-meta-row", partial],
+            )
+            .unwrap();
+        }
+        let loaded = bdb
+            .get_pending_approval("partial-meta-row")
+            .unwrap()
+            .expect("partial breaker_meta row must deserialize");
+        assert_eq!(loaded.breaker_meta.unwrap().rule, "");
     }
 }
