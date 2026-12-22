@@ -156,7 +156,7 @@ impl BlockingReadDb {
             .query_stats
             .list_drives_calls
             .fetch_add(1, Ordering::Relaxed);
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let sql = format!(
             "SELECT {} FROM gd_drives ORDER BY drive_name ASC",
             DRIVE_SELECT_COLS
@@ -176,7 +176,7 @@ impl BlockingReadDb {
             .query_stats
             .get_drive_calls
             .fetch_add(1, Ordering::Relaxed);
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let sql = format!(
             "SELECT {} FROM gd_drives WHERE drive_id = ?1",
             DRIVE_SELECT_COLS
@@ -191,7 +191,7 @@ impl BlockingReadDb {
         if channel_id.is_empty() {
             return Ok(None);
         }
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let sql = format!(
             "SELECT {} FROM gd_drives WHERE watch_channel_id = ?1 LIMIT 1",
             DRIVE_SELECT_COLS
@@ -1035,7 +1035,7 @@ mod tests {
         );
 
         // Verify SQLite query planner uses primary-key SEARCH instead of full-table SCAN.
-        let conn = db.read_conn();
+        let conn = db.read_conn().unwrap();
         let plan: String = conn
             .query_row(
                 &format!(
@@ -1099,7 +1099,7 @@ mod tests {
             "get_drive and find_drive_by_channel must not call list_drives()"
         );
 
-        let conn = bdb.read_conn();
+        let conn = bdb.read_conn().unwrap();
         let mut stmt = conn
             .prepare(&format!(
                 "EXPLAIN QUERY PLAN SELECT {} FROM gd_drives WHERE watch_channel_id = ?1 LIMIT 1",
@@ -1152,6 +1152,7 @@ mod tests {
 
         let root_rowid_before: i64 = db
             .read_conn()
+            .unwrap()
             .query_row(
                 "SELECT rowid FROM gd_nodes WHERE id = 'drv_meta'",
                 [],
@@ -1279,6 +1280,7 @@ mod tests {
 
         let (root_rowid_after, root_name_after): (i64, String) = db
             .read_conn()
+            .unwrap()
             .query_row(
                 "SELECT rowid, name FROM gd_nodes WHERE id = 'drv_meta'",
                 [],

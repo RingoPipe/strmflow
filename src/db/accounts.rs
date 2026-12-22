@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 impl BlockingReadDb {
     pub fn list_accounts(&self) -> Result<Vec<GoogleAccount>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare("SELECT id, json FROM gd_accounts ORDER BY rowid ASC")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
@@ -30,7 +30,7 @@ impl BlockingReadDb {
             .query_stats
             .get_account_calls
             .fetch_add(1, Ordering::Relaxed);
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM gd_accounts WHERE id = ?1",
@@ -54,7 +54,7 @@ impl BlockingReadDb {
                 unique_ids.push(id.as_str());
             }
         }
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut out = HashMap::with_capacity(unique_ids.len());
         for chunk in unique_ids.chunks(500) {
             #[cfg(test)]
@@ -467,7 +467,7 @@ pub struct ServiceAccountImportItem {
 
 impl BlockingReadDb {
     pub fn list_pools(&self) -> Result<Vec<AccountPool>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare("SELECT id, json FROM gd_account_pools ORDER BY rowid ASC")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
@@ -488,7 +488,7 @@ impl BlockingReadDb {
             .query_stats
             .get_pool_calls
             .fetch_add(1, Ordering::Relaxed);
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM gd_account_pools WHERE id = ?1",
@@ -575,7 +575,7 @@ impl BlockingWriteDb {
 
 impl BlockingReadDb {
     pub fn list_account_drive_roles(&self) -> Result<Vec<AccountDriveRole>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
              FROM gd_account_drive_roles ORDER BY drive_id ASC, account_id ASC",
@@ -606,7 +606,7 @@ impl BlockingReadDb {
         &self,
         drive_id: &str,
     ) -> Result<HashMap<String, AccountDriveRole>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
              FROM gd_account_drive_roles WHERE drive_id = ?1",

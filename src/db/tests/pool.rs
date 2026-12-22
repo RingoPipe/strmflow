@@ -71,7 +71,7 @@ fn test_reader_connections_enforce_query_only() {
     let db = Database::open(&tmp.path().join("readonly_check.db"))
         .unwrap()
         .blocking();
-    let rconn = db.read_conn();
+    let rconn = db.read_conn().unwrap();
     let res = rconn.execute(
         "INSERT INTO app_kv (key, val) VALUES ('should_fail', '1')",
         [],
@@ -342,7 +342,7 @@ async fn test_run_blocking_write_reads_on_writer_conn_without_touching_reader_po
         release_txs.push(tx);
         held_handles.push(tokio::spawn(async move {
             db_c.run_blocking(move |bdb| {
-                let _rconn = bdb.read_conn();
+                let _rconn = bdb.read_conn()?;
                 entered_c.fetch_add(1, Ordering::SeqCst);
                 rx.recv().expect("release signal");
                 Ok(())
@@ -636,7 +636,7 @@ fn test_checkpoint_wal_reports_busy_under_active_reader_pool_snapshot_then_trunc
     db.set_kv("wal_seed", "initial").unwrap();
 
     // Acquire a ReaderPool connection and open a read transaction to pin the WAL read mark.
-    let reader_conn = db.inner.readers.acquire_with_metrics(false, false);
+    let reader_conn = db.inner.readers.acquire_with_metrics(false, false).unwrap();
     reader_conn.execute_batch("BEGIN DEFERRED").unwrap();
     let seed_count: i64 = reader_conn
         .query_row("SELECT COUNT(*) FROM app_kv", [], |r| r.get(0))
@@ -699,7 +699,11 @@ async fn test_checkpoint_wal_with_timeout_interrupts_sqlite_and_releases_writer_
     db.set_kv("wal_interrupt_seed", "initial").await.unwrap();
 
     let blocking = db.blocking();
-    let reader_conn = blocking.inner.readers.acquire_with_metrics(false, false);
+    let reader_conn = blocking
+        .inner
+        .readers
+        .acquire_with_metrics(false, false)
+        .unwrap();
     reader_conn.execute_batch("BEGIN DEFERRED").unwrap();
     let seed_count: i64 = reader_conn
         .query_row("SELECT COUNT(*) FROM app_kv", [], |r| r.get(0))
@@ -847,7 +851,11 @@ async fn test_checkpoint_wal_with_timeout_restores_busy_timeout_after_contention
     db.set_kv("seed", "1").await.unwrap();
 
     let blocking = db.blocking();
-    let reader_conn = blocking.inner.readers.acquire_with_metrics(false, false);
+    let reader_conn = blocking
+        .inner
+        .readers
+        .acquire_with_metrics(false, false)
+        .unwrap();
     reader_conn.execute_batch("BEGIN DEFERRED").unwrap();
     let _: i64 = reader_conn
         .query_row("SELECT COUNT(*) FROM app_kv", [], |r| r.get(0))
@@ -954,4 +962,149 @@ async fn test_drain_and_close_readers_waits_for_active_reader_and_drops_pool() {
         db.drain_and_close_readers(Duration::from_millis(50)).await,
         "drain_and_close_readers must be idempotent"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_multi_query_run_blocking_fails_cleanly_after_drain_timeout() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("drain_multi_query.db")).unwrap();
+    db.set_kv("k1", "v1").await.unwrap();
+    db.set_kv("k2", "v2").await.unwrap();
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (continue_tx, continue_rx) = std::sync::mpsc::channel::<()>();
+
+    let db_reader = db.clone();
+    let reader_task = tokio::spawn(async move {
+        db_reader
+            .run_blocking(move |bdb| {
+                let first = bdb.get_kv("k1")?;
+                assert_eq!(first.as_deref(), Some("v1"));
+                let _ = entered_tx.send(());
+                let _ = continue_rx.recv();
+                bdb.get_kv("k2")
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .expect("multi-query reader should complete first query")
+        .unwrap();
+
+    // First drain times out while the reader is parked between queries.
+    let first_drain = db.drain_and_close_readers(Duration::from_millis(40)).await;
+    assert!(
+        !first_drain,
+        "drain must report false while an async reader is still in-flight"
+    );
+
+    // A second drain while the reader is still in-flight between queries must also return false.
+    let retry_drain = db.drain_and_close_readers(Duration::from_millis(40)).await;
+    assert!(
+        !retry_drain,
+        "retry drain must not falsely report drained while an async reader is still active"
+    );
+
+    // Letting the reader run its second query must fail cleanly instead of hanging.
+    continue_tx.send(()).unwrap();
+    let second_res = tokio::time::timeout(Duration::from_secs(5), reader_task)
+        .await
+        .expect("second query after close_and_drain must not hang")
+        .unwrap();
+    let err = second_res.expect_err("second query must fail after reader pool closed");
+    assert!(
+        err.to_string().contains("SQLite reader pool closed"),
+        "unexpected error for closed reader pool: {}",
+        err
+    );
+
+    assert!(
+        db.drain_and_close_readers(Duration::from_secs(2)).await,
+        "drain must succeed once the in-flight reader has exited"
+    );
+    assert_eq!(db.open_reader_connections(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_drain_and_close_readers_rejects_queued_reader_on_timeout() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("drain_queued_reader.db")).unwrap();
+    db.set_kv("k", "v").await.unwrap();
+
+    let entered = Arc::new(AtomicUsize::new(0));
+    let mut release_txs = Vec::with_capacity(READER_POOL_SIZE);
+    let mut held_handles = Vec::with_capacity(READER_POOL_SIZE);
+
+    for _ in 0..READER_POOL_SIZE {
+        let db_c = db.clone();
+        let entered_c = Arc::clone(&entered);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        release_txs.push(tx);
+        held_handles.push(tokio::spawn(async move {
+            db_c.run_blocking(move |bdb| {
+                let _ = bdb.get_kv("k")?;
+                entered_c.fetch_add(1, Ordering::SeqCst);
+                let _ = rx.recv();
+                Ok(())
+            })
+            .await
+        }));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while entered.load(Ordering::SeqCst) < READER_POOL_SIZE {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for all reader permits to be held"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(db.reader_available_permits(), 0);
+
+    let queued_entered_blocking = Arc::new(AtomicBool::new(false));
+    let queued_entered_c = Arc::clone(&queued_entered_blocking);
+    let db_queued = db.clone();
+    let queued_handle = tokio::spawn(async move {
+        db_queued
+            .run_blocking(move |bdb| {
+                queued_entered_c.store(true, Ordering::SeqCst);
+                bdb.get_kv("k")
+            })
+            .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!queued_handle.is_finished());
+
+    let drained = db.drain_and_close_readers(Duration::from_millis(40)).await;
+    assert!(
+        !drained,
+        "drain should time out while held readers are blocked"
+    );
+
+    let queued_res = tokio::time::timeout(Duration::from_secs(5), queued_handle)
+        .await
+        .expect("queued reader should fail promptly once reader_sem is closed")
+        .unwrap();
+    assert!(
+        queued_res.is_err(),
+        "queued reader must fail instead of entering spawn_blocking"
+    );
+    assert!(
+        !queued_entered_blocking.load(Ordering::SeqCst),
+        "queued reader must never enter spawn_blocking after drain closes reader_sem"
+    );
+
+    for tx in release_txs {
+        tx.send(()).unwrap();
+    }
+    for h in held_handles {
+        h.await.unwrap().unwrap();
+    }
+
+    assert!(db.drain_and_close_readers(Duration::from_secs(2)).await);
+    assert_eq!(db.open_reader_connections(), 0);
 }

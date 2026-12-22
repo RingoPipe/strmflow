@@ -41,7 +41,7 @@ impl BlockingReadDb {
             && kw.chars().count() >= 3
             && !kw.contains('\0');
 
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let fts_query = if use_fts5 {
             let candidate = Self::escape_fts5_trigram_query(kw);
             let mut probe_stmt = conn.prepare_cached(

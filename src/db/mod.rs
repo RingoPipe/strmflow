@@ -30,13 +30,11 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use rusqlite::{Connection, InterruptHandle, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 const READER_POOL_SIZE: usize = 6;
 const SQLITE_IN_CHUNK_SIZE: usize = 500;
@@ -155,13 +153,22 @@ impl ReaderPool {
         }
     }
 
-    fn acquire_with_metrics(&self, record_wait: bool, track_active: bool) -> ReaderGuard<'_> {
+    fn acquire_with_metrics(
+        &self,
+        record_wait: bool,
+        track_active: bool,
+    ) -> Result<ReaderGuard<'_>> {
         let wait_start = record_wait.then(Instant::now);
         let mut guard = self.state.lock();
-        while guard.conns.is_empty() {
+        let conn = loop {
+            if guard.closing {
+                anyhow::bail!("SQLite reader pool closed");
+            }
+            if let Some(conn) = guard.conns.pop() {
+                break conn;
+            }
             self.available.wait(&mut guard);
-        }
-        let conn = guard.conns.pop().expect("reader pool non-empty after wait");
+        };
         guard.checked_out += 1;
         drop(guard);
         if let Some(start) = wait_start {
@@ -170,11 +177,11 @@ impl ReaderPool {
         if track_active {
             crate::metrics::inc_sqlite_active_readers();
         }
-        ReaderGuard {
+        Ok(ReaderGuard {
             pool: self,
             conn: Some(conn),
             track_active,
-        }
+        })
     }
 
     fn close_and_drain(&self, wait_timeout: std::time::Duration) -> bool {
@@ -182,6 +189,7 @@ impl ReaderPool {
         let idle_conns = {
             let mut guard = self.state.lock();
             guard.closing = true;
+            self.available.notify_all();
             std::mem::take(&mut guard.conns)
         };
         // Drop idle read-only connections outside the pool mutex so SQLite releases
@@ -249,20 +257,34 @@ impl Drop for ReaderGuard<'_> {
 }
 
 /// Holds an async reader semaphore permit and keeps `strmflow_sqlite_active_readers`
-/// in sync for the lifetime of an offloaded reader task (even on panic or cancellation).
+/// and `active_async_readers` in sync for the lifetime of an offloaded reader task
+/// (even on panic or cancellation).
 struct ActiveReaderGuard {
     _permit: OwnedSemaphorePermit,
+    inner: Arc<DatabaseInner>,
 }
 
 impl ActiveReaderGuard {
-    fn new(permit: OwnedSemaphorePermit) -> Self {
+    fn new(permit: OwnedSemaphorePermit, inner: Arc<DatabaseInner>) -> Self {
+        inner.active_async_readers.fetch_add(1, Ordering::SeqCst);
         crate::metrics::inc_sqlite_active_readers();
-        Self { _permit: permit }
+        Self {
+            _permit: permit,
+            inner,
+        }
     }
 }
 
 impl Drop for ActiveReaderGuard {
     fn drop(&mut self) {
+        if self
+            .inner
+            .active_async_readers
+            .fetch_sub(1, Ordering::SeqCst)
+            == 1
+        {
+            self.inner.async_readers_drained.notify_waiters();
+        }
         crate::metrics::dec_sqlite_active_readers();
     }
 }
@@ -325,6 +347,8 @@ struct DatabaseInner {
     wal_checkpoint_state: Mutex<Option<u64>>,
     readers: ReaderPool,
     reader_sem: Arc<Semaphore>,
+    active_async_readers: AtomicUsize,
+    async_readers_drained: Notify,
     writer_sem: Arc<Semaphore>,
     config_cache: RwLock<std::result::Result<AppConfig, String>>,
     db_path: PathBuf,
@@ -492,6 +516,8 @@ impl Database {
                 wal_checkpoint_state: Mutex::new(None),
                 readers: ReaderPool::new(reader_conns),
                 reader_sem: Arc::new(Semaphore::new(READER_POOL_SIZE)),
+                active_async_readers: AtomicUsize::new(0),
+                async_readers_drained: Notify::new(),
                 writer_sem: Arc::new(Semaphore::new(1)),
                 config_cache: RwLock::new(Ok(initial_config)),
                 db_path: path.to_path_buf(),
@@ -715,7 +741,10 @@ impl Database {
             .await
             .map_err(|_| anyhow::anyhow!("SQLite reader semaphore closed"))?;
         crate::metrics::record_sqlite_reader_wait(wait_start.elapsed());
-        let active_guard = ActiveReaderGuard::new(permit);
+        let active_guard = ActiveReaderGuard::new(permit, Arc::clone(&self.inner));
+        if self.inner.reader_sem.is_closed() {
+            anyhow::bail!("SQLite reader semaphore closed");
+        }
         let db = BlockingReadDb {
             inner: Arc::clone(&self.inner),
             source: ReadConnSource::ReaderPool {
@@ -780,24 +809,23 @@ impl Database {
     /// Safe to call more than once; returns `true` when all reader connections are closed.
     pub async fn drain_and_close_readers(&self, timeout: std::time::Duration) -> bool {
         let deadline = tokio::time::Instant::now() + timeout;
-        let async_drained = match tokio::time::timeout(
-            timeout,
-            self.inner
-                .reader_sem
-                .clone()
-                .acquire_many_owned(READER_POOL_SIZE as u32),
-        )
-        .await
-        {
-            Ok(Ok(permits)) => {
-                self.inner.reader_sem.close();
-                drop(permits);
-                true
+        // Close reader_sem first so queued and future async readers fail immediately
+        // without ever entering spawn_blocking.
+        self.inner.reader_sem.close();
+
+        let async_drained = loop {
+            let notified = self.inner.async_readers_drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.inner.active_async_readers.load(Ordering::SeqCst) == 0 {
+                break true;
             }
-            Ok(Err(_)) => true,
-            Err(_) => {
-                self.inner.reader_sem.close();
-                false
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break self.inner.active_async_readers.load(Ordering::SeqCst) == 0;
+            }
+            if tokio::time::timeout(remaining, notified).await.is_err() {
+                break self.inner.active_async_readers.load(Ordering::SeqCst) == 0;
             }
         };
 
@@ -1000,7 +1028,7 @@ impl Database {
 
 impl BlockingReadDb {
     pub fn health_check(&self) -> Result<()> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let val: i64 = conn.query_row("SELECT 1", [], |r| r.get(0))?;
         if val != 1 {
             anyhow::bail!("unexpected SQLite health check result: {}", val);
@@ -1011,20 +1039,20 @@ impl BlockingReadDb {
         Ok(())
     }
 
-    fn read_conn(&self) -> ReadConnGuard<'_> {
+    fn read_conn(&self) -> Result<ReadConnGuard<'_>> {
         match self.source {
-            ReadConnSource::ReaderPool { reader_permit_held } => ReadConnGuard::Reader(
+            ReadConnSource::ReaderPool { reader_permit_held } => Ok(ReadConnGuard::Reader(
                 self.inner
                     .readers
-                    .acquire_with_metrics(!reader_permit_held, !reader_permit_held),
-            ),
+                    .acquire_with_metrics(!reader_permit_held, !reader_permit_held)?,
+            )),
             ReadConnSource::WriterConn { writer_permit_held } => {
                 let wait_start = (!writer_permit_held).then(Instant::now);
                 let guard = self.inner.writer.lock();
                 if let Some(start) = wait_start {
                     crate::metrics::record_sqlite_writer_wait(start.elapsed());
                 }
-                ReadConnGuard::Writer(guard)
+                Ok(ReadConnGuard::Writer(guard))
             }
         }
     }
