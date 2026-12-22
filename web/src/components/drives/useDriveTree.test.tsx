@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CloudNode } from '../../types';
+import type { CloudNode } from '../../types/drives';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';

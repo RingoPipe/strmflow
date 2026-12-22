@@ -1,4 +1,7 @@
-import type { AppConfig, DriveRecord, SyncTask, WorkflowNode } from '../../types';
+import type { AppConfig } from '../../types/config';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask } from '../../types/tasks';
+import type { WorkflowNode } from '../../types/workflows';
 import { ControlConfigEditor } from './inspector/ControlConfigEditor';
 import { IntegrationConfigEditor } from './inspector/IntegrationConfigEditor';
 import { SyncConfigEditor } from './inspector/SyncConfigEditor';

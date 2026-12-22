@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types';
+import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types/config';
 import { notify } from '../../../stores/toastStore';
 import { copyToClipboard } from '../../../utils/clipboard';
 import type { TelegramPosterStyle } from '../TelegramRichPreview';

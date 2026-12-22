@@ -1,5 +1,5 @@
 import { Trash2 } from 'lucide-react';
-import type { CloudStatusRule } from '../../types';
+import type { CloudStatusRule } from '../../types/config';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { Panel } from '../ui/Layout';
 import { ScrollableTable } from '../ui/ScrollableTable';

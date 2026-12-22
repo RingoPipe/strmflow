@@ -10,7 +10,8 @@ import { triggerJobPoll } from './stores/appDomainsStore';
 import { getPageSubTitle, setPageSubTitle } from './stores/pageTitleStore';
 import { useSseLogs } from './stores/sseLogStore';
 import { notify, useToasts } from './stores/toastStore';
-import type { ActiveJob, DashboardMediaResp } from './types';
+import type { ActiveJob } from './types/common';
+import type { DashboardMediaResp } from './types/dashboard';
 import { MockEventSource } from './test/setup';
 import {
   installFetchRouter,

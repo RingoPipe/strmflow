@@ -1,7 +1,7 @@
 import { fireEvent, render, renderHook, screen } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
+import type { WorkflowNode, WorkflowNodeRun } from '../../../types/workflows';
 import { CanvasNodeCard } from './CanvasNodeCard';
 import { WorkflowCanvasProvider } from './WorkflowCanvasProvider';
 import { useWorkflowCanvasContext, type WorkflowCanvasContextValue } from './workflowCanvasContext';

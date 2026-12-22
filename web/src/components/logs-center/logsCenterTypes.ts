@@ -1,4 +1,4 @@
-import type { SyncExecutionStats } from '../../types';
+import type { SyncExecutionStats } from '../../types/tasks';
 
 export type LogsNotifyFn = (type: 'success' | 'error' | 'info', msg: string) => void;
 

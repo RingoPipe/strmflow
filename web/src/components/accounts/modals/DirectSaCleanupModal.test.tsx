@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { SaCleanupReport } from '../../../types';
+import type { SaCleanupReport } from '../../../types/accounts';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import {
   installFetchRouter,

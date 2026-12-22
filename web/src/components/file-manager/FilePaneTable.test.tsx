@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { makeFmEntry, makeMedium } from '../../test/fixtures';
-import type { FmEntry } from '../../types';
+import type { FmEntry } from '../../types/filemanager';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import { FilePaneTable } from './FilePaneTable';
 import { FilePaneProvider } from './context/FilePaneProvider';

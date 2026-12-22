@@ -1,4 +1,4 @@
-import type { ActiveJob } from '../../types';
+import type { ActiveJob } from '../../types/common';
 
 export type OAuthStudioSectionTab = 'accounts' | 'pools' | 'auto_sa' | 'import_sa';
 

@@ -1,4 +1,4 @@
-import type { OutboundWebhookConfig } from '../../types';
+import type { OutboundWebhookConfig } from '../../types/config';
 
 export const WEBHOOK_TEMPLATE_VARS = [
   '{{ACTION}}',

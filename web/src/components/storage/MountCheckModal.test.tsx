@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
-import type { CloudStatusRule } from '../../types';
+import type { CloudStatusRule } from '../../types/config';
 import { MountCheckModal } from './MountCheckModal';
 
 function makeCheck(overrides: Partial<CloudStatusRule> = {}): CloudStatusRule {

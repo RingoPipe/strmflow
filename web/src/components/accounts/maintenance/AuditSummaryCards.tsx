@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
-import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
+import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types/accounts';
 
 interface AuditSummaryCardsProps {
   audit: AccountAuditResp;

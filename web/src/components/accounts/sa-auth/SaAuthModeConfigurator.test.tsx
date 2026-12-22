@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import { getToasts } from '../../../stores/toastStore';
 import { makeAccount, makeDrive } from '../../../test/fixtures';
-import type { SaProvisionAuthMode } from '../../../types';
+import type { SaProvisionAuthMode } from '../../../types/accounts';
 import {
   SaAuthModeConfigurator,
   type SaAuthFormValue,

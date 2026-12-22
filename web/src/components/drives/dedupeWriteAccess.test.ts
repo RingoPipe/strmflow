@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AccountDriveRole } from '../../types';
+import type { AccountDriveRole } from '../../types/accounts';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import { resolveDedupeWriteAccess } from './dedupeWriteAccess';
 

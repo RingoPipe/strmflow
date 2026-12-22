@@ -1,4 +1,4 @@
-import type { AppConfig, EmbyServerConfig, MoviePilotConfig } from '../../types';
+import type { AppConfig, EmbyServerConfig, MoviePilotConfig } from '../../types/config';
 
 export type EmbyPluginTab = 'servers' | 'refresh' | 'webhook' | 'moviepilot';
 

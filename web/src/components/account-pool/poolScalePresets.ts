@@ -1,4 +1,4 @@
-import type { PoolScheduleStrategy } from '../../types';
+import type { PoolScheduleStrategy } from '../../types/accounts';
 export { formatNodeScale } from '../../utils/format';
 export { driveRoleMeta } from '../accounts/driveRoleHelpers';
 

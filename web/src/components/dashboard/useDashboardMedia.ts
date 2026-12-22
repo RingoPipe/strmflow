@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import type { DashboardMediaResp } from '../../types';
+import type { DashboardMediaResp } from '../../types/dashboard';
 import { authApi } from '../../api/auth';
 import { isAbortError, isUnauthorizedError } from '../../api/client';
 import { useVisibilityPolling } from '../../hooks/useVisibilityPolling';

@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
-import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
+import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types/accounts';
 import { InvalidAccountAuditModal } from './InvalidAccountAuditModal';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import {

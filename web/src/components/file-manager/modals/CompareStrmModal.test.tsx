@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { makeTask } from '../../../test/fixtures';
-import type { FmCompareStrmResp, FmOpResult, FmSyncSelectedResp } from '../../../types';
+import type { FmCompareStrmResp, FmOpResult, FmSyncSelectedResp } from '../../../types/filemanager';
 import { CompareStrmModal } from './CompareStrmModal';
 import { getToasts } from '../../../stores/toastStore';
 

@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import type { AccountDriveRole, AccountHealthSnapshot } from '../types';
+import type { AccountDriveRole, AccountHealthSnapshot } from '../types/accounts';
 import { getToasts } from '../stores/toastStore';
 import {
   installFetchRouter,

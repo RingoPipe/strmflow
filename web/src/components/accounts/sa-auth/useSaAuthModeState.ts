@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import { notify } from '../../../stores/toastStore';
-import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types';
+import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types/accounts';
 import { getErrorMessage } from '../../../utils/error';
 import {
   buildDriveCheckMap,

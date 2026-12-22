@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { fileManagerApi, type FmArchiveFormat } from '../../../api/filemanager';
 import { notify } from '../../../stores/toastStore';
 import { useConfirm } from '../../ui/confirmContext';

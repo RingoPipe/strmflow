@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { notify } from '../../../stores/toastStore';
 import { resolveDropAction } from '../fileManagerTypes';
 import type { FmDragPayload } from '../fileManagerTypes';

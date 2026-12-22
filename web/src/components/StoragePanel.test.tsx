@@ -6,7 +6,8 @@ import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
 import { getToasts } from '../stores/toastStore';
 import { StoragePanel } from './StoragePanel';
 import { ConfirmProvider } from './ui/ConfirmDialog';
-import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget, SyncTask } from '../types';
+import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../types/config';
+import type { SyncTask } from '../types/tasks';
 import {
   installFetchRouter,
   jsonResponse,

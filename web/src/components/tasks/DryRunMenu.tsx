@@ -1,5 +1,6 @@
 import { ChevronDown } from 'lucide-react';
-import type { SyncTask, SyncTriggerMode } from '../../types';
+import type { SyncTriggerMode } from '../../types/config';
+import type { SyncTask } from '../../types/tasks';
 import { hasLocalMountTarget } from '../../utils/taskHelpers';
 import { btnGhostCls } from '../ui/styles';
 import { PopoverMenu, PopoverMenuItem } from '../ui/PopoverMenu';

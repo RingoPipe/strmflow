@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ActiveJob } from '../../types/common';
 import type {
-  ActiveJob,
   DriveDedupeOptions,
   DriveDedupeReport,
   DriveDuplicatesSummary,
-} from '../../types';
+} from '../../types/drives';
 import { isAbortError } from '../../api/client';
 import { drivesApi } from '../../api/drives';
 import { refreshDrivesDomain, triggerJobPoll } from '../../stores/appDomainsStore';

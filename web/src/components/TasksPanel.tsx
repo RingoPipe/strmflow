@@ -1,5 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
-import type { ActiveJob, AppConfig, SyncTask } from '../types';
+import type { ActiveJob } from '../types/common';
+import type { AppConfig } from '../types/config';
+import type { SyncTask } from '../types/tasks';
 import { integrationsApi } from '../api/integrations';
 import { useActiveJobs } from '../stores/activeJobsStore';
 import {

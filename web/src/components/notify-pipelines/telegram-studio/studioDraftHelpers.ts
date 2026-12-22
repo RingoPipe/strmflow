@@ -1,4 +1,4 @@
-import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types';
+import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types/config';
 import type { TelegramPosterStyle } from '../TelegramRichPreview';
 import {
   cloneInlineButtonRows,

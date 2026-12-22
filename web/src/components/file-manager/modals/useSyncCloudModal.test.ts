@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { getToasts } from '../../../stores/toastStore';
 import { makeFmEntry, makeTask } from '../../../test/fixtures';
-import type { FmSyncSelectedResp } from '../../../types';
+import type { FmSyncSelectedResp } from '../../../types/filemanager';
 import { useSyncCloudModal } from './useSyncCloudModal';
 
 function makeSyncResp(overrides: Partial<FmSyncSelectedResp> = {}): FmSyncSelectedResp {

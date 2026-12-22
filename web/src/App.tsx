@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
+import type { ModuleTabKey } from './types/common';
+import type { SyncTask, TaskFolderMapping } from './types/tasks';
 import { authApi } from './api/auth';
 import {
   reloadForServerBuild,

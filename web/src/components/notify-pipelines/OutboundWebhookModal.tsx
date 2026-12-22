@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { OutboundWebhookConfig, WebhookFormat } from '../../types';
+import type { OutboundWebhookConfig, WebhookFormat } from '../../types/config';
 import { integrationsApi } from '../../api/integrations';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { notify } from '../../stores/toastStore';

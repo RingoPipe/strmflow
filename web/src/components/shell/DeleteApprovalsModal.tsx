@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { CircuitBreakerMeta } from '../../types';
+import type { CircuitBreakerMeta } from '../../types/tasks';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
 import {

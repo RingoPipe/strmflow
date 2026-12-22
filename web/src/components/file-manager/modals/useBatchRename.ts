@@ -4,7 +4,7 @@ import type {
   FmBatchRenameRule,
   FmEntry,
   FmRenameTemplateToken,
-} from '../../../types';
+} from '../../../types/filemanager';
 import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
 import { notify } from '../../../stores/toastStore';

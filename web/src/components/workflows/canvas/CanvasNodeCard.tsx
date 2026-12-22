@@ -1,6 +1,6 @@
 import React, { useCallback } from 'react';
 import { Check, X } from 'lucide-react';
-import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
+import type { WorkflowNode, WorkflowNodeRun } from '../../../types/workflows';
 import { getOutputPortOffset, summarizeNodeConfig } from '../../../utils/workflowHelpers';
 import { NODE_H, NODE_W, getNodeMeta, isTriggerNode } from './nodeCatalog';
 import { useWorkflowCanvasContext, type ActiveWire } from './workflowCanvasContext';

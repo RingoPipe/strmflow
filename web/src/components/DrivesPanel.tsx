@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { Plus, Upload } from 'lucide-react';
-import type { ActiveJob, TaskFolderMapping } from '../types';
+import type { ActiveJob } from '../types/common';
+import type { TaskFolderMapping } from '../types/tasks';
 import { LazyModalPresence } from './ui/LazyModalPresence';
 import { PageHeader } from './ui/PageHeader';
 import { Skeleton } from './ui/Status';

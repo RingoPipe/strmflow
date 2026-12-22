@@ -9,7 +9,7 @@ import {
   ShieldOff,
   Trash2,
 } from 'lucide-react';
-import type { AccountPool } from '../../../types';
+import type { AccountPool } from '../../../types/accounts';
 import { RowActionMenu, type RowActionItem } from '../../ui/PrecisionPrimitives';
 import { btnGhostCls } from '../../ui/styles';
 import { buildEditingPoolDraft } from './poolListHelpers';

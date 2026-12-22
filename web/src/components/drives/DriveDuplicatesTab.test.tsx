@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { DriveDuplicatesSummary, DuplicateSiblingGroup } from '../../types';
+import type { DriveDuplicatesSummary, DuplicateSiblingGroup } from '../../types/drives';
 import { makeDrive } from '../../test/fixtures';
 import { DriveDuplicatesTab } from './DriveDuplicatesTab';
 import type { DriveTreeController } from './useDriveTree';

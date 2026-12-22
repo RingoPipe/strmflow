@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { logsApi } from '../api/logs';
-import type { RealtimeLogEvent } from '../types';
+import type { RealtimeLogEvent } from '../types/logs';
 
 const MAX_LOG_ENTRIES = 500;
 const BASE_RECONNECT_DELAY_MS = 1000;

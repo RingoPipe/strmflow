@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } from 'lucide-react';
-import type { FmEntry, FmPreviewResp } from '../../../types';
+import type { FmEntry, FmPreviewResp } from '../../../types/filemanager';
 import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
 import { notify } from '../../../stores/toastStore';

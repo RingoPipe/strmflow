@@ -1,4 +1,4 @@
-import type { RegexMappingRule } from '../../types';
+import type { RegexMappingRule } from '../../types/common';
 import { Panel } from '../ui/Layout';
 import { RegexRulesEditor } from '../editors/RuleEditors';
 

@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react';
-import type { GoogleAccount, OAuthAppDraft } from '../types';
+import type { GoogleAccount } from '../types/accounts';
+import type { OAuthAppDraft } from '../types/config';
 import { Plus, ShieldOff } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { Skeleton } from './ui/Status';

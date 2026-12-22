@@ -1,4 +1,4 @@
-import type { SyncTask, TaskFolderMapping } from '../../types';
+import type { SyncTask, TaskFolderMapping } from '../../types/tasks';
 
 export { countWritableAccountsForDrive, previewStrmLine } from '../../utils/taskHelpers';
 

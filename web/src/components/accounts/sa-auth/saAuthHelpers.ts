@@ -1,4 +1,8 @@
-import type { DriveAdminCheckItem, GoogleAccount, SaProvisionAuthMode } from '../../../types';
+import type {
+  DriveAdminCheckItem,
+  GoogleAccount,
+  SaProvisionAuthMode,
+} from '../../../types/accounts';
 import { getAccountScopeTags } from '../accountFilters';
 import type {
   SaAuthPayload,

@@ -1,6 +1,6 @@
 import { useMemo, useRef } from 'react';
 import { AlertTriangle, Eye, Loader2, Play, Square } from 'lucide-react';
-import type { SizeMismatchPolicy } from '../../types';
+import type { SizeMismatchPolicy } from '../../types/drives';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { Modal } from '../ui/Modal';

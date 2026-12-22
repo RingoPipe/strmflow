@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { OverviewResp } from '../types';
+import type { OverviewResp } from '../types/dashboard';
 
 let overviewSnapshot: OverviewResp | null = null;
 let overviewSig = '';

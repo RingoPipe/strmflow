@@ -1,4 +1,4 @@
-import type { CloudLinkType, StrmDefaultsConfig, StrmMode } from '../../types';
+import type { CloudLinkType, StrmDefaultsConfig, StrmMode } from '../../types/config';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { inputCls, selectCls } from '../ui/styles';
 

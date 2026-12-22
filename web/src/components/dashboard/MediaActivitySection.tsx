@@ -1,6 +1,7 @@
 import { memo, useId, useState } from 'react';
 import { ArrowRight, ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
-import type { DashboardMediaResp, MediaActivityRecord, ModuleTabKey } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
+import type { DashboardMediaResp, MediaActivityRecord } from '../../types/dashboard';
 import { formatShortTime } from '../../utils/format';
 import { CollapsiblePanel } from '../ui/CollapsiblePanel';
 import { Skeleton } from '../ui/Status';

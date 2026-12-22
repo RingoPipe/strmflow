@@ -1,5 +1,5 @@
 import { Clock, Filter } from 'lucide-react';
-import type { SyncExecutionStats } from '../../types';
+import type { SyncExecutionStats } from '../../types/tasks';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { formatCompactTime, formatDuration } from '../../utils/format';
 import { Checkbox, FilterSelect } from '../ui/FormControls';

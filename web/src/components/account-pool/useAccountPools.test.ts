@@ -2,7 +2,11 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
-import type { AccountDriveRole, AccountHealthSnapshot, PoolSaEmailsResp } from '../../types';
+import type {
+  AccountDriveRole,
+  AccountHealthSnapshot,
+  PoolSaEmailsResp,
+} from '../../types/accounts';
 import { useAccountPools, type UseAccountPoolsParams } from './useAccountPools';
 import * as appDomainsStore from '../../stores/appDomainsStore';
 import { getToasts } from '../../stores/toastStore';

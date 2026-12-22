@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
-import type { DriveRecord, GoogleAccount } from '../../../types';
+import type { GoogleAccount } from '../../../types/accounts';
+import type { DriveRecord } from '../../../types/drives';
 import type { SaAuthModeState } from './useSaAuthModeState';
 import type { SaAuthFieldErrors, SaAuthFormValue, SaAuthModeVariant } from './types';
 

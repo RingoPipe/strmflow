@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeDrive } from '../../test/fixtures';
-import type { AccountHealthSnapshot } from '../../types';
+import type { AccountHealthSnapshot } from '../../types/accounts';
 import { AccountTableRow } from './AccountTableRow';
 
 function makeHealth(overrides: Partial<AccountHealthSnapshot> = {}): AccountHealthSnapshot {

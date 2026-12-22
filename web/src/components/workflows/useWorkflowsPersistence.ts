@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { WorkflowDefinition, WorkflowNodeRun, WorkflowRunRecord } from '../../types';
+import type { WorkflowDefinition, WorkflowNodeRun, WorkflowRunRecord } from '../../types/workflows';
 import { isAbortError } from '../../api/client';
 import { workflowsApi } from '../../api/workflows';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';

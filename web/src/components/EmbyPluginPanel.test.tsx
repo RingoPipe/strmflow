@@ -6,7 +6,8 @@ import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
 import { getToasts } from '../stores/toastStore';
 import { EmbyPluginPanel } from './EmbyPluginPanel';
 import { ConfirmProvider } from './ui/ConfirmDialog';
-import type { AppConfig, EmbyServerConfig, SyncTask } from '../types';
+import type { AppConfig, EmbyServerConfig } from '../types/config';
+import type { SyncTask } from '../types/tasks';
 import {
   installFetchRouter,
   jsonResponse,

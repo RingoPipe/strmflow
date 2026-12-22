@@ -1,12 +1,11 @@
+import type { AccountPool, GoogleAccount } from '../../types/accounts';
 import type {
-  AccountPool,
-  DriveRecord,
-  GoogleAccount,
   MetaConflictPolicy,
   MetaDownloadSource,
   MetaLocalOnlyPolicy,
-  SyncTask,
-} from '../../types';
+} from '../../types/config';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask } from '../../types/tasks';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';

@@ -2,7 +2,7 @@ import type React from 'react';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { ActiveJob } from '../../../types';
+import type { ActiveJob } from '../../../types/common';
 import { installFetchRouter, jsonResponse, makeDrive } from '../../../test/fixtures';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import type { DriveTreeController } from '../useDriveTree';

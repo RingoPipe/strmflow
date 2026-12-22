@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ActiveJob } from '../../types';
+import type { ActiveJob } from '../../types/common';
 import { authApi } from '../../api/auth';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useDriveJobs } from './useDriveJobs';

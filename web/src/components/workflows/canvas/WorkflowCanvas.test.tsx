@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkflowEdge, WorkflowNode } from '../../../types';
+import type { WorkflowEdge, WorkflowNode } from '../../../types/workflows';
 import * as workflowHelpers from '../../../utils/workflowHelpers';
 import { WorkflowCanvas } from '../../WorkflowCanvas';
 import { CanvasControls } from './CanvasControls';

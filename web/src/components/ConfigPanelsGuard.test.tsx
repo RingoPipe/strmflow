@@ -9,7 +9,7 @@ import { SystemSettingsPanel } from './system-settings';
 import { NotifyPipelinesPanel } from './notify-pipelines';
 import { StoragePanel } from './StoragePanel';
 import { EmbyPluginPanel } from './EmbyPluginPanel';
-import type { AppConfig } from '../types';
+import type { AppConfig } from '../types/config';
 import {
   installFetchRouter,
   makeAccount,

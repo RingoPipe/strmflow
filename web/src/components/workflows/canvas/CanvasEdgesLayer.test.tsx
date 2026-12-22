@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkflowEdge, WorkflowNode } from '../../../types';
+import type { WorkflowEdge, WorkflowNode } from '../../../types/workflows';
 import { CanvasEdgesLayer } from './CanvasEdgesLayer';
 import type { WiringState } from './useCanvasViewport';
 

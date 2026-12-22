@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
-import type { FmLocalOrganizeResp } from '../../../types';
+import type { FmLocalOrganizeResp } from '../../../types/filemanager';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import { notify } from '../../../stores/toastStore';

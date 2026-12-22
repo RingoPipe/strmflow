@@ -7,7 +7,7 @@ import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
 import { clearAllToasts, getToasts } from '../stores/toastStore';
 import { SystemSettingsPanel } from './system-settings';
 import { ConfirmProvider } from './ui/ConfirmDialog';
-import type { AppConfig } from '../types';
+import type { AppConfig } from '../types/config';
 import { installFetchRouter, makeConfig, makeOverview } from '../test/fixtures';
 
 function renderSettings(options?: {

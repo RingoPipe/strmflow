@@ -1,15 +1,11 @@
 import { memo } from 'react';
 import { ArrowRight, Check } from 'lucide-react';
-import type {
-  AccountHealthSnapshot,
-  AppConfig,
-  DashboardMediaResp,
-  PendingApprovalBatch,
-  DriveRecord,
-  ModuleTabKey,
-  OverviewResp,
-  SyncTask,
-} from '../../types';
+import type { AccountHealthSnapshot } from '../../types/accounts';
+import type { ModuleTabKey } from '../../types/common';
+import type { AppConfig } from '../../types/config';
+import type { DashboardMediaResp, OverviewResp } from '../../types/dashboard';
+import type { DriveRecord } from '../../types/drives';
+import type { PendingApprovalBatch, SyncTask } from '../../types/tasks';
 import { Skeleton } from '../ui/Status';
 
 interface DashboardKpiGridProps {

@@ -1,4 +1,4 @@
-import type { AccountPool } from '../../../types';
+import type { AccountPool } from '../../../types/accounts';
 import { formatNodeScale } from '../../../utils/format';
 import { DisclosureChevron } from '../../ui/CollapsiblePanel';
 import { MetaTag } from '../../ui/PrecisionPrimitives';

@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
-import type { FileManagerRoot } from '../../../types';
+import type { FileManagerRoot } from '../../../types/config';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { AddCustomRootModal } from './AddCustomRootModal';
 

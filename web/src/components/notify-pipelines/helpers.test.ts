@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { OutboundWebhookConfig } from '../../types';
+import type { OutboundWebhookConfig } from '../../types/config';
 import {
   DEFAULT_WEBHOOK_TEST_ACTION,
   DEFAULT_WEBHOOK_TEST_PATH,

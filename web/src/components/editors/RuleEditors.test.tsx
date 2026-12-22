@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { PathRule, RegexMappingRule } from '../../types';
+import type { PathRule, RegexMappingRule } from '../../types/common';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
 import { HeadersEditor, PathRulesEditor, RegexRulesEditor } from './RuleEditors';
 

@@ -1,5 +1,5 @@
 import { Check, Copy, Edit3, Trash2 } from 'lucide-react';
-import type { TelegramSavedTemplate } from '../../../types';
+import type { TelegramSavedTemplate } from '../../../types/config';
 
 export interface TelegramSavedTemplatesListProps {
   templates: TelegramSavedTemplate[];

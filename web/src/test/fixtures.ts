@@ -1,15 +1,10 @@
-import type {
-  AccountPool,
-  AppConfig,
-  DriveRecord,
-  FmEntry,
-  FmStorageMedium,
-  GoogleAccount,
-  OverviewResp,
-  PendingApprovalBatch,
-  SyncTask,
-  WorkflowDefinition,
-} from '../types';
+import type { AccountPool, GoogleAccount } from '../types/accounts';
+import type { AppConfig } from '../types/config';
+import type { OverviewResp } from '../types/dashboard';
+import type { DriveRecord } from '../types/drives';
+import type { FmEntry, FmStorageMedium } from '../types/filemanager';
+import type { PendingApprovalBatch, SyncTask } from '../types/tasks';
+import type { WorkflowDefinition } from '../types/workflows';
 import { fetchMock } from './setup';
 
 export function jsonResponse(body: unknown, status = 200): Response {

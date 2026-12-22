@@ -1,4 +1,4 @@
-import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
+import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types/accounts';
 
 export type AccountAuditItem = AccountAuditResp['items'][number];
 

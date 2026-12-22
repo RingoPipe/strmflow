@@ -3,7 +3,8 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { EmbyServerConfig, EmbyTestResult, SyncTask } from '../../types';
+import type { EmbyServerConfig, EmbyTestResult } from '../../types/config';
+import type { SyncTask } from '../../types/tasks';
 import { makeTask } from '../../test/fixtures';
 import { EmbyServerModal } from './EmbyServerModal';
 

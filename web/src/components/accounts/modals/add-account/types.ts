@@ -1,4 +1,5 @@
-import type { AppConfig, GoogleAccount, OAuthAppDraft } from '../../../../types';
+import type { GoogleAccount } from '../../../../types/accounts';
+import type { AppConfig, OAuthAppDraft } from '../../../../types/config';
 import type { OAuthPermSelection } from '../../oauthScopeHelpers';
 
 export type AddAccountTab = 'oauth' | 'rclone' | 'manual';

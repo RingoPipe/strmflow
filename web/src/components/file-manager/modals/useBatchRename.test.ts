@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { getToasts } from '../../../stores/toastStore';
 import { makeFmEntry } from '../../../test/fixtures';
-import type { FmBatchRenamePreviewRow, FmOpResult } from '../../../types';
+import type { FmBatchRenamePreviewRow, FmOpResult } from '../../../types/filemanager';
 import { useBatchRename } from './useBatchRename';
 
 function makePreviewRow(overrides: Partial<FmBatchRenamePreviewRow> = {}): FmBatchRenamePreviewRow {

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { OAuthAppDraft } from '../../../../types';
+import type { OAuthAppDraft } from '../../../../types/config';
 import { accountsApi } from '../../../../api/accounts';
 import { useFieldErrors } from '../../../../hooks/useFieldErrors';
 import { refreshAccountsDomain, refreshConfig } from '../../../../stores/appDomainsStore';

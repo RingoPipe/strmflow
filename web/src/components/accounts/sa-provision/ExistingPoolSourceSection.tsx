@@ -1,5 +1,5 @@
 import { Copy, Loader2 } from 'lucide-react';
-import type { AccountPool } from '../../../types';
+import type { AccountPool } from '../../../types/accounts';
 import { FieldSelect, FormRow } from '../../ui/FormControls';
 import { btnSecondaryCls, selectCls } from '../../ui/styles';
 import { CopySaEmailsBox } from '../CopySaEmailsBox';

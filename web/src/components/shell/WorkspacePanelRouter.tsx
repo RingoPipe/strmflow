@@ -1,6 +1,7 @@
 import { Suspense, memo, useCallback, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import type { ModuleTabKey, SyncTask, TaskFolderMapping } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
+import type { SyncTask, TaskFolderMapping } from '../../types/tasks';
 import { useBootstrapState } from '../../stores/appDomainsStore';
 import { Skeleton } from '../ui/Status';
 import { btnPrimaryCls } from '../ui/styles';

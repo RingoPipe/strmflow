@@ -2,9 +2,9 @@ import type {
   AccountDriveRole,
   AccountHealthSnapshot,
   AccountPool,
-  DriveRecord,
   GoogleAccount,
-} from '../../../types';
+} from '../../../types/accounts';
+import type { DriveRecord } from '../../../types/drives';
 import type { EditingPoolDraft } from '../../accounts/modals/PoolEditorModal';
 import { recommendPoolSizing } from '../poolScalePresets';
 import type { AccountPoolsController } from '../useAccountPools';
