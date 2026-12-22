@@ -3041,7 +3041,7 @@ impl SyncCoordinator {
             for (idx, item) in dl_items.into_iter().enumerate() {
                 let succeeded = dl_outcome.events.get(idx).is_some_and(|ev| ev.is_some());
                 if succeeded {
-                    if stats.sample_actions.len() < 40 {
+                    if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                         stats
                             .sample_actions
                             .push(format!("[放行超大元数据] {}", item.rel_path));

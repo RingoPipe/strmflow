@@ -264,4 +264,30 @@ describe('domain API modules', () => {
     });
     expect(calls[7].body.action).toBe('create');
   });
+
+  it('authApi.getDashboardMedia sanitizes limit to positive finite integers only', async () => {
+    const calls = installFetchRouter({}, () => ({ ok: true }));
+
+    await authApi.getDashboardMedia();
+    await authApi.getDashboardMedia({ includeEmby: false, limit: 50 });
+    await authApi.getDashboardMedia({ force: true, limit: 12.9 });
+    await authApi.getDashboardMedia({ limit: 0 });
+    await authApi.getDashboardMedia({ limit: -5 });
+    await authApi.getDashboardMedia({ limit: 0.7 });
+    await authApi.getDashboardMedia({ limit: Number.NaN });
+    await authApi.getDashboardMedia({ limit: Number.POSITIVE_INFINITY });
+    await authApi.getDashboardMedia({ limit: Number.NEGATIVE_INFINITY });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media?include_emby=false&limit=50',
+      'GET /api/dashboard/media?force=true&limit=12',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+    ]);
+  });
 });

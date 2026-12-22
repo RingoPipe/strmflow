@@ -422,7 +422,11 @@ pub fn format_oversized_meta_reason(count: usize, total_bytes: i64, limit_mb: u6
 #[serde(default)]
 pub struct CircuitBreakerMeta {
     /// "count" | "ratio" | "wipeout"
+    #[serde(default)]
     pub rule: String,
+    /// Optional origin tag such as "emby_webhook"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(default)]
     pub current_net_deletes: usize,
     #[serde(default)]
