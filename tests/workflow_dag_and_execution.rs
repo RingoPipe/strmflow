@@ -1699,3 +1699,865 @@ async fn test_internal_event_dispatch_filters_and_payload_forwarding() {
         .unwrap()
         .is_empty());
 }
+
+fn make_cloud_node(
+    drive_id: &str,
+    id: &str,
+    parent_id: &str,
+    name: &str,
+    is_dir: bool,
+    size: i64,
+    md5: &str,
+) -> strmflow::models::CloudNode {
+    strmflow::models::CloudNode {
+        id: id.to_string(),
+        drive_id: drive_id.to_string(),
+        parent_id: parent_id.to_string(),
+        name: name.to_string(),
+        mime_type: if is_dir {
+            "application/vnd.google-apps.folder".to_string()
+        } else {
+            "video/x-matroska".to_string()
+        },
+        is_dir,
+        size,
+        md5_checksum: md5.to_string(),
+        modified_time: 1_700_000_000,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    }
+}
+
+async fn seed_rw_dedupe_drive(
+    h: &TestHarness,
+    drive_id: &str,
+    acc_id: &str,
+    include_mismatch: bool,
+) -> strmflow::models::DriveRecord {
+    let mut acc = h.seed_account(acc_id).await;
+    acc.read_only_lock = false;
+    h.db.upsert_account(&acc).await.unwrap();
+    let drv = h.seed_drive(drive_id, acc_id, "tok_dd_0").await;
+
+    let mut nodes = vec![
+        make_cloud_node(drive_id, "fld_lib", drive_id, "Movies", true, 0, ""),
+        make_cloud_node(
+            drive_id,
+            "dup_id_1",
+            "fld_lib",
+            "Identical.mkv",
+            false,
+            4096,
+            "md5_same",
+        ),
+        make_cloud_node(
+            drive_id,
+            "dup_id_2",
+            "fld_lib",
+            "Identical.mkv",
+            false,
+            4096,
+            "md5_same",
+        ),
+    ];
+    if include_mismatch {
+        nodes.push(make_cloud_node(
+            drive_id,
+            "dup_mm_1",
+            "fld_lib",
+            "Mismatch.mkv",
+            false,
+            8192,
+            "md5_big",
+        ));
+        nodes.push(make_cloud_node(
+            drive_id,
+            "dup_mm_2",
+            "fld_lib",
+            "Mismatch.mkv",
+            false,
+            2048,
+            "md5_small",
+        ));
+    }
+    h.db.replace_drive_tree(&drv, &nodes).await.unwrap();
+    drv
+}
+
+#[tokio::test]
+async fn test_drive_dedupe_dag_dry_run_live_condition_and_template_interpolation() {
+    let h = TestHarness::new().await;
+    let stub = StubHttpServer::start().await;
+    seed_rw_dedupe_drive(&h, "drv_dd_dag", "acc_dd_dag", true).await;
+
+    let build_wf = |wf_id: &str, dry_run: bool| {
+        make_workflow(
+            wf_id,
+            "DedupePipeline",
+            vec![
+                make_node(
+                    "trig",
+                    "trigger_manual",
+                    json!({}),
+                    WorkflowErrorPolicy::Stop,
+                ),
+                make_node(
+                    "dedupe",
+                    "drive_dedupe",
+                    json!({
+                        "drive_id": "drv_dd_dag",
+                        "dry_run": dry_run,
+                        "size_mismatch_policy": "skip",
+                        "concurrency": 1
+                    }),
+                    WorkflowErrorPolicy::Stop,
+                ),
+                make_node(
+                    "cond_found",
+                    "condition",
+                    json!({ "rule": "prev_dedupe_found", "threshold": 2 }),
+                    WorkflowErrorPolicy::Stop,
+                ),
+                make_node(
+                    "hook_found",
+                    "http_request",
+                    json!({
+                        "method": "POST",
+                        "url": stub.capture_url(),
+                        "body": "dup={{dedupe_found}}|ch={{changed_count}}|sum={{summary}}"
+                    }),
+                    WorkflowErrorPolicy::Stop,
+                ),
+                make_node(
+                    "skip_branch",
+                    "delay",
+                    json!({ "seconds": 0 }),
+                    WorkflowErrorPolicy::Stop,
+                ),
+            ],
+            vec![
+                make_edge("e1", "trig", "out", "dedupe"),
+                make_edge("e2", "dedupe", "out", "cond_found"),
+                make_edge("e3", "cond_found", "true", "hook_found"),
+                make_edge("e4", "cond_found", "false", "skip_branch"),
+            ],
+        )
+    };
+
+    // Dry-run previews duplicate counts without mutating cloud files.
+    let dry_rec = execute_workflow(
+        &h.coord,
+        &build_wf("wf_dd_dry", true),
+        "Manual",
+        vec![],
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(dry_rec.status, "success");
+    let dry_dd = find_node(&dry_rec, "dedupe");
+    assert!(dry_dd.summary.starts_with("[预览] "));
+    assert_eq!(dry_dd.changed_count, 1);
+    assert_eq!(
+        find_node(&dry_rec, "cond_found").branch_taken.as_deref(),
+        Some("true")
+    );
+    assert_eq!(find_node(&dry_rec, "skip_branch").status, "skipped");
+    assert!(h.mock.patch_requests().is_empty());
+    let calls_after_dry = stub.calls();
+    assert_eq!(calls_after_dry.len(), 1);
+    assert!(
+        calls_after_dry[0].body.contains("dup=2|ch=1|sum="),
+        "expected interpolated dedupe_found=2 and changed_count=1, got: {}",
+        calls_after_dry[0].body
+    );
+
+    // Live run performs cloud PATCH mutations and propagates identical counts downstream.
+    let live_rec = execute_workflow(
+        &h.coord,
+        &build_wf("wf_dd_live", false),
+        "Manual",
+        vec![],
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(live_rec.status, "success");
+    let live_dd = find_node(&live_rec, "dedupe");
+    assert!(!live_dd.summary.contains("[预览]"));
+    assert_eq!(live_dd.changed_count, 1);
+    assert_eq!(
+        find_node(&live_rec, "cond_found").branch_taken.as_deref(),
+        Some("true")
+    );
+    assert_eq!(h.mock.patch_requests().len(), 1);
+    let calls_after_live = stub.calls();
+    assert_eq!(calls_after_live.len(), 2);
+    assert!(
+        calls_after_live[1].body.contains("dup=2|ch=1|sum="),
+        "expected interpolated live dedupe counts, got: {}",
+        calls_after_live[1].body
+    );
+}
+
+#[tokio::test]
+async fn test_drive_dedupe_patch_fault_stop_and_continue_error_policies() {
+    let h = TestHarness::new().await;
+    let stub = StubHttpServer::start().await;
+    seed_rw_dedupe_drive(&h, "drv_dd_err", "acc_dd_err", false).await;
+
+    // Fault both identical duplicate IDs so whichever item dedupe trashes produces rep.errors.
+    let fault = MockResponse::err(
+        StatusCode::BAD_REQUEST,
+        json!({ "error": { "code": 400, "message": "simulated trash failure" } }),
+    );
+    h.mock.set_patch_fault("dup_id_1", fault.clone());
+    h.mock.set_patch_fault("dup_id_2", fault);
+
+    let stop_wf = make_workflow(
+        "wf_dd_stop",
+        "DedupeStopOnError",
+        vec![
+            make_node(
+                "trig",
+                "trigger_manual",
+                json!({}),
+                WorkflowErrorPolicy::Stop,
+            ),
+            make_node(
+                "dedupe",
+                "drive_dedupe",
+                json!({ "drive_id": "drv_dd_err", "dry_run": false, "concurrency": 1 }),
+                WorkflowErrorPolicy::Stop,
+            ),
+            make_node(
+                "down_hook",
+                "http_request",
+                json!({ "method": "POST", "url": stub.capture_url(), "body": "should-not-run" }),
+                WorkflowErrorPolicy::Stop,
+            ),
+        ],
+        vec![
+            make_edge("e1", "trig", "out", "dedupe"),
+            make_edge("e2", "dedupe", "out", "down_hook"),
+        ],
+    );
+    let stop_rec = execute_workflow(&h.coord, &stop_wf, "Manual", vec![], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(stop_rec.status, "partial");
+    let stop_dd = find_node(&stop_rec, "dedupe");
+    assert_eq!(stop_dd.status, "failed");
+    assert!(
+        stop_dd.error.as_deref().unwrap_or("").contains("错误 1 条"),
+        "expected rep.errors bailout, got: {:?}",
+        stop_dd.error
+    );
+    assert_eq!(find_node(&stop_rec, "down_hook").status, "skipped");
+    assert!(stub.calls().is_empty());
+
+    let cont_wf = make_workflow(
+        "wf_dd_continue",
+        "DedupeContinueOnError",
+        vec![
+            make_node(
+                "trig",
+                "trigger_manual",
+                json!({}),
+                WorkflowErrorPolicy::Stop,
+            ),
+            make_node(
+                "dedupe",
+                "drive_dedupe",
+                json!({ "drive_id": "drv_dd_err", "dry_run": false, "concurrency": 1 }),
+                WorkflowErrorPolicy::Continue,
+            ),
+            make_node(
+                "cond_err",
+                "condition",
+                json!({ "rule": "prev_errors_empty" }),
+                WorkflowErrorPolicy::Stop,
+            ),
+            make_node(
+                "down_hook",
+                "http_request",
+                json!({ "method": "POST", "url": stub.capture_url(), "body": "continued" }),
+                WorkflowErrorPolicy::Stop,
+            ),
+        ],
+        vec![
+            make_edge("e1", "trig", "out", "dedupe"),
+            make_edge("e2", "dedupe", "out", "cond_err"),
+            make_edge("e3", "dedupe", "out", "down_hook"),
+        ],
+    );
+    let cont_rec = execute_workflow(&h.coord, &cont_wf, "Manual", vec![], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(cont_rec.status, "partial");
+    assert_eq!(find_node(&cont_rec, "dedupe").status, "failed");
+    assert_eq!(
+        find_node(&cont_rec, "cond_err").branch_taken.as_deref(),
+        Some("false")
+    );
+    assert_eq!(find_node(&cont_rec, "down_hook").status, "success");
+    assert_eq!(stub.calls().len(), 1);
+    assert_eq!(stub.calls()[0].body, "continued");
+}
+
+#[tokio::test]
+async fn test_drive_incremental_and_task_sync_incremental_api_multi_task_metrics() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc_inc").await;
+    let drv = h.seed_drive("drv_inc", "acc_inc", "tok_inc_0").await;
+
+    let strm_movies = h.temp_dir.path().join("strm_movies");
+    let strm_shows = h.temp_dir.path().join("strm_shows");
+    std::fs::create_dir_all(&strm_movies).unwrap();
+    std::fs::create_dir_all(&strm_shows).unwrap();
+
+    let mut task_movies = h.seed_task("task_movies", "drv_inc", "/Movies").await;
+    task_movies.cloud_monitor_folder_id = "fld_movies".to_string();
+    task_movies.strm_output_dir = strm_movies.to_string_lossy().to_string();
+    h.db.upsert_task(&task_movies).await.unwrap();
+
+    let mut task_shows = h.seed_task("task_shows", "drv_inc", "/Shows").await;
+    task_shows.cloud_monitor_folder_id = "fld_shows".to_string();
+    task_shows.strm_output_dir = strm_shows.to_string_lossy().to_string();
+    h.db.upsert_task(&task_shows).await.unwrap();
+
+    h.db.replace_drive_tree(
+        &drv,
+        &[
+            make_cloud_node("drv_inc", "fld_movies", "drv_inc", "Movies", true, 0, ""),
+            make_cloud_node("drv_inc", "fld_shows", "drv_inc", "Shows", true, 0, ""),
+        ],
+    )
+    .await
+    .unwrap();
+    h.db.refresh_drive_stats_and_token("drv_inc", "tok_inc_0")
+        .await
+        .unwrap();
+
+    let batch_both = MockResponse::ok(json!({
+        "newStartPageToken": "tok_inc_1",
+        "changes": [
+            { "fileId": "m1", "removed": false, "file": drive_video_json("m1", "fld_movies", "Movie1.mkv", 2_000_000) },
+            { "fileId": "s1", "removed": false, "file": drive_video_json("s1", "fld_shows", "Show1.mkv", 2_000_000) },
+            { "fileId": "s2", "removed": false, "file": drive_video_json("s2", "fld_shows", "Show2.mkv", 2_000_000) }
+        ]
+    }));
+
+    // Dry-run aggregates both tasks' preview counts without writing STRMs or advancing the token.
+    h.mock.push_changes(batch_both.clone());
+    let dry_wf = make_workflow(
+        "wf_inc_dry",
+        "DriveIncDry",
+        vec![make_node(
+            "inc",
+            "drive_incremental",
+            json!({ "drive_id": "drv_inc", "dry_run": true }),
+            WorkflowErrorPolicy::Stop,
+        )],
+        vec![],
+    );
+    let dry_rec = execute_workflow(&h.coord, &dry_wf, "Manual", vec![], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(dry_rec.status, "success");
+    let dry_node = find_node(&dry_rec, "inc");
+    assert_eq!(dry_node.strm_created, 3);
+    assert_eq!(dry_node.changed_count, 3);
+    assert!(dry_node.summary.contains("[演练]"));
+    assert!(!strm_movies.join("Movie1.strm").exists());
+    assert!(!strm_shows.join("Show1.strm").exists());
+    assert_eq!(
+        h.db.get_drive("drv_inc")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_inc_0"
+    );
+
+    // Live drive_incremental writes STRM files for both tasks, sums metrics, and advances the token.
+    h.mock.push_changes(batch_both);
+    let live_wf = make_workflow(
+        "wf_inc_live",
+        "DriveIncLive",
+        vec![make_node(
+            "inc",
+            "drive_incremental",
+            json!({ "drive_id": "drv_inc", "dry_run": false }),
+            WorkflowErrorPolicy::Stop,
+        )],
+        vec![],
+    );
+    let live_rec = execute_workflow(&h.coord, &live_wf, "Manual", vec![], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(live_rec.status, "success");
+    let live_node = find_node(&live_rec, "inc");
+    assert_eq!(live_node.strm_created, 3);
+    assert_eq!(live_node.changed_count, 3);
+    assert!(!live_node.summary.contains("[演练]"));
+    assert!(strm_movies.join("Movie1.strm").exists());
+    assert!(strm_shows.join("Show1.strm").exists());
+    assert!(strm_shows.join("Show2.strm").exists());
+    assert_eq!(
+        h.db.get_drive("drv_inc")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_inc_1"
+    );
+
+    // Incremental task_sync filters metrics strictly to the requested task.
+    h.mock.push_changes(MockResponse::ok(json!({
+        "newStartPageToken": "tok_inc_2",
+        "changes": [
+            { "fileId": "m2", "removed": false, "file": drive_video_json("m2", "fld_movies", "Movie2.mkv", 2_000_000) },
+            { "fileId": "s3", "removed": false, "file": drive_video_json("s3", "fld_shows", "Show3.mkv", 2_000_000) },
+            { "fileId": "s4", "removed": false, "file": drive_video_json("s4", "fld_shows", "Show4.mkv", 2_000_000) }
+        ]
+    })));
+    let task_inc_wf = make_workflow(
+        "wf_task_inc_filter",
+        "TaskIncFilter",
+        vec![make_node(
+            "ts",
+            "task_sync",
+            json!({ "task_id": "task_movies", "mode": "incremental_api", "dry_run": false }),
+            WorkflowErrorPolicy::Stop,
+        )],
+        vec![],
+    );
+    let filter_rec = execute_workflow(&h.coord, &task_inc_wf, "Manual", vec![], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(filter_rec.status, "success");
+    let filter_node = find_node(&filter_rec, "ts");
+    assert_eq!(filter_node.strm_created, 1);
+    assert_eq!(filter_node.changed_count, 1);
+    assert!(strm_movies.join("Movie2.strm").exists());
+    assert!(strm_shows.join("Show3.strm").exists());
+
+    // Zero-match fallback when changes only affect a sibling task on the same drive.
+    h.mock.push_changes(MockResponse::ok(json!({
+        "newStartPageToken": "tok_inc_3",
+        "changes": [
+            { "fileId": "s5", "removed": false, "file": drive_video_json("s5", "fld_shows", "Show5.mkv", 2_000_000) }
+        ]
+    })));
+    let zero_rec = execute_workflow(&h.coord, &task_inc_wf, "Manual", vec![], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(zero_rec.status, "success");
+    let zero_node = find_node(&zero_rec, "ts");
+    assert_eq!(zero_node.strm_created, 0);
+    assert_eq!(zero_node.strm_deleted, 0);
+    assert_eq!(zero_node.changed_count, 0);
+    assert!(strm_shows.join("Show5.strm").exists());
+    assert_eq!(
+        h.db.get_drive("drv_inc")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_inc_3"
+    );
+}
+
+#[tokio::test]
+async fn test_drive_pull_tree_workflow_cancel_and_timeout_release_locks() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc_pull_gate").await;
+    h.seed_drive("drv_pull_gate", "acc_pull_gate", "").await;
+    h.mock.set_default_start_page_token("tok_pg_1");
+
+    // Cancel mid-flight while paused at /drive/v3/files gate, then verify follow-up pull succeeds.
+    {
+        let (arrived, proceed) = h.mock.set_files_gate(1);
+        let wf = make_workflow(
+            "wf_pull_cancel",
+            "PullCancel",
+            vec![make_node(
+                "pull",
+                "drive_pull_tree",
+                json!({ "drive_id": "drv_pull_gate" }),
+                WorkflowErrorPolicy::Stop,
+            )],
+            vec![],
+        );
+        let coord_run = h.coord.clone();
+        let handle = tokio::spawn(async move {
+            execute_workflow(&coord_run, &wf, "Manual", vec![], json!({})).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+            .await
+            .expect("drive_pull_tree should reach files gate");
+        let wf_job_id = wait_for_workflow_job_phase(
+            &h.coord,
+            "wf_pull_cancel",
+            |_| true,
+            "drive_pull_tree active workflow",
+        )
+        .await;
+        h.coord.cancel_job(&wf_job_id).unwrap();
+        proceed.notify_one();
+
+        let rec = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("cancelled drive_pull_tree workflow must exit")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.status, "cancelled");
+        assert!(h.coord.list_active_jobs().is_empty());
+
+        h.mock.push_files(MockResponse::ok(json!({ "files": [] })));
+        let _ = h.mock.set_files_gate(99);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            h.coord.pull_drive_full_tree("drv_pull_gate"),
+        )
+        .await
+        .expect("follow-up pull_drive_full_tree should acquire lock immediately")
+        .unwrap();
+    }
+
+    // Timeout mid-flight while paused at /drive/v3/files gate, then verify follow-up pull succeeds.
+    {
+        let (arrived, proceed) = h.mock.set_files_gate(1);
+        let wf = make_workflow(
+            "wf_pull_timeout",
+            "PullTimeout",
+            vec![make_node(
+                "pull",
+                "drive_pull_tree",
+                json!({ "drive_id": "drv_pull_gate", "timeout_secs": 0.08 }),
+                WorkflowErrorPolicy::Stop,
+            )],
+            vec![],
+        );
+        let coord_run = h.coord.clone();
+        let handle = tokio::spawn(async move {
+            execute_workflow(&coord_run, &wf, "Manual", vec![], json!({})).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+            .await
+            .expect("timed-out drive_pull_tree should reach files gate");
+        let rec = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("timed-out drive_pull_tree workflow must exit")
+            .unwrap()
+            .unwrap();
+        proceed.notify_one();
+        assert_eq!(rec.status, "failed");
+        assert!(find_node(&rec, "pull")
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("超时"));
+        assert!(h.coord.list_active_jobs().is_empty());
+
+        h.mock.push_files(MockResponse::ok(json!({ "files": [] })));
+        let _ = h.mock.set_files_gate(99);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            h.coord.pull_drive_full_tree("drv_pull_gate"),
+        )
+        .await
+        .expect("follow-up pull_drive_full_tree after timeout should acquire lock")
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn test_drive_dedupe_workflow_cancel_and_timeout_release_locks() {
+    let h = TestHarness::new().await;
+    seed_rw_dedupe_drive(&h, "drv_dd_gate", "acc_dd_gate", false).await;
+
+    // Cancel mid-flight while paused at PATCH gate, then verify follow-up dedupe acquires lock.
+    {
+        let (arrived, proceed) = h.mock.set_patch_gate(1);
+        let wf = make_workflow(
+            "wf_dd_cancel",
+            "DedupeCancel",
+            vec![make_node(
+                "dedupe",
+                "drive_dedupe",
+                json!({ "drive_id": "drv_dd_gate", "dry_run": false, "concurrency": 1 }),
+                WorkflowErrorPolicy::Stop,
+            )],
+            vec![],
+        );
+        let coord_run = h.coord.clone();
+        let handle = tokio::spawn(async move {
+            execute_workflow(&coord_run, &wf, "Manual", vec![], json!({})).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+            .await
+            .expect("drive_dedupe should reach PATCH gate");
+        let wf_job_id = wait_for_workflow_job_phase(
+            &h.coord,
+            "wf_dd_cancel",
+            |_| true,
+            "drive_dedupe active workflow",
+        )
+        .await;
+        h.coord.cancel_job(&wf_job_id).unwrap();
+        proceed.notify_one();
+
+        let rec = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("cancelled drive_dedupe workflow must exit")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.status, "cancelled");
+        assert!(h.coord.list_active_jobs().is_empty());
+
+        let _ = h.mock.set_patch_gate(99);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            h.coord.reconcile_drive_duplicates(
+                "drv_dd_gate",
+                &strmflow::models::DriveDedupeOptions::default(),
+            ),
+        )
+        .await
+        .expect("follow-up dedupe after cancel should acquire maintenance lock")
+        .unwrap();
+    }
+
+    // Re-seed duplicate pair and verify timeout_secs releases maintenance lock cleanly.
+    seed_rw_dedupe_drive(&h, "drv_dd_gate", "acc_dd_gate", false).await;
+    {
+        let (arrived, proceed) = h.mock.set_patch_gate(1);
+        let wf = make_workflow(
+            "wf_dd_timeout",
+            "DedupeTimeout",
+            vec![make_node(
+                "dedupe",
+                "drive_dedupe",
+                json!({
+                    "drive_id": "drv_dd_gate",
+                    "dry_run": false,
+                    "concurrency": 1,
+                    "timeout_secs": 0.05
+                }),
+                WorkflowErrorPolicy::Stop,
+            )],
+            vec![],
+        );
+        let coord_run = h.coord.clone();
+        let handle = tokio::spawn(async move {
+            execute_workflow(&coord_run, &wf, "Manual", vec![], json!({})).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+            .await
+            .expect("timed-out drive_dedupe should reach PATCH gate");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        proceed.notify_one();
+
+        let rec = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("timed-out drive_dedupe workflow must exit")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.status, "failed");
+        assert!(find_node(&rec, "dedupe")
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("超时"));
+        assert!(h.coord.list_active_jobs().is_empty());
+
+        let _ = h.mock.set_patch_gate(99);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            h.coord.reconcile_drive_duplicates(
+                "drv_dd_gate",
+                &strmflow::models::DriveDedupeOptions::default(),
+            ),
+        )
+        .await
+        .expect("follow-up dedupe after timeout should acquire maintenance lock")
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn test_task_sync_workflow_cancel_and_timeout_release_locks() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc_ts_gate").await;
+    let drv = h.seed_drive("drv_ts_gate", "acc_ts_gate", "tok_ts_0").await;
+
+    let mut task = h.seed_task("task_ts_gate", "drv_ts_gate", "/Movies").await;
+    task.cloud_monitor_folder_id = "fld_movies".to_string();
+    task.download_missing_meta = true;
+    task.meta_download_source = strmflow::models::MetaDownloadSource::DriveApi;
+    task.meta_exts = ".nfo".to_string();
+    h.db.upsert_task(&task).await.unwrap();
+
+    let mut nfo_node = make_cloud_node(
+        "drv_ts_gate",
+        "meta_gate_1",
+        "fld_movies",
+        "Movie.nfo",
+        false,
+        24,
+        "md5_nfo_1",
+    );
+    nfo_node.mime_type = "text/xml".to_string();
+    h.db.replace_drive_tree(
+        &drv,
+        &[
+            make_cloud_node(
+                "drv_ts_gate",
+                "fld_movies",
+                "drv_ts_gate",
+                "Movies",
+                true,
+                0,
+                "",
+            ),
+            make_cloud_node(
+                "drv_ts_gate",
+                "vid_gate_1",
+                "fld_movies",
+                "Movie.mkv",
+                false,
+                2_000_000,
+                "md5_vid_1",
+            ),
+            nfo_node,
+        ],
+    )
+    .await
+    .unwrap();
+    h.db.refresh_drive_stats_and_token("drv_ts_gate", "tok_ts_0")
+        .await
+        .unwrap();
+    h.mock
+        .set_file_media("meta_gate_1", StatusCode::OK, b"<movie/>".to_vec());
+
+    // Cancel mid-flight while paused at file_by_id metadata download gate.
+    {
+        let (arrived, proceed) = h.mock.set_file_by_id_gate(1);
+        let wf = make_workflow(
+            "wf_ts_cancel",
+            "TaskSyncCancel",
+            vec![make_node(
+                "ts",
+                "task_sync",
+                json!({ "task_id": "task_ts_gate", "mode": "full_tree", "dry_run": false }),
+                WorkflowErrorPolicy::Stop,
+            )],
+            vec![],
+        );
+        let coord_run = h.coord.clone();
+        let handle = tokio::spawn(async move {
+            execute_workflow(&coord_run, &wf, "Manual", vec![], json!({})).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+            .await
+            .expect("task_sync should reach file_by_id gate");
+        let wf_job_id = wait_for_workflow_job_phase(
+            &h.coord,
+            "wf_ts_cancel",
+            |_| true,
+            "task_sync active workflow",
+        )
+        .await;
+        h.coord.cancel_job(&wf_job_id).unwrap();
+        proceed.notify_one();
+
+        let rec = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("cancelled task_sync workflow must exit")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.status, "cancelled");
+        assert!(h.coord.list_active_jobs().is_empty());
+
+        let _ = h.mock.set_file_by_id_gate(99);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            h.coord.run_task_full_sync(
+                "task_ts_gate",
+                strmflow::models::SyncTriggerMode::FullTree,
+                false,
+                false,
+            ),
+        )
+        .await
+        .expect("follow-up task_sync after cancel should acquire strm_dir_locks")
+        .unwrap();
+    }
+
+    // Timeout mid-flight while paused at file_by_id metadata download gate.
+    {
+        let _ = std::fs::remove_file(h.strm_dir.join("Movie.nfo"));
+        let (arrived, proceed) = h.mock.set_file_by_id_gate(1);
+        let wf = make_workflow(
+            "wf_ts_timeout",
+            "TaskSyncTimeout",
+            vec![make_node(
+                "ts",
+                "task_sync",
+                json!({
+                    "task_id": "task_ts_gate",
+                    "mode": "full_tree",
+                    "dry_run": false,
+                    "timeout_secs": 0.05
+                }),
+                WorkflowErrorPolicy::Stop,
+            )],
+            vec![],
+        );
+        let coord_run = h.coord.clone();
+        let handle = tokio::spawn(async move {
+            execute_workflow(&coord_run, &wf, "Manual", vec![], json!({})).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+            .await
+            .expect("timed-out task_sync should reach file_by_id gate");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        proceed.notify_one();
+
+        let rec = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("timed-out task_sync workflow must exit")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec.status, "failed");
+        assert!(find_node(&rec, "ts")
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("超时"));
+        assert!(h.coord.list_active_jobs().is_empty());
+
+        let _ = h.mock.set_file_by_id_gate(99);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            h.coord.run_task_full_sync(
+                "task_ts_gate",
+                strmflow::models::SyncTriggerMode::FullTree,
+                false,
+                false,
+            ),
+        )
+        .await
+        .expect("follow-up task_sync after timeout should acquire strm_dir_locks")
+        .unwrap();
+    }
+}
