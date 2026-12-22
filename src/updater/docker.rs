@@ -1268,11 +1268,19 @@ mod unix_impl {
         runtime: &DockerRuntimeInfo,
         target_image: &str,
     ) -> Result<(DockerSelfUpdateOutcome, Option<String>)> {
+        let started = std::time::Instant::now();
         let pulled_image_id = pull_image(socket_path, target_image).await?;
         if !pulled_image_id.is_empty()
             && pulled_image_id == runtime.current_image_id
             && target_image == runtime.current_image
         {
+            tracing::info!(
+                component = "docker_updater",
+                stage = "pull_image",
+                target_image = %target_image,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "Pulled Docker image matches running container image; skipping helper launch"
+            );
             return Ok((DockerSelfUpdateOutcome::AlreadyCurrentImage, None));
         }
 
@@ -1291,6 +1299,14 @@ mod unix_impl {
         )
         .await?;
         if !(200..300).contains(&create_st) {
+            tracing::warn!(
+                component = "docker_updater",
+                stage = "create_helper",
+                target_image = %target_image,
+                status = create_st,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "Failed to create Docker self-update helper container"
+            );
             bail!(
                 "创建自更新辅助容器失败 (HTTP {}): {}",
                 create_st,
@@ -1315,6 +1331,15 @@ mod unix_impl {
         match start_res {
             Ok((start_st, _)) if (200..300).contains(&start_st) => {}
             Ok((start_st, start_body)) => {
+                tracing::warn!(
+                    component = "docker_updater",
+                    stage = "start_helper",
+                    target_image = %target_image,
+                    helper_id = %helper_id,
+                    status = start_st,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "Failed to start Docker self-update helper container; cleaning up"
+                );
                 let _ = docker_request(
                     socket_path,
                     "DELETE",
@@ -1330,6 +1355,15 @@ mod unix_impl {
                 );
             }
             Err(err) => {
+                tracing::warn!(
+                    component = "docker_updater",
+                    stage = "start_helper",
+                    target_image = %target_image,
+                    helper_id = %helper_id,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    error = %err,
+                    "Transport error while starting Docker self-update helper container; cleaning up"
+                );
                 let _ = docker_request(
                     socket_path,
                     "DELETE",
@@ -1341,6 +1375,15 @@ mod unix_impl {
                 return Err(err).context("启动自更新辅助容器请求失败");
             }
         }
+
+        tracing::info!(
+            component = "docker_updater",
+            stage = "start_helper",
+            target_image = %target_image,
+            helper_id = %helper_id,
+            duration_ms = started.elapsed().as_millis() as u64,
+            "Started Docker self-update helper container"
+        );
 
         Ok((
             DockerSelfUpdateOutcome::Started(format!(
