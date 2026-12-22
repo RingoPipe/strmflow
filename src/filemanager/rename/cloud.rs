@@ -11,7 +11,7 @@ use anyhow::{anyhow, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
 type CloudRenameItem = (String, String, String, Option<CloudNode>, Option<String>);
 type CloudRenameOutcome =
@@ -51,10 +51,24 @@ pub(super) async fn rename_cloud_item(
             &new_name,
         )
         .await?;
-    let outcome = coord
+    let should_fallback = match coord
         .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerRename", 1)
-        .await?;
-    if outcome.should_write_sqlite_fallback() {
+        .await
+    {
+        Ok(outcome) => outcome.should_write_sqlite_fallback(),
+        Err(e) => {
+            coord.emit_log(
+                "WARN",
+                "FileManager",
+                format!(
+                    "云端项目 '{}' ({}) 已重命名为 '{}'，但重命名后同步追平失败: {}",
+                    old_node.name, old_node.id, new_name, e
+                ),
+            );
+            false
+        }
+    };
+    if should_fallback {
         let item_id_w = old_node.id.clone();
         let new_name_w = new_name.clone();
         let new_path = {
@@ -154,14 +168,31 @@ async fn spawn_cloud_rename_tasks(
     write_pool: Arc<CloudWritePool>,
     prepared: Vec<CloudRenameItem>,
     streams: usize,
-) -> Result<Vec<JoinHandle<CloudRenameOutcome>>> {
+) -> Result<JoinSet<CloudRenameOutcome>> {
     let sem = Arc::new(Semaphore::new(streams));
-    let mut handles = Vec::with_capacity(prepared.len());
+    let mut join_set = JoinSet::new();
+    let mut shutdown_rx = coord.shutdown_rx();
     for (id, old_name, clean_new, old_node, old_p) in prepared {
-        let permit = sem.clone().acquire_owned().await?;
+        if coord.is_shutting_down() {
+            join_set.abort_all();
+            break;
+        }
+        let permit = tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                join_set.abort_all();
+                break;
+            }
+            permit = sem.clone().acquire_owned() => permit?,
+        };
+        if coord.is_shutting_down() {
+            drop(permit);
+            join_set.abort_all();
+            break;
+        }
         let gdrive = coord.gdrive.clone();
         let pool = Arc::clone(&write_pool);
-        handles.push(tokio::spawn(async move {
+        join_set.spawn(async move {
             let _permit = permit;
             match gdrive
                 .rename_file_pooled(pool.call_ctx(), &pool.drive_id, &id, &clean_new)
@@ -170,28 +201,56 @@ async fn spawn_cloud_rename_tasks(
                 Ok(_) => Ok((id, old_name, clean_new, old_node, old_p)),
                 Err(e) => Err(format!("{} -> {}: {}", old_name, clean_new, e)),
             }
-        }));
+        });
     }
-    Ok(handles)
+    Ok(join_set)
 }
 
 async fn collect_cloud_rename_results(
     coord: &SyncCoordinator,
     drive_id: &str,
-    handles: Vec<JoinHandle<CloudRenameOutcome>>,
+    mut join_set: JoinSet<CloudRenameOutcome>,
     out: &mut FmOpResult,
 ) -> Vec<RcloneRefreshHint> {
     let mut succeeded_items = Vec::new();
-    for h in handles {
-        match h.await {
-            Ok(Ok(item)) => succeeded_items.push(item),
-            Ok(Err(e)) => {
-                out.failed += 1;
-                out.errors.push(e);
+    let mut shutdown_rx = coord.shutdown_rx();
+    loop {
+        if coord.is_shutting_down() {
+            join_set.abort_all();
+            while let Some(res) = join_set.try_join_next() {
+                if let Ok(Ok(item)) = res {
+                    succeeded_items.push(item);
+                }
             }
-            Err(e) => {
-                out.failed += 1;
-                out.errors.push(format!("重命名任务异常: {}", e));
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                join_set.abort_all();
+                while let Some(res) = join_set.try_join_next() {
+                    if let Ok(Ok(item)) = res {
+                        succeeded_items.push(item);
+                    }
+                }
+                break;
+            }
+            res = join_set.join_next() => {
+                let Some(res) = res else {
+                    break;
+                };
+                match res {
+                    Ok(Ok(item)) => succeeded_items.push(item),
+                    Ok(Err(e)) => {
+                        out.failed += 1;
+                        out.errors.push(e);
+                    }
+                    Err(e) if e.is_cancelled() => {}
+                    Err(e) => {
+                        out.failed += 1;
+                        out.errors.push(format!("重命名任务异常: {}", e));
+                    }
+                }
             }
         }
     }
@@ -522,5 +581,305 @@ mod tests {
 
         srv.abort();
         coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_rename_cloud_item_returns_ok_when_reconcile_fails_after_drive_write() {
+        use axum::http::StatusCode;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("fm_rename_reconcile_err.db")).unwrap();
+
+        let app = Router::new()
+            .route(
+                "/drive/v3/files/:id",
+                patch(
+                    |Path(id): Path<String>| async move { Json(serde_json::json!({ "id": id })) },
+                ),
+            )
+            .route(
+                "/drive/v3/changes",
+                get(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": { "message": "changes unavailable" } })),
+                    )
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let acc = GoogleAccount {
+            id: "acc_ren_err".into(),
+            name: "RenErrAcc".into(),
+            email: "ren_err@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv_ren_err".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "RenErrDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_ren_err_1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 1,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        })
+        .await
+        .unwrap();
+        db.upsert_nodes_batch(&[CloudNode {
+            id: "ren_err_1".into(),
+            drive_id: "drv_ren_err".into(),
+            parent_id: "drv_ren_err".into(),
+            name: "OldName.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1024,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }])
+        .await
+        .unwrap();
+
+        let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+        gdrive.seed_test_access_token(&acc.id, "tok_ren_err");
+        let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+        rename_cloud_item(&coord, "drv_ren_err", "ren_err_1", "NewName.mkv".into())
+            .await
+            .expect(
+                "rename_cloud_item must succeed when Drive rename committed despite reconcile error",
+            );
+        assert_eq!(
+            db.get_node("ren_err_1").await.unwrap().unwrap().name,
+            "OldName.mkv",
+            "tokenized gd_nodes must remain untouched when reconcile fails"
+        );
+        assert!(
+            coord
+                .log_ring
+                .lock()
+                .iter()
+                .any(|e| e.level == "WARN" && e.message.contains("同步追平失败")),
+            "expected WARN log for non-fatal reconcile error"
+        );
+
+        srv.abort();
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_batch_cloud_rename_aborts_on_drop_and_shutdown() {
+        use std::time::Duration;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("fm_batch_rename_cancel.db")).unwrap();
+        let acc = GoogleAccount {
+            id: "acc_brc".into(),
+            name: "BrcAcc".into(),
+            email: "brc@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: Some(500.0),
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv_brc".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "BrcDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 12,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        })
+        .await
+        .unwrap();
+
+        let mut nodes = Vec::new();
+        let mut rows = Vec::new();
+        for i in 0..12usize {
+            let id = format!("brc_{:02}", i);
+            let old_name = format!("Old{:02}.mkv", i);
+            let new_name = format!("New{:02}.mkv", i);
+            nodes.push(CloudNode {
+                id: id.clone(),
+                drive_id: "drv_brc".into(),
+                parent_id: "drv_brc".into(),
+                name: old_name.clone(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            });
+            rows.push(FmBatchRenamePreviewRow {
+                id,
+                old_name,
+                new_name,
+                changed: true,
+                conflict: None,
+            });
+        }
+        db.upsert_nodes_batch(&nodes).await.unwrap();
+        let row_refs: Vec<&FmBatchRenamePreviewRow> = rows.iter().collect();
+
+        let patch_hits = Arc::new(AtomicUsize::new(0));
+        let patch_hits_c = Arc::clone(&patch_hits);
+        let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(0usize);
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+
+        let app = Router::new().route(
+            "/drive/v3/files/:id",
+            patch(move |Path(id): Path<String>| {
+                let hits = Arc::clone(&patch_hits_c);
+                let entered = entered_tx.clone();
+                let mut rel = release_rx.clone();
+                async move {
+                    let count = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = entered.send(count);
+                    let _ = rel.wait_for(|&v| v).await;
+                    Json(serde_json::json!({ "id": id }))
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+        gdrive.seed_test_access_token(&acc.id, "tok_brc");
+
+        // Dropping the batch rename future mid-batch aborts queued tasks via JoinSet::drop.
+        let coord_drop = SyncCoordinator::new(
+            db.clone(),
+            gdrive.clone(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        {
+            let fut = execute_cloud_batch_rename(
+                &coord_drop,
+                "drv_brc",
+                &row_refs,
+                FmOpResult {
+                    succeeded: 0,
+                    failed: 0,
+                    messages: Vec::new(),
+                    errors: Vec::new(),
+                },
+            );
+            tokio::pin!(fut);
+            tokio::select! {
+                _ = &mut fut => panic!("batch rename should wait on release gate"),
+                res = entered_rx.wait_for(|&n| n >= 1) => {
+                    res.unwrap();
+                }
+            }
+        }
+        release_tx.send(true).unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let hits_after_drop = patch_hits.load(Ordering::SeqCst);
+        assert!(
+            hits_after_drop < rows.len(),
+            "dropping batch rename must abort remaining tasks, got {}/{}",
+            hits_after_drop,
+            rows.len()
+        );
+        coord_drop.shutdown_log_writer().await;
+
+        // Signalling shutdown_rx mid-batch aborts remaining rename tasks promptly.
+        patch_hits.store(0, Ordering::SeqCst);
+        release_tx.send(false).unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let coord_sd = SyncCoordinator::new(db, gdrive, IntegrationDispatcher::new().unwrap())
+            .with_shutdown_rx(shutdown_rx);
+        let fut = execute_cloud_batch_rename(
+            &coord_sd,
+            "drv_brc",
+            &row_refs,
+            FmOpResult {
+                succeeded: 0,
+                failed: 0,
+                messages: Vec::new(),
+                errors: Vec::new(),
+            },
+        );
+        tokio::pin!(fut);
+        tokio::select! {
+            _ = &mut fut => panic!("batch rename should wait before shutdown"),
+            res = entered_rx.wait_for(|&n| n >= 1) => {
+                res.unwrap();
+            }
+        }
+        shutdown_tx.send(true).unwrap();
+        let out = tokio::time::timeout(Duration::from_secs(5), fut)
+            .await
+            .expect("batch rename must exit promptly on shutdown")
+            .unwrap();
+        let hits_after_shutdown = patch_hits.load(Ordering::SeqCst);
+        assert!(
+            hits_after_shutdown < rows.len(),
+            "shutdown must abort remaining rename tasks, got {}/{} (succeeded={})",
+            hits_after_shutdown,
+            rows.len(),
+            out.succeeded
+        );
+
+        srv.abort();
+        coord_sd.shutdown_log_writer().await;
     }
 }
