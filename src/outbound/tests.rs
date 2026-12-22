@@ -1,5 +1,9 @@
+use super::allowlist::parse_bool_str;
 use super::*;
+use parking_lot::RwLock;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 
@@ -161,7 +165,7 @@ fn strict_mode_blocks_private_and_loopback_unless_allowlisted_while_keeping_meta
     assert!(policy.validate_url("http://10.0.5.10:5572/rc/noop").is_ok());
     assert!(policy.validate_url("http://[fd00::42]:5244/").is_ok());
 
-    // AWS IPv6 IMDSv2 remains unconditionally blocked even when fd00::/8 is allowlisted!
+    // AWS IPv6 IMDSv2 remains unconditionally blocked even when fd00::/8 is allowlisted
     assert!(policy
         .validate_url("http://[fd00:ec2::254]/latest/meta-data/")
         .is_err());
@@ -221,7 +225,7 @@ async fn dns_rebinding_is_blocked_at_resolution_time_before_connecting() {
         }
     });
 
-    // 1. Default policy blocks DNS rebinding to cloud metadata (169.254.169.254)
+    // Default policy blocks DNS rebinding to cloud metadata (169.254.169.254)
     let default_policy = Arc::new(RwLock::new(OutboundPolicy::default()));
     let meta_calls = Arc::new(AtomicUsize::new(0));
     let meta_calls_clone = meta_calls.clone();
@@ -251,7 +255,7 @@ async fn dns_rebinding_is_blocked_at_resolution_time_before_connecting() {
         meta_err
     );
 
-    // 2. Strict policy blocks DNS rebinding to loopback before any TCP connection
+    // Strict policy blocks DNS rebinding to loopback before any TCP connection
     let strict_policy = Arc::new(RwLock::new(OutboundPolicy::from_options(true, &[])));
     let resolve_calls = Arc::new(AtomicUsize::new(0));
     let calls_clone = resolve_calls.clone();
