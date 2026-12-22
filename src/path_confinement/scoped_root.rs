@@ -84,6 +84,11 @@ impl ScopedRootValidator {
         &self.resolved_base
     }
 
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) fn set_resolved_base_for_test(&mut self, resolved_base: PathBuf) {
+        self.resolved_base = resolved_base;
+    }
+
     /// Returns the number of verified non-symlink parent directories currently cached.
     pub fn verified_dir_count(&self) -> usize {
         self.verified_dirs.len()
