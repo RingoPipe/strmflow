@@ -17,10 +17,21 @@ const EMBY_DEFAULT_ROOT_TASK_NAME: &str = "默认 STRM 根目录";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmbyDeleteOutcome {
     Deleted(PathBuf),
-    CircuitBreakerTriggered { path: PathBuf, batch_id: String },
+    CircuitBreakerTriggered {
+        path: PathBuf,
+        batch_id: String,
+    },
     NotFound,
     Rejected,
     SemaphoreClosed,
+    TimedOut {
+        stage: &'static str,
+    },
+    ShuttingDown,
+    IoError {
+        operation: &'static str,
+        message: String,
+    },
 }
 
 struct MatchedEmbyTarget {
@@ -34,6 +45,15 @@ enum EmbyTargetResolution {
     Matched(Box<MatchedEmbyTarget>),
     NotFound,
     Rejected,
+    IoError {
+        operation: &'static str,
+        message: String,
+    },
+}
+
+enum BoundedWait<T> {
+    Ready(T),
+    Outcome(EmbyDeleteOutcome),
 }
 
 fn resolve_emby_delete_target(
@@ -46,13 +66,27 @@ fn resolve_emby_delete_target(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return EmbyTargetResolution::NotFound;
         }
-        Err(_) => return EmbyTargetResolution::Rejected,
+        Err(e) => {
+            return EmbyTargetResolution::IoError {
+                operation: "symlink_metadata",
+                message: e.to_string(),
+            };
+        }
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
         return EmbyTargetResolution::Rejected;
     }
-    let Ok(canonical_target) = crate::path_utils::canonicalize_clean(candidate) else {
-        return EmbyTargetResolution::Rejected;
+    let canonical_target = match crate::path_utils::canonicalize_clean(candidate) {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return EmbyTargetResolution::NotFound;
+        }
+        Err(e) => {
+            return EmbyTargetResolution::IoError {
+                operation: "canonicalize",
+                message: e.to_string(),
+            };
+        }
     };
     if !canonical_target.is_file() {
         return EmbyTargetResolution::Rejected;
@@ -144,6 +178,103 @@ impl EmbyBreakerScope {
 }
 
 impl SyncCoordinator {
+    async fn acquire_emby_fs_permit_until(
+        &self,
+        blocking_fs_semaphore: &Arc<tokio::sync::Semaphore>,
+        deadline: tokio::time::Instant,
+        stage: &'static str,
+    ) -> BoundedWait<tokio::sync::OwnedSemaphorePermit> {
+        if self.is_shutting_down() {
+            return BoundedWait::Outcome(EmbyDeleteOutcome::ShuttingDown);
+        }
+        let mut shutdown_rx = self.shutdown_rx();
+        tokio::select! {
+            biased;
+            _ = super::wait_for_shutdown(&mut shutdown_rx) => {
+                BoundedWait::Outcome(EmbyDeleteOutcome::ShuttingDown)
+            }
+            res = tokio::time::timeout_at(deadline, Arc::clone(blocking_fs_semaphore).acquire_owned()) => {
+                match res {
+                    Ok(Ok(permit)) => BoundedWait::Ready(permit),
+                    Ok(Err(_)) => BoundedWait::Outcome(EmbyDeleteOutcome::SemaphoreClosed),
+                    Err(_) => BoundedWait::Outcome(EmbyDeleteOutcome::TimedOut { stage }),
+                }
+            }
+        }
+    }
+
+    async fn run_emby_blocking<T, F>(
+        &self,
+        blocking_fs_semaphore: &Arc<tokio::sync::Semaphore>,
+        permit_stage: &'static str,
+        exec_stage: &'static str,
+        join_err_label: &'static str,
+        f: F,
+    ) -> Result<BoundedWait<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let deadline = tokio::time::Instant::now() + self.blocking_fs_interactive_timeout();
+        let permit = match self
+            .acquire_emby_fs_permit_until(blocking_fs_semaphore, deadline, permit_stage)
+            .await
+        {
+            BoundedWait::Ready(permit) => permit,
+            BoundedWait::Outcome(outcome) => return Ok(BoundedWait::Outcome(outcome)),
+        };
+
+        let mut shutdown_rx = self.shutdown_rx();
+        // Move the semaphore permit into the blocking task so it stays held if awaiting times out.
+        let handle = tokio::task::spawn_blocking(move || {
+            let _fs_permit = permit;
+            f()
+        });
+
+        tokio::select! {
+            biased;
+            _ = super::wait_for_shutdown(&mut shutdown_rx) => {
+                Ok(BoundedWait::Outcome(EmbyDeleteOutcome::ShuttingDown))
+            }
+            res = tokio::time::timeout_at(deadline, handle) => {
+                match res {
+                    Ok(Ok(value)) => Ok(BoundedWait::Ready(value)),
+                    Ok(Err(join_err)) => Err(anyhow!("{}: {}", join_err_label, join_err)),
+                    Err(_) => Ok(BoundedWait::Outcome(EmbyDeleteOutcome::TimedOut {
+                        stage: exec_stage,
+                    })),
+                }
+            }
+        }
+    }
+
+    async fn lock_emby_strm_dirs_bounded(
+        &self,
+        lock_dirs: &[PathBuf],
+    ) -> Result<BoundedWait<super::StrmDirLockGuard>> {
+        if self.is_shutting_down() {
+            return Ok(BoundedWait::Outcome(EmbyDeleteOutcome::ShuttingDown));
+        }
+        let mut shutdown_rx = self.shutdown_rx();
+        let timeout_dur = self.blocking_fs_interactive_timeout();
+        tokio::select! {
+            biased;
+            _ = super::wait_for_shutdown(&mut shutdown_rx) => {
+                Ok(BoundedWait::Outcome(EmbyDeleteOutcome::ShuttingDown))
+            }
+            res = tokio::time::timeout(
+                timeout_dur,
+                self.lock_for_strm_dirs_cancellable(lock_dirs, None),
+            ) => match res {
+                Ok(Ok(guard)) => Ok(BoundedWait::Ready(guard)),
+                Ok(Err(err)) => Err(err),
+                Err(_) => Ok(BoundedWait::Outcome(EmbyDeleteOutcome::TimedOut {
+                    stage: "strm_dir_lock",
+                })),
+            }
+        }
+    }
+
     async fn check_emby_circuit_breaker(
         &self,
         scope: &EmbyBreakerScope,
@@ -178,11 +309,39 @@ impl SyncCoordinator {
         let disk_existing_strms = if matches!(scan_req, CircuitBreakerScanRequirement::NotNeeded) {
             0
         } else {
-            let Ok(_fs_permit) = Arc::clone(blocking_fs_semaphore).acquire_owned().await else {
-                return Ok(Some(EmbyDeleteOutcome::SemaphoreClosed));
+            let deadline = tokio::time::Instant::now() + self.blocking_fs_interactive_timeout();
+            let permit = match self
+                .acquire_emby_fs_permit_until(
+                    blocking_fs_semaphore,
+                    deadline,
+                    "circuit_breaker_scan_permit",
+                )
+                .await
+            {
+                BoundedWait::Ready(permit) => permit,
+                BoundedWait::Outcome(early) => return Ok(Some(early)),
             };
-            Self::count_existing_strms_for_breaker(scan_req, recent, scope.strm_roots.clone())
-                .await?
+            let mut shutdown_rx = self.shutdown_rx();
+            let scan_fut = async move {
+                let _fs_permit = permit;
+                Self::count_existing_strms_for_breaker(scan_req, recent, scope.strm_roots.clone())
+                    .await
+            };
+            tokio::select! {
+                biased;
+                _ = super::wait_for_shutdown(&mut shutdown_rx) => {
+                    return Ok(Some(EmbyDeleteOutcome::ShuttingDown));
+                }
+                res = tokio::time::timeout_at(deadline, scan_fut) => match res {
+                    Ok(Ok(count)) => count,
+                    Ok(Err(err)) => return Err(err),
+                    Err(_) => {
+                        return Ok(Some(EmbyDeleteOutcome::TimedOut {
+                            stage: "circuit_breaker_scan",
+                        }));
+                    }
+                }
+            }
         };
         let total_existing_strms = disk_existing_strms.saturating_add(recent);
         let Some(trigger) = Self::evaluate_circuit_breaker_with_window(
@@ -227,6 +386,9 @@ impl SyncCoordinator {
         candidate: &Path,
         blocking_fs_semaphore: &Arc<tokio::sync::Semaphore>,
     ) -> Result<EmbyDeleteOutcome> {
+        if self.is_shutting_down() {
+            return Ok(EmbyDeleteOutcome::ShuttingDown);
+        }
         let tasks = match self.db.list_tasks().await {
             Ok(tasks) => tasks,
             Err(err) => {
@@ -240,30 +402,47 @@ impl SyncCoordinator {
         };
         let cfg_bg = cfg.clone();
         let cand_bg = candidate.to_path_buf();
-        let resolution = {
-            let Ok(_fs_permit) = Arc::clone(blocking_fs_semaphore).acquire_owned().await else {
-                return Ok(EmbyDeleteOutcome::SemaphoreClosed);
-            };
-            tokio::task::spawn_blocking(move || {
-                resolve_emby_delete_target(&cand_bg, &cfg_bg, &tasks)
-            })
-            .await
-            .map_err(|e| anyhow!("解析 Emby 删除路径任务异常: {}", e))?
+        let resolution = match self
+            .run_emby_blocking(
+                blocking_fs_semaphore,
+                "resolve_target_permit",
+                "resolve_target",
+                "解析 Emby 删除路径任务异常",
+                move || resolve_emby_delete_target(&cand_bg, &cfg_bg, &tasks),
+            )
+            .await?
+        {
+            BoundedWait::Ready(resolution) => resolution,
+            BoundedWait::Outcome(early) => return Ok(early),
         };
 
         let matched = match resolution {
             EmbyTargetResolution::Matched(m) => m,
             EmbyTargetResolution::NotFound => return Ok(EmbyDeleteOutcome::NotFound),
             EmbyTargetResolution::Rejected => return Ok(EmbyDeleteOutcome::Rejected),
+            EmbyTargetResolution::IoError { operation, message } => {
+                self.emit_log(
+                    "WARN",
+                    "DeleteGuard",
+                    format!(
+                        "解析 Emby 删除目标时发生文件系统 I/O 错误 ({}, {}): {}",
+                        operation,
+                        candidate.display(),
+                        message
+                    ),
+                );
+                return Ok(EmbyDeleteOutcome::IoError { operation, message });
+            }
         };
 
         let mut lock_dirs = vec![matched.raw_root.clone()];
         if !crate::path_utils::path_eq(&matched.raw_root, &matched.canonical_root) {
             lock_dirs.push(matched.canonical_root.clone());
         }
-        let _fs_guard = self
-            .lock_for_strm_dirs_cancellable(&lock_dirs, None)
-            .await?;
+        let _fs_guard = match self.lock_emby_strm_dirs_bounded(&lock_dirs).await? {
+            BoundedWait::Ready(guard) => guard,
+            BoundedWait::Outcome(early) => return Ok(early),
+        };
 
         let breaker_scope = EmbyBreakerScope::from_match(&matched, cfg);
         if let Some(early_outcome) = self
@@ -287,50 +466,120 @@ impl SyncCoordinator {
         };
         let candidate_exec = candidate.to_path_buf();
         let canonical_root = matched.canonical_root.clone();
-        let outcome = {
-            let Ok(_fs_permit) = Arc::clone(blocking_fs_semaphore).acquire_owned().await else {
-                return Ok(EmbyDeleteOutcome::SemaphoreClosed);
-            };
-            tokio::task::spawn_blocking(move || {
-                let meta = match std::fs::symlink_metadata(&candidate_exec) {
-                    Ok(m) => m,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        return EmbyDeleteOutcome::NotFound;
+        let (outcome, gc_err) = match self
+            .run_emby_blocking(
+                blocking_fs_semaphore,
+                "delete_strm_permit",
+                "delete_strm",
+                "执行 Emby 删除本地 STRM 任务异常",
+                move || {
+                    let meta = match std::fs::symlink_metadata(&candidate_exec) {
+                        Ok(m) => m,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            return (EmbyDeleteOutcome::NotFound, None);
+                        }
+                        Err(e) => {
+                            return (
+                                EmbyDeleteOutcome::IoError {
+                                    operation: "symlink_metadata",
+                                    message: e.to_string(),
+                                },
+                                None,
+                            );
+                        }
+                    };
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        return (EmbyDeleteOutcome::Rejected, None);
                     }
-                    Err(_) => return EmbyDeleteOutcome::Rejected,
-                };
-                if meta.file_type().is_symlink() || !meta.is_file() {
-                    return EmbyDeleteOutcome::Rejected;
-                }
-                let Ok(canonical_strm) = crate::path_utils::canonicalize_clean(&candidate_exec)
-                else {
-                    return EmbyDeleteOutcome::Rejected;
-                };
-                if !canonical_strm.is_file()
-                    || !crate::path_utils::path_strictly_within(&canonical_strm, &canonical_root)
-                {
-                    return EmbyDeleteOutcome::Rejected;
-                }
-                if std::fs::remove_file(&canonical_strm).is_ok() {
-                    if enable_gc {
-                        let _ = gc_after_strm_deleted(
-                            &canonical_root,
+                    let canonical_strm =
+                        match crate::path_utils::canonicalize_clean(&candidate_exec) {
+                            Ok(path) => path,
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                return (EmbyDeleteOutcome::NotFound, None);
+                            }
+                            Err(e) => {
+                                return (
+                                    EmbyDeleteOutcome::IoError {
+                                        operation: "canonicalize",
+                                        message: e.to_string(),
+                                    },
+                                    None,
+                                );
+                            }
+                        };
+                    if !canonical_strm.is_file()
+                        || !crate::path_utils::path_strictly_within(
                             &canonical_strm,
-                            protect_subs,
-                            clean_empty,
-                            false,
-                        );
+                            &canonical_root,
+                        )
+                    {
+                        return (EmbyDeleteOutcome::Rejected, None);
                     }
-                    EmbyDeleteOutcome::Deleted(canonical_strm)
-                } else {
-                    EmbyDeleteOutcome::NotFound
-                }
-            })
-            .await
-            .map_err(|e| anyhow!("执行 Emby 删除本地 STRM 任务异常: {}", e))?
+                    match std::fs::remove_file(&canonical_strm) {
+                        Ok(()) => {
+                            let gc_err = if enable_gc {
+                                gc_after_strm_deleted(
+                                    &canonical_root,
+                                    &canonical_strm,
+                                    protect_subs,
+                                    clean_empty,
+                                    false,
+                                )
+                                .err()
+                                .map(|err| err.to_string())
+                            } else {
+                                None
+                            };
+                            (EmbyDeleteOutcome::Deleted(canonical_strm), gc_err)
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            (EmbyDeleteOutcome::NotFound, None)
+                        }
+                        Err(e) => (
+                            EmbyDeleteOutcome::IoError {
+                                operation: "remove_file",
+                                message: e.to_string(),
+                            },
+                            None,
+                        ),
+                    }
+                },
+            )
+            .await?
+        {
+            BoundedWait::Ready(result) => result,
+            BoundedWait::Outcome(early) => return Ok(early),
         };
 
-        if matches!(outcome, EmbyDeleteOutcome::Deleted(_)) {
+        if let EmbyDeleteOutcome::IoError {
+            operation,
+            ref message,
+        } = outcome
+        {
+            self.emit_log(
+                "WARN",
+                "DeleteGuard",
+                format!(
+                    "执行 Emby 删除本地 STRM 时发生文件系统 I/O 错误 ({}, {}): {}",
+                    operation,
+                    candidate.display(),
+                    message
+                ),
+            );
+        }
+
+        if let EmbyDeleteOutcome::Deleted(ref canonical_strm) = outcome {
+            if let Some(err_msg) = gc_err {
+                self.emit_log(
+                    "WARN",
+                    "EmbyDeleteSync",
+                    format!(
+                        "清理已删除 STRM 关联元数据失败 ({}): {}",
+                        canonical_strm.display(),
+                        err_msg
+                    ),
+                );
+            }
             if let Err(err) = self.record_task_deletes(&breaker_scope.task_id, 1).await {
                 self.emit_log(
                     "WARN",
