@@ -1,4 +1,6 @@
-import { Checkbox, ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
+import { Checkbox } from '../../ui/FormControls';
+import { ScrollableTable } from '../../ui/ScrollableTable';
+import { tableTdCls, tableThCls } from '../../ui/styles';
 import { stickyHeaderScrollCls } from '../../ui/styles';
 import {
   auditStatusBadge,

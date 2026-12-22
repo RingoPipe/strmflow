@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { CloudNode, TaskFolderMapping } from '../../types';
-import { Modal, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { Modal } from '../ui/Modal';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { CloudDirTree } from '../shared/CloudDirTree';
 import { useCloudTreeBrowser } from '../shared/useCloudTreeBrowser';
 

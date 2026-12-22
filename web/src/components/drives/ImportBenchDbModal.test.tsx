@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { installFetchRouter, jsonResponse, makeAccount } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { ImportBenchDbModal } from './ImportBenchDbModal';
 import type { DriveTreeController } from './useDriveTree';
 

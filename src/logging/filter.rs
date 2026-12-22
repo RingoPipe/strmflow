@@ -1,0 +1,109 @@
+use clap::ValueEnum;
+use std::sync::Arc;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LogFormat {
+    Text,
+    Json,
+}
+
+pub type LogFilterReloader = Arc<dyn Fn(EnvFilter) -> Result<(), String> + Send + Sync>;
+
+fn is_standard_env_filter_level(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "trace" | "debug" | "info" | "warn" | "error" | "off"
+    )
+}
+
+/// Parses a StrmFlow `LoggingConfig.log_level` (a named level such as `quiet`, `trace`,
+/// `debug`, `info`, `warn`, `warning`, `error`, `off`, or valid `EnvFilter` directives with
+/// `target=level` entries) into a `tracing_subscriber::EnvFilter`.
+pub fn try_env_filter_from_log_level(level: &str) -> Result<EnvFilter, String> {
+    let trimmed = level.trim();
+    if trimmed.is_empty() {
+        return Err("logging.log_level cannot be empty".to_string());
+    }
+    let normalized = match trimmed.to_ascii_lowercase().as_str() {
+        "quiet" => Some("warn"),
+        "trace" => Some("trace"),
+        "debug" => Some("debug"),
+        "info" => Some("info"),
+        "warn" | "warning" => Some("warn"),
+        "error" => Some("error"),
+        "off" => Some("off"),
+        _ => None,
+    };
+    if let Some(named) = normalized {
+        return EnvFilter::try_new(named)
+            .map_err(|e| format!("invalid logging.log_level '{}': {}", trimmed, e));
+    }
+
+    if !trimmed.contains('=') {
+        return Err(format!(
+            "invalid logging.log_level '{}': expected one of quiet, trace, debug, info, warn, warning, error, off, or an EnvFilter directive (e.g. strmflow=debug)",
+            trimmed
+        ));
+    }
+
+    for directive in trimmed.split(',') {
+        let part = directive.trim();
+        if part.is_empty() {
+            return Err(format!(
+                "invalid logging.log_level '{}': empty directive segment",
+                trimmed
+            ));
+        }
+        if let Some((target, value)) = part.split_once('=') {
+            if target.trim().is_empty() || value.trim().is_empty() {
+                return Err(format!(
+                    "invalid logging.log_level '{}': malformed directive '{}'",
+                    trimmed, part
+                ));
+            }
+        } else if !is_standard_env_filter_level(part) {
+            return Err(format!(
+                "invalid logging.log_level '{}': unknown bare directive '{}'",
+                trimmed, part
+            ));
+        }
+    }
+
+    EnvFilter::try_new(trimmed)
+        .map_err(|e| format!("invalid logging.log_level '{}': {}", trimmed, e))
+}
+
+/// Maps a StrmFlow `LoggingConfig.log_level` (e.g. `quiet`, `info`, `debug`, or a full
+/// `EnvFilter` directive) to a `tracing_subscriber::EnvFilter`, falling back to `info`
+/// if a legacy database row contains an invalid value.
+pub fn env_filter_from_log_level(level: &str) -> EnvFilter {
+    try_env_filter_from_log_level(level).unwrap_or_else(|_| EnvFilter::new("info"))
+}
+
+/// Initializes the global `tracing` subscriber in either plain text or JSON format,
+/// returning a type-erased handle that reloads the `EnvFilter` live at runtime.
+pub fn init_tracing(format: LogFormat, initial_filter: EnvFilter) -> LogFilterReloader {
+    let (filter_layer, reload_handle) = tracing_subscriber::reload::Layer::new(initial_filter);
+    let reloader: LogFilterReloader =
+        Arc::new(move |new_filter| reload_handle.reload(new_filter).map_err(|e| e.to_string()));
+
+    match format {
+        LogFormat::Text => {
+            tracing_subscriber::registry()
+                .with(filter_layer)
+                .with(tracing_subscriber::fmt::layer())
+                .init();
+        }
+        LogFormat::Json => {
+            tracing_subscriber::registry()
+                .with(filter_layer)
+                .with(tracing_subscriber::fmt::layer().json())
+                .init();
+        }
+    }
+
+    reloader
+}

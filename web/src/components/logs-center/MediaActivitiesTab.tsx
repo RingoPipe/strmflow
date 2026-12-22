@@ -1,18 +1,13 @@
 import { ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { MediaActivityRecord } from '../../types';
 import { formatCompactTime } from '../../utils/format';
-import {
-  LiveStatus,
-  MetaTag,
-  PathDisplay,
-  SearchField,
-  SkeletonListRows,
-  StatusDotLabel,
-  TabPanel,
-  ToggleButton,
-  ToggleButtonGroup,
-  Toolbar,
-} from '../UiPrimitives';
+import { LiveStatus, SkeletonListRows } from '../ui/Status';
+import { MetaTag, StatusDotLabel } from '../ui/PrecisionPrimitives';
+import { PathDisplay } from '../ui/PathDisplay';
+import { SearchField } from '../ui/FormControls';
+import { TabPanel } from '../ui/UnderlineTabs';
+import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
+import { Toolbar } from '../ui/Layout';
 import type { MediaKindFilter } from './logsCenterTypes';
 
 interface MediaActivitiesTabProps {

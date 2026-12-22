@@ -6,7 +6,7 @@ import type { ActiveJob } from '../../types';
 import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
 import { setActiveJobsSnapshot } from '../../stores/activeJobsStore';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { ActiveJobsBanner, JobStatusAnnouncer } from './ActiveJobsBanner';
 import { ToastViewport } from './ToastViewport';
 

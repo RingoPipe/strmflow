@@ -5,7 +5,7 @@ import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../../types';
 import { installFetchRouter, makeConfig } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { LoggingPolicySection } from './LoggingPolicySection';
 
 describe('LoggingPolicySection', () => {

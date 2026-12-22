@@ -1,7 +1,8 @@
 import type { AccountPool, DriveRecord, GoogleAccount, SyncTask } from '../../types';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
-import { FieldInput, FormRow, Switch, inputCls } from '../UiPrimitives';
+import { FieldInput, FormRow, Switch } from '../ui/FormControls';
+import { inputCls } from '../ui/styles';
 import { countWritableAccountsForDrive } from './taskFormHelpers';
 
 export function TaskScheduleTab({

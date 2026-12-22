@@ -1,7 +1,17 @@
 use super::*;
+use crate::models::LoggingConfig;
 use axum::{routing::get, Router};
-use chrono::TimeZone;
+use chrono::{Local, NaiveDate, TimeZone, Utc};
+use parking_lot::Mutex;
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
 use tower::ServiceExt;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::EnvFilter;
 
 #[derive(Clone, Default)]
 struct SharedBuf(Arc<Mutex<Vec<u8>>>);
@@ -1150,5 +1160,94 @@ fn test_cleanup_remove_file_failures_recorded_by_tracker_and_warn_without_tracke
     for line in &standalone_lines {
         assert_eq!(line["level"].as_str(), Some("WARN"));
         assert_eq!(line["fields"]["operation"].as_str(), Some("remove_file"));
+    }
+}
+
+mod log_level_tests {
+    use super::*;
+
+    #[test]
+    fn test_try_env_filter_from_log_level_accepts_named_levels_and_directives() {
+        assert_eq!(
+            try_env_filter_from_log_level("quiet").unwrap().to_string(),
+            "warn"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level(" QUIET ")
+                .unwrap()
+                .to_string(),
+            "warn"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("trace").unwrap().to_string(),
+            "trace"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("debug").unwrap().to_string(),
+            "debug"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("info").unwrap().to_string(),
+            "info"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("warn").unwrap().to_string(),
+            "warn"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("WARNING")
+                .unwrap()
+                .to_string(),
+            "warn"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("error").unwrap().to_string(),
+            "error"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("off").unwrap().to_string(),
+            "off"
+        );
+
+        let multi = try_env_filter_from_log_level("strmflow=debug,tower_http=warn")
+            .unwrap()
+            .to_string();
+        assert!(multi.contains("strmflow=debug"), "got {}", multi);
+        assert!(multi.contains("tower_http=warn"), "got {}", multi);
+
+        let mixed = try_env_filter_from_log_level("info,strmflow=debug")
+            .unwrap()
+            .to_string();
+        assert!(mixed.contains("info"), "got {}", mixed);
+        assert!(mixed.contains("strmflow=debug"), "got {}", mixed);
+    }
+
+    #[test]
+    fn test_try_env_filter_from_log_level_rejects_empty_bare_and_malformed_values() {
+        for invalid in [
+            "",
+            "   ",
+            "verbose",
+            "invalid_level",
+            "[[[invalid",
+            "strmflow=notalevel",
+            "strmflow=",
+            "=debug",
+            "strmflow=debug,",
+            ",strmflow=debug",
+            "strmflow=debug,unknown_bare",
+        ] {
+            assert!(
+                try_env_filter_from_log_level(invalid).is_err(),
+                "expected '{}' to be rejected",
+                invalid
+            );
+            assert_eq!(
+                env_filter_from_log_level(invalid).to_string(),
+                "info",
+                "legacy fallback for '{}' should be info",
+                invalid
+            );
+        }
     }
 }

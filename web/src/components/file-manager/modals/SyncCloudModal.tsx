@@ -1,17 +1,9 @@
 import { FolderSync, Loader2, Play } from 'lucide-react';
 import type { FmEntry, MetaConflictPolicy, MetaDownloadSource, SyncTask } from '../../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FormField,
-  Modal,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
 import { SyncCloudAdvancedSection } from './SyncCloudAdvancedSection';
 import { type SyncPresetKey, useSyncCloudModal } from './useSyncCloudModal';
 
@@ -67,7 +59,7 @@ export function SyncCloudModal({
     {
       key: 'strm_only',
       title: '仅同步 STRM',
-      desc: '跳过元数据，极速生成/更新 STRM',
+      desc: '跳过元数据，仅生成或更新 STRM',
     },
     {
       key: 'force_overwrite',

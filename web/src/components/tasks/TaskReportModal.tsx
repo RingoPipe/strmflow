@@ -6,14 +6,11 @@ import type {
   SyncTask,
   SyncTriggerMode,
 } from '../../types';
-import {
-  Modal,
-  PathDisplay,
-  ScrollableRegion,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  useConfirm,
-} from '../UiPrimitives';
+import { Modal } from '../ui/Modal';
+import { PathDisplay } from '../ui/PathDisplay';
+import { ScrollableRegion } from '../ui/ScrollableRegion';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
+import { useConfirm } from '../ui/ConfirmDialog';
 
 export function TaskReportModal({
   open = true,

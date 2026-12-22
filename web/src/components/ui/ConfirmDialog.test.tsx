@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { runSessionResetHandlers } from '../../stores/sessionResetRegistry';
-import { ConfirmModal, ConfirmProvider } from '../UiPrimitives';
+import { ConfirmDialog as ConfirmModal, ConfirmProvider } from '../ui/ConfirmDialog';
 import { useConfirm } from './ConfirmDialog';
 
 function ConfirmHarness({ options }: { options: Parameters<ReturnType<typeof useConfirm>>[0] }) {

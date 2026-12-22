@@ -64,10 +64,11 @@ export const integrationsApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  testMoviePilot: (cfg: MoviePilotConfig) =>
+  testMoviePilot: (cfg: MoviePilotConfig, opts?: ApiRequestOptions) =>
     req<MoviePilotTestResult>('/api/moviepilot/test', {
       method: 'POST',
       body: JSON.stringify(cfg),
+      signal: opts?.signal,
     }),
   syncMoviePilotTemplates: (cfg: MoviePilotConfig, opts?: ApiRequestOptions) =>
     req<MoviePilotTestResult>('/api/moviepilot/sync-templates', {
@@ -75,15 +76,19 @@ export const integrationsApi = {
       body: JSON.stringify(cfg),
       signal: opts?.signal,
     }),
-  testMoviePilotParse: (payload: {
-    sample: string;
-    media_kind?: string;
-    movie_rename_format: string;
-    tv_rename_format: string;
-  }) =>
+  testMoviePilotParse: (
+    payload: {
+      sample: string;
+      media_kind?: string;
+      movie_rename_format: string;
+      tv_rename_format: string;
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<MpTemplateParseResult>('/api/moviepilot/test-parse', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal: opts?.signal,
     }),
 
   // Notification & Downstream Testers + Quick Actions

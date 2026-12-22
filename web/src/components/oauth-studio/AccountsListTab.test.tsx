@@ -11,7 +11,7 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../../types';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { AccountsListTab } from './AccountsListTab';
 import { useAccountListState } from './useAccountListState';
 

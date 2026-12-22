@@ -1,6 +1,7 @@
 import type { AccountPool } from '../../../types';
 import { formatNodeScale } from '../../../utils/format';
-import { DisclosureChevron, MetaTag } from '../../UiPrimitives';
+import { DisclosureChevron } from '../../ui/CollapsiblePanel';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
 import { strategyLabel } from '../poolScalePresets';
 import type { PoolDriveSelection } from './poolListHelpers';
 

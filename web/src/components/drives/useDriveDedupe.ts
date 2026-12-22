@@ -8,7 +8,7 @@ import type {
 import { isAbortError } from '../../api/client';
 import { drivesApi } from '../../api/drives';
 import type { AppDomainKey } from '../../hooks/useAppDomains';
-import { useConfirm } from '../UiPrimitives';
+import { useConfirm } from '../ui/ConfirmDialog';
 import { DEFAULT_DEDUPE_OPTS } from './driveHelpers';
 import { getErrorMessage } from '../../utils/error';
 

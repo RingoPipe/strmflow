@@ -1,4 +1,4 @@
-import { LiveStatus } from './UiPrimitives';
+import { LiveStatus } from './ui/Status';
 import { SaProvisionReceipt } from './accounts/SaProvisionReceipt';
 import { SaAuthExecutionPanel } from './accounts/sa-provision/SaAuthExecutionPanel';
 import { formatSaProvisionReceiptSummary } from './accounts/sa-provision/saProvisionHelpers';

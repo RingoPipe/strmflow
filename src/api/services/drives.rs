@@ -170,10 +170,22 @@ async fn finalize_drive_settings_update(
     if let Some(cleared) = outcome.cleared_watch {
         if let Some(old_acc) = old_watch_acc {
             if !cleared.channel_id.is_empty() && !cleared.resource_id.is_empty() {
-                let _ = coord
+                if let Err(stop_err) = coord
                     .gdrive
-                    .stop_watch_channel(&old_acc, &cleared.channel_id, &cleared.resource_id)
-                    .await;
+                    .stop_watch_channel_interactive(
+                        &old_acc,
+                        &cleared.channel_id,
+                        &cleared.resource_id,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        drive_id = %drive.drive_id,
+                        channel_id = %cleared.channel_id,
+                        error = %stop_err,
+                        "Failed to stop previous watch channel after watch account update"
+                    );
+                }
             }
         }
         let new_label =

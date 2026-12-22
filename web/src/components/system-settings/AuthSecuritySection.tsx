@@ -13,15 +13,10 @@ import {
 import { setBrandIcon } from '../../stores/brandIconStore';
 import { BRAND_ICON_PRESETS, normalizeBrandIcon, type BrandIconId } from '../shell/brandIcons';
 import { BrandLogo } from '../shell/BrandLogo';
-import { SegmentedControl } from '../ui/PrecisionPrimitives';
-import {
-  FieldInput,
-  FormRow,
-  SecretInput,
-  Switch,
-  btnSecondaryCls,
-  inputCls,
-} from '../UiPrimitives';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { FieldInput, FormRow, Switch } from '../ui/FormControls';
+import { SecretInput } from '../ui/SecretInput';
+import { btnSecondaryCls, inputCls } from '../ui/styles';
 
 interface AuthSecuritySectionProps {
   draft: AppConfig;

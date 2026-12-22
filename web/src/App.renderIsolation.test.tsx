@@ -71,7 +71,7 @@ vi.mock('./components/file-manager/FilePaneView', async (importOriginal) => {
 import { App } from './App';
 import { HeaderStatusMetrics } from './components/shell/AppHeader';
 import { SidebarIndexedNodes } from './components/shell/AppNavigation';
-import { ConfirmProvider } from './components/UiPrimitives';
+import { ConfirmProvider } from './components/ui/ConfirmDialog';
 import { setActiveJobsSnapshot } from './stores/activeJobsStore';
 import { setOverviewSnapshot } from './stores/overviewStore';
 import { dismissToast, notify } from './stores/toastStore';

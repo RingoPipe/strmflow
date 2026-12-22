@@ -5,14 +5,9 @@ import type {
   GoogleAccount,
   SaProvisionAuthMode,
 } from '../../../types';
-import {
-  FieldSelect,
-  FormRow,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnSecondaryCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldSelect, FormRow } from '../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnSecondaryCls, selectCls } from '../../ui/styles';
 import { DriveCheckStatusBadge } from './DriveCheckStatusBadge';
 import { ManualDriveGrantNotice } from './ManualDriveGrantNotice';
 import {

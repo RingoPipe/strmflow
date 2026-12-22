@@ -1,4 +1,5 @@
-import { FilterSelect, PaginationNav } from '../UiPrimitives';
+import { FilterSelect } from '../ui/FormControls';
+import { PaginationNav } from '../ui/PaginationNav';
 import { ACCOUNT_PAGE_SIZE_OPTIONS } from './accountListHelpers';
 import type { AccountPageItem } from './types';
 

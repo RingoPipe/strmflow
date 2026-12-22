@@ -2,13 +2,10 @@ import { useId } from 'react';
 import { Plus, Save } from 'lucide-react';
 import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
-import {
-  LazyModalPresence,
-  PageHeader,
-  TabPanel,
-  UnderlineTabs,
-  btnPrimaryCls,
-} from './UiPrimitives';
+import { LazyModalPresence } from './ui/LazyModalPresence';
+import { PageHeader } from './ui/PageHeader';
+import { TabPanel, UnderlineTabs } from './ui/UnderlineTabs';
+import { btnPrimaryCls } from './ui/styles';
 import { EmbyForceRefreshTab } from './emby-plugin/EmbyForceRefreshTab';
 import { EmbyServerModal } from './emby-plugin/EmbyServerModal';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';

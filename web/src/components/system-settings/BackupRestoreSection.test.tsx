@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeConfig } from '../../test/fixtures';
-import { TooltipProvider } from '../UiPrimitives';
+import { TooltipProvider } from '../ui/Tooltip';
 import { BackupRestoreSection } from './BackupRestoreSection';
 
 describe('BackupRestoreSection', () => {

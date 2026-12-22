@@ -1,5 +1,5 @@
 import { type ReactNode, useId, useState } from 'react';
-import { CollapsiblePanel, DisclosureChevron } from '../../UiPrimitives';
+import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function sanitizePreviewHref(raw: string): string {

@@ -2,7 +2,8 @@ import React, { memo } from 'react';
 import { Download, Edit3, Eye, FolderOpen, MoreVertical, Trash2 } from 'lucide-react';
 import type { FmEntry } from '../../types';
 import { formatBytes } from '../../utils/format';
-import { Checkbox, PathDisplay } from '../UiPrimitives';
+import { Checkbox } from '../ui/FormControls';
+import { PathDisplay } from '../ui/PathDisplay';
 import { EntryIcon, formatUnixTime } from './fileManagerTypes';
 
 interface FilePaneRowViewFlags {

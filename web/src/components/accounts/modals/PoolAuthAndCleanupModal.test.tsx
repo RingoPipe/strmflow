@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { SaCleanupReport, SaProvisionRunReport } from '../../../types';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import {
   installFetchRouter,
   jsonResponse,
@@ -119,7 +119,7 @@ describe('PoolAuthAndCleanupModal', () => {
     const { notify, unmount } = renderModal({ drives: [] });
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
     expect(
-      screen.getByRole('heading', { name: '号池授权与全链路清理 · 4K 影库并发池' })
+      screen.getByRole('heading', { name: '号池授权与清理 · 4K 影库并发池' })
     ).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '批量授权（3 模式）' })).toHaveAttribute(
       'aria-selected',
@@ -236,11 +236,8 @@ describe('PoolAuthAndCleanupModal', () => {
     });
     const { notify, onRefreshAll, onClose } = renderModal({ initialTab: 'grant' });
 
-    await user.click(screen.getByRole('tab', { name: /全链路安全清理/ }));
-    expect(screen.getByRole('tab', { name: /全链路安全清理/ })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    );
+    await user.click(screen.getByRole('tab', { name: /安全清理/ }));
+    expect(screen.getByRole('tab', { name: /安全清理/ })).toHaveAttribute('aria-selected', 'true');
 
     const executeBtn = screen.getByRole('button', { name: /确认执行清理/ });
     expect(executeBtn).toBeDisabled();

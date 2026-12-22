@@ -1,5 +1,7 @@
-use super::super::{GoogleDriveHub, PoolErrorKind};
-use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
+use super::super::GoogleDriveHub;
+use super::{
+    is_retryable_transfer_status, TransferRetryCtx, TransferSuccessOutcome, TRANSFER_MAX_RETRIES,
+};
 use crate::models::GoogleAccount;
 use crate::path_utils::{compact_temp_token, to_windows_io_path};
 use anyhow::{anyhow, bail, Result};
@@ -123,159 +125,87 @@ impl GoogleDriveHub {
     ) -> Result<Vec<u8>> {
         let client = self.get_client();
         let file_url = self.drive_v3_url(&format!("/files/{}", file_id));
-        let mut refreshed_auth = false;
+        let network_prefix = format!("Download file {}", file_id);
+        let ctx = TransferRetryCtx {
+            method_label: "GET",
+            operation: "download_file_bytes",
+            target_label: file_id,
+            http_err_prefix: "下载云端文件失败",
+            network_err_prefix: &network_prefix,
+        };
 
-        for attempt in 0..TRANSFER_MAX_RETRIES {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, false).await?;
-            let resp = match client
-                .get(&file_url)
-                .bearer_auth(&token)
-                .query(&[("alt", "media"), ("supportsAllDrives", "true")])
-                .send()
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    if attempt + 1 < TRANSFER_MAX_RETRIES {
-                        crate::metrics::record_gdrive_retry("GET", "network");
-                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
-                        continue;
-                    }
-                    return Err(anyhow::Error::new(e)
-                        .context(format!("Download file {} network error", file_id)));
+        self.execute_transfer_with_retry(
+            acc,
+            ctx,
+            |token| {
+                let client = client.clone();
+                let url = file_url.clone();
+                async move {
+                    client
+                        .get(&url)
+                        .bearer_auth(&token)
+                        .query(&[("alt", "media"), ("supportsAllDrives", "true")])
+                        .send()
+                        .await
                 }
-            };
-
-            let status = resp.status();
-            if !status.is_success() {
-                let retry_after = self.parse_retry_after_headers(resp.headers());
-                let txt = resp.text().await.unwrap_or_default();
-                if status == reqwest::StatusCode::UNAUTHORIZED
-                    && !refreshed_auth
-                    && attempt + 1 < TRANSFER_MAX_RETRIES
-                {
-                    refreshed_auth = true;
-                    crate::metrics::record_gdrive_retry("GET", "401");
-                    match self.get_access_token(acc, true).await {
-                        Ok(_) => continue,
-                        Err(refresh_err) => {
-                            tracing::warn!(
-                                account_id = %acc.id,
-                                file_id = %file_id,
-                                error = %refresh_err,
-                                "Token refresh failed after HTTP 401 during download_file_bytes"
-                            );
-                            if matches!(
-                                Self::classify_error(&format!("{:#}", refresh_err)),
-                                PoolErrorKind::AuthDead
-                                    | PoolErrorKind::RateLimited
-                                    | PoolErrorKind::Transient
-                            ) {
-                                return Err(refresh_err);
-                            }
-                        }
+            },
+            |resp| async move {
+                if let Some(len) = resp.content_length() {
+                    if len > max_bytes as u64 {
+                        crate::metrics::record_gdrive_download_size_limit_rejection(
+                            "content_length",
+                        );
+                        tracing::warn!(
+                            file_id = %file_id,
+                            content_length = len,
+                            max_bytes,
+                            stage = "content_length",
+                            "Rejected in-memory Google Drive download exceeding size ceiling"
+                        );
+                        bail!(
+                            "文件体积 ({} 字节) 超过内存下载安全上限 ({} MiB)，请改用流式落盘下载",
+                            len,
+                            max_bytes / (1024 * 1024)
+                        );
                     }
                 }
-                let is_retryable = is_retryable_transfer_status(status, &txt);
-                if is_retryable
-                    && (status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                        || status == reqwest::StatusCode::FORBIDDEN)
-                {
-                    if let Some(ra) = retry_after {
-                        self.apply_retry_after_cooldown(&acc.id, ra);
-                    }
-                }
-                if is_retryable && attempt + 1 < TRANSFER_MAX_RETRIES {
-                    let reason = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                        "429"
-                    } else if status == reqwest::StatusCode::FORBIDDEN {
-                        "403_rate_limit"
-                    } else {
-                        "5xx"
-                    };
-                    crate::metrics::record_gdrive_retry("GET", reason);
-                    let local_dur = self.transfer_backoff_duration(attempt);
-                    let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
-                    tokio::time::sleep(dur).await;
-                    continue;
-                }
-                tracing::warn!(
-                    file_id = %file_id,
-                    status = status.as_u16(),
-                    body_snippet = %crate::outbound::truncate_body_for_log(&txt, 512),
-                    "Google Drive file download returned non-success status"
+                let mut buf = Vec::with_capacity(
+                    resp.content_length()
+                        .map(|n| (n as usize).min(max_bytes))
+                        .unwrap_or(0),
                 );
-                match Self::extract_google_api_error_summary(&txt) {
-                    Some(summary) => {
-                        bail!("下载云端文件失败 (HTTP {})：{}", status.as_u16(), summary)
-                    }
-                    None => bail!("下载云端文件失败 (HTTP {})", status.as_u16()),
-                }
-            }
-
-            if let Some(len) = resp.content_length() {
-                if len > max_bytes as u64 {
-                    crate::metrics::record_gdrive_download_size_limit_rejection("content_length");
-                    tracing::warn!(
-                        file_id = %file_id,
-                        content_length = len,
-                        max_bytes,
-                        stage = "content_length",
-                        "Rejected in-memory Google Drive download exceeding size ceiling"
-                    );
-                    bail!(
-                        "文件体积 ({} 字节) 超过内存下载安全上限 ({} MiB)，请改用流式落盘下载",
-                        len,
-                        max_bytes / (1024 * 1024)
-                    );
-                }
-            }
-            let mut buf = Vec::with_capacity(
-                resp.content_length()
-                    .map(|n| (n as usize).min(max_bytes))
-                    .unwrap_or(0),
-            );
-            let mut stream = resp.bytes_stream();
-            let mut stream_err = None;
-            while let Some(chunk) = stream.next().await {
-                match chunk {
-                    Ok(bytes) => {
-                        let received_bytes = buf.len().saturating_add(bytes.len());
-                        if received_bytes > max_bytes {
-                            crate::metrics::record_gdrive_download_size_limit_rejection("stream");
-                            tracing::warn!(
-                                file_id = %file_id,
-                                received_bytes,
-                                max_bytes,
-                                stage = "stream",
-                                "Aborted in-memory Google Drive download exceeding size ceiling during stream"
-                            );
-                            bail!(
-                                "文件下载体积超过内存安全上限 ({} MiB)，已中断以防止内存溢出",
-                                max_bytes / (1024 * 1024)
-                            );
+                let mut stream = resp.bytes_stream();
+                while let Some(chunk) = stream.next().await {
+                    match chunk {
+                        Ok(bytes) => {
+                            let received_bytes = buf.len().saturating_add(bytes.len());
+                            if received_bytes > max_bytes {
+                                crate::metrics::record_gdrive_download_size_limit_rejection(
+                                    "stream",
+                                );
+                                tracing::warn!(
+                                    file_id = %file_id,
+                                    received_bytes,
+                                    max_bytes,
+                                    stage = "stream",
+                                    "Aborted in-memory Google Drive download exceeding size ceiling during stream"
+                                );
+                                bail!(
+                                    "文件下载体积超过内存安全上限 ({} MiB)，已中断以防止内存溢出",
+                                    max_bytes / (1024 * 1024)
+                                );
+                            }
+                            buf.extend_from_slice(&bytes);
                         }
-                        buf.extend_from_slice(&bytes);
-                    }
-                    Err(e) => {
-                        stream_err = Some(e);
-                        break;
+                        Err(e) => {
+                            return Ok(TransferSuccessOutcome::RetryNetwork(anyhow::Error::new(e)));
+                        }
                     }
                 }
-            }
-            if let Some(e) = stream_err {
-                if attempt + 1 < TRANSFER_MAX_RETRIES {
-                    crate::metrics::record_gdrive_retry("GET", "network");
-                    tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
-                    continue;
-                }
-                return Err(anyhow::Error::new(e)
-                    .context(format!("Download file {} network error", file_id)));
-            }
-            return Ok(buf);
-        }
-        bail!("Download file {} max retries exceeded", file_id)
+                Ok(TransferSuccessOutcome::Done(buf))
+            },
+        )
+        .await
     }
 
     pub async fn download_file_stream(

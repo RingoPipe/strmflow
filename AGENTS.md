@@ -3,8 +3,8 @@
 All AI agents (including Antigravity, Stitch Loop, and contributors) working in this repository MUST follow these rules.
 
 ## 1. Branching & Integration Model
-- **`dev`** is the default development, PR, and Stitch Loop integration branch. All feature work, bug fixes, refactors, and automated PRs target `dev`.
-- **`main`** is the stable release branch. Only promote commits from `dev` to `main` after `dev` CI (Linux + Windows + Frontend + E2E) is green and live/staging verification passes.
+- **`dev`** is the default development, PR, and Stitch Loop integration branch. All feature work, bug fixes, refactors, and automated PRs target `dev` (PR CI enforces Linux Rust + 76% line coverage + Frontend + E2E; direct `dev` pushes run fast Linux-only CI without redundant coverage or Windows runs).
+- **`main`** is the stable release branch. Only promote commits from `dev` to `main` via a promotion PR after `dev` CI and the promotion PR checks (Linux + 76% Rust coverage + Windows `rust-check-windows` + Frontend + E2E) are green and live/staging verification passes.
 - Never mix untested experimental commits directly onto `main`.
 
 ### 1.1 `dev -> main` Promotion & SemVer Cadence
@@ -16,7 +16,7 @@ All AI agents (including Antigravity, Stitch Loop, and contributors) working in 
 - **Major (`v1.0.0`)**:
   - Promote only when zero known P0/P1 issues remain, production servers run cleanly >= 14 days continuously, config/API contracts are stabilized, and the 5-platform + dual-arch release pipeline is consistently green.
 - **4 Mandatory Promotion Gates**:
-  1. `dev` HEAD passes all CI (`CI`, `Security Audit`, `Docker` `amd64` + `arm64`) with zero failures.
+  1. `dev` HEAD and the `dev -> main` promotion PR pass all CI (`CI` including Rust coverage and `rust-check-windows`, `Security Audit`, `Docker` `amd64` + `arm64`) with zero failures.
   2. Staging/canary validation passes on the canary server (`:dev` tag; 12-24h soak for routine/minor releases, or targeted repro verification for urgent P0/P1 fixes; optional `-rc.1` pre-release tag for major shifts).
   3. No half-finished features or unverified deep refactors leak onto `main`.
   4. `CHANGELOG.md`, version bumps, 5 clean platform archives, `SHA256SUMS.txt`, and dual-arch `:latest` images are verified green.
@@ -55,7 +55,7 @@ Before creating and pushing any release tag `vX.Y.Z`:
 
 ## 5. CI Efficiency & Fast-Iteration Guardrails
 - Keep `rust-check` parallel with `frontend` in `.github/workflows/ci-checks.yml` (debug builds use `build.rs` fallback UI assets).
-- Run `run_windows` and `cargo-llvm-cov` (`run_coverage`) on `main` / manual dispatch only; keep `dev` and PR `ci.yml` fast (~3–4 min) with `cancel-in-progress: true` on `dev` so superseded pushes never queue behind stale runs.
+- Use a two-tier policy in `.github/workflows/ci.yml`: run `cargo-llvm-cov` (`run_coverage`, 76% Rust line coverage floor) on all pull requests, `main` pushes, and `workflow_dispatch`; run `rust-check-windows` (`run_windows`) on pull requests targeting `main` (`dev -> main` promotion PRs), `main` pushes, and `workflow_dispatch`; keep direct pushes to `dev` fast on Linux (`run_coverage: false`, `run_windows: false`) with `cancel-in-progress: true` on pull requests and `dev` pushes so superseded runs never queue behind stale runs.
 - Ignore non-runtime metadata/workflow files (`CHANGELOG.md`, `AGENTS.md`, `release.yml`, `docker.yml`) on `ci.yml` pushes so doc/workflow tweaks never trigger full Rust/Frontend builds.
 - Ship `release.yml` Linux-first (`linux-amd64` + `linux-arm64` in parallel with Linux CI, ~6–7 min to live Release), with `windows-amd64` and single-runner `macos (arm64 + amd64)` backfilling asynchronously (`continue-on-error: true`) followed by `refresh-checksums`.
 - Narrow `docker.yml` `pull_request.paths` to container/dependency files, enable `cancel-in-progress: true` on `dev`, and never duplicate `docker-smoke-test` when `publish` runs.

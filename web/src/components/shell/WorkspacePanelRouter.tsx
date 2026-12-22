@@ -14,7 +14,8 @@ import type {
 } from '../../types';
 import type { AppDomainKey } from '../../hooks/useAppDomains';
 import { notify } from '../../stores/toastStore';
-import { Skeleton, btnPrimaryCls } from '../UiPrimitives';
+import { Skeleton } from '../ui/Status';
+import { btnPrimaryCls } from '../ui/styles';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
 import { MODULE_TAB_LABELS } from './navConfig';
 import { createRetryableLazy } from './retryableLazy';

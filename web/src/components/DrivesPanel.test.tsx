@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { DrivesPanel } from './DrivesPanel';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import type { ActiveJob, CloudNode, DriveDedupeReport, DriveDuplicatesSummary } from '../types';
 import {
   installFetchRouter,
