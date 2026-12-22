@@ -99,7 +99,7 @@ jobs:
           PY
 
   ci-checks:
-    name: CI Checks (Linux + Frontend)
+    name: CI Checks (Linux + Windows + Frontend)
     needs: verify-release-metadata
     if: >-
       always() &&
@@ -107,7 +107,7 @@ jobs:
       (needs.verify-release-metadata.result == 'success' || needs.verify-release-metadata.result == 'skipped')
     uses: ./.github/workflows/ci-checks.yml
     with:
-      run_windows: false
+      windows_mode: full
       upload_web_dist: false
       run_coverage: false
 
