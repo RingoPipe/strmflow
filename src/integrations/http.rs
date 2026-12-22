@@ -16,7 +16,7 @@ pub(super) const MAX_CONTROL_RESPONSE_BYTES: usize = 256 * 1024;
 pub(super) const MAX_WORKFLOW_RESPONSE_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_JSON_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_DRAIN_BYTES: usize = 64 * 1024;
-const CIRCUIT_BREAKER_MAX_ENTRIES: usize = 256;
+pub(super) const CIRCUIT_BREAKER_MAX_ENTRIES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum IntegrationTarget {
@@ -351,36 +351,19 @@ pub(super) fn parse_retry_after(headers: &HeaderMap, now: DateTime<Utc>) -> Opti
     None
 }
 
-pub(super) fn circuit_breaker_host_key(raw_url: &str) -> String {
+pub(super) fn circuit_breaker_target_key(raw_url: &str) -> String {
     if let Ok(parsed) = url::Url::parse(raw_url.trim()) {
         let scheme = parsed.scheme().to_ascii_lowercase();
         let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-        if let Some(port) = parsed.port() {
-            return format!("{}://{}:{}", scheme, host, port);
-        }
         if !host.is_empty() {
-            return format!("{}://{}", scheme, host);
+            let path = parsed.path().trim_end_matches('/');
+            return match parsed.port() {
+                Some(port) => format!("{}://{}:{}{}", scheme, host, port, path),
+                None => format!("{}://{}{}", scheme, host, path),
+            };
         }
     }
     normalize_base_url(raw_url).to_ascii_lowercase()
-}
-
-pub(super) fn circuit_breaker_endpoint_key(raw_url: &str) -> String {
-    let host_key = circuit_breaker_host_key(raw_url);
-    if let Ok(parsed) = url::Url::parse(raw_url.trim()) {
-        let path = parsed.path().trim_end_matches('/');
-        if !path.is_empty() {
-            return format!("{}{}", host_key, path);
-        }
-    }
-    host_key
-}
-
-pub(super) fn circuit_breaker_key_for(target: IntegrationTarget, raw_url: &str) -> String {
-    match target {
-        IntegrationTarget::Rclone => circuit_breaker_endpoint_key(raw_url),
-        _ => circuit_breaker_host_key(raw_url),
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -538,6 +521,24 @@ impl CircuitBreakerRegistry {
         self.entries.lock().clear();
     }
 
+    #[cfg(test)]
+    pub(super) fn entry_count(&self) -> usize {
+        self.entries.lock().len()
+    }
+
+    fn evict_oldest_if_full(guard: &mut HashMap<CircuitKey, CircuitEntry>) {
+        while guard.len() >= CIRCUIT_BREAKER_MAX_ENTRIES {
+            let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, entry)| entry.updated_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            guard.remove(&oldest_key);
+        }
+    }
+
     pub(super) fn is_open(&self, target: IntegrationTarget, host: &str) -> Option<Duration> {
         let key = CircuitKey {
             target,
@@ -619,15 +620,7 @@ impl CircuitBreakerRegistry {
             }
         }
 
-        if guard.len() >= CIRCUIT_BREAKER_MAX_ENTRIES {
-            if let Some(oldest_key) = guard
-                .iter()
-                .min_by_key(|(_, entry)| entry.updated_at)
-                .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest_key);
-            }
-        }
+        Self::evict_oldest_if_full(&mut guard);
         guard.insert(
             key.clone(),
             CircuitEntry {
@@ -671,6 +664,9 @@ impl CircuitBreakerRegistry {
         let threshold = policy.failure_threshold.max(1);
 
         let mut guard = self.entries.lock();
+        if !guard.contains_key(key) {
+            Self::evict_oldest_if_full(&mut guard);
+        }
         let entry = guard.entry(key.clone()).or_insert(CircuitEntry {
             state: CircuitState::Closed {
                 consecutive_failures: 0,
@@ -762,7 +758,7 @@ fn compute_backoff_delay(policy: RetryPolicy, attempt: usize) -> Duration {
 pub(super) async fn send_measured_with_retry<F>(
     dispatcher: &IntegrationDispatcher,
     target: IntegrationTarget,
-    raw_url: &str,
+    breaker_url: &str,
     policy: ResiliencePolicy,
     cancel: &mut CancelSignal<'_>,
     mut build_req: F,
@@ -773,13 +769,17 @@ where
     if cancel.is_cancelled() {
         return Err(RetrySendError::Cancelled);
     }
-    let host_key = circuit_breaker_key_for(target, raw_url);
+    let breaker_key = circuit_breaker_target_key(breaker_url);
     let permit = dispatcher
         .circuit_breakers
-        .acquire(target, &host_key, policy.breaker)
+        .acquire(target, &breaker_key, policy.breaker)
         .map_err(|retry_after| RetrySendError::CircuitOpen { retry_after })?;
 
-    let max_attempts = policy.retry.max_attempts.max(1);
+    let max_attempts = if permit.is_half_open {
+        1
+    } else {
+        policy.retry.max_attempts.max(1)
+    };
     for attempt in 1..=max_attempts {
         if cancel.is_cancelled() {
             return Err(RetrySendError::Cancelled);
@@ -806,11 +806,10 @@ where
                 let retry_after = parse_retry_after(resp.headers(), Utc::now());
                 let can_retry = attempt < max_attempts
                     && retry_after.is_none_or(|d| d <= policy.retry.max_retry_after)
-                    && (permit.is_half_open
-                        || dispatcher
-                            .circuit_breakers
-                            .is_open(target, &host_key)
-                            .is_none());
+                    && dispatcher
+                        .circuit_breakers
+                        .is_open(target, &breaker_key)
+                        .is_none();
                 if !can_retry {
                     permit.record_failure(retry_after);
                     return Ok((resp, pending));
@@ -825,11 +824,10 @@ where
             }
             Err(err) => {
                 let can_retry = attempt < max_attempts
-                    && (permit.is_half_open
-                        || dispatcher
-                            .circuit_breakers
-                            .is_open(target, &host_key)
-                            .is_none());
+                    && dispatcher
+                        .circuit_breakers
+                        .is_open(target, &breaker_key)
+                        .is_none();
                 if !can_retry {
                     permit.record_failure(None);
                     return Err(RetrySendError::Transport(err));

@@ -1292,3 +1292,261 @@ async fn test_rclone_refresh_aborts_promptly_on_cancellation() {
         err
     );
 }
+
+#[tokio::test]
+async fn test_circuit_breaker_target_key_isolates_reverse_proxy_paths_and_moviepilot_instances() {
+    use super::super::http::circuit_breaker_target_key;
+
+    assert_eq!(
+        circuit_breaker_target_key(
+            "https://User:Pass@RC.Example.com:443/a/vfs/refresh/?_async=true#frag"
+        ),
+        "https://rc.example.com/a/vfs/refresh"
+    );
+    assert_eq!(
+        circuit_breaker_target_key("https://rc.example.com/b/vfs/refresh?_async=true"),
+        "https://rc.example.com/b/vfs/refresh"
+    );
+    assert_ne!(
+        circuit_breaker_target_key("http://127.0.0.1:5572/vfs/fail500"),
+        circuit_breaker_target_key("http://127.0.0.1:5572/vfs/apperr")
+    );
+
+    let app = Router::new()
+        .route(
+            "/mp-down/api/v1/media/recognize",
+            get(|| async { StatusCode::BAD_GATEWAY }),
+        )
+        .route(
+            "/mp-ok/api/v1/media/recognize",
+            get(|| async {
+                Json(json!({
+                    "meta_info": { "resource_pix": "2160p" },
+                    "media_info": { "tmdb_id": "42", "year": "2026" }
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let mp_down = MoviePilotConfig {
+        enabled: true,
+        host: format!("http://{}/mp-down", addr),
+        api_key: String::new(),
+        timeout_seconds: 5,
+        enable_recognize_fallback: true,
+        ..MoviePilotConfig::default()
+    };
+    let mp_ok = MoviePilotConfig {
+        host: format!("http://{}/mp-ok", addr),
+        ..mp_down.clone()
+    };
+
+    for i in 0..3 {
+        let res = super::super::moviepilot::recognize_media_fallback(
+            &dispatcher,
+            &mp_down,
+            &format!("Down Title {}", i),
+        )
+        .await;
+        assert!(res.is_none());
+    }
+
+    let ok_res =
+        super::super::moviepilot::recognize_media_fallback(&dispatcher, &mp_ok, "Healthy Title")
+            .await
+            .expect("distinct MoviePilot instance behind same proxy must remain isolated");
+    assert_eq!(ok_res.tmdb_id, "42");
+}
+
+#[test]
+fn test_circuit_breaker_record_failure_enforces_max_entries_after_eviction() {
+    use super::super::http::{
+        CircuitBreakerPolicy, CircuitBreakerRegistry, IntegrationTarget,
+        CIRCUIT_BREAKER_MAX_ENTRIES,
+    };
+
+    let registry = Arc::new(CircuitBreakerRegistry::new());
+    let policy = CircuitBreakerPolicy {
+        failure_threshold: 2,
+        base_cooldown: Duration::from_secs(5),
+        max_cooldown: Duration::from_secs(10),
+    };
+
+    let evicted_permit = registry
+        .acquire(IntegrationTarget::Rclone, "http://evicted.local/a", policy)
+        .expect("initial permit");
+
+    for i in 0..CIRCUIT_BREAKER_MAX_ENTRIES {
+        let host = format!("http://filler-{}.local/vfs", i);
+        registry
+            .acquire(IntegrationTarget::Rclone, &host, policy)
+            .expect("filler permit")
+            .record_success();
+    }
+    assert_eq!(registry.entry_count(), CIRCUIT_BREAKER_MAX_ENTRIES);
+
+    evicted_permit.record_failure(None);
+    assert_eq!(
+        registry.entry_count(),
+        CIRCUIT_BREAKER_MAX_ENTRIES,
+        "record_failure must enforce CIRCUIT_BREAKER_MAX_ENTRIES when re-inserting an evicted key"
+    );
+}
+
+#[tokio::test]
+async fn test_send_measured_with_retry_half_open_probe_is_single_shot() {
+    use super::super::http::{
+        send_measured_with_retry, CancelSignal, CircuitBreakerPolicy, IntegrationTarget,
+        ResiliencePolicy, RetryPolicy,
+    };
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/probe",
+        get({
+            let hits = Arc::clone(&hits);
+            move || async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                StatusCode::BAD_GATEWAY
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let url = format!("http://{}/probe", addr);
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let policy = ResiliencePolicy {
+        retry: RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(10),
+            max_delay: Duration::from_millis(20),
+            max_retry_after: Duration::from_secs(1),
+        },
+        breaker: CircuitBreakerPolicy {
+            failure_threshold: 1,
+            base_cooldown: Duration::from_millis(40),
+            max_cooldown: Duration::from_millis(80),
+        },
+    };
+
+    let mut cancel = CancelSignal::from_dispatcher(&dispatcher, None);
+    let (resp1, _) = send_measured_with_retry(
+        &dispatcher,
+        IntegrationTarget::Rclone,
+        &url,
+        policy,
+        &mut cancel,
+        || dispatcher.lan_client.get(&url),
+    )
+    .await
+    .expect("initial closed call returns 502 after retries");
+    assert_eq!(resp1.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    hits.store(0, Ordering::SeqCst);
+
+    let (resp2, _) = send_measured_with_retry(
+        &dispatcher,
+        IntegrationTarget::Rclone,
+        &url,
+        policy,
+        &mut cancel,
+        || dispatcher.lan_client.get(&url),
+    )
+    .await
+    .expect("half-open probe returns 502");
+    assert_eq!(resp2.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "HalfOpen probe must be single-shot and not retry while probe_in_flight is true"
+    );
+    assert!(
+        dispatcher
+            .circuit_breakers
+            .is_open(IntegrationTarget::Rclone, &url)
+            .is_some(),
+        "failed HalfOpen probe must immediately re-open circuit"
+    );
+}
+
+#[tokio::test]
+async fn test_rclone_noop_probe_is_single_shot_and_bypasses_open_breaker() {
+    let noop_hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/rc/noop",
+            post({
+                let hits = Arc::clone(&noop_hits);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            }),
+        )
+        .route("/vfs/refresh", post(|| async { StatusCode::BAD_GATEWAY }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let target = RcloneTarget {
+        id: "rc-noop".into(),
+        name: "RcloneNoop".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 5,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let breaker_policy = super::super::http::ResiliencePolicy::rclone_default().breaker;
+    let noop_url = format!("http://{}/rc/noop", addr);
+    for _ in 0..3 {
+        dispatcher
+            .circuit_breakers
+            .acquire(
+                super::super::http::IntegrationTarget::Rclone,
+                &noop_url,
+                breaker_policy,
+            )
+            .unwrap()
+            .record_failure(None);
+    }
+    assert!(dispatcher
+        .circuit_breakers
+        .is_open(super::super::http::IntegrationTarget::Rclone, &noop_url)
+        .is_some());
+
+    let err = dispatcher
+        .test_or_full_refresh_rclone(&target, false)
+        .await
+        .expect_err("HTTP 500 on /rc/noop must return error");
+    assert!(
+        err.to_string().contains("500") && !err.to_string().contains("熔断"),
+        "expected HTTP 500 rather than circuit breaker error, got: {}",
+        err
+    );
+    assert_eq!(
+        noop_hits.load(Ordering::SeqCst),
+        1,
+        "POST /api/test/rclone (/rc/noop) must be single-shot with no retries"
+    );
+}

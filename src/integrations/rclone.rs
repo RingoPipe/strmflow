@@ -8,7 +8,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 use super::http::{
-    circuit_breaker_endpoint_key, clamp_timeout_secs, classify_reqwest_error, drain_and_discard,
+    circuit_breaker_target_key, clamp_timeout_secs, classify_reqwest_error, drain_and_discard,
     join_url, read_bounded_text, send_measured_deferred, send_measured_with_retry,
     validate_target_url, CancelSignal, IntegrationOutcome, IntegrationTarget, ResiliencePolicy,
     RetrySendError, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
@@ -336,10 +336,10 @@ async fn dispatch_rclone_target_batch(
         return target_report;
     }
 
-    let host_key = circuit_breaker_endpoint_key(&url);
+    let breaker_key = circuit_breaker_target_key(&url);
     if let Some(remaining) = dispatcher
         .circuit_breakers
-        .is_open(IntegrationTarget::Rclone, &host_key)
+        .is_open(IntegrationTarget::Rclone, &breaker_key)
     {
         target_report.record_failure(format!(
             "Rclone [{}] 熔断保护中，跳过 {} 个目录刷新 (剩余冷却 {}s)",
@@ -366,6 +366,7 @@ async fn dispatch_rclone_target_batch(
     let mut in_flight = FuturesUnordered::new();
     let mut cancelled = false;
     let mut breaker_opened = false;
+    let mut circuit_open_skipped = 0usize;
 
     loop {
         while in_flight.len() < 4 && !cancelled && !breaker_opened {
@@ -375,7 +376,7 @@ async fn dispatch_rclone_target_batch(
             }
             if dispatcher
                 .circuit_breakers
-                .is_open(IntegrationTarget::Rclone, &host_key)
+                .is_open(IntegrationTarget::Rclone, &breaker_key)
                 .is_some()
             {
                 breaker_opened = true;
@@ -405,6 +406,7 @@ async fn dispatch_rclone_target_batch(
             DirRefreshOutcome::Failure(err) => target_report.record_failure(err),
             DirRefreshOutcome::CircuitOpen => {
                 breaker_opened = true;
+                circuit_open_skipped += 1;
             }
             DirRefreshOutcome::Cancelled => {
                 cancelled = true;
@@ -414,16 +416,17 @@ async fn dispatch_rclone_target_batch(
         }
     }
 
-    let skipped = pending.len();
-    if cancelled && (skipped > 0 || target_report.is_empty()) {
+    let pending_skipped = pending.len();
+    let breaker_skipped = pending_skipped + circuit_open_skipped;
+    if cancelled && (pending_skipped > 0 || target_report.is_empty()) {
         target_report.record_failure(format!(
             "Rclone [{}] 刷新已取消（跳过 {} 个未执行目录）",
-            target.name, skipped
+            target.name, pending_skipped
         ));
-    } else if breaker_opened && (skipped > 0 || !target_report.has_failures()) {
+    } else if breaker_opened && (breaker_skipped > 0 || !target_report.has_failures()) {
         target_report.record_failure(format!(
             "Rclone [{}] 连续失败触发熔断，跳过剩余 {} 个目录刷新",
-            target.name, skipped
+            target.name, breaker_skipped
         ));
     }
     target_report

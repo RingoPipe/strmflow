@@ -1,5 +1,5 @@
 use super::http::{
-    circuit_breaker_host_key, drain_and_discard, outcome_for_body_error, parse_retry_after,
+    circuit_breaker_target_key, drain_and_discard, outcome_for_body_error, parse_retry_after,
     read_bounded_json, read_bounded_text, send_measured_with_retry, validate_target_url,
     CancelSignal, IntegrationOutcome, IntegrationTarget, ResiliencePolicy, RetrySendError,
     MAX_DRAIN_BYTES,
@@ -112,7 +112,7 @@ pub(super) async fn fetch_rename_formats(
     let (resp, mut pending_metric) = send_measured_with_retry(
         dispatcher,
         IntegrationTarget::MoviePilot,
-        &url,
+        &base,
         ResiliencePolicy::moviepilot_retry(),
         &mut cancel,
         || {
@@ -393,10 +393,10 @@ pub(crate) async fn recognize_media_fallback(
         return hit;
     }
 
-    let host_key = circuit_breaker_host_key(&url);
+    let breaker_key = circuit_breaker_target_key(&cache_key.base_url);
     if dispatcher
         .circuit_breakers
-        .is_open(IntegrationTarget::MoviePilot, &host_key)
+        .is_open(IntegrationTarget::MoviePilot, &breaker_key)
         .is_some()
     {
         return None;
@@ -409,7 +409,7 @@ pub(crate) async fn recognize_media_fallback(
     }
     if dispatcher
         .circuit_breakers
-        .is_open(IntegrationTarget::MoviePilot, &host_key)
+        .is_open(IntegrationTarget::MoviePilot, &breaker_key)
         .is_some()
     {
         return None;
@@ -428,7 +428,7 @@ pub(crate) async fn recognize_media_fallback(
     let (resp, mut pending_metric) = match send_measured_with_retry(
         dispatcher,
         IntegrationTarget::MoviePilot,
-        &url,
+        &cache_key.base_url,
         ResiliencePolicy::moviepilot_fallback(),
         &mut cancel,
         || {
