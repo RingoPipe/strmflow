@@ -28,10 +28,10 @@ impl BoundedBodyError {
     pub(in crate::gdrive) fn format_too_large(max_bytes: usize, actual: Option<u64>) -> String {
         match actual {
             Some(len) => format!(
-                "response body content-length {} exceeds {} byte limit",
+                "响应体 Content-Length ({} 字节) 超过 {} 字节上限",
                 len, max_bytes
             ),
-            None => format!("response body exceeds {} byte limit", max_bytes),
+            None => format!("响应体超过 {} 字节上限", max_bytes),
         }
     }
 }
@@ -407,7 +407,7 @@ impl GoogleDriveHub {
                                 }
                                 Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
                                     bail!(
-                                        "{} {} for {}",
+                                        "{} {}（{}）",
                                         spec.exhaust_label,
                                         BoundedBodyError::format_too_large(max_bytes, actual),
                                         spec.url
@@ -416,11 +416,11 @@ impl GoogleDriveHub {
                                 Err(BoundedBodyError::Transport(e)) => {
                                     if attempt + 1 >= max_attempts {
                                         return Err(anyhow::Error::new(e).context(format!(
-                                            "{} response body read network error for {}",
+                                            "{} 读取响应体发生网络错误（{}）",
                                             spec.exhaust_label, spec.url
                                         )));
                                     }
-                                    last_retry_label = Some("body read error".to_string());
+                                    last_retry_label = Some("读取响应体失败".to_string());
                                     crate::metrics::record_gdrive_retry(method_label, "network");
                                     let dur =
                                         self.compute_backoff_duration(1000 * (attempt as u64 + 1));
@@ -437,11 +437,11 @@ impl GoogleDriveHub {
                                 Err(e) if e.is_eof() => {
                                     if attempt + 1 >= max_attempts {
                                         return Err(anyhow::Error::new(e).context(format!(
-                                            "{} truncated JSON response (unexpected EOF) for {}",
+                                            "{} JSON 响应被截断（意外到达末尾）（{}）",
                                             spec.exhaust_label, spec.url
                                         )));
                                     }
-                                    last_retry_label = Some("truncated JSON".to_string());
+                                    last_retry_label = Some("JSON 响应被截断".to_string());
                                     crate::metrics::record_gdrive_retry(
                                         method_label,
                                         "truncated_json",
@@ -457,7 +457,7 @@ impl GoogleDriveHub {
                                 }
                                 Err(e) => {
                                     return Err(anyhow::Error::new(e).context(format!(
-                                        "{} invalid JSON response for {}",
+                                        "{} 返回无效 JSON 响应（{}）",
                                         spec.exhaust_label, spec.url
                                     )));
                                 }
@@ -477,7 +477,7 @@ impl GoogleDriveHub {
                                 }
                                 Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
                                     bail!(
-                                        "{} {} for {}",
+                                        "{} {}（{}）",
                                         spec.exhaust_label,
                                         BoundedBodyError::format_too_large(max_bytes, actual),
                                         spec.url
@@ -486,7 +486,7 @@ impl GoogleDriveHub {
                                 Err(BoundedBodyError::Transport(e)) => {
                                     // Never re-send non-idempotent POST requests after 200 headers arrive.
                                     return Err(anyhow::Error::new(e).context(format!(
-                                        "{} response body read network error for {}",
+                                        "{} 读取响应体发生网络错误（{}）",
                                         spec.exhaust_label, spec.url
                                     )));
                                 }
@@ -494,7 +494,7 @@ impl GoogleDriveHub {
                             let val: serde_json::Value = serde_json::from_slice(&bytes)
                                 .with_context(|| {
                                     format!(
-                                        "{} invalid JSON response for {}",
+                                        "{} 返回无效 JSON 响应（{}）",
                                         spec.exhaust_label, spec.url
                                     )
                                 })?;
@@ -526,7 +526,7 @@ impl GoogleDriveHub {
                                 }
                                 Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
                                     bail!(
-                                        "{} {} for {}",
+                                        "{} {}（{}）",
                                         spec.exhaust_label,
                                         BoundedBodyError::format_too_large(max_bytes, actual),
                                         spec.url
@@ -535,7 +535,7 @@ impl GoogleDriveHub {
                                 Err(BoundedBodyError::Transport(e)) => {
                                     // Do not re-send non-idempotent POST/PATCH writes after response headers arrive.
                                     return Err(anyhow::Error::new(e).context(format!(
-                                        "{} response body read network error for {}",
+                                        "{} 读取响应体发生网络错误（{}）",
                                         spec.exhaust_label, spec.url
                                     )));
                                 }
@@ -546,7 +546,7 @@ impl GoogleDriveHub {
                             let val: serde_json::Value = serde_json::from_slice(&bytes)
                                 .with_context(|| {
                                     format!(
-                                        "{} invalid JSON response for {}",
+                                        "{} 返回无效 JSON 响应（{}）",
                                         spec.exhaust_label, spec.url
                                     )
                                 })?;
@@ -596,7 +596,7 @@ impl GoogleDriveHub {
                                 spec.exhaust_label
                             );
                             return Err(refresh_err.context(format!(
-                                "{} OAuth token refresh failed for {}",
+                                "{} 刷新 OAuth 令牌失败（{}）",
                                 spec.exhaust_label, spec.url
                             )));
                         }
@@ -708,17 +708,13 @@ impl GoogleDriveHub {
         }
         if let Some(label) = last_retry_label {
             bail!(
-                "{} max retries exceeded ({}) for {}",
+                "{} 超过最大重试次数 ({})（{}）",
                 spec.exhaust_label,
                 label,
                 spec.url
             )
         }
-        bail!(
-            "{} max retries exceeded for {}",
-            spec.exhaust_label,
-            spec.url
-        )
+        bail!("{} 超过最大重试次数（{}）", spec.exhaust_label, spec.url)
     }
 
     pub(in crate::gdrive) async fn get_json_with_retry(
@@ -732,7 +728,7 @@ impl GoogleDriveHub {
             .await?
         {
             ControlledJsonOutcome::Value(v) => Ok(v),
-            ControlledJsonOutcome::Aborted(_) => bail!("Google API request aborted for {}", url),
+            ControlledJsonOutcome::Aborted(_) => bail!("Google API 请求已中止（{}）", url),
         }
     }
 
@@ -796,7 +792,7 @@ impl GoogleDriveHub {
         {
             ControlledJsonOutcome::Value(v) => Ok(v),
             ControlledJsonOutcome::Aborted(_) => {
-                bail!("Google Drive PATCH request aborted for {}", url)
+                bail!("Google Drive PATCH 请求已中止（{}）", url)
             }
         }
     }
@@ -843,7 +839,7 @@ impl GoogleDriveHub {
         {
             ControlledJsonOutcome::Value(v) => Ok(v),
             ControlledJsonOutcome::Aborted(_) => {
-                bail!("{} request aborted for {}", exhaust_label, url)
+                bail!("{} 请求已中止（{}）", exhaust_label, url)
             }
         }
     }
@@ -877,7 +873,7 @@ impl GoogleDriveHub {
         {
             ControlledJsonOutcome::Value(v) => Ok(v),
             ControlledJsonOutcome::Aborted(_) => {
-                bail!("Google API POST request aborted for {}", url)
+                bail!("Google API POST 请求已中止（{}）", url)
             }
         }
     }
@@ -910,7 +906,7 @@ impl GoogleDriveHub {
         {
             ControlledJsonOutcome::Value(v) => Ok(v),
             ControlledJsonOutcome::Aborted(_) => {
-                bail!("Google API PATCH request aborted for {}", url)
+                bail!("Google API PATCH 请求已中止（{}）", url)
             }
         }
     }
@@ -942,7 +938,7 @@ impl GoogleDriveHub {
         {
             ControlledJsonOutcome::Value(_) => Ok(()),
             ControlledJsonOutcome::Aborted(_) => {
-                bail!("Google API DELETE request aborted for {}", url)
+                bail!("Google API DELETE 请求已中止（{}）", url)
             }
         }
     }

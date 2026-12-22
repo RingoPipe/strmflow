@@ -178,11 +178,7 @@ async fn test_workflow_http_request_blocks_ssrf_and_sanitizes_upstream_errors() 
         .unwrap();
     let req_run1 = rec.node_runs.iter().find(|r| r.node_id == "req").unwrap();
     assert_eq!(req_run1.status, "failed");
-    assert!(req_run1
-        .error
-        .as_deref()
-        .unwrap_or("")
-        .contains("disallowed"));
+    assert!(req_run1.error.as_deref().unwrap_or("").contains("禁止访问"));
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 
     // 2. Non-2xx error must NOT leak upstream response body

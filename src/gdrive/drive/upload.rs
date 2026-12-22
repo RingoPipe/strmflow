@@ -147,7 +147,7 @@ impl GoogleDriveHub {
                 .await
                 .unwrap_or_default();
             return ResumableQueryOutcome::SessionGone(format!(
-                "Resumable upload session expired or gone ({}): {}",
+                "断点续传会话已过期或不存在 ({})：{}",
                 status, txt
             ));
         }
@@ -199,16 +199,14 @@ impl GoogleDriveHub {
     ) -> Result<CloudNode> {
         if acc.read_only_lock {
             bail!(
-                "Account '{}' has Read-Only Lock enabled! Disable read_only_lock to upload files to Google Drive.",
+                "账号 '{}' 已开启只读保护 (read_only_lock)，禁止向 Google Drive 上传文件。请先在账号管理中关闭只读保护或换绑读写账号。",
                 acc.name
             );
         }
 
         let mut file = tokio::fs::File::open(req.source_path)
             .await
-            .with_context(|| {
-                format!("Failed to open local file '{}'", req.source_path.display())
-            })?;
+            .with_context(|| format!("打开本地文件 '{}' 失败", req.source_path.display()))?;
         let total_size = file.metadata().await?.len();
         let mime = mime_guess::from_path(req.file_name)
             .first_or_octet_stream()
@@ -237,7 +235,7 @@ impl GoogleDriveHub {
             }
             if filled == 0 {
                 bail!(
-                    "Unexpected EOF while reading '{}' at offset {}/{}",
+                    "读取本地文件 '{}' 时意外到达文件末尾（偏移 {}/{}）",
                     req.source_path.display(),
                     session.offset,
                     session.total_size
@@ -254,7 +252,7 @@ impl GoogleDriveHub {
             }
         }
 
-        bail!("Resumable upload ended without completion response")
+        bail!("断点续传结束但未收到完成响应")
     }
 
     async fn initiate_resumable_session<'a>(
@@ -305,9 +303,7 @@ impl GoogleDriveHub {
                             .and_then(|v| v.to_str().ok())
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
-                            .ok_or_else(|| {
-                                anyhow!("Resumable upload initiation missing Location header")
-                            })?
+                            .ok_or_else(|| anyhow!("初始化断点续传失败：响应缺少 Location 请求头"))?
                             .to_string();
                         let resolved = url::Url::parse(req.init_url)
                             .and_then(|base| base.join(&raw_location))
@@ -352,11 +348,7 @@ impl GoogleDriveHub {
                         tokio::time::sleep(dur).await;
                         continue;
                     }
-                    bail!(
-                        "Resumable upload initiation failed ({}): {}",
-                        init_status,
-                        txt
-                    );
+                    bail!("初始化断点续传失败 ({})：{}", init_status, txt);
                 }
                 Err(e) => {
                     if attempt + 1 < TRANSFER_MAX_RETRIES {
@@ -364,14 +356,12 @@ impl GoogleDriveHub {
                         tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                         continue;
                     }
-                    return Err(
-                        anyhow::Error::new(e).context("Resumable upload initiation network error")
-                    );
+                    return Err(anyhow::Error::new(e).context("初始化断点续传发生网络错误"));
                 }
             }
         }
-        let session_uri = session_uri_opt
-            .ok_or_else(|| anyhow!("Resumable upload initiation max retries exceeded"))?;
+        let session_uri =
+            session_uri_opt.ok_or_else(|| anyhow!("初始化断点续传超过最大重试次数"))?;
 
         Ok(ResumableUploadSession {
             acc,
@@ -413,7 +403,7 @@ impl GoogleDriveHub {
                             Ok(b) => b,
                             Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
                                 bail!(
-                                    "Resumable empty file upload {}",
+                                    "断点续传空文件失败：{}",
                                     BoundedBodyError::format_too_large(max_bytes, actual)
                                 );
                             }
@@ -424,18 +414,17 @@ impl GoogleDriveHub {
                                         .await;
                                     continue;
                                 }
-                                return Err(anyhow::Error::new(e).context(
-                                    "Resumable empty file upload response body read network error",
-                                ));
+                                return Err(anyhow::Error::new(e)
+                                    .context("断点续传空文件读取响应体时发生网络错误"));
                             }
                             Err(BoundedBodyError::Aborted(_)) => {
-                                bail!("Resumable empty file upload aborted");
+                                bail!("断点续传空文件已中止");
                             }
                         };
                         match serde_json::from_slice::<serde_json::Value>(&bytes) {
                             Ok(val) => {
                                 return Self::parse_file_json(&val, session.drive_id)
-                                    .ok_or_else(|| anyhow!("Failed to parse uploaded file node"));
+                                    .ok_or_else(|| anyhow!("解析已上传的文件节点信息失败"));
                             }
                             Err(e) => {
                                 if attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
@@ -445,9 +434,9 @@ impl GoogleDriveHub {
                                     continue;
                                 }
                                 let ctx = if e.is_eof() {
-                                    "Resumable empty file upload truncated completion JSON (unexpected EOF)"
+                                    "断点续传空文件完成响应 JSON 被截断（意外到达末尾）"
                                 } else {
-                                    "Resumable empty file upload invalid completion JSON"
+                                    "断点续传空文件完成响应 JSON 格式无效"
                                 };
                                 return Err(anyhow::Error::new(e).context(ctx));
                             }
@@ -482,7 +471,7 @@ impl GoogleDriveHub {
                         tokio::time::sleep(dur).await;
                         continue;
                     }
-                    bail!("Resumable empty file upload failed ({}): {}", status, txt);
+                    bail!("断点续传空文件失败 ({})：{}", status, txt);
                 }
                 Err(e) => {
                     if attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
@@ -490,13 +479,11 @@ impl GoogleDriveHub {
                         tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                         continue;
                     }
-                    return Err(
-                        anyhow::Error::new(e).context("Resumable empty file upload network error")
-                    );
+                    return Err(anyhow::Error::new(e).context("断点续传空文件发生网络错误"));
                 }
             }
         }
-        bail!("Resumable empty file upload max retries exceeded")
+        bail!("断点续传空文件超过最大重试次数")
     }
 
     async fn reconcile_resumable_offset(
@@ -520,7 +507,7 @@ impl GoogleDriveHub {
                         session.stall_count += 1;
                         if session.stall_count > RESUMABLE_MAX_STALL_RETRIES {
                             bail!(
-                                "Resumable upload stalled at offset {}/{} (server rolled back to {})",
+                                "断点续传在偏移 {}/{} 处停滞（服务端回退至 {}）",
                                 session.offset,
                                 session.total_size,
                                 committed
@@ -541,7 +528,7 @@ impl GoogleDriveHub {
                         session.token = self
                             .get_access_token(session.acc, true)
                             .await
-                            .context("Resumable upload offset query OAuth token refresh failed")?;
+                            .context("断点续传查询偏移量时刷新 OAuth 令牌失败")?;
                         continue;
                     }
                     return Ok(ReconcileOutcome::RetrySameChunk);
@@ -600,7 +587,7 @@ impl GoogleDriveHub {
                             .unwrap_or(0);
                         if next_offset > session.total_size {
                             bail!(
-                                "Resumable upload server reported out-of-bounds offset {} > {}",
+                                "断点续传服务端返回越界偏移量 {} > {}",
                                 next_offset,
                                 session.total_size
                             );
@@ -609,7 +596,7 @@ impl GoogleDriveHub {
                             session.stall_count += 1;
                             if session.stall_count > RESUMABLE_MAX_STALL_RETRIES {
                                 bail!(
-                                    "Resumable upload stalled at offset {}/{} (server committed {})",
+                                    "断点续传在偏移 {}/{} 处停滞（服务端已提交 {}）",
                                     session.offset,
                                     session.total_size,
                                     next_offset
@@ -637,19 +624,19 @@ impl GoogleDriveHub {
                                     Ok(val) => {
                                         let node = Self::parse_file_json(&val, session.drive_id)
                                             .ok_or_else(|| {
-                                                anyhow!("Failed to parse uploaded file node")
+                                                anyhow!("解析已上传的文件节点信息失败")
                                             })?;
                                         return Ok(ChunkSendOutcome::Completed(Box::new(node)));
                                     }
                                     Err(e) => {
                                         let ctx = if e.is_eof() {
                                             format!(
-                                                "Resumable upload chunk ({}) truncated completion JSON (unexpected EOF)",
+                                                "断点续传分片 ({}) 完成响应 JSON 被截断（意外到达末尾）",
                                                 content_range
                                             )
                                         } else {
                                             format!(
-                                                "Resumable upload chunk ({}) invalid completion JSON",
+                                                "断点续传分片 ({}) 完成响应 JSON 格式无效",
                                                 content_range
                                             )
                                         };
@@ -659,20 +646,20 @@ impl GoogleDriveHub {
                             }
                             Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
                                 bail!(
-                                    "Resumable upload chunk ({}) {}",
+                                    "断点续传分片 ({}) 失败：{}",
                                     content_range,
                                     BoundedBodyError::format_too_large(max_bytes, actual)
                                 );
                             }
                             Err(BoundedBodyError::Transport(e)) => {
                                 let msg = format!(
-                                    "Resumable upload chunk ({}) completion body read network error",
+                                    "断点续传分片 ({}) 读取完成响应体时发生网络错误",
                                     content_range
                                 );
                                 anyhow::Error::new(e).context(msg)
                             }
                             Err(BoundedBodyError::Aborted(_)) => {
-                                bail!("Resumable upload chunk ({}) aborted", content_range);
+                                bail!("断点续传分片 ({}) 已中止", content_range);
                             }
                         };
                         crate::metrics::record_gdrive_retry("PUT", "network");
@@ -738,7 +725,7 @@ impl GoogleDriveHub {
                         }
                     }
                     bail!(
-                        "Resumable upload chunk ({}) failed ({}): {}",
+                        "断点续传分片 ({}) 失败 ({})：{}",
                         content_range,
                         status,
                         txt
@@ -746,10 +733,8 @@ impl GoogleDriveHub {
                 }
                 Err(e) => {
                     if chunk_attempt + 1 >= RESUMABLE_CHUNK_MAX_RETRIES {
-                        return Err(anyhow::Error::new(e).context(format!(
-                            "Resumable upload chunk ({}) network error",
-                            content_range
-                        )));
+                        return Err(anyhow::Error::new(e)
+                            .context(format!("断点续传分片 ({}) 发生网络错误", content_range)));
                     }
                     crate::metrics::record_gdrive_retry("PUT", "network");
                     tokio::time::sleep(self.transfer_backoff_duration(chunk_attempt)).await;
@@ -764,9 +749,6 @@ impl GoogleDriveHub {
             }
         }
 
-        bail!(
-            "Resumable upload chunk ({}) max retries exceeded",
-            content_range
-        )
+        bail!("断点续传分片 ({}) 超过最大重试次数", content_range)
     }
 }

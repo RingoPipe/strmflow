@@ -363,7 +363,7 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
         .unwrap_err();
     assert!(
         err.to_string()
-            .contains("Disallowed Service Account token_uri"),
+            .contains("不允许的 Service Account token_uri"),
         "expected untrusted token_uri error, got: {}",
         err
     );

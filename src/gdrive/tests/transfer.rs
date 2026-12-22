@@ -525,7 +525,7 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
         .await
         .expect_err("308 without Range header must not advance or loop forever");
     assert!(
-        stall_err.to_string().contains("stalled"),
+        stall_err.to_string().contains("停滞"),
         "expected stall error, got: {}",
         stall_err
     );
@@ -671,7 +671,8 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
         )
         .await
         .expect_err("read_only_lock account must be rejected");
-    assert!(ro_err.to_string().contains("Read-Only Lock"));
+    assert!(ro_err.to_string().contains("只读保护"));
+    assert!(ro_err.to_string().contains("read_only_lock"));
     assert!(state.init_methods.lock().is_empty());
 
     // 2. Multi-chunk POST resumable upload reassembles exact bytes

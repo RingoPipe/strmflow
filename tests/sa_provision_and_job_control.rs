@@ -939,7 +939,7 @@ fn test_path_utils_join_rel_path_separators_traversal_and_symlink_escape() {
 
         let err = join_rel_path(&base, "escape_link/secret.txt").unwrap_err();
         assert!(
-            err.to_string().contains("escapes root") || err.to_string().contains("symlink"),
+            err.to_string().contains("越界超出根目录") || err.to_string().contains("符号链接"),
             "unexpected symlink escape error: {}",
             err
         );

@@ -87,7 +87,7 @@ impl GoogleDriveHub {
                         continue;
                     }
                     return Err(anyhow::Error::new(e)
-                        .context(format!("{} network error", ctx.network_err_prefix)));
+                        .context(format!("{} 发生网络错误", ctx.network_err_prefix)));
                 }
             };
 
@@ -101,9 +101,7 @@ impl GoogleDriveHub {
                             tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                             continue;
                         }
-                        return Err(
-                            err.context(format!("{} network error", ctx.network_err_prefix))
-                        );
+                        return Err(err.context(format!("{} 发生网络错误", ctx.network_err_prefix)));
                     }
                 }
             }
@@ -182,6 +180,6 @@ impl GoogleDriveHub {
             }
         }
 
-        bail!("{} max retries exceeded", ctx.network_err_prefix)
+        bail!("{} 超过最大重试次数", ctx.network_err_prefix)
     }
 }

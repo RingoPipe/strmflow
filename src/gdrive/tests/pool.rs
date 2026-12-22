@@ -292,36 +292,56 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
 #[tokio::test]
 async fn test_classify_error_401_and_midstream_transient_errors() {
     assert_eq!(
-        GoogleDriveHub::classify_error("Download file f1 failed (401 Unauthorized): invalid"),
+        GoogleDriveHub::classify_error("下载文件 f1 失败 (401 Unauthorized)：invalid"),
         PoolErrorKind::AuthDead
     );
     assert_eq!(
+        GoogleDriveHub::classify_error("初始化断点续传失败 (401 Unauthorized)：expired"),
+        PoolErrorKind::AuthDead
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error("Google Drive API 返回错误 (HTTP 401)：revoked"),
+        PoolErrorKind::AuthDead
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error("流式下载文件 f1 中断：连接已关闭"),
+        PoolErrorKind::Transient
+    );
+    assert_eq!(
         GoogleDriveHub::classify_error(
-            "Resumable upload initiation failed (401 Unauthorized): expired"
+            "流式下载文件 f1 不完整：已接收 1024/65536 字节（意外到达末尾）"
         ),
-        PoolErrorKind::AuthDead
+        PoolErrorKind::Transient
     );
     assert_eq!(
-        GoogleDriveHub::classify_error("Google Drive API hard error HTTP 401: revoked"),
-        PoolErrorKind::AuthDead
+        GoogleDriveHub::classify_error("下载文件 f1 发生网络错误"),
+        PoolErrorKind::Transient
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error("初始化断点续传发生网络错误"),
+        PoolErrorKind::Transient
     );
     assert_eq!(
         GoogleDriveHub::classify_error(
-            "Streaming download interrupted for file f1: error reading a body from connection"
+            "断点续传分片 (bytes 0-15/16) 完成响应 JSON 被截断（意外到达末尾）"
         ),
         PoolErrorKind::Transient
     );
     assert_eq!(
         GoogleDriveHub::classify_error(
-            "Streaming download incomplete for file f1: received 1024 of 65536 bytes (unexpected eof)"
+            "Google API 超过最大重试次数 (HTTP 429)（https://www.googleapis.com/drive/v3/files）"
         ),
+        PoolErrorKind::RateLimited
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error("下载文件 f1 失败 (503 Service Unavailable)：unavailable"),
         PoolErrorKind::Transient
     );
     assert_eq!(
         GoogleDriveHub::classify_error(
-            "Download file f1 network error: error sending request for url (https://www.googleapis.com/drive/v3/files/f1)"
+            "文件下载体积超过内存安全上限 (64 MiB)，已中断以防止内存溢出"
         ),
-        PoolErrorKind::Transient
+        PoolErrorKind::Fatal
     );
     assert_eq!(
         GoogleDriveHub::classify_error(
@@ -336,7 +356,7 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
     for msg in [
         "Google Drive API 返回错误 (HTTP 403)：Forbidden",
         "上传元数据文件失败 (HTTP 403)：Forbidden",
-        "Resumable upload initiation failed (403 Forbidden): insufficientFilePermissions",
+        "初始化断点续传失败 (403 Forbidden)：insufficientFilePermissions",
         "insufficientFilePermissions",
     ] {
         assert_eq!(
@@ -355,7 +375,7 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
 
     for msg in [
         "Google Drive API 返回错误 (HTTP 404)：File not found",
-        "Resumable upload session expired or gone (404 Not Found): gone",
+        "断点续传会话已过期或不存在 (404 Not Found)：gone",
         "teamDriveFileNotFound",
     ] {
         assert_eq!(

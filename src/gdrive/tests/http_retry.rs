@@ -702,7 +702,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
         .expect_err("non-empty plain-text HTTP 200 must return an explicit JSON parse error");
     assert!(!non_json_err.to_string().contains("只读保护"));
     assert!(
-        non_json_err.to_string().contains("invalid JSON"),
+        non_json_err.to_string().contains("无效 JSON 响应"),
         "unexpected non-JSON error: {}",
         non_json_err
     );
@@ -918,7 +918,7 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
         .get_json_with_retry(&acc, &format!("{}/always-429", base_url), &[])
         .await
         .expect_err("persistent 429 must exhaust retries");
-    assert!(err_429.to_string().contains("max retries exceeded"));
+    assert!(err_429.to_string().contains("超过最大重试次数"));
     assert_eq!(rl_hits.load(Ordering::SeqCst), 7);
 
     // 2. GET 503 exhaustion after 7 attempts
@@ -926,7 +926,7 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
         .get_json_with_retry(&acc, &format!("{}/always-503", base_url), &[])
         .await
         .expect_err("persistent 503 must exhaust retries");
-    assert!(err_503.to_string().contains("max retries exceeded"));
+    assert!(err_503.to_string().contains("超过最大重试次数"));
     assert_eq!(err5xx_hits.load(Ordering::SeqCst), 7);
 
     // 3. DELETE 502 exhaustion after 6 attempts (generic retry cap preserved)
@@ -936,7 +936,7 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
         .expect_err("persistent DELETE 502 must exhaust retries");
     assert!(err_del
         .to_string()
-        .contains("Google API DELETE max retries exceeded"));
+        .contains("Google API DELETE 超过最大重试次数"));
     assert_eq!(del_5xx_hits.load(Ordering::SeqCst), 6);
 
     // 4. patch_json_with_retry now uses unified format_google_api_hard_error
@@ -1051,7 +1051,7 @@ async fn test_transport_network_error_preserves_source_and_final_attempt_401_is_
         .expect_err("final-attempt 401 must fail");
     let auth_msg = format!("{:#}", auth_err);
     assert!(
-        !auth_msg.contains("max retries exceeded"),
+        !auth_msg.contains("超过最大重试次数"),
         "final-attempt 401 must not fall through to max retries exceeded: {}",
         auth_msg
     );
@@ -1406,7 +1406,7 @@ async fn test_strict_json_ok_retries_mid_body_disconnect_and_truncated_json() {
         .await
         .expect_err("non-EOF malformed JSON should fail immediately");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
-    assert!(syntax_err.to_string().contains("invalid JSON"));
+    assert!(syntax_err.to_string().contains("无效 JSON 响应"));
 }
 
 #[tokio::test]
@@ -1456,7 +1456,7 @@ async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
         .await
         .expect_err("oversized Content-Length must be rejected");
     assert_eq!(oversize_hits.load(Ordering::SeqCst), 1);
-    assert!(err.to_string().contains("exceeds"));
+    assert!(err.to_string().contains("超过"));
 
     let chunked_resp = reqwest::Client::new()
         .get(format!("http://{}/chunked-oversize", addr))
@@ -1557,7 +1557,7 @@ async fn test_lenient_json_success_rejects_body_faults_without_retrying_writes()
         1,
         "non-idempotent POST must not be retried after response headers arrive"
     );
-    assert!(post_err.to_string().contains("body read"));
+    assert!(post_err.to_string().contains("读取响应体"));
 
     let patch_err = hub
         .patch_json_with_retry(
@@ -1573,7 +1573,7 @@ async fn test_lenient_json_success_rejects_body_faults_without_retrying_writes()
         1,
         "non-idempotent PATCH must not be retried after response headers arrive"
     );
-    assert!(patch_err.to_string().contains("invalid JSON"));
+    assert!(patch_err.to_string().contains("无效 JSON 响应"));
 }
 
 #[tokio::test]
@@ -1686,7 +1686,7 @@ async fn test_http_retry_401_propagates_oauth_refresh_failure_without_stale_retr
         .expect_err("failing OAuth refresh on 401 must propagate immediately");
     let msg = format!("{:#}", err);
     assert!(
-        msg.contains("OAuth token refresh failed")
+        msg.contains("刷新 OAuth 令牌失败")
             && !msg.to_ascii_lowercase().contains("http 401")
             && msg.contains("HTTP 400"),
         "expected refresh error cause without HTTP 401 poisoning, got: {}",
