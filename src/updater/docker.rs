@@ -17,6 +17,22 @@ pub enum DockerSelfUpdateOutcome {
     Started(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperOutcome {
+    Completed,
+    RecoveredRollback(String),
+    Aborted(String),
+}
+
+impl HelperOutcome {
+    pub fn process_exit_code(result: &Result<Self>) -> i32 {
+        match result {
+            Ok(_) => 0,
+            Err(_) => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DockerRuntimeInfo {
     pub container_id: String,
@@ -622,11 +638,12 @@ pub(crate) fn build_helper_container_payload_with_env(
 }
 
 /// Extracts the original container name when a container has been renamed with the
-/// `-rollback-<suffix>` convention during a self-update cutover.
+/// `-rollback-<32-hex-uuid>` convention during a self-update cutover.
+#[cfg(any(unix, test))]
 pub(crate) fn derive_original_name_from_rollback(container_name: &str) -> Option<&str> {
     let trimmed = container_name.trim().trim_start_matches('/');
     let (orig, suffix) = trimmed.rsplit_once("-rollback-")?;
-    if orig.is_empty() || suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if orig.is_empty() || suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     Some(orig)
@@ -1406,7 +1423,7 @@ mod unix_impl {
         socket_path: &str,
         container_id: &str,
         new_image: &str,
-    ) -> Result<()> {
+    ) -> Result<HelperOutcome> {
         run_docker_self_update_helper_with_timings(
             socket_path,
             container_id,
@@ -1675,7 +1692,7 @@ mod unix_impl {
         target: &RollbackTarget<'_>,
         new_image: &str,
         timings: HelperTimings,
-    ) -> Result<()> {
+    ) -> Result<HelperOutcome> {
         let encoded_orig = percent_encoding::utf8_percent_encode(
             target.orig_name,
             percent_encoding::NON_ALPHANUMERIC,
@@ -1724,7 +1741,9 @@ mod unix_impl {
                     recovery_state = "rolled_back",
                     "Original container already holds original name and is running"
                 );
-                return Ok(());
+                return Ok(HelperOutcome::RecoveredRollback(
+                    "重入恢复确认原容器已恢复运行".to_string(),
+                ));
             }
 
             if is_replacement_healthy_for_reconcile(
@@ -1752,7 +1771,7 @@ mod unix_impl {
                     recovery_state = "cutover_completed",
                     "Healthy replacement already running on re-entry; cleaned up rollback container"
                 );
-                return Ok(());
+                return Ok(HelperOutcome::Completed);
             }
             replacement_to_remove = Some(found_id.to_string());
         } else if orig_st != 404 {
@@ -1786,7 +1805,9 @@ mod unix_impl {
                 recovery_state = "rolled_back",
                 "Re-entry rollback verified: original container renamed and restarted"
             );
-            return Ok(());
+            return Ok(HelperOutcome::RecoveredRollback(
+                "重入恢复已自动回滚原容器".to_string(),
+            ));
         }
 
         tracing::error!(
@@ -1811,7 +1832,7 @@ mod unix_impl {
         container_id: &str,
         new_image: &str,
         timings: HelperTimings,
-    ) -> Result<()> {
+    ) -> Result<HelperOutcome> {
         tracing::info!(
             component = "docker_updater",
             stage = "inspect_target",
@@ -1881,7 +1902,9 @@ mod unix_impl {
         .await
         {
             match stop_err {
-                StopVerifyError::PreStopOrStillRunning(err) => return Err(err),
+                StopVerifyError::PreStopOrStillRunning(err) => {
+                    return Ok(HelperOutcome::Aborted(err.to_string()));
+                }
                 StopVerifyError::PostStopInspectFailed(inspect_err) => {
                     tracing::error!(
                         component = "docker_updater",
@@ -1899,7 +1922,10 @@ mod unix_impl {
                                 recovery_state = "old_container_restarted",
                                 "Original container restarted after post-stop inspection failure"
                             );
-                            bail!("{}，已恢复原容器运行", inspect_err);
+                            return Ok(HelperOutcome::RecoveredRollback(format!(
+                                "{}，已恢复原容器运行",
+                                inspect_err
+                            )));
                         }
                         Err(start_err) => {
                             tracing::error!(
@@ -1968,7 +1994,10 @@ mod unix_impl {
                         recovery_state = "old_container_restarted",
                         "Original container restarted after rename failure"
                     );
-                    bail!("{}，已恢复原容器运行", ren_err);
+                    return Ok(HelperOutcome::RecoveredRollback(format!(
+                        "{}，已恢复原容器运行",
+                        ren_err
+                    )));
                 }
                 Err(start_err) => {
                     tracing::error!(
@@ -2037,7 +2066,10 @@ mod unix_impl {
                     recovery_state = "rolled_back",
                     "Rollback verified: original container renamed and restarted"
                 );
-                bail!("{}，已自动回滚原容器", err);
+                return Ok(HelperOutcome::RecoveredRollback(format!(
+                    "{}，已自动回滚原容器",
+                    err
+                )));
             }
             tracing::error!(
                 component = "docker_updater",
@@ -2067,7 +2099,7 @@ mod unix_impl {
             target_image = %new_image,
             "Docker self-update cutover completed"
         );
-        Ok(())
+        Ok(HelperOutcome::Completed)
     }
 
     async fn stop_and_verify_container(
@@ -2536,7 +2568,7 @@ mod unix_impl {
         _socket_path: &str,
         _container_id: &str,
         _new_image: &str,
-    ) -> Result<()> {
+    ) -> Result<HelperOutcome> {
         bail!("当前平台不支持 Docker Unix Socket 自更新")
     }
 }

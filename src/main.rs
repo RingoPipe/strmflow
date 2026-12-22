@@ -406,17 +406,48 @@ fn main() -> Result<()> {
             &sock, cid, img,
         ));
         let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
-        if let Err(err) = res {
-            tracing::error!(
-                component = "docker_updater",
-                stage = "helper_failed",
-                container_id = %cid,
-                target_image = %img,
-                error = %err,
-                "StrmFlow docker self-update helper failed"
-            );
-            eprintln!("StrmFlow docker self-update helper failed: {}", err);
-            std::process::exit(1);
+        let exit_code = strmflow::updater::docker::HelperOutcome::process_exit_code(&res);
+        match res {
+            Ok(strmflow::updater::docker::HelperOutcome::Completed) => {}
+            Ok(strmflow::updater::docker::HelperOutcome::RecoveredRollback(reason)) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "helper_recovered_rollback",
+                    container_id = %cid,
+                    target_image = %img,
+                    reason = %reason,
+                    "StrmFlow docker self-update failed; original container recovered"
+                );
+                eprintln!(
+                    "StrmFlow docker self-update failed (original container recovered): {}",
+                    reason
+                );
+            }
+            Ok(strmflow::updater::docker::HelperOutcome::Aborted(reason)) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "helper_aborted",
+                    container_id = %cid,
+                    target_image = %img,
+                    reason = %reason,
+                    "StrmFlow docker self-update aborted before cutover"
+                );
+                eprintln!("StrmFlow docker self-update aborted: {}", reason);
+            }
+            Err(err) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "helper_failed",
+                    container_id = %cid,
+                    target_image = %img,
+                    error = %err,
+                    "StrmFlow docker self-update helper failed"
+                );
+                eprintln!("StrmFlow docker self-update helper failed: {}", err);
+            }
+        }
+        if exit_code != 0 {
+            std::process::exit(exit_code);
         }
         return Ok(());
     }

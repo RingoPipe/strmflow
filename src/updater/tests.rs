@@ -544,11 +544,15 @@ fn test_build_helper_container_payload_disables_autoremove_and_forwards_log_env(
 #[test]
 fn test_derive_original_name_from_rollback() {
     assert_eq!(
-        docker::derive_original_name_from_rollback("/strmflow-rollback-deadbeef1234"),
+        docker::derive_original_name_from_rollback(
+            "/strmflow-rollback-0123456789abcdef0123456789abcdef"
+        ),
         Some("strmflow")
     );
     assert_eq!(
-        docker::derive_original_name_from_rollback("my-app-rollback-0123456789abcdef"),
+        docker::derive_original_name_from_rollback(
+            "my-app-rollback-deadbeef1234567890abcdef12345678"
+        ),
         Some("my-app")
     );
     assert_eq!(
@@ -556,11 +560,25 @@ fn test_derive_original_name_from_rollback() {
         None
     );
     assert_eq!(
-        docker::derive_original_name_from_rollback("-rollback-abc123"),
+        docker::derive_original_name_from_rollback("-rollback-0123456789abcdef0123456789abcdef"),
         None
     );
     assert_eq!(
         docker::derive_original_name_from_rollback("strmflow-rollback-"),
+        None
+    );
+    assert_eq!(
+        docker::derive_original_name_from_rollback("app-rollback-1"),
+        None
+    );
+    assert_eq!(
+        docker::derive_original_name_from_rollback("/strmflow-rollback-deadbeef1234"),
+        None
+    );
+    assert_eq!(
+        docker::derive_original_name_from_rollback(
+            "strmflow-rollback-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+        ),
         None
     );
 }
@@ -870,15 +888,19 @@ mod docker_mock_socket_tests {
         }))
         .await;
 
-        let err = docker::run_docker_self_update_helper_with_timings(
+        let res = docker::run_docker_self_update_helper_with_timings(
             &server_500.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
             fast_timings(),
         )
-        .await
-        .expect_err("stop 500 must abort");
-        assert!(err.to_string().contains("500"));
+        .await;
+        assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+        let outcome = res.expect("stop 500 should abort cleanly with exit code 0");
+        match outcome {
+            docker::HelperOutcome::Aborted(msg) => assert!(msg.contains("500"), "got: {}", msg),
+            other => panic!("expected Aborted outcome, got {:?}", other),
+        }
         assert!(server_500
             .recorded()
             .iter()
@@ -897,15 +919,21 @@ mod docker_mock_socket_tests {
         }))
         .await;
 
-        let err = docker::run_docker_self_update_helper_with_timings(
+        let res = docker::run_docker_self_update_helper_with_timings(
             &server_running.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
             fast_timings(),
         )
-        .await
-        .expect_err("still-running container must abort");
-        assert!(err.to_string().contains("State.Running"));
+        .await;
+        assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+        let outcome = res.expect("still-running container should abort cleanly with exit code 0");
+        match outcome {
+            docker::HelperOutcome::Aborted(msg) => {
+                assert!(msg.contains("State.Running"), "got: {}", msg)
+            }
+            other => panic!("expected Aborted outcome, got {:?}", other),
+        }
         assert!(server_running
             .recorded()
             .iter()
@@ -979,15 +1007,20 @@ mod docker_mock_socket_tests {
             }))
             .await;
 
-            let err = docker::run_docker_self_update_helper_with_timings(
+            let res = docker::run_docker_self_update_helper_with_timings(
                 &server.socket_str(),
                 "oldcid123456",
                 "ghcr.io/ringopipe/strmflow:latest",
                 fast_timings(),
             )
-            .await
-            .expect_err("create parse error must fail and rollback");
-            assert!(err.to_string().contains("已自动回滚原容器"));
+            .await;
+            assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+            match res.expect("create parse error should recover via rollback and exit 0") {
+                docker::HelperOutcome::RecoveredRollback(msg) => {
+                    assert!(msg.contains("已自动回滚原容器"), "got: {}", msg)
+                }
+                other => panic!("expected RecoveredRollback, got {:?}", other),
+            }
 
             let reqs = server.recorded();
             assert!(
@@ -1056,15 +1089,20 @@ mod docker_mock_socket_tests {
             }))
             .await;
 
-            let err = docker::run_docker_self_update_helper_with_timings(
+            let res = docker::run_docker_self_update_helper_with_timings(
                 &server.socket_str(),
                 "oldcid123456",
                 "ghcr.io/ringopipe/strmflow:latest",
                 fast_timings(),
             )
-            .await
-            .expect_err("post-rename failure must rollback");
-            assert!(err.to_string().contains("已自动回滚原容器"));
+            .await;
+            assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+            match res.expect("post-rename failure should recover via rollback and exit 0") {
+                docker::HelperOutcome::RecoveredRollback(msg) => {
+                    assert!(msg.contains("已自动回滚原容器"), "got: {}", msg)
+                }
+                other => panic!("expected RecoveredRollback, got {:?}", other),
+            }
 
             let reqs = server.recorded();
             assert!(reqs
@@ -1310,15 +1348,20 @@ mod docker_mock_socket_tests {
         }))
         .await;
 
-        let err = docker::run_docker_self_update_helper_with_timings(
+        let res = docker::run_docker_self_update_helper_with_timings(
             &server.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
             fast_timings(),
         )
-        .await
-        .expect_err("container crashing on second poll must fail and rollback");
-        assert!(err.to_string().contains("已自动回滚原容器"));
+        .await;
+        assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+        match res.expect("container crashing on second poll should rollback cleanly and exit 0") {
+            docker::HelperOutcome::RecoveredRollback(msg) => {
+                assert!(msg.contains("已自动回滚原容器"), "got: {}", msg)
+            }
+            other => panic!("expected RecoveredRollback, got {:?}", other),
+        }
         assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert!(server
             .recorded()
@@ -1459,17 +1502,21 @@ mod docker_mock_socket_tests {
         }))
         .await;
 
-        let err = docker::run_docker_self_update_helper_with_timings(
+        let res = docker::run_docker_self_update_helper_with_timings(
             &server_404_304.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
             fast_timings(),
         )
-        .await
-        .expect_err("start failure should roll back cleanly on 404/304");
-        let msg = err.to_string();
-        assert!(msg.contains("已自动回滚原容器"), "got: {}", msg);
-        assert!(!msg.contains("自动回滚原容器失败"), "got: {}", msg);
+        .await;
+        assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+        match res.expect("start failure should roll back cleanly on 404/304 and exit 0") {
+            docker::HelperOutcome::RecoveredRollback(msg) => {
+                assert!(msg.contains("已自动回滚原容器"), "got: {}", msg);
+                assert!(!msg.contains("自动回滚原容器失败"), "got: {}", msg);
+            }
+            other => panic!("expected RecoveredRollback, got {:?}", other),
+        }
     }
 
     #[tokio::test]
@@ -1553,18 +1600,22 @@ mod docker_mock_socket_tests {
         }))
         .await;
 
-        let err = docker::run_docker_self_update_helper_with_timings(
+        let res = docker::run_docker_self_update_helper_with_timings(
             &server_recovered.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
             fast_timings(),
         )
-        .await
-        .expect_err("rename failure must return error");
-        let msg = err.to_string();
-        assert!(msg.contains("rename denied"), "got: {}", msg);
-        assert!(msg.contains("已恢复原容器运行"), "got: {}", msg);
-        assert!(!msg.contains("恢复原容器运行失败"), "got: {}", msg);
+        .await;
+        assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+        match res.expect("rename failure with verified restart should exit 0") {
+            docker::HelperOutcome::RecoveredRollback(msg) => {
+                assert!(msg.contains("rename denied"), "got: {}", msg);
+                assert!(msg.contains("已恢复原容器运行"), "got: {}", msg);
+                assert!(!msg.contains("恢复原容器运行失败"), "got: {}", msg);
+            }
+            other => panic!("expected RecoveredRollback, got {:?}", other),
+        }
 
         // Rename fails and recovery start also fails (HTTP 500).
         let server_stopped = MockDockerServer::start(Arc::new(|req| {
@@ -2299,22 +2350,26 @@ mod docker_mock_socket_tests {
                 .with_writer(TestLogWriter(Arc::clone(&captured)))
                 .finish();
 
-            let err = docker::run_docker_self_update_helper_with_timings(
+            let res = docker::run_docker_self_update_helper_with_timings(
                 &server.socket_str(),
                 "oldcid123456",
                 "ghcr.io/ringopipe/strmflow:latest",
                 fast_timings(),
             )
             .with_subscriber(subscriber)
-            .await
-            .expect_err("post-stop inspect error must fail after restarting container");
-
-            assert!(
-                err.to_string().contains("已恢复原容器运行"),
-                "{}: expected restart confirmation in error, got: {}",
-                label,
-                err
-            );
+            .await;
+            assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+            match res.expect("post-stop inspect error with verified restart should exit 0") {
+                docker::HelperOutcome::RecoveredRollback(msg) => {
+                    assert!(
+                        msg.contains("已恢复原容器运行"),
+                        "{}: expected restart confirmation in reason, got: {}",
+                        label,
+                        msg
+                    );
+                }
+                other => panic!("{}: expected RecoveredRollback, got {:?}", label, other),
+            }
             assert!(
                 server
                     .recorded()
@@ -2404,17 +2459,21 @@ mod docker_mock_socket_tests {
 
         let mut timings = fast_timings();
         timings.stop_inspect_timeout = Duration::from_millis(80);
-        let err = docker::run_docker_self_update_helper_with_timings(
+        let res = docker::run_docker_self_update_helper_with_timings(
             &sock_str,
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
             timings,
         )
         .with_subscriber(subscriber)
-        .await
-        .expect_err("post-stop inspect timeout must fail after restarting container");
-
-        assert!(err.to_string().contains("已恢复原容器运行"), "got: {}", err);
+        .await;
+        assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+        match res.expect("post-stop inspect timeout with verified restart should exit 0") {
+            docker::HelperOutcome::RecoveredRollback(msg) => {
+                assert!(msg.contains("已恢复原容器运行"), "got: {}", msg)
+            }
+            other => panic!("expected RecoveredRollback, got {:?}", other),
+        }
         assert!(recorded
             .lock()
             .unwrap()
@@ -2473,16 +2532,20 @@ mod docker_mock_socket_tests {
         }))
         .await;
 
-        let err = docker::run_docker_self_update_helper_with_timings(
+        let res = docker::run_docker_self_update_helper_with_timings(
             &server.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
             fast_timings(),
         )
-        .await
-        .expect_err("malformed create JSON must fail and roll back cleanly");
-
-        assert!(err.to_string().contains("已自动回滚原容器"), "got: {}", err);
+        .await;
+        assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+        match res.expect("malformed create JSON should roll back cleanly and exit 0") {
+            docker::HelperOutcome::RecoveredRollback(msg) => {
+                assert!(msg.contains("已自动回滚原容器"), "got: {}", msg)
+            }
+            other => panic!("expected RecoveredRollback, got {:?}", other),
+        }
         assert!(untracked_deleted.load(std::sync::atomic::Ordering::SeqCst));
         let reqs = server.recorded();
         let del_pos = reqs
@@ -2601,16 +2664,20 @@ mod docker_mock_socket_tests {
 
         let mut timings = fast_timings();
         timings.create_timeout = Duration::from_millis(80);
-        let err = docker::run_docker_self_update_helper_with_timings(
+        let res = docker::run_docker_self_update_helper_with_timings(
             &sock_str,
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
             timings,
         )
-        .await
-        .expect_err("create timeout must fail and roll back cleanly");
-
-        assert!(err.to_string().contains("已自动回滚原容器"), "got: {}", err);
+        .await;
+        assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
+        match res.expect("create timeout should roll back cleanly and exit 0") {
+            docker::HelperOutcome::RecoveredRollback(msg) => {
+                assert!(msg.contains("已自动回滚原容器"), "got: {}", msg)
+            }
+            other => panic!("expected RecoveredRollback, got {:?}", other),
+        }
         assert!(untracked_deleted.load(std::sync::atomic::Ordering::SeqCst));
         handle.abort();
     }
@@ -2623,7 +2690,7 @@ mod docker_mock_socket_tests {
                     200,
                     serde_json::to_vec(&json!({
                         "Id": "oldcid123456",
-                        "Name": "/strmflow-rollback-deadbeef1234",
+                        "Name": "/strmflow-rollback-0123456789abcdef0123456789abcdef",
                         "State": { "Running": false }
                     }))
                     .unwrap(),
@@ -2647,7 +2714,7 @@ mod docker_mock_socket_tests {
         }))
         .await;
 
-        docker::run_docker_self_update_helper_with_timings(
+        let outcome = docker::run_docker_self_update_helper_with_timings(
             &server.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
@@ -2655,6 +2722,7 @@ mod docker_mock_socket_tests {
         )
         .await
         .expect("reentry with healthy replacement should clean up rollback container and exit 0");
+        assert_eq!(outcome, docker::HelperOutcome::Completed);
 
         let reqs = server.recorded();
         assert!(reqs
@@ -2672,7 +2740,7 @@ mod docker_mock_socket_tests {
                     200,
                     serde_json::to_vec(&json!({
                         "Id": "oldcid123456",
-                        "Name": "/strmflow-rollback-deadbeef1234",
+                        "Name": "/strmflow-rollback-0123456789abcdef0123456789abcdef",
                         "State": { "Running": false }
                     }))
                     .unwrap(),
@@ -2698,7 +2766,7 @@ mod docker_mock_socket_tests {
         }))
         .await;
 
-        docker::run_docker_self_update_helper_with_timings(
+        let outcome = docker::run_docker_self_update_helper_with_timings(
             &server_unhealthy.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
@@ -2706,6 +2774,10 @@ mod docker_mock_socket_tests {
         )
         .await
         .expect("reentry rollback with unhealthy replacement should recover and exit 0");
+        assert!(matches!(
+            outcome,
+            docker::HelperOutcome::RecoveredRollback(_)
+        ));
 
         let reqs = server_unhealthy.recorded();
         assert!(reqs
@@ -2725,7 +2797,7 @@ mod docker_mock_socket_tests {
                     200,
                     serde_json::to_vec(&json!({
                         "Id": "oldcid123456",
-                        "Name": "/strmflow-rollback-deadbeef1234",
+                        "Name": "/strmflow-rollback-0123456789abcdef0123456789abcdef",
                         "State": { "Running": false }
                     }))
                     .unwrap(),
@@ -2738,7 +2810,7 @@ mod docker_mock_socket_tests {
         }))
         .await;
 
-        docker::run_docker_self_update_helper_with_timings(
+        let absent_outcome = docker::run_docker_self_update_helper_with_timings(
             &server_absent.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
@@ -2746,6 +2818,10 @@ mod docker_mock_socket_tests {
         )
         .await
         .expect("reentry rollback with absent replacement should recover and exit 0");
+        assert!(matches!(
+            absent_outcome,
+            docker::HelperOutcome::RecoveredRollback(_)
+        ));
 
         let absent_reqs = server_absent.recorded();
         assert!(absent_reqs.iter().any(|r| {
@@ -2754,6 +2830,200 @@ mod docker_mock_socket_tests {
         assert!(absent_reqs
             .iter()
             .any(|r| r.method == "POST" && r.path == "/containers/oldcid123456/start"));
+    }
+
+    #[tokio::test]
+    async fn test_helper_recovered_rollback_does_not_retrigger_on_failure_cutover_loop() {
+        #[derive(Clone)]
+        struct StatefulContainer {
+            name: String,
+            running: bool,
+        }
+
+        // Case A: verified rollback on initial run exits 0 so Docker on-failure:3 does not retry.
+        let state_a = Arc::new(Mutex::new(StatefulContainer {
+            name: "/strmflow".to_string(),
+            running: true,
+        }));
+        let state_a_srv = Arc::clone(&state_a);
+        let server_a = MockDockerServer::start(Arc::new(move |req| {
+            let mut st = state_a_srv.lock().unwrap();
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => {
+                    let mut inspect = multi_network_inspect(st.running);
+                    inspect["Name"] = json!(st.name);
+                    (200, serde_json::to_vec(&inspect).unwrap())
+                }
+                ("POST", "/containers/oldcid123456/stop?t=25") => {
+                    st.running = false;
+                    (204, Vec::new())
+                }
+                ("POST", p)
+                    if p.starts_with(
+                        "/containers/oldcid123456/rename?name=strmflow%2Drollback%2D",
+                    ) =>
+                {
+                    let suffix = p
+                        .strip_prefix("/containers/oldcid123456/rename?name=strmflow%2Drollback%2D")
+                        .unwrap();
+                    st.name = format!("/strmflow-rollback-{}", suffix);
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "badnewcid_loop" })).unwrap(),
+                ),
+                ("POST", "/networks/alpha%5Fnet/connect")
+                | ("POST", "/networks/zeta%5Fnet/connect") => (200, Vec::new()),
+                ("POST", "/containers/badnewcid%5Floop/start") => (204, Vec::new()),
+                ("GET", "/containers/badnewcid%5Floop/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "State": { "Running": true, "Health": { "Status": "unhealthy" } }
+                    }))
+                    .unwrap(),
+                ),
+                ("DELETE", "/containers/badnewcid%5Floop?force=true") => (204, Vec::new()),
+                ("POST", "/containers/oldcid123456/rename?name=strmflow") => {
+                    st.name = "/strmflow".to_string();
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/oldcid123456/start") => {
+                    st.running = true;
+                    (204, Vec::new())
+                }
+                other => panic!("unexpected stateful request in Case A: {:?}", other),
+            }
+        }))
+        .await;
+
+        let mut runs_a = 0usize;
+        for _ in 0..=docker::HELPER_RESTART_MAX_RETRIES {
+            runs_a += 1;
+            let res = docker::run_docker_self_update_helper_with_timings(
+                &server_a.socket_str(),
+                "oldcid123456",
+                "ghcr.io/ringopipe/strmflow:latest",
+                fast_timings(),
+            )
+            .await;
+            if docker::HelperOutcome::process_exit_code(&res) == 0 {
+                assert!(matches!(
+                    res.unwrap(),
+                    docker::HelperOutcome::RecoveredRollback(_)
+                ));
+                break;
+            }
+        }
+        assert_eq!(
+            runs_a, 1,
+            "verified rollback must exit 0 and never re-trigger on-failure retries"
+        );
+        let stop_count_a = server_a
+            .recorded()
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/containers/oldcid123456/stop?t=25")
+            .count();
+        assert_eq!(
+            stop_count_a, 1,
+            "original container must only be stopped once"
+        );
+        assert_eq!(state_a.lock().unwrap().name, "/strmflow");
+        assert!(state_a.lock().unwrap().running);
+    }
+
+    #[tokio::test]
+    async fn test_helper_failed_rollback_retries_and_reconciles_on_reentry() {
+        #[derive(Clone)]
+        struct StatefulContainer {
+            name: String,
+            running: bool,
+            fail_first_rollback_rename: bool,
+        }
+
+        // Failed rollback exits 1 so Docker on-failure retries and reconciles -rollback-<uuid>.
+        let state_b = Arc::new(Mutex::new(StatefulContainer {
+            name: "/strmflow".to_string(),
+            running: true,
+            fail_first_rollback_rename: true,
+        }));
+        let state_b_srv = Arc::clone(&state_b);
+        let server_b = MockDockerServer::start(Arc::new(move |req| {
+            let mut st = state_b_srv.lock().unwrap();
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => {
+                    let mut inspect = multi_network_inspect(st.running);
+                    inspect["Name"] = json!(st.name);
+                    (200, serde_json::to_vec(&inspect).unwrap())
+                }
+                ("POST", "/containers/oldcid123456/stop?t=25") => {
+                    st.running = false;
+                    (204, Vec::new())
+                }
+                ("POST", p)
+                    if p.starts_with(
+                        "/containers/oldcid123456/rename?name=strmflow%2Drollback%2D",
+                    ) =>
+                {
+                    let suffix = p
+                        .strip_prefix("/containers/oldcid123456/rename?name=strmflow%2Drollback%2D")
+                        .unwrap();
+                    st.name = format!("/strmflow-rollback-{}", suffix);
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (500, b"create failed".to_vec()),
+                ("GET", "/containers/strmflow/json") => (404, b"no such container".to_vec()),
+                ("POST", "/containers/oldcid123456/rename?name=strmflow") => {
+                    if st.fail_first_rollback_rename {
+                        st.fail_first_rollback_rename = false;
+                        (500, b"transient daemon rename error".to_vec())
+                    } else {
+                        st.name = "/strmflow".to_string();
+                        (204, Vec::new())
+                    }
+                }
+                ("POST", "/containers/oldcid123456/start") => {
+                    st.running = true;
+                    (204, Vec::new())
+                }
+                other => panic!("unexpected stateful request in Case B: {:?}", other),
+            }
+        }))
+        .await;
+
+        let mut runs_b = 0usize;
+        for _ in 0..=docker::HELPER_RESTART_MAX_RETRIES {
+            runs_b += 1;
+            let res = docker::run_docker_self_update_helper_with_timings(
+                &server_b.socket_str(),
+                "oldcid123456",
+                "ghcr.io/ringopipe/strmflow:latest",
+                fast_timings(),
+            )
+            .await;
+            if docker::HelperOutcome::process_exit_code(&res) == 0 {
+                assert!(matches!(
+                    res.unwrap(),
+                    docker::HelperOutcome::RecoveredRollback(_)
+                ));
+                break;
+            }
+        }
+        assert_eq!(
+            runs_b, 2,
+            "failed rollback must exit 1, retry once, reconcile -rollback-<uuid>, and exit 0"
+        );
+        let stop_count_b = server_b
+            .recorded()
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/containers/oldcid123456/stop?t=25")
+            .count();
+        assert_eq!(
+            stop_count_b, 1,
+            "re-entry reconciliation must not re-stop container"
+        );
+        assert_eq!(state_b.lock().unwrap().name, "/strmflow");
+        assert!(state_b.lock().unwrap().running);
     }
 
     #[tokio::test]
