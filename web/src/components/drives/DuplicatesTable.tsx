@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import type { DuplicateSiblingGroup } from '../../types';
+import type { DuplicateSiblingGroup } from '../../types/drives';
 import { Panel } from '../ui/Layout';
 import { ScrollableTable } from '../ui/ScrollableTable';
 import { SkeletonTableRows } from '../ui/Status';

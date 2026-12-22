@@ -1,7 +1,7 @@
 import type React from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import type { FmDragPayload } from '../fileManagerTypes';
 import { useDragDropController, type UseDragDropControllerParams } from './useDragDropController';

@@ -1,5 +1,5 @@
 import { useCallback, useReducer } from 'react';
-import type { WorkflowDefinition } from '../../types';
+import type { WorkflowDefinition } from '../../types/workflows';
 
 export const MAX_WORKFLOW_HISTORY = 50;
 export const WORKFLOW_HISTORY_COALESCE_MS = 500;

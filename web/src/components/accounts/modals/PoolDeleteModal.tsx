@@ -1,5 +1,5 @@
 import { ArrowRight, Loader2, Trash2 } from 'lucide-react';
-import type { AccountPool } from '../../../types';
+import type { AccountPool } from '../../../types/accounts';
 import { FieldGroup } from '../../ui/FormControls';
 import { Modal } from '../../ui/Modal';
 import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';

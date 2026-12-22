@@ -28,9 +28,8 @@ use strmflow::models::{
     WorkflowErrorPolicy, WorkflowNode, WorkflowNodeRun, WorkflowRunRecord,
     DEFAULT_GOOGLE_TOKEN_URI, PASSWORD_HASH_PREFIX, TRUSTED_GOOGLE_TOKEN_URIS,
 };
-use strmflow::path_utils::{
-    is_strict_descendant_path, join_rel_path, norm_slash_path, parent_slash_path,
-};
+use strmflow::path_confinement::join_rel_path;
+use strmflow::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
 use strmflow::strm::{
     file_ext_lower, is_bdmv_or_dvd_fragment, is_excluded_by_keywords, parse_ext_set, parse_keywords,
 };
@@ -1509,6 +1508,7 @@ async fn metadata_transfer_upload_batch_empty_cancel_missing_file_and_empty_pool
                 file_name: "poster.nfo".into(),
                 rel_path: "Show/poster.nfo".into(),
                 src: tmp.path().join("missing.nfo"),
+                preloaded_bytes: None,
             }],
             &write_pool,
             MetaUploadOptions {
@@ -1533,6 +1533,7 @@ async fn metadata_transfer_upload_batch_empty_cancel_missing_file_and_empty_pool
                 file_name: "missing.nfo".into(),
                 rel_path: "Show/missing.nfo".into(),
                 src: tmp.path().join("does_not_exist.nfo"),
+                preloaded_bytes: None,
             }],
             &write_pool,
             MetaUploadOptions {
@@ -1560,6 +1561,7 @@ async fn metadata_transfer_upload_batch_empty_cancel_missing_file_and_empty_pool
                 file_name: "existing.nfo".into(),
                 rel_path: "Show/existing.nfo".into(),
                 src: existing,
+                preloaded_bytes: None,
             }],
             &write_pool,
             MetaUploadOptions {

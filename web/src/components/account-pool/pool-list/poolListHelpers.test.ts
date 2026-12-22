@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
-import type { AccountDriveRole, AccountHealthSnapshot, GoogleAccount } from '../../../types';
+import type {
+  AccountDriveRole,
+  AccountHealthSnapshot,
+  GoogleAccount,
+} from '../../../types/accounts';
 import {
   buildEditingPoolDraft,
   computeRoleBreakdown,

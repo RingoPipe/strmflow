@@ -1,4 +1,5 @@
-import type { AppConfig, DashboardMediaResp, MediaActivityRecord } from '../../types';
+import type { AppConfig } from '../../types/config';
+import type { DashboardMediaResp, MediaActivityRecord } from '../../types/dashboard';
 import { formatBytes as formatBytesBase } from '../../utils/format';
 
 export function formatDashboardBytes(bytes: number): string {

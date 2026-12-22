@@ -1,4 +1,4 @@
-import type { AccountDriveRole } from '../../types';
+import type { AccountDriveRole } from '../../types/accounts';
 import { driveRoleMeta, formatDriveRoleBadge } from './driveRoleHelpers';
 
 export function DriveRoleBadge({

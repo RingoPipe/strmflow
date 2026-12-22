@@ -119,39 +119,49 @@ fn gc_batch_tier3_shared_prefix_metadata(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn gc_batch_tier4_folder_public_assets(
-    strm_root: &Path,
-    parent_dir: &Path,
-    scan: &BatchDirScan,
-    dry_run_excluded_set: &HashSet<&Path>,
+struct Tier4GcState<'a> {
+    strm_root: &'a Path,
+    dry_run_excluded_set: &'a HashSet<&'a Path>,
     protect_subtitles: bool,
     clean_empty_folders: bool,
     dry_run: bool,
-    removed: &mut Vec<PathBuf>,
-    removed_set: &mut HashSet<PathBuf>,
-    affected_show_roots: &mut BTreeMap<PathBuf, BTreeSet<u32>>,
+    removed: &'a mut Vec<PathBuf>,
+    removed_set: &'a mut HashSet<PathBuf>,
+    affected_show_roots: &'a mut BTreeMap<PathBuf, BTreeSet<u32>>,
+}
+
+fn gc_batch_tier4_folder_public_assets(
+    parent_dir: &Path,
+    scan: &BatchDirScan,
+    state: &mut Tier4GcState<'_>,
 ) -> Result<()> {
     let has_surviving_in_parent = !scan.surviving_strms_in_dir.is_empty()
         || scan
             .non_ignored_subdirs
             .iter()
-            .any(|sd| has_surviving_main_strm_excluding_set(sd, dry_run_excluded_set));
+            .any(|sd| has_surviving_main_strm_excluding_set(sd, state.dry_run_excluded_set));
 
-    if !has_surviving_in_parent && parent_dir != strm_root && parent_dir.starts_with(strm_root) {
+    if !has_surviving_in_parent
+        && parent_dir != state.strm_root
+        && parent_dir.starts_with(state.strm_root)
+    {
         clean_folder_public_assets_from_entries(
             parent_dir,
             &scan.entries,
-            protect_subtitles,
-            clean_empty_folders,
-            dry_run,
-            removed,
-            removed_set,
+            state.protect_subtitles,
+            state.clean_empty_folders,
+            state.dry_run,
+            state.removed,
+            state.removed_set,
         )?;
 
         if let Some(show_root) = parent_dir.parent() {
-            if show_root != strm_root && show_root.starts_with(strm_root) && show_root.exists() {
-                let seasons = affected_show_roots
+            if show_root != state.strm_root
+                && show_root.starts_with(state.strm_root)
+                && show_root.exists()
+            {
+                let seasons = state
+                    .affected_show_roots
                     .entry(show_root.to_path_buf())
                     .or_default();
                 if let Some(season_num) = parse_season_number(parent_dir) {
@@ -450,18 +460,17 @@ pub fn gc_after_strms_deleted_batch(
         )?;
 
         // Tier 4: season / movie folder public assets
-        gc_batch_tier4_folder_public_assets(
+        let mut tier4_state = Tier4GcState {
             strm_root,
-            &parent_dir,
-            &scan,
-            &dry_run_excluded_set,
+            dry_run_excluded_set: &dry_run_excluded_set,
             protect_subtitles,
             clean_empty_folders,
             dry_run,
-            &mut removed,
-            &mut removed_set,
-            &mut affected_show_roots,
-        )?;
+            removed: &mut removed,
+            removed_set: &mut removed_set,
+            affected_show_roots: &mut affected_show_roots,
+        };
+        gc_batch_tier4_folder_public_assets(&parent_dir, &scan, &mut tier4_state)?;
     }
 
     // Tier 5: show-root public assets (evaluated once per unique show_root)

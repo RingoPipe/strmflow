@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ModuleTabKey } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
 import { MODULE_TAB_LABELS, buildNavGroups, getActiveNavMeta } from './navConfig';
 
 const ALL_TABS: ModuleTabKey[] = [

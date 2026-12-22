@@ -1,7 +1,31 @@
-use super::*;
+use crate::app::healthcheck::{build_healthcheck_url, run_healthcheck};
+use crate::app::scheduler::{
+    schedule_sqlite_maintenance, should_run_self_uploads_prune, should_run_wal_maintenance,
+    spawn_background_schedulers, InFlightJobTracker, SqliteMaintenanceConfig,
+    SqliteMaintenanceState,
+};
+use crate::app::shutdown::{
+    checkpoint_wal_for_shutdown, compute_runtime_teardown_grace, drain_join_set,
+    run_shutdown_teardown, serve_with_bounded_shutdown, shutdown_runtime_bounded, ShutdownBudgets,
+    ShutdownTeardownContext, ShutdownTeardownReport,
+};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use strmflow::api::{build_router, ApiState};
+use strmflow::cli::CliArgs;
+use strmflow::db::{Database, DEFAULT_SELF_UPLOAD_TTL_SECS};
+use strmflow::engine::{should_renew_watch_channel, SyncCoordinator};
+use strmflow::gdrive::GoogleDriveHub;
+use strmflow::integrations::IntegrationDispatcher;
+use strmflow::metrics::MetricsRuntimeOverrides;
 use strmflow::models::DriveRecord;
 use tokio::sync::Notify;
+use tokio::time::{Instant, MissedTickBehavior};
+use tracing_subscriber::EnvFilter;
 
 fn sample_drive(watch_channel_id: &str, watch_expiration: Option<i64>) -> DriveRecord {
     DriveRecord {
@@ -1208,8 +1232,17 @@ async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploa
 
     let in_flight = InFlightJobTracker::default();
     let mut scheduled_tasks = tokio::task::JoinSet::new();
-    let mut last_wal_checkpoint = Some(now);
-    let mut last_self_uploads_prune = None;
+    let mut maintenance_state = SqliteMaintenanceState {
+        last_wal_checkpoint: Some(now),
+        last_self_uploads_prune: None,
+    };
+    let default_cfg = SqliteMaintenanceConfig {
+        wal_threshold_bytes: threshold,
+        wal_interval: interval,
+        wal_timeout: Duration::from_secs(2),
+        self_uploads_prune_interval: prune_interval,
+        self_uploads_ttl_secs: DEFAULT_SELF_UPLOAD_TTL_SECS,
+    };
 
     // Initial tick below WAL threshold prunes expired self_uploads without checkpointing WAL.
     schedule_sqlite_maintenance(
@@ -1217,17 +1250,12 @@ async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploa
         &in_flight,
         &mut scheduled_tasks,
         now,
-        &mut last_wal_checkpoint,
-        &mut last_self_uploads_prune,
-        threshold,
-        interval,
-        Duration::from_secs(2),
-        prune_interval,
-        DEFAULT_SELF_UPLOAD_TTL_SECS,
+        &mut maintenance_state,
+        &default_cfg,
     );
 
     assert_eq!(scheduled_tasks.len(), 1);
-    assert_eq!(last_self_uploads_prune, Some(now));
+    assert_eq!(maintenance_state.last_self_uploads_prune, Some(now));
     while scheduled_tasks.join_next().await.is_some() {}
 
     assert!(!db.is_self_upload("expired_sched", "md5_exp").await.unwrap());
@@ -1236,22 +1264,21 @@ async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploa
 
     // Tick meeting WAL threshold spawns WAL checkpoint and truncates WAL to 0 bytes.
     let wal_tick = now + Duration::from_secs(15);
+    let low_threshold_cfg = SqliteMaintenanceConfig {
+        wal_threshold_bytes: 1,
+        ..default_cfg
+    };
     schedule_sqlite_maintenance(
         &db,
         &in_flight,
         &mut scheduled_tasks,
         wal_tick,
-        &mut last_wal_checkpoint,
-        &mut last_self_uploads_prune,
-        1,
-        interval,
-        Duration::from_secs(2),
-        prune_interval,
-        DEFAULT_SELF_UPLOAD_TTL_SECS,
+        &mut maintenance_state,
+        &low_threshold_cfg,
     );
 
     assert_eq!(scheduled_tasks.len(), 1);
-    assert_eq!(last_wal_checkpoint, Some(wal_tick));
+    assert_eq!(maintenance_state.last_wal_checkpoint, Some(wal_tick));
     while scheduled_tasks.join_next().await.is_some() {}
 
     assert_eq!(
@@ -1266,13 +1293,8 @@ async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploa
         &in_flight,
         &mut scheduled_tasks,
         wal_tick + Duration::from_secs(15),
-        &mut last_wal_checkpoint,
-        &mut last_self_uploads_prune,
-        threshold,
-        interval,
-        Duration::from_secs(2),
-        prune_interval,
-        DEFAULT_SELF_UPLOAD_TTL_SECS,
+        &mut maintenance_state,
+        &default_cfg,
     );
     assert!(scheduled_tasks.is_empty());
 }

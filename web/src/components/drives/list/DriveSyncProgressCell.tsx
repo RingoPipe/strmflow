@@ -1,5 +1,5 @@
 import { Loader2 } from 'lucide-react';
-import type { ActiveJob } from '../../../types';
+import type { ActiveJob } from '../../../types/common';
 import { ProgressBar } from '../../ui/ProgressBar';
 import { tableTdCls } from '../../ui/styles';
 import { DriveJobClock } from '../DriveJobClock';

@@ -1,5 +1,5 @@
 import { CheckCircle2, XCircle } from 'lucide-react';
-import type { SaProvisionRunReport } from '../../types';
+import type { SaProvisionRunReport } from '../../types/accounts';
 import { AlertBanner } from '../ui/AlertBanner';
 import { Panel } from '../ui/Layout';
 import { CopySaEmailsBox } from './CopySaEmailsBox';

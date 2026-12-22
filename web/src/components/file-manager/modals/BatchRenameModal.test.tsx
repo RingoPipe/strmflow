@@ -4,7 +4,7 @@ import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry } from '../../../test/fixtures';
-import type { FmOpResult } from '../../../types';
+import type { FmOpResult } from '../../../types/filemanager';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { BatchRenameModal } from './BatchRenameModal';
 import { getToasts } from '../../../stores/toastStore';

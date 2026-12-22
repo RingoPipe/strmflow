@@ -1,4 +1,4 @@
-import type { SyncTask } from '../../types';
+import type { SyncTask } from '../../types/tasks';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { inputCls } from '../ui/styles';
 

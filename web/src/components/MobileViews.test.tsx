@@ -12,7 +12,7 @@ import {
   makeOverview,
   makeTask,
 } from '../test/fixtures';
-import type { ActiveJob } from '../types';
+import type { ActiveJob } from '../types/common';
 import { ConfirmProvider } from './ui/ConfirmDialog';
 import { DrivesListTable } from './drives/list/DrivesListTable';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';

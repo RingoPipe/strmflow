@@ -218,17 +218,28 @@ pub struct ReservedWorkflowRun {
     pub wf_guard: WorkflowRunGuard,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn finalize_run_record(
-    coord: &SyncCoordinator,
-    wf: &WorkflowDefinition,
+struct FinalizeRunInput<'a> {
     run_id: String,
-    trigger_source: &str,
+    trigger_source: &'a str,
     started_at: chrono::DateTime<Utc>,
     duration_ms: u128,
     ordered_runs: Vec<WorkflowNodeRun>,
     was_cancelled: bool,
+}
+
+async fn finalize_run_record(
+    coord: &SyncCoordinator,
+    wf: &WorkflowDefinition,
+    input: FinalizeRunInput<'_>,
 ) -> WorkflowRunRecord {
+    let FinalizeRunInput {
+        run_id,
+        trigger_source,
+        started_at,
+        duration_ms,
+        ordered_runs,
+        was_cancelled,
+    } = input;
     let failed_cnt = ordered_runs.iter().filter(|r| r.status == "failed").count();
     let success_cnt = ordered_runs
         .iter()
@@ -407,12 +418,14 @@ pub async fn cancel_prepersisted_run_record(
     finalize_run_record(
         coord,
         wf,
-        run_id,
-        trigger_source,
-        started_at,
-        0,
-        Vec::new(),
-        true,
+        FinalizeRunInput {
+            run_id,
+            trigger_source,
+            started_at,
+            duration_ms: 0,
+            ordered_runs: Vec::new(),
+            was_cancelled: true,
+        },
     )
     .await
 }
@@ -759,12 +772,14 @@ async fn execute_workflow_inner(
     Ok(finalize_run_record(
         coord,
         wf,
-        run_id,
-        trigger_source,
-        started_at,
-        t0.elapsed().as_millis(),
-        state.ordered_runs,
-        was_cancelled,
+        FinalizeRunInput {
+            run_id,
+            trigger_source,
+            started_at,
+            duration_ms: t0.elapsed().as_millis(),
+            ordered_runs: state.ordered_runs,
+            was_cancelled,
+        },
     )
     .await)
 }

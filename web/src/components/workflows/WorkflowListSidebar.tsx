@@ -1,6 +1,8 @@
 import { useId } from 'react';
 import { LayoutTemplate, Plus } from 'lucide-react';
-import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask } from '../../types/tasks';
+import type { WorkflowDefinition } from '../../types/workflows';
 import { SkeletonListRows } from '../ui/Status';
 import { StatusDotLabel } from '../ui/PrecisionPrimitives';
 import { btnSecondaryCls } from '../ui/styles';

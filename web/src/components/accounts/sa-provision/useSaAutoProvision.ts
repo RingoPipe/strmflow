@@ -6,12 +6,12 @@ import { refreshAccountsDomain } from '../../../stores/appDomainsStore';
 import { notify } from '../../../stores/toastStore';
 import type {
   AccountPool,
-  DriveRecord,
   GcpProjectBrief,
   GoogleAccount,
   SaProvisionAuthMode,
   SaProvisionRunReport,
-} from '../../../types';
+} from '../../../types/accounts';
+import type { DriveRecord } from '../../../types/drives';
 import { getErrorMessage } from '../../../utils/error';
 import { isGcpApiDisabledError } from '../gcpApiHelpers';
 import type { SaDriveRoleOption } from '../SaAuthModeConfigurator';

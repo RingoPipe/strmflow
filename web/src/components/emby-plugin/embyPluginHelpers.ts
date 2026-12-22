@@ -1,4 +1,5 @@
-import type { EmbyServerConfig, SyncTask } from '../../types';
+import type { EmbyServerConfig } from '../../types/config';
+import type { SyncTask } from '../../types/tasks';
 import type { EmbyPathMapping, EmbyServerWebhookUrl, EmbyWebhookUrlInfo } from './embyPluginTypes';
 
 export const HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER = '<已隐藏，留空保持不变，点击重置生成新密钥>';

@@ -107,6 +107,7 @@ pub(crate) fn is_retryable_sa_key_error(err_msg: &str) -> bool {
         || low.contains("timeout")
         || low.contains("timed out")
         || low.contains("max retries exceeded")
+        || low.contains("超过最大重试次数")
         || low.contains("connection")
         || low.contains("reset")
 }

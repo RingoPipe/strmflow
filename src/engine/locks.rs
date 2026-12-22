@@ -228,7 +228,11 @@ impl SyncCoordinator {
             .clone()
     }
 
-    pub(super) fn normalize_strm_dir_key_for_platform(dir: &Path, is_windows: bool) -> String {
+    fn normalize_strm_dir_key_with_options(
+        dir: &Path,
+        is_windows: bool,
+        case_insensitive: bool,
+    ) -> String {
         let raw_trimmed = dir.to_string_lossy().trim().to_string();
         if raw_trimmed.is_empty() {
             return String::new();
@@ -314,14 +318,23 @@ impl SyncCoordinator {
             }
         };
 
-        if is_windows {
+        if case_insensitive {
             normalized = normalized.to_lowercase();
         }
         normalized
     }
 
+    #[cfg(test)]
+    pub(super) fn normalize_strm_dir_key_for_platform(dir: &Path, is_windows: bool) -> String {
+        Self::normalize_strm_dir_key_with_options(dir, is_windows, is_windows)
+    }
+
     pub(super) fn normalize_strm_dir_key(dir: &Path) -> String {
-        Self::normalize_strm_dir_key_for_platform(dir, cfg!(windows))
+        Self::normalize_strm_dir_key_with_options(
+            dir,
+            cfg!(windows),
+            cfg!(any(windows, target_os = "macos")),
+        )
     }
 
     /// Collects all effective local STRM root directories for a task, including `task.strm_output_dir`

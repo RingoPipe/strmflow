@@ -1,4 +1,4 @@
-import type { AppConfig } from '../../types';
+import type { AppConfig } from '../../types/config';
 
 export type NotifyTab = 'telegram' | 'wechat' | 'custom' | 'webhook';
 

@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { ModuleTabKey } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
 import { setOverviewSnapshot } from '../../stores/overviewStore';
 import { makeOverview } from '../../test/fixtures';
 import { AppNavigation } from './AppNavigation';

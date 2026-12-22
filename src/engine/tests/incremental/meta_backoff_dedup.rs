@@ -107,6 +107,7 @@ async fn test_concurrent_meta_downloads_429_backoff_and_pool_rotation() {
                     local_mount_root: String::new(),
                     use_local_mount: false,
                     is_overwrite: false,
+                    require_existing_parent: false,
                 }
             })
             .collect()
@@ -256,7 +257,18 @@ async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() 
 
     // Dry-run deduplicates duplicate dst candidates too.
     let (dry_stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", true)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: true,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert_eq!(dry_stats.meta_downloaded, 1);
@@ -264,7 +276,18 @@ async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() 
 
     // Real incremental sync downloads only once, writes atomically, and emits 1 event.
     let (stats, pd) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 1);
@@ -322,6 +345,7 @@ async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() 
         local_mount_root: String::new(),
         use_local_mount: false,
         is_overwrite: false,
+        require_existing_parent: false,
     };
     let direct_outcome = coord
         .run_concurrent_meta_downloads(

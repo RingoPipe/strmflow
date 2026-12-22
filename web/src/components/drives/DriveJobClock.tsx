@@ -1,4 +1,4 @@
-import type { ActiveJob } from '../../types';
+import type { ActiveJob } from '../../types/common';
 import { formatElapsed } from '../../utils/format';
 import { useJobElapsed } from '../../hooks/useJobElapsed';
 

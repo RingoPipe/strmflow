@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { SaProvisionRunReport } from '../../types';
+import type { SaProvisionRunReport } from '../../types/accounts';
 import { SaProvisionReceipt } from './SaProvisionReceipt';
 import { formatSaProvisionReceiptSummary } from './sa-provision/saProvisionHelpers';
 import { getToasts } from '../../stores/toastStore';

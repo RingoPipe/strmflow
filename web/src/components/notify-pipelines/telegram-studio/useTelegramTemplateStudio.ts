@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { integrationsApi, type TelegramTemplateDiagnostic } from '../../../api/integrations';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
 import { notify } from '../../../stores/toastStore';
-import type { TelegramInlineButtonTemplate } from '../../../types';
+import type { TelegramInlineButtonTemplate } from '../../../types/config';
 import type { TelegramPosterStyle } from '../TelegramRichPreview';
 import {
   TELEGRAM_EVENT_SCENARIOS,

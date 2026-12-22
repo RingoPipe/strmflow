@@ -23,9 +23,8 @@ use strmflow::models::{
     AccountPool, DrivePermissionBrief, DriveRecord, GoogleAccount, GoogleAuthType,
     PoolScheduleStrategy, SaCleanupReq, SaProvisionRevokeReq, SaProvisionRunReq,
 };
-use strmflow::path_utils::{
-    is_strict_descendant_path, join_rel_path, norm_slash_path, parent_slash_path,
-};
+use strmflow::path_confinement::join_rel_path;
+use strmflow::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
 use strmflow::sa_provision::SaProvisionService;
 use tempfile::TempDir;
 
@@ -940,7 +939,7 @@ fn test_path_utils_join_rel_path_separators_traversal_and_symlink_escape() {
 
         let err = join_rel_path(&base, "escape_link/secret.txt").unwrap_err();
         assert!(
-            err.to_string().contains("escapes root") || err.to_string().contains("symlink"),
+            err.to_string().contains("越界超出根目录") || err.to_string().contains("符号链接"),
             "unexpected symlink escape error: {}",
             err
         );

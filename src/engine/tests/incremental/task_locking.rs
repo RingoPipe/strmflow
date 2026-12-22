@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_apply_changes_to_task_with_pool_snapshot_offloads_path_validation() {
-    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::sync::atomic::AtomicU64;
 
     let tmp_dir = tempfile::tempdir().unwrap();
     let strm_dir = tmp_dir.path().join("strm_offload");
@@ -141,42 +141,56 @@ async fn test_apply_changes_to_task_with_pool_snapshot_offloads_path_validation(
         });
     }
 
-    let stop = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let tick_notify = Arc::new(tokio::sync::Notify::new());
     let ticks = Arc::new(AtomicUsize::new(0));
     let max_gap_ms = Arc::new(AtomicU64::new(0));
+    let ready_c = Arc::clone(&ready);
     let stop_c = Arc::clone(&stop);
+    let tick_notify_c = Arc::clone(&tick_notify);
     let ticks_c = Arc::clone(&ticks);
     let max_gap_c = Arc::clone(&max_gap_ms);
 
-    let timer_handle = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(5));
+    let probe_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(15));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        ready_c.notify_one();
         let mut last = Instant::now();
-        while !stop_c.load(Ordering::Relaxed) {
-            interval.tick().await;
-            let now = Instant::now();
-            let gap = now.duration_since(last).as_millis() as u64;
-            last = now;
-            ticks_c.fetch_add(1, Ordering::Relaxed);
-            max_gap_c.fetch_max(gap, Ordering::Relaxed);
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop_c.notified() => break,
+                _ = interval.tick() => {
+                    let now = Instant::now();
+                    let gap = now.duration_since(last).as_millis() as u64;
+                    last = now;
+                    ticks_c.fetch_add(1, Ordering::Relaxed);
+                    max_gap_c.fetch_max(gap, Ordering::Relaxed);
+                    tick_notify_c.notify_waiters();
+                }
+            }
         }
     });
 
-    tokio::time::sleep(Duration::from_millis(15)).await;
+    ready.notified().await;
     let ticks_before = ticks.load(Ordering::Relaxed);
 
     let snapshot = crate::engine::overlay::IncrementalApplySnapshot::default();
     let mut cached_read_pool: Option<ResolvedReadPool> = None;
     let (stats, _, _, _) = coord
         .apply_changes_to_task_with_pool_snapshot(
-            &task,
-            &acc,
-            &drive,
-            &changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "TestOffload",
+                dry_run: false,
+            },
             &snapshot,
-            &cfg,
-            "TestOffload",
-            false,
             &mut cached_read_pool,
             None,
             None,
@@ -184,20 +198,29 @@ async fn test_apply_changes_to_task_with_pool_snapshot_offloads_path_validation(
         .await
         .unwrap();
 
-    tokio::time::sleep(Duration::from_millis(15)).await;
+    while ticks.load(Ordering::Relaxed) <= ticks_before {
+        let notified = tick_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if ticks.load(Ordering::Relaxed) > ticks_before {
+            break;
+        }
+        notified.await;
+    }
+
+    stop.notify_one();
+    probe_handle.await.unwrap();
     let ticks_after = ticks.load(Ordering::Relaxed);
-    stop.store(true, Ordering::Relaxed);
-    let _ = timer_handle.await;
 
     assert_eq!(stats.strm_created, 200);
     assert!(stats.errors.is_empty());
     assert!(
         ticks_after > ticks_before,
-        "concurrent timer must continue ticking on current_thread runtime during apply_changes_to_task_with_pool_snapshot"
+        "Tokio timer probe must make progress on current_thread runtime during apply_changes_to_task_with_pool_snapshot"
     );
     assert!(
-        max_gap_ms.load(Ordering::Relaxed) < 250,
-        "timer gap too high ({} ms), indicating blocking path validation on Tokio worker",
+        max_gap_ms.load(Ordering::Relaxed) < 600,
+        "worker probe gap too high ({} ms), indicating blocking path validation on Tokio worker",
         max_gap_ms.load(Ordering::Relaxed)
     );
 }

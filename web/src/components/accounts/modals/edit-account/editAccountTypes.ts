@@ -1,10 +1,10 @@
 import type {
   AccountDriveRole,
   AccountDriveRoleUpdateItem,
-  DriveRecord,
   GoogleAccount,
   GoogleAuthType,
-} from '../../../../types';
+} from '../../../../types/accounts';
+import type { DriveRecord } from '../../../../types/drives';
 import type { DriveScopeChoice } from '../../oauthScopeHelpers';
 
 export type EditAccountBusyAction =

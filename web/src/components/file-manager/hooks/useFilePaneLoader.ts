@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
 import { notify } from '../../../stores/toastStore';

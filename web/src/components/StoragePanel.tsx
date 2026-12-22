@@ -15,7 +15,7 @@ import { RcloneTargetModal } from './storage/RcloneTargetModal';
 import { RcloneTargetsTab } from './storage/RcloneTargetsTab';
 import { SharedRegexTab } from './storage/SharedRegexTab';
 import { useStoragePanel } from './storage/useStoragePanel';
-import type { AppConfig } from '../types';
+import type { AppConfig } from '../types/config';
 
 export function StoragePanel() {
   const config = useAppConfig();

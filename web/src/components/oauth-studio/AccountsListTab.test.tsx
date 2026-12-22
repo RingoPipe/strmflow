@@ -4,13 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../api/accounts';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeConfig, makeDrive, makePool } from '../../test/fixtures';
-import type {
-  AccountHealthSnapshot,
-  AccountPool,
-  AppConfig,
-  DriveRecord,
-  GoogleAccount,
-} from '../../types';
+import type { AccountHealthSnapshot, AccountPool, GoogleAccount } from '../../types/accounts';
+import type { AppConfig } from '../../types/config';
+import type { DriveRecord } from '../../types/drives';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { AccountsListTab } from './AccountsListTab';
 import { useAccountListState } from './useAccountListState';

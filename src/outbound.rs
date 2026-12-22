@@ -102,10 +102,10 @@ impl OutboundPolicy {
     pub fn validate_url(&self, raw_url: &str) -> Result<Url> {
         let trimmed = raw_url.trim();
         if trimmed.is_empty() {
-            bail!("Outbound URL is empty");
+            bail!("出站 URL 不能为空");
         }
         if trimmed.chars().any(|c| c.is_control()) {
-            bail!("Outbound URL contains invalid control characters");
+            bail!("出站 URL 包含非法控制字符");
         }
 
         let after_scheme = if let Some(rest) = trimmed
@@ -121,34 +121,31 @@ impl OutboundPolicy {
         {
             rest
         } else {
-            bail!("Outbound URL scheme is not allowed (only http:// and https:// are permitted)");
+            bail!("不允许的出站 URL 协议（仅支持 http:// 和 https://）");
         };
         if after_scheme.is_empty()
             || after_scheme.starts_with('/')
             || after_scheme.starts_with('\\')
         {
-            bail!("Outbound URL is missing a valid host");
+            bail!("出站 URL 缺少有效主机名");
         }
 
-        let parsed = Url::parse(trimmed).map_err(|_| anyhow!("Invalid outbound URL"))?;
+        let parsed = Url::parse(trimmed).map_err(|_| anyhow!("出站 URL 格式无效"))?;
 
         match parsed.scheme() {
             "http" | "https" => {}
             scheme => {
-                bail!(
-                    "Outbound URL scheme '{}' is not allowed (only http and https are permitted)",
-                    scheme
-                );
+                bail!("不允许的出站 URL 协议 '{}'（仅支持 http 和 https）", scheme);
             }
         }
 
         if !parsed.username().is_empty() || parsed.password().is_some() {
-            bail!("Outbound URL must not contain embedded credentials");
+            bail!("出站 URL 不允许包含内嵌凭据");
         }
 
         let host = parsed
             .host()
-            .ok_or_else(|| anyhow!("Outbound URL is missing a valid host"))?;
+            .ok_or_else(|| anyhow!("出站 URL 缺少有效主机名"))?;
 
         match host {
             Host::Ipv4(v4) => {
@@ -163,11 +160,11 @@ impl OutboundPolicy {
                     || norm.contains(char::is_whitespace)
                     || norm.chars().any(|c| c.is_control())
                 {
-                    bail!("Outbound URL contains an invalid host");
+                    bail!("出站 URL 包含无效主机名");
                 }
                 if is_blocked_metadata_hostname(&norm) {
                     bail!(
-                        "Outbound request blocked: destination host '{}' is a disallowed cloud metadata endpoint",
+                        "出站请求已拦截：目标主机 '{}' 是禁止访问的云元数据端点",
                         norm
                     );
                 }
@@ -185,10 +182,10 @@ impl OutboundPolicy {
     pub fn validate_proxy_url(&self, raw_url: &str) -> Result<Url> {
         let trimmed = raw_url.trim();
         if trimmed.is_empty() {
-            bail!("Proxy URL is empty");
+            bail!("代理 URL 不能为空");
         }
         if trimmed.chars().any(|c| c.is_control()) {
-            bail!("Proxy URL contains invalid control characters");
+            bail!("代理 URL 包含非法控制字符");
         }
 
         let after_scheme = ["https://", "http://", "socks5h://", "socks5://"]
@@ -200,23 +197,21 @@ impl OutboundPolicy {
                     .map(|_| &trimmed[prefix.len()..])
             })
             .ok_or_else(|| {
-                anyhow!(
-                    "Proxy URL scheme is not allowed (only http, https, socks5, socks5h are permitted)"
-                )
+                anyhow!("不允许的代理 URL 协议（仅支持 http、https、socks5、socks5h）")
             })?;
         if after_scheme.is_empty()
             || after_scheme.starts_with('/')
             || after_scheme.starts_with('\\')
         {
-            bail!("Proxy URL is missing a valid host");
+            bail!("代理 URL 缺少有效主机名");
         }
 
-        let parsed = Url::parse(trimmed).map_err(|_| anyhow!("Invalid proxy URL"))?;
+        let parsed = Url::parse(trimmed).map_err(|_| anyhow!("代理 URL 格式无效"))?;
         match parsed.scheme() {
             "http" | "https" | "socks5" | "socks5h" => {}
             scheme => {
                 bail!(
-                    "Proxy URL scheme '{}' is not allowed (only http, https, socks5, socks5h are permitted)",
+                    "不允许的代理 URL 协议 '{}'（仅支持 http、https、socks5、socks5h）",
                     scheme
                 );
             }
@@ -228,13 +223,13 @@ impl OutboundPolicy {
         // classified and validated identically across all proxy schemes.
         let host_check_url = match parsed.scheme() {
             "socks5" | "socks5h" => Url::parse(&format!("http://{}", after_scheme))
-                .map_err(|_| anyhow!("Invalid proxy URL"))?,
+                .map_err(|_| anyhow!("代理 URL 格式无效"))?,
             _ => parsed.clone(),
         };
 
         let host = host_check_url
             .host()
-            .ok_or_else(|| anyhow!("Proxy URL is missing a valid host"))?;
+            .ok_or_else(|| anyhow!("代理 URL 缺少有效主机名"))?;
 
         match host {
             Host::Ipv4(v4) => {
@@ -249,13 +244,13 @@ impl OutboundPolicy {
                     || norm.contains(char::is_whitespace)
                     || norm.chars().any(|c| c.is_control())
                 {
-                    bail!("Proxy URL contains an invalid host");
+                    bail!("代理 URL 包含无效主机名");
                 }
                 if let Ok(ip) = norm.parse::<IpAddr>() {
                     self.check_ip(ip, None)?;
                 } else if is_blocked_metadata_hostname(&norm) {
                     bail!(
-                        "Outbound request blocked: destination host '{}' is a disallowed cloud metadata endpoint",
+                        "出站请求已拦截：目标主机 '{}' 是禁止访问的云元数据端点",
                         norm
                     );
                 } else if norm == "localhost" || norm.ends_with(".localhost") {
@@ -274,7 +269,7 @@ impl OutboundPolicy {
             let norm_host = normalize_hostname(raw_host);
             if is_blocked_metadata_hostname(&norm_host) {
                 bail!(
-                    "Outbound request blocked: destination host '{}' is a disallowed cloud metadata endpoint",
+                    "出站请求已拦截：目标主机 '{}' 是禁止访问的云元数据端点",
                     norm_host
                 );
             }
@@ -291,16 +286,13 @@ impl OutboundPolicy {
             | IpClass::Multicast
             | IpClass::Reserved => {
                 let reason = match class {
-                    IpClass::LinkLocalOrMetadata => "link-local/metadata",
-                    IpClass::Unspecified => "unspecified",
-                    IpClass::Multicast => "multicast",
-                    IpClass::Reserved => "reserved/broadcast",
+                    IpClass::LinkLocalOrMetadata => "链路本地/云元数据",
+                    IpClass::Unspecified => "未指定",
+                    IpClass::Multicast => "组播",
+                    IpClass::Reserved => "保留/广播",
                     _ => unreachable!(),
                 };
-                bail!(
-                    "Outbound request blocked: destination resolves to a disallowed {} address",
-                    reason
-                );
+                bail!("出站请求已拦截：目标解析到禁止访问的{}地址", reason);
             }
             IpClass::PrivateOrLocal | IpClass::Loopback => {
                 if !self.block_private_outbound {
@@ -332,15 +324,12 @@ impl OutboundPolicy {
         }
 
         let reason = match class {
-            IpClass::Loopback => "loopback",
-            IpClass::PrivateOrLocal => "private network",
+            IpClass::Loopback => "回环",
+            IpClass::PrivateOrLocal => "私有网络",
             _ => unreachable!(),
         };
 
-        bail!(
-            "Outbound request blocked: destination resolves to a disallowed {} address",
-            reason
-        );
+        bail!("出站请求已拦截：目标解析到禁止访问的{}地址", reason);
     }
 
     fn matches_ip_or_cidr(&self, ip: IpAddr) -> bool {
@@ -435,7 +424,7 @@ impl Resolve for ValidatingDnsResolver {
             if addrs.is_empty() {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::AddrNotAvailable,
-                    format!("DNS resolution returned no addresses for '{}'", host),
+                    format!("DNS 解析未返回 '{}' 的有效地址", host),
                 ))
                     as Box<dyn std::error::Error + Send + Sync>);
             }
@@ -464,7 +453,7 @@ pub fn build_redirect_policy(policy: Arc<RwLock<OutboundPolicy>>) -> reqwest::re
             return attempt.error(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!(
-                    "Outbound request blocked: exceeded maximum redirect hops ({})",
+                    "出站请求已拦截：重定向次数超过上限（{} 次）",
                     MAX_REDIRECT_HOPS
                 ),
             ));

@@ -44,6 +44,18 @@ pub enum UpdateCapability {
     NativeBinary,
 }
 
+impl UpdateCapability {
+    /// Maps this capability to its bounded Prometheus `capability` label value.
+    pub const fn as_metric_label(self) -> &'static str {
+        match self {
+            Self::DockerSocket => "docker_socket",
+            Self::WatchtowerApi => "watchtower_api",
+            Self::DockerManual => "docker_manual",
+            Self::NativeBinary => "native_binary",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateCheckInfo {
     pub channel: String,
@@ -107,8 +119,8 @@ struct ApplyGuard<'a> {
 }
 
 impl ApplyGuard<'_> {
-    fn enter_restart_pending(mut self, lease: Duration) -> Instant {
-        let expires_at = Instant::now() + lease;
+    fn enter_restart_pending(mut self, now: Instant, lease: Duration) -> Instant {
+        let expires_at = now + lease;
         let mut state = self.state.lock();
         *state = ApplyLockState::RestartPending { expires_at };
         self.armed = false;
@@ -145,6 +157,8 @@ pub struct UpdateManager {
     test_docker_runtime: Option<Option<docker::DockerRuntimeInfo>>,
     #[cfg(test)]
     test_native_apply_result: Option<String>,
+    #[cfg(test)]
+    test_clock_offset: Arc<Mutex<Duration>>,
 }
 
 impl Default for UpdateManager {
@@ -182,6 +196,8 @@ impl UpdateManager {
             test_docker_runtime: None,
             #[cfg(test)]
             test_native_apply_result: None,
+            #[cfg(test)]
+            test_clock_offset: Arc::new(Mutex::new(Duration::ZERO)),
         }
     }
 
@@ -243,6 +259,34 @@ impl UpdateManager {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn advance_test_clock(&self, delta: Duration) {
+        let mut offset = self.test_clock_offset.lock();
+        *offset += delta;
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            Self::now_with_offset(&self.test_clock_offset)
+        }
+        #[cfg(not(test))]
+        {
+            Instant::now()
+        }
+    }
+
+    #[cfg(test)]
+    fn now_with_offset(test_clock_offset: &Mutex<Duration>) -> Instant {
+        let offset = *test_clock_offset.lock();
+        let base = Instant::now();
+        if offset.is_zero() {
+            base
+        } else {
+            base.checked_add(offset).unwrap_or(base)
+        }
+    }
+
     fn expire_stale_restart_lease(state: &mut ApplyLockState, now: Instant) -> bool {
         if let ApplyLockState::RestartPending { expires_at } = *state {
             if now >= expires_at {
@@ -256,7 +300,7 @@ impl UpdateManager {
     fn try_acquire_apply_guard(&self) -> Option<ApplyGuard<'_>> {
         let expired = {
             let mut state = self.apply_state.lock();
-            let expired = Self::expire_stale_restart_lease(&mut state, Instant::now());
+            let expired = Self::expire_stale_restart_lease(&mut state, self.now());
             if *state != ApplyLockState::Idle {
                 return None;
             }
@@ -281,10 +325,22 @@ impl UpdateManager {
         let last_error = Arc::clone(&self.last_error);
         let socket_path = self.docker_socket_path.clone();
         let poll_interval = self.helper_poll_interval.max(Duration::from_millis(10));
+        #[cfg(test)]
+        let test_clock_offset = Arc::clone(&self.test_clock_offset);
         let mut shutdown_rx = self.current_shutdown_rx();
 
         tokio::spawn(async move {
-            while Instant::now() < expires_at {
+            let before_expiry = || {
+                #[cfg(test)]
+                {
+                    Self::now_with_offset(&test_clock_offset) < expires_at
+                }
+                #[cfg(not(test))]
+                {
+                    Instant::now() < expires_at
+                }
+            };
+            while before_expiry() {
                 if shutdown_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
                     return;
                 }
@@ -371,10 +427,11 @@ impl UpdateManager {
         match res {
             Ok(ok) => {
                 let outcome = if ok.started { "started" } else { "noop" };
-                crate::metrics::record_updater_apply(ok.capability, outcome, elapsed);
+                let capability_label = ok.capability.as_metric_label();
+                crate::metrics::record_updater_apply(capability_label, outcome, elapsed);
                 tracing::info!(
                     component = "updater",
-                    capability = crate::metrics::updater_capability_label(ok.capability),
+                    capability = capability_label,
                     outcome = outcome,
                     target_version = %ok.target_version,
                     will_restart = ok.will_restart,
@@ -382,7 +439,7 @@ impl UpdateManager {
                     "Self-update apply completed"
                 );
                 if ok.will_restart {
-                    let expires_at = guard.enter_restart_pending(self.restart_lease);
+                    let expires_at = guard.enter_restart_pending(self.now(), self.restart_lease);
                     if let Some(hid) = helper_id {
                         self.spawn_helper_exit_monitor(hid, expires_at);
                     }
@@ -393,10 +450,11 @@ impl UpdateManager {
                 Ok(ok)
             }
             Err(failure) => {
-                crate::metrics::record_updater_apply(failure.capability, failure.outcome, elapsed);
+                let capability_label = failure.capability.as_metric_label();
+                crate::metrics::record_updater_apply(capability_label, failure.outcome, elapsed);
                 tracing::warn!(
                     component = "updater",
-                    capability = crate::metrics::updater_capability_label(failure.capability),
+                    capability = capability_label,
                     outcome = failure.outcome,
                     duration_ms = elapsed.as_millis() as u64,
                     error = %failure.err,
@@ -412,7 +470,7 @@ impl UpdateManager {
     pub fn is_applying(&self) -> bool {
         let (applying, expired) = {
             let mut state = self.apply_state.lock();
-            let expired = Self::expire_stale_restart_lease(&mut state, Instant::now());
+            let expired = Self::expire_stale_restart_lease(&mut state, self.now());
             (*state != ApplyLockState::Idle, expired)
         };
         if expired {
@@ -426,11 +484,22 @@ impl UpdateManager {
     }
 
     async fn probe_docker_runtime(&self) -> Option<docker::DockerRuntimeInfo> {
+        self.probe_docker_runtime_if_in_docker(true).await
+    }
+
+    async fn probe_docker_runtime_if_in_docker(
+        &self,
+        in_docker: bool,
+    ) -> Option<docker::DockerRuntimeInfo> {
         #[cfg(test)]
         if let Some(ref override_runtime) = self.test_docker_runtime {
             return override_runtime.clone();
         }
-        docker::probe_docker_runtime(&self.docker_socket_path).await
+        if in_docker {
+            docker::probe_docker_runtime(&self.docker_socket_path).await
+        } else {
+            None
+        }
     }
 
     fn is_running_in_docker(&self) -> bool {
@@ -442,10 +511,11 @@ impl UpdateManager {
     }
 
     async fn detect_capability(&self, cfg: &AppConfig) -> UpdateCapability {
-        let docker_runtime = self.probe_docker_runtime().await;
+        let in_docker = self.is_running_in_docker();
+        let docker_runtime = self.probe_docker_runtime_if_in_docker(in_docker).await;
         if docker_runtime.is_some() {
             UpdateCapability::DockerSocket
-        } else if self.is_running_in_docker() {
+        } else if in_docker {
             if !cfg.update.watchtower_url.trim().is_empty() {
                 UpdateCapability::WatchtowerApi
             } else {
@@ -474,8 +544,18 @@ impl UpdateManager {
         cfg: &AppConfig,
         override_channel: Option<&str>,
     ) -> UpdateStatusSnapshot {
-        let docker_runtime = self.probe_docker_runtime().await;
-        let in_docker = docker_runtime.is_some() || self.is_running_in_docker();
+        self.status_snapshot_with_docker_env(cfg, override_channel, self.is_running_in_docker())
+            .await
+    }
+
+    pub(crate) async fn status_snapshot_with_docker_env(
+        &self,
+        cfg: &AppConfig,
+        override_channel: Option<&str>,
+        in_docker: bool,
+    ) -> UpdateStatusSnapshot {
+        let docker_runtime = self.probe_docker_runtime_if_in_docker(in_docker).await;
+        let in_docker = docker_runtime.is_some() || in_docker;
 
         let runtime_channel = docker_runtime
             .as_ref()
@@ -644,10 +724,11 @@ impl UpdateManager {
         if has_active_jobs && !force_while_busy {
             let capability = self.detect_capability(cfg).await;
             let elapsed = started.elapsed();
-            crate::metrics::record_updater_apply(capability, "rejected", elapsed);
+            let capability_label = capability.as_metric_label();
+            crate::metrics::record_updater_apply(capability_label, "rejected", elapsed);
             tracing::warn!(
                 component = "updater",
-                capability = crate::metrics::updater_capability_label(capability),
+                capability = capability_label,
                 outcome = "rejected",
                 reason = "active_jobs",
                 duration_ms = elapsed.as_millis() as u64,
@@ -658,10 +739,11 @@ impl UpdateManager {
         let Some(guard) = self.try_acquire_apply_guard() else {
             let capability = self.detect_capability(cfg).await;
             let elapsed = started.elapsed();
-            crate::metrics::record_updater_apply(capability, "rejected", elapsed);
+            let capability_label = capability.as_metric_label();
+            crate::metrics::record_updater_apply(capability_label, "rejected", elapsed);
             tracing::warn!(
                 component = "updater",
-                capability = crate::metrics::updater_capability_label(capability),
+                capability = capability_label,
                 outcome = "rejected",
                 reason = "already_applying",
                 duration_ms = elapsed.as_millis() as u64,

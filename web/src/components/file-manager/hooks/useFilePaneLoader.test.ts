@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { FmListResp, FmStorageMedium } from '../../../types';
+import type { FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import { useFilePaneLoader } from './useFilePaneLoader';

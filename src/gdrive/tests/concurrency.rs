@@ -165,7 +165,7 @@ fn test_reconfigure_error_preserves_previous_transport_policy_and_qps() {
     let err = hub
         .reconfigure("http://127.0.0.1:19999", 99.0, true, &[])
         .expect_err("private proxy should fail when block_private_outbound=true");
-    assert!(err.to_string().contains("Invalid Google proxy URL"));
+    assert!(err.to_string().contains("无效的 Google 代理地址"));
 
     assert_eq!(
         hub.inner.transport.read().proxy_url,
@@ -187,7 +187,7 @@ fn test_reconfigure_error_preserves_previous_transport_policy_and_qps() {
     let err2 = hub
         .reconfigure("://not-a-valid-proxy", 42.0, true, &[])
         .expect_err("malformed proxy URL must fail");
-    assert!(err2.to_string().contains("Invalid Google proxy URL"));
+    assert!(err2.to_string().contains("无效的 Google 代理地址"));
     assert_eq!(
         hub.inner.transport.read().proxy_url,
         "http://127.0.0.1:18080"

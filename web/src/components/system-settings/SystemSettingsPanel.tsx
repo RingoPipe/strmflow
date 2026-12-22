@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Save } from 'lucide-react';
-import type { AppConfig, StrmDefaultsConfig } from '../../types';
+import type { AppConfig, StrmDefaultsConfig } from '../../types/config';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { saveAppConfig, useAppConfig } from '../../stores/appDomainsStore';

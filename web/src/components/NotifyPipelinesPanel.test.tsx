@@ -6,7 +6,7 @@ import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
 import { getToasts } from '../stores/toastStore';
 import { NotifyPipelinesPanel } from './notify-pipelines';
 import { ConfirmProvider } from './ui/ConfirmDialog';
-import type { AppConfig, OutboundWebhookConfig } from '../types';
+import type { AppConfig, OutboundWebhookConfig } from '../types/config';
 import { installFetchRouter, jsonResponse, makeConfig, makeOverview } from '../test/fixtures';
 
 function makeWebhook(overrides: Partial<OutboundWebhookConfig> = {}): OutboundWebhookConfig {

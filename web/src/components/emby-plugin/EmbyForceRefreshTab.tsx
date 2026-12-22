@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import type { EmbyServerConfig } from '../../types';
+import type { EmbyServerConfig } from '../../types/config';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { LiveStatus } from '../ui/Status';
 import { Panel } from '../ui/Layout';

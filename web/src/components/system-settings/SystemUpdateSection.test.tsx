@@ -4,7 +4,7 @@ import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authApi } from '../../api/auth';
 import { installFetchRouter, makeConfig } from '../../test/fixtures';
-import type { UpdateStatusSnapshot } from '../../types';
+import type { UpdateStatusSnapshot } from '../../types/config';
 import * as clipboardUtils from '../../utils/clipboard';
 import { getToasts } from '../../stores/toastStore';
 import { SystemUpdateSection } from './SystemUpdateSection';

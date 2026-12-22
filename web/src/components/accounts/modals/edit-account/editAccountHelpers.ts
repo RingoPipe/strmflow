@@ -1,4 +1,5 @@
-import type { AccountDriveRole, GoogleAccount, OAuthAppDraft } from '../../../../types';
+import type { AccountDriveRole, GoogleAccount } from '../../../../types/accounts';
+import type { OAuthAppDraft } from '../../../../types/config';
 import {
   buildCustomOAuthScopes,
   parseAccountOAuthPerms,

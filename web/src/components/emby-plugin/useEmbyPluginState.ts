@@ -5,7 +5,7 @@ import type {
   EmbyTestResult,
   MoviePilotConfig,
   MpTemplateParseResult,
-} from '../../types';
+} from '../../types/config';
 import { integrationsApi } from '../../api/integrations';
 import { useAbortableRequest } from '../../hooks/useAbortableRequest';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';

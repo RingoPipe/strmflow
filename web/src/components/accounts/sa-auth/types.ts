@@ -1,4 +1,5 @@
-import type { DriveRecord, GoogleAccount, SaProvisionAuthMode } from '../../../types';
+import type { GoogleAccount, SaProvisionAuthMode } from '../../../types/accounts';
+import type { DriveRecord } from '../../../types/drives';
 
 export type SaDriveRoleOption = 'reader' | 'fileOrganizer' | 'contributor';
 

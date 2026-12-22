@@ -3,8 +3,18 @@ name: CI Checks
 on:
   workflow_call:
     inputs:
-      run_windows:
-        description: Whether to run Windows Rust checks
+      windows_mode:
+        description: Windows Rust check mode (none, clippy, or full)
+        type: string
+        required: false
+        default: full
+      run_macos:
+        description: Whether to run macOS Rust checks
+        type: boolean
+        required: false
+        default: true
+      run_linux_arm64:
+        description: Whether to run Linux arm64 Rust checks
         type: boolean
         required: false
         default: true
@@ -330,8 +340,53 @@ jobs:
 
   rust-check-windows:
     name: rust-check-windows
-    if: ${{ inputs.run_windows }}
+    if: ${{ inputs.windows_mode != 'none' }}
     runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Validate windows_mode input
+        shell: bash
+        env:
+          WINDOWS_MODE: ${{ inputs.windows_mode }}
+        run: |
+          case "$WINDOWS_MODE" in
+            clippy|full) ;;
+            *)
+              echo "Invalid windows_mode: '$WINDOWS_MODE' (expected 'none', 'clippy', or 'full')" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run Rust tests
+        if: ${{ inputs.windows_mode == 'full' }}
+        run: cargo test --locked
+
+      - name: Build Rust binary
+        if: ${{ inputs.windows_mode == 'full' }}
+        run: cargo build --locked
+
+  rust-check-macos:
+    name: rust-check-macos
+    if: ${{ inputs.run_macos }}
+    runs-on: macos-latest
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
@@ -347,7 +402,34 @@ jobs:
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: windows
+          key: macos
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+  rust-check-linux-arm64:
+    name: rust-check-linux-arm64
+    if: ${{ inputs.run_linux_arm64 }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-arm64
 
       - name: Run Clippy
         run: cargo clippy --all-targets --locked -- -D warnings

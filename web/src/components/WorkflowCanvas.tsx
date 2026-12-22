@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { WorkflowEdge, WorkflowNode, WorkflowNodeRun } from '../types';
+import type { WorkflowEdge, WorkflowNode, WorkflowNodeRun } from '../types/workflows';
 import { CanvasControls } from './workflows/canvas/CanvasControls';
 import { CanvasEdgesLayer } from './workflows/canvas/CanvasEdgesLayer';
 import { CanvasNodeCard } from './workflows/canvas/CanvasNodeCard';

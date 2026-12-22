@@ -1,13 +1,8 @@
 import { useState } from 'react';
-import type {
-  AccountDriveRole,
-  AccountPool,
-  ActiveJob,
-  CloudNode,
-  DriveRecord,
-  GoogleAccount,
-  TaskFolderMapping,
-} from '../../types';
+import type { AccountDriveRole, AccountPool, GoogleAccount } from '../../types/accounts';
+import type { ActiveJob } from '../../types/common';
+import type { CloudNode, DriveRecord } from '../../types/drives';
+import type { TaskFolderMapping } from '../../types/tasks';
 import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
 import { refreshDrivesDomain } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';

@@ -1,13 +1,12 @@
 import { useMemo, useReducer, useState } from 'react';
 import type {
   CloudLinkType,
-  FmEntry,
-  FmSyncSelectedResp,
   MetaConflictPolicy,
   MetaDownloadSource,
   StrmMode,
-  SyncTask,
-} from '../../../types';
+} from '../../../types/config';
+import type { FmEntry, FmSyncSelectedResp } from '../../../types/filemanager';
+import type { SyncTask } from '../../../types/tasks';
 import { fileManagerApi } from '../../../api/filemanager';
 import { serializeNormalized } from '../../../hooks/useConfigDraft';
 import { notify } from '../../../stores/toastStore';

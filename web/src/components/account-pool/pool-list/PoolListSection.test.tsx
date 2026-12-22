@@ -2,7 +2,11 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
-import type { AccountDriveRole, AccountHealthSnapshot, GoogleAccount } from '../../../types';
+import type {
+  AccountDriveRole,
+  AccountHealthSnapshot,
+  GoogleAccount,
+} from '../../../types/accounts';
 import { PoolListSection } from '../PoolListSection';
 import type { AccountPoolsController } from '../useAccountPools';
 

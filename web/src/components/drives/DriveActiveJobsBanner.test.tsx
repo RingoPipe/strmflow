@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ActiveJob } from '../../types';
+import type { ActiveJob } from '../../types/common';
 import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
 import { makeDrive } from '../../test/fixtures';
 import { DriveActiveJobsBanner } from './DriveActiveJobsBanner';

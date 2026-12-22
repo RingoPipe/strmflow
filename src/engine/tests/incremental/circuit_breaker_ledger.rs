@@ -116,7 +116,18 @@ async fn test_circuit_breaker_ignores_unchanged_invalid_and_duplicate_create_can
 
     let overlay = StagedTreeOverlay::default();
     let (blocked_stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &batch, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &batch,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert!(
@@ -132,7 +143,18 @@ async fn test_circuit_breaker_ignores_unchanged_invalid_and_duplicate_create_can
     // Raise threshold so deletes proceed; actual_net_deletes must subtract only stats.strm_created
     task.max_delete_count = 10;
     let (applied_stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &batch, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &batch,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert!(!applied_stats.circuit_breaker_triggered);
@@ -196,7 +218,18 @@ async fn test_circuit_breaker_delete_ledger_persists_across_coordinator_restart(
     let overlay = StagedTreeOverlay::default();
     let batch1: Vec<ResolvedCloudChange> = (1..=10).map(mk_del).collect();
     let (stats1, _) = coord1
-        .apply_changes_to_task(&task, &acc, &drive, &batch1, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &batch1,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert!(!stats1.circuit_breaker_triggered);
@@ -212,7 +245,18 @@ async fn test_circuit_breaker_delete_ledger_persists_across_coordinator_restart(
     );
     let batch2: Vec<ResolvedCloudChange> = (11..=16).map(mk_del).collect();
     let (stats2, _) = coord2
-        .apply_changes_to_task(&task, &acc, &drive, &batch2, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &batch2,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert!(
@@ -502,7 +546,18 @@ async fn test_circuit_breaker_batch_extension_wash_same_path_strm_zero_net_delet
     let overlay = StagedTreeOverlay::default();
     let cfg = AppConfig::default();
     let (stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
 

@@ -1,7 +1,8 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { CloudNode, TaskFolderMapping } from '../../types';
+import type { CloudNode } from '../../types/drives';
+import type { TaskFolderMapping } from '../../types/tasks';
 import { makeDrive } from '../../test/fixtures';
 import type { DriveTreeController } from './useDriveTree';
 import { DriveTreeTab } from './DriveTreeTab';

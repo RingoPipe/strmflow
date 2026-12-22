@@ -59,9 +59,9 @@ pub fn validate_google_token_uri(raw: &str) -> Result<&str, String> {
         return Ok(trimmed);
     }
     Err(format!(
-        "Disallowed Service Account token_uri '{}': only {} are permitted",
+        "不允许的 Service Account token_uri '{}'：仅允许 {}",
         trimmed,
-        TRUSTED_GOOGLE_TOKEN_URIS.join(" or ")
+        TRUSTED_GOOGLE_TOKEN_URIS.join(" 或 ")
     ))
 }
 

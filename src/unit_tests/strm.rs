@@ -1,5 +1,7 @@
 use super::*;
 use crate::models::*;
+use crate::path_confinement::ACCESS_DENIED_PREFIX;
+use anyhow::bail;
 
 fn sample_task(mode: StrmMode, link_type: CloudLinkType) -> SyncTask {
     SyncTask {
@@ -795,10 +797,10 @@ fn test_scoped_root_validator_in_root_symlink_and_case_variant_base() {
     {
         let mut case_validator = ScopedRootValidator::new(&base).unwrap();
         let lower_base = case_validator
-            .resolved_base
+            .resolved_base()
             .to_string_lossy()
             .to_lowercase();
-        case_validator.resolved_base = PathBuf::from(lower_base);
+        case_validator.set_resolved_base_for_test(PathBuf::from(lower_base));
 
         let ok = case_validator.safe_join("LinkShow/ep1.strm").unwrap();
         assert_eq!(ok, base.join("LinkShow").join("ep1.strm"));

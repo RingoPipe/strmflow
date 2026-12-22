@@ -1,5 +1,5 @@
 import { Trash2 } from 'lucide-react';
-import type { AppConfig } from '../../types';
+import type { AppConfig } from '../../types/config';
 import { logsApi } from '../../api/logs';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { btnDangerCls, inputCls, selectCls } from '../ui/styles';

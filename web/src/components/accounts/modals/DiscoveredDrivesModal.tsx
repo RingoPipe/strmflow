@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { DriveRecord } from '../../../types';
+import type { DriveRecord } from '../../../types/drives';
 import { drivesApi } from '../../../api/drives';
 import { refreshAccountsDomain } from '../../../stores/appDomainsStore';
 import { notify } from '../../../stores/toastStore';

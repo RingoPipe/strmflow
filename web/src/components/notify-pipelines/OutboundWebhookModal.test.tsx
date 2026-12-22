@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
-import type { OutboundWebhookConfig } from '../../types';
+import type { OutboundWebhookConfig } from '../../types/config';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
 import { getToasts } from '../../stores/toastStore';
 import { OutboundWebhookModal } from './OutboundWebhookModal';

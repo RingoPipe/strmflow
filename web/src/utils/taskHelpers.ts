@@ -1,11 +1,7 @@
-import type {
-  AccountPool,
-  AppConfig,
-  DriveRecord,
-  GoogleAccount,
-  SyncTask,
-  TaskFolderMapping,
-} from '../types';
+import type { AccountPool, GoogleAccount } from '../types/accounts';
+import type { AppConfig } from '../types/config';
+import type { DriveRecord } from '../types/drives';
+import type { SyncTask, TaskFolderMapping } from '../types/tasks';
 
 export function countWritableAccountsForDrive(
   drv: DriveRecord | undefined,

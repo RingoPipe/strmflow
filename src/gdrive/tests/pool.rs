@@ -310,36 +310,56 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
 #[tokio::test]
 async fn test_classify_error_401_and_midstream_transient_errors() {
     assert_eq!(
-        crate::gdrive::classify_error("Download file f1 failed (401 Unauthorized): invalid"),
+        crate::gdrive::classify_error("下载文件 f1 失败 (401 Unauthorized)：invalid"),
         PoolErrorKind::AuthDead
     );
     assert_eq!(
+        crate::gdrive::classify_error("初始化断点续传失败 (401 Unauthorized)：expired"),
+        PoolErrorKind::AuthDead
+    );
+    assert_eq!(
+        crate::gdrive::classify_error("Google Drive API 返回错误 (HTTP 401)：revoked"),
+        PoolErrorKind::AuthDead
+    );
+    assert_eq!(
+        crate::gdrive::classify_error("流式下载文件 f1 中断：连接已关闭"),
+        PoolErrorKind::Transient
+    );
+    assert_eq!(
         crate::gdrive::classify_error(
-            "Resumable upload initiation failed (401 Unauthorized): expired"
+            "流式下载文件 f1 不完整：已接收 1024/65536 字节（意外到达末尾）"
         ),
-        PoolErrorKind::AuthDead
+        PoolErrorKind::Transient
     );
     assert_eq!(
-        crate::gdrive::classify_error("Google Drive API hard error HTTP 401: revoked"),
-        PoolErrorKind::AuthDead
+        crate::gdrive::classify_error("下载文件 f1 发生网络错误"),
+        PoolErrorKind::Transient
+    );
+    assert_eq!(
+        crate::gdrive::classify_error("初始化断点续传发生网络错误"),
+        PoolErrorKind::Transient
     );
     assert_eq!(
         crate::gdrive::classify_error(
-            "Streaming download interrupted for file f1: error reading a body from connection"
+            "断点续传分片 (bytes 0-15/16) 完成响应 JSON 被截断（意外到达末尾）"
         ),
         PoolErrorKind::Transient
     );
     assert_eq!(
         crate::gdrive::classify_error(
-            "Streaming download incomplete for file f1: received 1024 of 65536 bytes (unexpected eof)"
+            "Google API 超过最大重试次数 (HTTP 429)（https://www.googleapis.com/drive/v3/files）"
         ),
+        PoolErrorKind::RateLimited
+    );
+    assert_eq!(
+        crate::gdrive::classify_error("下载文件 f1 失败 (503 Service Unavailable)：unavailable"),
         PoolErrorKind::Transient
     );
     assert_eq!(
         crate::gdrive::classify_error(
-            "Download file f1 network error: error sending request for url (https://www.googleapis.com/drive/v3/files/f1)"
+            "文件下载体积超过内存安全上限 (64 MiB)，已中断以防止内存溢出"
         ),
-        PoolErrorKind::Transient
+        PoolErrorKind::Fatal
     );
     assert_eq!(
         crate::gdrive::classify_error(
@@ -354,7 +374,7 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
     for msg in [
         "Google Drive API 返回错误 (HTTP 403)：Forbidden",
         "上传元数据文件失败 (HTTP 403)：Forbidden",
-        "Resumable upload initiation failed (403 Forbidden): insufficientFilePermissions",
+        "初始化断点续传失败 (403 Forbidden)：insufficientFilePermissions",
         "insufficientFilePermissions",
     ] {
         assert_eq!(
@@ -373,7 +393,7 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
 
     for msg in [
         "Google Drive API 返回错误 (HTTP 404)：File not found",
-        "Resumable upload session expired or gone (404 Not Found): gone",
+        "断点续传会话已过期或不存在 (404 Not Found)：gone",
         "teamDriveFileNotFound",
     ] {
         assert_eq!(
@@ -520,7 +540,7 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
     );
 
     // Expired read and write denials recover automatically without reset_accounts_health.
-    hub.pool().set_drive_denial_ttl(Duration::from_millis(25));
+    hub.pool().set_drive_denial_ttl(Duration::from_secs(60));
     hub.pool()
         .record_pool_error("w-a1", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 403");
     hub.pool()
@@ -552,7 +572,7 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
         )
         .is_none());
 
-    tokio::time::sleep(Duration::from_millis(45)).await;
+    hub.advance_clock(Duration::from_secs(61));
 
     let snaps_after = hub.pool().get_account_health_snapshots(&accts);
     assert!(snaps_after
@@ -2429,7 +2449,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
 
     // TTL expiry also restores status from restricted back to healthy.
     hub.seed_test_access_token(&a1.id, "tok-a1");
-    hub.pool().set_drive_denial_ttl(Duration::from_millis(40));
+    hub.pool().set_drive_denial_ttl(Duration::from_secs(60));
     let _ = hub
         .pool()
         .download_file_bytes_pooled(
@@ -2449,7 +2469,7 @@ async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until
         .unwrap();
     assert_eq!(s1_restricted.status, "restricted");
 
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    hub.advance_clock(Duration::from_secs(61));
     let s1_expired = hub
         .pool()
         .get_account_health_snapshots(std::slice::from_ref(&a1))
@@ -2487,4 +2507,64 @@ async fn test_probe_account_drive_role_treats_drive_404_as_no_access() {
         .await;
     assert_eq!(role.role, "no_access");
     assert!(!role.can_read);
+}
+
+#[tokio::test]
+async fn test_execute_pooled_cooldown_wait_and_mark_success_honor_offset_clock() {
+    let hub = GoogleDriveHub::new("", 200.0).unwrap();
+    hub.advance_clock(Duration::from_secs(61));
+    hub.pool()
+        .set_max_pool_cooldown_wait(Duration::from_secs(5));
+
+    let acc = make_acc("acc-offset", true);
+    let candidates = vec![acc.clone()];
+
+    // Verify AccountCallGuard::mark_success clears a cooldown expired via advance_clock.
+    let guard = hub.pool().begin_account_call(&acc.id);
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_secs(30));
+    assert!(hub.account_cooldown_until(&acc.id).is_some());
+    hub.advance_clock(Duration::from_secs(31));
+    guard.mark_success();
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "mark_success must clear cooldown_until expired in the offset clock domain"
+    );
+
+    // Verify execute_pooled sleeps only for `remaining` (not `clock_offset_ns + remaining`).
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_millis(20));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_c = Arc::clone(&attempts);
+    let result: String = tokio::time::timeout(
+        Duration::from_secs(3),
+        hub.pool().execute_pooled(
+            &candidates,
+            crate::gdrive::pool::PooledCallOptions {
+                pool_key: "offset-clock-pool",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv-offset",
+                max_attempt_cap: 3,
+                require_writable: false,
+                record_drive_denied: false,
+                empty_pool_msg: "no account",
+                download_quota_file_id: None,
+                control: None,
+            },
+            move |_acc| {
+                let attempts_c = Arc::clone(&attempts_c);
+                async move {
+                    attempts_c.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, anyhow::Error>("ok".to_string())
+                }
+            },
+        ),
+    )
+    .await
+    .expect("execute_pooled must not hang for clock_offset_ns after advance_clock")
+    .unwrap();
+
+    assert_eq!(result, "ok");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
 }

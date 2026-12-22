@@ -1,12 +1,8 @@
 import { createContext, useContext } from 'react';
-import type {
-  AppConfig,
-  DriveRecord,
-  SyncTask,
-  WorkflowDefinition,
-  WorkflowNode,
-  WorkflowRunRecord,
-} from '../../types';
+import type { AppConfig } from '../../types/config';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask } from '../../types/tasks';
+import type { WorkflowDefinition, WorkflowNode, WorkflowRunRecord } from '../../types/workflows';
 import type { WorkflowRightMode } from './types';
 import type { CommitHistoryOptions } from './useWorkflowHistory';
 

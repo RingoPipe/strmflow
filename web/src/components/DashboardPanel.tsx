@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import type { ModuleTabKey, OverviewResp } from '../types';
+import type { ModuleTabKey } from '../types/common';
+import type { OverviewResp } from '../types/dashboard';
 import {
   useAccountsDomain,
   useAppConfig,

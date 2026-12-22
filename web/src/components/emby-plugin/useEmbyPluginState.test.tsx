@@ -9,7 +9,7 @@ import type {
   EmbyTestResult,
   MoviePilotTestResult,
   MpTemplateParseResult,
-} from '../../types';
+} from '../../types/config';
 import { installFetchRouter, jsonResponse, makeConfig } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useEmbyPluginState } from './useEmbyPluginState';

@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { Loader2, Wand2 } from 'lucide-react';
-import type { FmEntry } from '../../../types';
+import type { FmEntry } from '../../../types/filemanager';
 import { FieldInput, FormField } from '../../ui/FormControls';
 import { Modal } from '../../ui/Modal';
 import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';

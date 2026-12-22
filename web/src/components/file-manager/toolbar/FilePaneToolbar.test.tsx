@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { FmListResp, FmStorageMedium } from '../../../types';
+import type { FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import { FilePaneToolbar } from '../FilePaneToolbar';
 import { FilePaneProvider } from '../context/FilePaneProvider';

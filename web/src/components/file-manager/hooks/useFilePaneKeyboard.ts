@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useEffect } from 'react';
-import type { FmEntry } from '../../../types';
+import type { FmEntry } from '../../../types/filemanager';
 import type { ContextMenuState } from '../fileManagerTypes';
 
 export function useFilePaneKeyboard({

@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
-import type { GcpProjectBrief, SaProvisionRunReport } from '../../../types';
+import type { GcpProjectBrief, SaProvisionRunReport } from '../../../types/accounts';
 import * as appDomainsStore from '../../../stores/appDomainsStore';
 import { getToasts } from '../../../stores/toastStore';
 import { useSaAutoProvision, type SaAutoProvisionTabProps } from './useSaAutoProvision';

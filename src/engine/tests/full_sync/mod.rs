@@ -8,6 +8,7 @@ mod ledger_and_drift;
 mod locks_and_cancel;
 mod metrics_and_staged;
 mod oversized_meta;
+mod unlocked_transfers;
 
 use crate::db::Database;
 use crate::models::*;

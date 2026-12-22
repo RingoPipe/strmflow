@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { X } from 'lucide-react';
-import type { WorkflowEdge, WorkflowNode } from '../../../types';
+import type { WorkflowEdge, WorkflowNode } from '../../../types/workflows';
 import { getOutputPortOffset } from '../../../utils/workflowHelpers';
 import { NODE_H } from './nodeCatalog';
 import type { WiringState } from './useCanvasViewport';

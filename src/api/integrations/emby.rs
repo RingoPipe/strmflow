@@ -1,0 +1,112 @@
+use super::emby_path::{is_http_url, resolve_manual_emby_refresh_path};
+use crate::api::config::target_origin_matches;
+use crate::api::{bad_request_err, default_true_fn, internal_err, ApiResult, ApiState};
+use crate::integrations::{EmbyManualRefreshOptions, EmbyTestResult};
+use crate::models::EmbyServerConfig;
+use axum::{extract::State, Json};
+use serde::Deserialize;
+use serde_json::json;
+
+pub(super) async fn test_emby_connection(
+    State(st): State<ApiState>,
+    Json(mut srv): Json<EmbyServerConfig>,
+) -> ApiResult<EmbyTestResult> {
+    if srv.api_key.trim().is_empty() {
+        if let Ok(existing) = st.coord.db.load_config() {
+            if let Some(prev) = existing.emby_servers.iter().find(|e| e.id == srv.id) {
+                if target_origin_matches(&srv.host, &prev.host) {
+                    srv.api_key = prev.api_key.clone();
+                }
+            }
+        }
+    }
+    let res = st
+        .coord
+        .dispatcher
+        .test_emby_server(&srv)
+        .await
+        .map_err(bad_request_err)?;
+    st.coord.emit_log(
+        "SUCCESS",
+        "EmbyTest",
+        format!(
+            "Emby '{}' 连接成功：{} v{}（共 {} 个媒体库）",
+            srv.name,
+            res.server_name,
+            res.version,
+            res.libraries.len()
+        ),
+    );
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+pub(super) struct EmbyForceRefreshReq {
+    pub server_id: Option<String>,
+    pub target_path: String,
+    #[serde(default)]
+    pub replace_all_metadata: bool,
+    #[serde(default = "default_true_fn")]
+    pub replace_all_images: bool,
+    #[serde(default)]
+    pub sync_external_subtitles: bool,
+    #[serde(default)]
+    pub extract_missing_media_info: bool,
+}
+
+pub(super) async fn emby_force_refresh(
+    State(st): State<ApiState>,
+    Json(req): Json<EmbyForceRefreshReq>,
+) -> ApiResult<serde_json::Value> {
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
+    let drives = st.coord.db.list_drives().await.unwrap_or_default();
+    let raw_input = req.target_path.trim();
+    let resolved = resolve_manual_emby_refresh_path(raw_input, &tasks, &drives);
+    if is_http_url(&resolved.effective_path) && resolved.rewritten_from.is_none() {
+        return Err(bad_request_err(anyhow::anyhow!(
+            "无法将云端直链 URL 匹配到已配置的 Cloud STRM 任务，请检查任务的云端 Base URL、协议类型和附加路径配置: {}",
+            resolved.effective_path
+        )));
+    }
+    let report = st
+        .coord
+        .dispatcher
+        .manual_force_refresh_emby_report(
+            &cfg.emby_servers,
+            req.server_id.as_deref().filter(|s| !s.is_empty()),
+            &resolved.effective_path,
+            EmbyManualRefreshOptions {
+                replace_all_metadata: req.replace_all_metadata,
+                replace_all_images: req.replace_all_images,
+                sync_external_subtitles: req.sync_external_subtitles,
+                extract_missing_media_info: req.extract_missing_media_info,
+            },
+        )
+        .await
+        .map_err(bad_request_err)?;
+    let mut msgs = Vec::with_capacity(report.entries.len() + 1);
+    for entry in &report.entries {
+        let level = if entry.failed { "WARN" } else { "SUCCESS" };
+        st.coord
+            .emit_log(level, "EmbyForceRefresh", entry.message.clone());
+        msgs.push(entry.message.clone());
+    }
+    if let Some(source_kind) = resolved.rewritten_from {
+        let note = format!(
+            "路径自动换算（{}）: {} -> {}",
+            source_kind, raw_input, resolved.effective_path
+        );
+        st.coord.emit_log("INFO", "EmbyForceRefresh", note.clone());
+        msgs.insert(0, note);
+    }
+    let failed_count = report.failed_count;
+    let partial_failure = failed_count > 0;
+    Ok(Json(json!({
+        "results": msgs,
+        "resolved_path": resolved.effective_path,
+        "rewritten_from": resolved.rewritten_from,
+        "failed_count": failed_count,
+        "partial_failure": partial_failure
+    })))
+}

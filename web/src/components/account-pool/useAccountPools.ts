@@ -3,9 +3,9 @@ import type {
   AccountDriveRole,
   AccountHealthSnapshot,
   AccountPool,
-  DriveRecord,
   GoogleAccount,
-} from '../../types';
+} from '../../types/accounts';
+import type { DriveRecord } from '../../types/drives';
 import { accountsApi } from '../../api/accounts';
 import { useAbortableRequest } from '../../hooks/useAbortableRequest';
 import { serializeNormalized } from '../../hooks/useConfigDraft';

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ActiveJob } from '../types';
+import type { ActiveJob } from '../types/common';
 import { fetchMock } from '../test/setup';
 import { jsonResponse } from '../test/fixtures';
 import {

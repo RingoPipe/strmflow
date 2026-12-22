@@ -1,4 +1,4 @@
-import type { AlistTarget, CloudStatusRule, RcloneTarget } from '../../types';
+import type { AlistTarget, CloudStatusRule, RcloneTarget } from '../../types/config';
 
 export type StorageTabKey = 'rclone' | 'shared_regex' | 'alist' | 'mount';
 export type StorageNotify = (type: 'success' | 'error' | 'info', msg: string) => void;

@@ -1,4 +1,6 @@
-import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
+import type { AccountPool, GoogleAccount } from '../../../types/accounts';
+import type { ActiveJob } from '../../../types/common';
+import type { DriveRecord } from '../../../types/drives';
 import {
   recommendedTreeStreamCap,
   resolveCarrierSummary,

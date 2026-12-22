@@ -1,6 +1,6 @@
 import { memo, useCallback, useRef } from 'react';
 import { Loader2, Pause, Play, Square } from 'lucide-react';
-import type { ActiveJob } from '../../types';
+import type { ActiveJob } from '../../types/common';
 import { authApi } from '../../api/auth';
 import { getErrorMessage } from '../../utils/error';
 import { useActiveJobsState, useJobAnnouncement } from '../../stores/activeJobsStore';

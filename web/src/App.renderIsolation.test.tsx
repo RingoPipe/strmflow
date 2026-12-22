@@ -73,7 +73,7 @@ import { ConfirmProvider } from './components/ui/ConfirmDialog';
 import { setActiveJobsSnapshot } from './stores/activeJobsStore';
 import { setOverviewSnapshot } from './stores/overviewStore';
 import { dismissToast, notify } from './stores/toastStore';
-import type { ActiveJob } from './types';
+import type { ActiveJob } from './types/common';
 import {
   installFetchRouter,
   makeAccount,

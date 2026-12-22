@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import type { DuplicateSiblingGroup } from '../../types';
+import type { DuplicateSiblingGroup } from '../../types/drives';
 import { DuplicatesTable } from './DuplicatesTable';
 
 function makeGroup(overrides: Partial<DuplicateSiblingGroup> = {}): DuplicateSiblingGroup {

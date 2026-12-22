@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ActiveJob } from '../../types';
+import type { ActiveJob } from '../../types/common';
 import { authApi } from '../../api/auth';
 import { triggerJobPoll } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';

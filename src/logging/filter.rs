@@ -25,7 +25,7 @@ fn is_standard_env_filter_level(token: &str) -> bool {
 pub fn try_env_filter_from_log_level(level: &str) -> Result<EnvFilter, String> {
     let trimmed = level.trim();
     if trimmed.is_empty() {
-        return Err("logging.log_level cannot be empty".to_string());
+        return Err("logging.log_level 不能为空".to_string());
     }
     let normalized = match trimmed.to_ascii_lowercase().as_str() {
         "quiet" => Some("warn"),
@@ -39,12 +39,12 @@ pub fn try_env_filter_from_log_level(level: &str) -> Result<EnvFilter, String> {
     };
     if let Some(named) = normalized {
         return EnvFilter::try_new(named)
-            .map_err(|e| format!("invalid logging.log_level '{}': {}", trimmed, e));
+            .map_err(|e| format!("无效的 logging.log_level '{}'：{}", trimmed, e));
     }
 
     if !trimmed.contains('=') {
         return Err(format!(
-            "invalid logging.log_level '{}': expected one of quiet, trace, debug, info, warn, warning, error, off, or an EnvFilter directive (e.g. strmflow=debug)",
+            "无效的 logging.log_level '{}'：仅支持 quiet、trace、debug、info、warn、warning、error、off，或 EnvFilter 指令（例如 strmflow=debug）",
             trimmed
         ));
     }
@@ -53,27 +53,27 @@ pub fn try_env_filter_from_log_level(level: &str) -> Result<EnvFilter, String> {
         let part = directive.trim();
         if part.is_empty() {
             return Err(format!(
-                "invalid logging.log_level '{}': empty directive segment",
+                "无效的 logging.log_level '{}'：存在空的指令片段",
                 trimmed
             ));
         }
         if let Some((target, value)) = part.split_once('=') {
             if target.trim().is_empty() || value.trim().is_empty() {
                 return Err(format!(
-                    "invalid logging.log_level '{}': malformed directive '{}'",
+                    "无效的 logging.log_level '{}'：指令格式无效 '{}'",
                     trimmed, part
                 ));
             }
         } else if !is_standard_env_filter_level(part) {
             return Err(format!(
-                "invalid logging.log_level '{}': unknown bare directive '{}'",
+                "无效的 logging.log_level '{}'：未知的独立级别指令 '{}'",
                 trimmed, part
             ));
         }
     }
 
     EnvFilter::try_new(trimmed)
-        .map_err(|e| format!("invalid logging.log_level '{}': {}", trimmed, e))
+        .map_err(|e| format!("无效的 logging.log_level '{}'：{}", trimmed, e))
 }
 
 /// Maps a StrmFlow `LoggingConfig.log_level` (e.g. `quiet`, `info`, `debug`, or a full

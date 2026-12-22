@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
-import type { DriveDedupeReport } from '../../types';
+import type { DriveDedupeReport } from '../../types/drives';
 import { DriveDedupeReportCard } from './DriveDedupeReportCard';
 
 function makeReport(overrides: Partial<DriveDedupeReport> = {}): DriveDedupeReport {

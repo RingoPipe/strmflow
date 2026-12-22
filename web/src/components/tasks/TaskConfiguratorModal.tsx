@@ -1,12 +1,8 @@
 import { useId } from 'react';
-import type {
-  AccountPool,
-  AppConfig,
-  DriveRecord,
-  GoogleAccount,
-  SyncTask,
-  TaskFolderMapping,
-} from '../../types';
+import type { AccountPool, GoogleAccount } from '../../types/accounts';
+import type { AppConfig } from '../../types/config';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask, TaskFolderMapping } from '../../types/tasks';
 import { Modal } from '../ui/Modal';
 import { Skeleton } from '../ui/Status';
 import { TabPanel, UnderlineTabs } from '../ui/UnderlineTabs';

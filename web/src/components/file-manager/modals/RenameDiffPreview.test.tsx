@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
-import type { FmBatchRenamePreviewRow } from '../../../types';
+import type { FmBatchRenamePreviewRow } from '../../../types/filemanager';
 import { RenameDiffPreview } from './RenameDiffPreview';
 import { computeEdgeDiff } from './renameTemplateHelpers';
 
