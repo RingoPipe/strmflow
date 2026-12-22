@@ -13,31 +13,30 @@ import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
 import { FloatingActionDock } from '../ui/PrecisionPrimitives';
 import { PopoverMenu, PopoverMenuItem } from '../ui/PopoverMenu';
 import { btnDangerCls, btnGhostCls } from '../ui/styles';
-import type { FilePaneController } from './hooks/useFilePaneState';
+import {
+  useFilePaneMeta,
+  useFilePaneModalsContext,
+  useFilePaneNavigation,
+  useFilePaneSearch,
+  useFilePaneSelectionContext,
+} from './context/filePaneContext';
 
-export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
+export function FilePaneSelectionBar() {
+  const { paneLabel, isActivePane, compact, peerLocation, readOnly, isGdrive, canTransferToPeer } =
+    useFilePaneMeta();
+  const { listing } = useFilePaneNavigation();
+  const { entryCounts } = useFilePaneSearch();
+  const { anchorIdxRef, setSelectedIds, selectedItems } = useFilePaneSelectionContext();
   const {
-    paneLabel,
-    isActivePane,
-    compact,
-    peerLocation,
-    anchorIdxRef,
-    listing,
-    setSelectedIds,
     setShowBatchRename,
     setTransferAction,
     setShowSyncModal,
     busyAction,
-    entryCounts,
-    selectedItems,
-    readOnly,
-    isGdrive,
     handleDelete,
     handleDownloadDirect,
     handleDownloadArchive,
     handleTransferSelectedTo,
-    canTransferToPeer,
-  } = ctrl;
+  } = useFilePaneModalsContext();
 
   const canDirectDownload =
     selectedItems.length > 0 && selectedItems.length <= 5 && selectedItems.every((i) => !i.is_dir);

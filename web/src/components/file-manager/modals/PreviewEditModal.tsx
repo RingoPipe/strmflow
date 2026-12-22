@@ -3,6 +3,7 @@ import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } 
 import type { FmEntry, FmPreviewResp } from '../../../types';
 import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
+import { notify } from '../../../stores/toastStore';
 import { AlertBanner } from '../../ui/AlertBanner';
 import { Modal } from '../../ui/Modal';
 import { SkeletonTextBlock } from '../../ui/Status';
@@ -18,7 +19,6 @@ export function PreviewEditModal({
   readOnly,
   onClose,
   onSaved,
-  notify,
 }: {
   open?: boolean;
   medium: string;
@@ -27,7 +27,6 @@ export function PreviewEditModal({
   readOnly: boolean;
   onClose: () => void;
   onSaved: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const [data, setData] = useState<FmPreviewResp | null>(null);
   const [content, setContent] = useState('');

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivesApi } from '../../api/drives';
 import type { CloudNode } from '../../types';
 import { TaskDirPickerModal } from './TaskDirPickerModal';
+import { getToasts } from '../../stores/toastStore';
 
 function makeNode(overrides: Partial<CloudNode> & Pick<CloudNode, 'id' | 'name'>): CloudNode {
   return {
@@ -27,7 +28,6 @@ describe('TaskDirPickerModal', () => {
     const user = userEvent.setup();
     const onConfirm = vi.fn();
     const onClose = vi.fn();
-    const notify = vi.fn();
 
     const browseSpy = vi
       .spyOn(drivesApi, 'browseTree')
@@ -66,7 +66,6 @@ describe('TaskDirPickerModal', () => {
         driveName="My Drive"
         onConfirm={onConfirm}
         onClose={onClose}
-        notify={notify}
       />
     );
 
@@ -120,22 +119,17 @@ describe('TaskDirPickerModal', () => {
     const user = userEvent.setup();
     const onConfirm = vi.fn();
     const onClose = vi.fn();
-    const notify = vi.fn();
 
     vi.spyOn(drivesApi, 'browseTree').mockRejectedValueOnce(new Error('网盘访问失败'));
 
     render(
-      <TaskDirPickerModal
-        driveId="drv-2"
-        driveName=""
-        onConfirm={onConfirm}
-        onClose={onClose}
-        notify={notify}
-      />
+      <TaskDirPickerModal driveId="drv-2" driveName="" onConfirm={onConfirm} onClose={onClose} />
     );
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '网盘访问失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '网盘访问失败' })
+      );
     });
     expect(screen.getByText('当前目录无子文件夹')).toBeInTheDocument();
 

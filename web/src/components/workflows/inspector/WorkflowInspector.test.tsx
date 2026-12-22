@@ -5,14 +5,34 @@ import { describe, expect, it, vi } from 'vitest';
 import { makeConfig, makeDrive, makeTask, makeWorkflow } from '../../../test/fixtures';
 import type { WorkflowNode } from '../../../types';
 import { WorkflowInspector } from '../WorkflowInspector';
+import { WorkflowStudioProvider } from '../WorkflowStudioProvider';
+import type { WorkflowStudioContextValue } from '../workflowStudioContext';
 
-function renderInspector(overrides: Partial<Parameters<typeof WorkflowInspector>[0]> = {}) {
+function makeStudioValue(
+  overrides: Partial<WorkflowStudioContextValue> = {}
+): WorkflowStudioContextValue {
   const draft = overrides.draft ?? makeWorkflow();
-  const props: Parameters<typeof WorkflowInspector>[0] = {
+  return {
     draft,
+    dirty: false,
+    saving: false,
+    running: false,
+    canUndo: false,
+    canRedo: false,
+    leftCollapsed: false,
+    rightCollapsed: false,
+    onNameChange: vi.fn(),
+    onEnabledChange: vi.fn(),
+    onUndo: vi.fn(),
+    onRedo: vi.fn(),
+    onAddNode: vi.fn(),
+    onSave: vi.fn(),
+    onRun: vi.fn(),
+    onDeleteWorkflow: vi.fn(),
     selectedNode: null,
     rightMode: 'inspector',
     runs: [],
+    loadingRuns: false,
     activeRun: null,
     config: makeConfig(),
     drives: [makeDrive()],
@@ -34,19 +54,37 @@ function renderInspector(overrides: Partial<Parameters<typeof WorkflowInspector>
     onDeleteEdge: vi.fn(),
     ...overrides,
   };
-  return { ...render(<WorkflowInspector {...props} />), props };
+}
+
+function renderInspector(overrides: Partial<WorkflowStudioContextValue> = {}) {
+  const props = makeStudioValue(overrides);
+  const rendered = render(
+    <WorkflowStudioProvider value={props}>
+      <WorkflowInspector />
+    </WorkflowStudioProvider>
+  );
+  return {
+    ...rendered,
+    props,
+    rerenderWith: (patch: Partial<WorkflowStudioContextValue>) =>
+      rendered.rerender(
+        <WorkflowStudioProvider value={{ ...props, ...patch }}>
+          <WorkflowInspector />
+        </WorkflowStudioProvider>
+      ),
+  };
 }
 
 describe('WorkflowInspector', () => {
   it('switches between inspector and runs modes and refreshes runs', async () => {
     const user = userEvent.setup();
-    const { props, rerender } = renderInspector();
+    const { props, rerenderWith } = renderInspector();
 
     await user.click(screen.getByRole('tab', { name: '运行记录 (0)' }));
     expect(props.onSetRightMode).toHaveBeenCalledWith('runs');
     expect(props.onRefreshRuns).toHaveBeenCalledTimes(1);
 
-    rerender(<WorkflowInspector {...props} rightMode="runs" />);
+    rerenderWith({ rightMode: 'runs' });
     await user.click(screen.getByTitle('刷新运行记录'));
     expect(props.onRefreshRuns).toHaveBeenCalledTimes(2);
 
@@ -56,7 +94,7 @@ describe('WorkflowInspector', () => {
 
   it('renders workflow overview when no node is selected and handles description/webhook actions', async () => {
     const user = userEvent.setup();
-    const { props, rerender } = renderInspector();
+    const { props, rerenderWith } = renderInspector();
 
     const descInput = screen.getByPlaceholderText('记录此工作流的用途...');
     fireEvent.change(descInput, { target: { value: 'Updated workflow description' } });
@@ -69,7 +107,7 @@ describe('WorkflowInspector', () => {
     expect(props.onRotateWebhookToken).toHaveBeenCalledTimes(1);
 
     // When token is masked, copy button is hidden and masked notice is displayed
-    rerender(<WorkflowInspector {...props} visibleWebhookToken="" />);
+    rerenderWith({ visibleWebhookToken: '' });
     expect(screen.queryByTitle('复制 URL')).not.toBeInTheDocument();
     expect(screen.getByText(/已有密钥不回显/)).toBeInTheDocument();
   });
@@ -144,7 +182,7 @@ describe('WorkflowInspector', () => {
       edges: [{ id: 'e-true', source: 'c1', source_port: 'true', target: 'm1' }],
     });
 
-    const { props, rerender } = renderInspector({ draft, selectedNode: condNode });
+    const { props, rerenderWith } = renderInspector({ draft, selectedNode: condNode });
 
     // Existing True edge shown with True badge and delete button
     expect(screen.getByText('True')).toBeInTheDocument();
@@ -167,12 +205,12 @@ describe('WorkflowInspector', () => {
     expect(props.onDeleteNode).toHaveBeenCalledWith('c1');
 
     // Trigger node hides error policy selector
-    rerender(<WorkflowInspector {...props} selectedNode={triggerNode} />);
+    rerenderWith({ selectedNode: triggerNode });
     expect(screen.queryByText('节点出错时策略')).not.toBeInTheDocument();
   });
 
   it('exposes accessible names on inspector icon-only buttons and passes axe in overview and node views', async () => {
-    const { container, props, rerender } = renderInspector();
+    const { container, rerenderWith } = renderInspector();
 
     const copyBtn = screen.getByRole('button', { name: '复制 URL' });
     expect(copyBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
@@ -184,7 +222,7 @@ describe('WorkflowInspector', () => {
     });
     expect(overviewResults.violations).toEqual([]);
 
-    rerender(<WorkflowInspector {...props} rightMode="runs" />);
+    rerenderWith({ rightMode: 'runs' });
     const refreshBtn = screen.getByRole('button', { name: '刷新运行记录' });
     expect(refreshBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
 
@@ -197,7 +235,7 @@ describe('WorkflowInspector', () => {
       config: { task_id: 'task-1', mode: 'full_tree', dry_run: false },
       on_error: 'stop',
     };
-    rerender(<WorkflowInspector {...props} rightMode="inspector" selectedNode={selectedNode} />);
+    rerenderWith({ rightMode: 'inspector', selectedNode });
     expect(screen.getByLabelText('节点显示名称')).toHaveValue('同步电影');
     expect(screen.getByLabelText('节点出错时策略')).toHaveValue('stop');
 

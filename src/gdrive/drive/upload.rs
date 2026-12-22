@@ -2,8 +2,10 @@ use super::super::http::{
     drain_and_discard_response, read_bounded_bytes, read_bounded_error_text, BoundedBodyError,
     MAX_GDRIVE_DRAIN_BYTES, MAX_GDRIVE_ERROR_BODY_BYTES, MAX_GDRIVE_JSON_RESPONSE_BYTES,
 };
+use super::super::{ControlledTokenOutcome, RequestAbortCtx};
 use super::GdriveDriveClient;
 use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
+use crate::job_control::JobControl;
 use crate::models::{CloudNode, GoogleAccount};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::json;
@@ -26,6 +28,7 @@ enum ResumableQueryOutcome {
         reason: &'static str,
     },
     TransientError,
+    Aborted,
 }
 
 enum ChunkSendOutcome {
@@ -39,6 +42,16 @@ enum ReconcileOutcome {
     RetrySameChunk,
 }
 
+#[derive(Clone, Copy)]
+pub struct ResumableUploadSpec<'a> {
+    pub drive_id: &'a str,
+    pub parent_id: &'a str,
+    pub existing_file_id: Option<&'a str>,
+    pub file_name: &'a str,
+    pub source_path: &'a Path,
+    pub control: Option<&'a JobControl>,
+}
+
 pub(in crate::gdrive) struct ResumableUploadRequest<'a> {
     pub(in crate::gdrive) init_url: &'a str,
     pub(in crate::gdrive) drive_id: &'a str,
@@ -47,6 +60,7 @@ pub(in crate::gdrive) struct ResumableUploadRequest<'a> {
     pub(in crate::gdrive) file_name: &'a str,
     pub(in crate::gdrive) source_path: &'a Path,
     pub(in crate::gdrive) chunk_size: usize,
+    pub(in crate::gdrive) control: Option<&'a JobControl>,
 }
 
 struct ResumableUploadSession<'a> {
@@ -59,6 +73,13 @@ struct ResumableUploadSession<'a> {
     token: String,
     offset: u64,
     stall_count: u32,
+    control: Option<&'a JobControl>,
+}
+
+impl<'a> ResumableUploadSession<'a> {
+    fn abort_ctx(&self) -> Option<RequestAbortCtx<'a>> {
+        self.control.map(|c| RequestAbortCtx::from_control(Some(c)))
+    }
 }
 
 fn parse_resumable_range_next_offset(range_header: &str) -> Option<u64> {
@@ -74,17 +95,36 @@ impl GdriveDriveClient<'_> {
         &self,
         session: &ResumableUploadSession<'_>,
     ) -> ResumableQueryOutcome {
-        self.inner.acquire_rate_slot_for(session.acc).await;
-        let resp = match session
+        let abort_ctx = session.abort_ctx();
+        if abort_ctx.and_then(|ctx| ctx.check_aborted()).is_some() {
+            return ResumableQueryOutcome::Aborted;
+        }
+        if self
+            .inner
+            .acquire_rate_slot_for_controlled(session.acc, abort_ctx)
+            .await
+            .is_err()
+        {
+            return ResumableQueryOutcome::Aborted;
+        }
+        let req_fut = session
             .client
             .put(&session.session_uri)
             .bearer_auth(&session.token)
             .header("Content-Length", "0")
             .header("Content-Range", format!("bytes */{}", session.total_size))
             .body(Vec::<u8>::new())
-            .send()
-            .await
-        {
+            .send();
+        let send_res = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+            tokio::select! {
+                biased;
+                _ = ctx.wait_aborted() => return ResumableQueryOutcome::Aborted,
+                r = req_fut => r,
+            }
+        } else {
+            req_fut.await
+        };
+        let resp = match send_res {
             Ok(r) => r,
             Err(_) => return ResumableQueryOutcome::TransientError,
         };
@@ -97,27 +137,45 @@ impl GdriveDriveClient<'_> {
                 .and_then(parse_resumable_range_next_offset)
                 .unwrap_or(0)
                 .min(session.total_size);
-            let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
+            if drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, abort_ctx)
+                .await
+                .is_err()
+            {
+                return ResumableQueryOutcome::Aborted;
+            }
             return ResumableQueryOutcome::CommittedOffset(committed);
         }
         if status.is_success() {
-            if let Ok(bytes) = read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await
-            {
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    if let Some(node) = super::parse_file_json(&val, session.drive_id) {
-                        return ResumableQueryOutcome::Completed(node);
+            match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, abort_ctx).await {
+                Ok(bytes) => {
+                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                        if let Some(node) = super::parse_file_json(&val, session.drive_id) {
+                            return ResumableQueryOutcome::Completed(node);
+                        }
                     }
+                    return ResumableQueryOutcome::TransientError;
                 }
+                Err(BoundedBodyError::Aborted(_)) => return ResumableQueryOutcome::Aborted,
+                Err(_) => return ResumableQueryOutcome::TransientError,
             }
-            return ResumableQueryOutcome::TransientError;
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
+            if drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, abort_ctx)
+                .await
+                .is_err()
+            {
+                return ResumableQueryOutcome::Aborted;
+            }
             return ResumableQueryOutcome::Unauthorized;
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let retry_after = self.inner.parse_retry_after_headers(resp.headers());
-            let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
+            if drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, abort_ctx)
+                .await
+                .is_err()
+            {
+                return ResumableQueryOutcome::Aborted;
+            }
             if let Some(ra) = retry_after {
                 self.inner.apply_retry_after_cooldown(&session.acc.id, ra);
             }
@@ -128,9 +186,11 @@ impl GdriveDriveClient<'_> {
         }
         if status == reqwest::StatusCode::FORBIDDEN {
             let retry_after = self.inner.parse_retry_after_headers(resp.headers());
-            let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
-                .await
-                .unwrap_or_default();
+            let txt =
+                match read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, abort_ctx).await {
+                    Ok(t) => t,
+                    Err(_) => return ResumableQueryOutcome::Aborted,
+                };
             if is_retryable_transfer_status(status, &txt) {
                 if let Some(ra) = retry_after {
                     self.inner.apply_retry_after_cooldown(&session.acc.id, ra);
@@ -143,15 +203,22 @@ impl GdriveDriveClient<'_> {
             return ResumableQueryOutcome::TransientError;
         }
         if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
-            let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
-                .await
-                .unwrap_or_default();
+            let txt =
+                match read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, abort_ctx).await {
+                    Ok(t) => t,
+                    Err(_) => return ResumableQueryOutcome::Aborted,
+                };
             return ResumableQueryOutcome::SessionGone(format!(
                 "断点续传会话已过期或不存在 ({})：{}",
                 status, txt
             ));
         }
-        let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
+        if drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, abort_ctx)
+            .await
+            .is_err()
+        {
+            return ResumableQueryOutcome::Aborted;
+        }
         ResumableQueryOutcome::TransientError
     }
 
@@ -167,7 +234,26 @@ impl GdriveDriveClient<'_> {
         file_name: &str,
         source_path: &Path,
     ) -> Result<CloudNode> {
-        let init_url = if let Some(fid) = existing_file_id {
+        self.upload_file_resumable_controlled(
+            acc,
+            ResumableUploadSpec {
+                drive_id,
+                parent_id,
+                existing_file_id,
+                file_name,
+                source_path,
+                control: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn upload_file_resumable_controlled(
+        &self,
+        acc: &GoogleAccount,
+        spec: ResumableUploadSpec<'_>,
+    ) -> Result<CloudNode> {
+        let init_url = if let Some(fid) = spec.existing_file_id {
             self.inner.api_url(&format!(
                 "/upload/drive/v3/files/{}?uploadType=resumable&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
                 fid
@@ -181,12 +267,13 @@ impl GdriveDriveClient<'_> {
             acc,
             ResumableUploadRequest {
                 init_url: &init_url,
-                drive_id,
-                parent_id,
-                existing_file_id,
-                file_name,
-                source_path,
+                drive_id: spec.drive_id,
+                parent_id: spec.parent_id,
+                existing_file_id: spec.existing_file_id,
+                file_name: spec.file_name,
+                source_path: spec.source_path,
                 chunk_size: RESUMABLE_UPLOAD_CHUNK_SIZE,
+                control: spec.control,
             },
         )
         .await
@@ -274,26 +361,53 @@ impl GdriveDriveClient<'_> {
             "POST"
         };
 
-        let mut token = self.inner.auth().get_access_token(acc, false).await?;
+        let abort_ctx = req.control.map(|c| RequestAbortCtx::from_control(Some(c)));
+        let mut token = match self
+            .inner
+            .auth()
+            .get_access_token_controlled(acc, false, abort_ctx)
+            .await?
+        {
+            ControlledTokenOutcome::Token(tok) => tok,
+            ControlledTokenOutcome::Aborted(_) => bail!("任务已取消"),
+        };
         let mut init_refreshed_auth = false;
         let mut session_uri_opt: Option<String> = None;
 
         for attempt in 0..TRANSFER_MAX_RETRIES {
-            self.inner.acquire_rate_slot_for(acc).await;
+            if abort_ctx.and_then(|ctx| ctx.check_aborted()).is_some() {
+                bail!("任务已取消");
+            }
+            if self
+                .inner
+                .acquire_rate_slot_for_controlled(acc, abort_ctx)
+                .await
+                .is_err()
+            {
+                bail!("任务已取消");
+            }
             let init_req = if req.existing_file_id.is_some() {
                 client.patch(req.init_url)
             } else {
                 client.post(req.init_url)
             };
-            match init_req
+            let req_fut = init_req
                 .bearer_auth(&token)
                 .header("Content-Type", "application/json; charset=UTF-8")
                 .header("X-Upload-Content-Type", &mime)
                 .header("X-Upload-Content-Length", total_size.to_string())
                 .json(&meta_json)
-                .send()
-                .await
-            {
+                .send();
+            let send_res = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    _ = ctx.wait_aborted() => bail!("任务已取消"),
+                    r = req_fut => r,
+                }
+            } else {
+                req_fut.await
+            };
+            match send_res {
                 Ok(init_resp) => {
                     let init_status = init_resp.status();
                     if init_status.is_success() {
@@ -313,16 +427,31 @@ impl GdriveDriveClient<'_> {
                         break;
                     }
                     let retry_after = self.inner.parse_retry_after_headers(init_resp.headers());
-                    let txt = read_bounded_error_text(init_resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
-                        .await
-                        .unwrap_or_default();
+                    let txt = match read_bounded_error_text(
+                        init_resp,
+                        MAX_GDRIVE_ERROR_BODY_BYTES,
+                        abort_ctx,
+                    )
+                    .await
+                    {
+                        Ok(t) => t,
+                        Err(_) => bail!("任务已取消"),
+                    };
                     if init_status == reqwest::StatusCode::UNAUTHORIZED
                         && !init_refreshed_auth
                         && attempt + 1 < TRANSFER_MAX_RETRIES
                     {
                         init_refreshed_auth = true;
                         crate::metrics::record_gdrive_retry(init_method_label, "401");
-                        token = self.inner.auth().get_access_token(acc, true).await?;
+                        token = match self
+                            .inner
+                            .auth()
+                            .get_access_token_controlled(acc, true, abort_ctx)
+                            .await?
+                        {
+                            ControlledTokenOutcome::Token(tok) => tok,
+                            ControlledTokenOutcome::Aborted(_) => bail!("任务已取消"),
+                        };
                         continue;
                     }
                     let is_retryable = is_retryable_transfer_status(init_status, &txt);
@@ -346,7 +475,14 @@ impl GdriveDriveClient<'_> {
                         let local_dur = self.transfer_backoff_duration(attempt);
                         let dur =
                             super::super::http::compute_rate_limit_delay(local_dur, retry_after);
-                        tokio::time::sleep(dur).await;
+                        if self
+                            .inner
+                            .sleep_retry_backoff(dur, abort_ctx)
+                            .await
+                            .is_some()
+                        {
+                            bail!("任务已取消");
+                        }
                         continue;
                     }
                     bail!("初始化断点续传失败 ({})：{}", init_status, txt);
@@ -354,7 +490,14 @@ impl GdriveDriveClient<'_> {
                 Err(e) => {
                     if attempt + 1 < TRANSFER_MAX_RETRIES {
                         crate::metrics::record_gdrive_retry(init_method_label, "network");
-                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        if self
+                            .inner
+                            .sleep_retry_backoff(self.transfer_backoff_duration(attempt), abort_ctx)
+                            .await
+                            .is_some()
+                        {
+                            bail!("任务已取消");
+                        }
                         continue;
                     }
                     return Err(anyhow::Error::new(e).context("初始化断点续传发生网络错误"));
@@ -374,6 +517,7 @@ impl GdriveDriveClient<'_> {
             token,
             offset: 0,
             stall_count: 0,
+            control: req.control,
         })
     }
 
@@ -381,10 +525,21 @@ impl GdriveDriveClient<'_> {
         &self,
         session: &mut ResumableUploadSession<'_>,
     ) -> Result<CloudNode> {
+        let abort_ctx = session.abort_ctx();
         let mut empty_refreshed_auth = false;
         for attempt in 0..RESUMABLE_CHUNK_MAX_RETRIES {
-            self.inner.acquire_rate_slot_for(session.acc).await;
-            match session
+            if abort_ctx.and_then(|ctx| ctx.check_aborted()).is_some() {
+                bail!("任务已取消");
+            }
+            if self
+                .inner
+                .acquire_rate_slot_for_controlled(session.acc, abort_ctx)
+                .await
+                .is_err()
+            {
+                bail!("任务已取消");
+            }
+            let req_fut = session
                 .client
                 .put(&session.session_uri)
                 .bearer_auth(&session.token)
@@ -392,14 +547,23 @@ impl GdriveDriveClient<'_> {
                 .header("Content-Length", "0")
                 .header("Content-Range", "bytes */0")
                 .body(Vec::<u8>::new())
-                .send()
-                .await
-            {
+                .send();
+            let send_res = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    _ = ctx.wait_aborted() => bail!("任务已取消"),
+                    r = req_fut => r,
+                }
+            } else {
+                req_fut.await
+            };
+            match send_res {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
                         let body_res =
-                            read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await;
+                            read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, abort_ctx)
+                                .await;
                         let bytes = match body_res {
                             Ok(b) => b,
                             Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
@@ -411,15 +575,24 @@ impl GdriveDriveClient<'_> {
                             Err(BoundedBodyError::Transport(e)) => {
                                 if attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
                                     crate::metrics::record_gdrive_retry("PUT", "network");
-                                    tokio::time::sleep(self.transfer_backoff_duration(attempt))
-                                        .await;
+                                    if self
+                                        .inner
+                                        .sleep_retry_backoff(
+                                            self.transfer_backoff_duration(attempt),
+                                            abort_ctx,
+                                        )
+                                        .await
+                                        .is_some()
+                                    {
+                                        bail!("任务已取消");
+                                    }
                                     continue;
                                 }
                                 return Err(anyhow::Error::new(e)
                                     .context("断点续传空文件读取响应体时发生网络错误"));
                             }
                             Err(BoundedBodyError::Aborted(_)) => {
-                                bail!("断点续传空文件已中止");
+                                bail!("任务已取消");
                             }
                         };
                         match serde_json::from_slice::<serde_json::Value>(&bytes) {
@@ -430,8 +603,17 @@ impl GdriveDriveClient<'_> {
                             Err(e) => {
                                 if attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
                                     crate::metrics::record_gdrive_retry("PUT", "empty_retry");
-                                    tokio::time::sleep(self.transfer_backoff_duration(attempt))
-                                        .await;
+                                    if self
+                                        .inner
+                                        .sleep_retry_backoff(
+                                            self.transfer_backoff_duration(attempt),
+                                            abort_ctx,
+                                        )
+                                        .await
+                                        .is_some()
+                                    {
+                                        bail!("任务已取消");
+                                    }
                                     continue;
                                 }
                                 let ctx = if e.is_eof() {
@@ -444,20 +626,28 @@ impl GdriveDriveClient<'_> {
                         }
                     }
                     let retry_after = self.inner.parse_retry_after_headers(resp.headers());
-                    let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
-                        .await
-                        .unwrap_or_default();
+                    let txt =
+                        match read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, abort_ctx)
+                            .await
+                        {
+                            Ok(t) => t,
+                            Err(_) => bail!("任务已取消"),
+                        };
                     if status == reqwest::StatusCode::UNAUTHORIZED
                         && !empty_refreshed_auth
                         && attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES
                     {
                         empty_refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("PUT", "401");
-                        session.token = self
+                        session.token = match self
                             .inner
                             .auth()
-                            .get_access_token(session.acc, true)
-                            .await?;
+                            .get_access_token_controlled(session.acc, true, abort_ctx)
+                            .await?
+                        {
+                            ControlledTokenOutcome::Token(tok) => tok,
+                            ControlledTokenOutcome::Aborted(_) => bail!("任务已取消"),
+                        };
                         continue;
                     }
                     let is_retryable = is_retryable_transfer_status(status, &txt);
@@ -474,7 +664,14 @@ impl GdriveDriveClient<'_> {
                         let local_dur = self.transfer_backoff_duration(attempt);
                         let dur =
                             super::super::http::compute_rate_limit_delay(local_dur, retry_after);
-                        tokio::time::sleep(dur).await;
+                        if self
+                            .inner
+                            .sleep_retry_backoff(dur, abort_ctx)
+                            .await
+                            .is_some()
+                        {
+                            bail!("任务已取消");
+                        }
                         continue;
                     }
                     bail!("断点续传空文件失败 ({})：{}", status, txt);
@@ -482,7 +679,14 @@ impl GdriveDriveClient<'_> {
                 Err(e) => {
                     if attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
                         crate::metrics::record_gdrive_retry("PUT", "network");
-                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        if self
+                            .inner
+                            .sleep_retry_backoff(self.transfer_backoff_duration(attempt), abort_ctx)
+                            .await
+                            .is_some()
+                        {
+                            bail!("任务已取消");
+                        }
                         continue;
                     }
                     return Err(anyhow::Error::new(e).context("断点续传空文件发生网络错误"));
@@ -497,6 +701,7 @@ impl GdriveDriveClient<'_> {
         session: &mut ResumableUploadSession<'_>,
         file: &mut tokio::fs::File,
     ) -> Result<ReconcileOutcome> {
+        let abort_ctx = session.abort_ctx();
         let mut refreshed_auth = false;
         loop {
             match self.query_resumable_upload_offset(session).await {
@@ -531,12 +736,16 @@ impl GdriveDriveClient<'_> {
                     if !refreshed_auth {
                         refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("PUT", "401");
-                        session.token = self
+                        session.token = match self
                             .inner
                             .auth()
-                            .get_access_token(session.acc, true)
+                            .get_access_token_controlled(session.acc, true, abort_ctx)
                             .await
-                            .context("断点续传查询偏移量时刷新 OAuth 令牌失败")?;
+                            .context("断点续传查询偏移量时刷新 OAuth 令牌失败")?
+                        {
+                            ControlledTokenOutcome::Token(tok) => tok,
+                            ControlledTokenOutcome::Aborted(_) => bail!("任务已取消"),
+                        };
                         continue;
                     }
                     return Ok(ReconcileOutcome::RetrySameChunk);
@@ -548,12 +757,20 @@ impl GdriveDriveClient<'_> {
                     crate::metrics::record_gdrive_retry("PUT", reason);
                     let local_dur = self.transfer_backoff_duration(0);
                     let dur = super::super::http::compute_rate_limit_delay(local_dur, retry_after);
-                    tokio::time::sleep(dur).await;
+                    if self
+                        .inner
+                        .sleep_retry_backoff(dur, abort_ctx)
+                        .await
+                        .is_some()
+                    {
+                        bail!("任务已取消");
+                    }
                     return Ok(ReconcileOutcome::RetrySameChunk);
                 }
                 ResumableQueryOutcome::TransientError => {
                     return Ok(ReconcileOutcome::RetrySameChunk);
                 }
+                ResumableQueryOutcome::Aborted => bail!("任务已取消"),
             }
         }
     }
@@ -564,22 +781,41 @@ impl GdriveDriveClient<'_> {
         file: &mut tokio::fs::File,
         chunk_bytes: axum::body::Bytes,
     ) -> Result<ChunkSendOutcome> {
+        let abort_ctx = session.abort_ctx();
         let filled = chunk_bytes.len();
         let end = session.offset + filled as u64 - 1;
         let content_range = format!("bytes {}-{}/{}", session.offset, end, session.total_size);
         let mut chunk_refreshed_auth = false;
 
         for chunk_attempt in 0..RESUMABLE_CHUNK_MAX_RETRIES {
-            self.inner.acquire_rate_slot_for(session.acc).await;
-            let send_res = session
+            if abort_ctx.and_then(|ctx| ctx.check_aborted()).is_some() {
+                bail!("任务已取消");
+            }
+            if self
+                .inner
+                .acquire_rate_slot_for_controlled(session.acc, abort_ctx)
+                .await
+                .is_err()
+            {
+                bail!("任务已取消");
+            }
+            let req_fut = session
                 .client
                 .put(&session.session_uri)
                 .bearer_auth(&session.token)
                 .header("Content-Type", &session.mime)
                 .header("Content-Range", &content_range)
                 .body(chunk_bytes.clone())
-                .send()
-                .await;
+                .send();
+            let send_res = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    _ = ctx.wait_aborted() => bail!("任务已取消"),
+                    r = req_fut => r,
+                }
+            } else {
+                req_fut.await
+            };
 
             match send_res {
                 Ok(resp) => {
@@ -610,10 +846,17 @@ impl GdriveDriveClient<'_> {
                                     next_offset
                                 );
                             }
-                            tokio::time::sleep(
-                                self.transfer_backoff_duration(session.stall_count - 1),
-                            )
-                            .await;
+                            if self
+                                .inner
+                                .sleep_retry_backoff(
+                                    self.transfer_backoff_duration(session.stall_count - 1),
+                                    abort_ctx,
+                                )
+                                .await
+                                .is_some()
+                            {
+                                bail!("任务已取消");
+                            }
                         } else {
                             session.stall_count = 0;
                         }
@@ -625,7 +868,8 @@ impl GdriveDriveClient<'_> {
                     }
                     if status.is_success() {
                         let body_res =
-                            read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await;
+                            read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, abort_ctx)
+                                .await;
                         let body_err: anyhow::Error = match body_res {
                             Ok(bytes) => {
                                 match serde_json::from_slice::<serde_json::Value>(&bytes) {
@@ -667,12 +911,21 @@ impl GdriveDriveClient<'_> {
                                 anyhow::Error::new(e).context(msg)
                             }
                             Err(BoundedBodyError::Aborted(_)) => {
-                                bail!("断点续传分片 ({}) 已中止", content_range);
+                                bail!("任务已取消");
                             }
                         };
                         crate::metrics::record_gdrive_retry("PUT", "network");
-                        if chunk_attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
-                            tokio::time::sleep(self.transfer_backoff_duration(chunk_attempt)).await;
+                        if chunk_attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES
+                            && self
+                                .inner
+                                .sleep_retry_backoff(
+                                    self.transfer_backoff_duration(chunk_attempt),
+                                    abort_ctx,
+                                )
+                                .await
+                                .is_some()
+                        {
+                            bail!("任务已取消");
                         }
                         match self.reconcile_resumable_offset(session, file).await? {
                             ReconcileOutcome::Completed(node) => {
@@ -688,20 +941,28 @@ impl GdriveDriveClient<'_> {
                         }
                     }
                     let retry_after = self.inner.parse_retry_after_headers(resp.headers());
-                    let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
-                        .await
-                        .unwrap_or_default();
+                    let txt =
+                        match read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, abort_ctx)
+                            .await
+                        {
+                            Ok(t) => t,
+                            Err(_) => bail!("任务已取消"),
+                        };
                     if status == reqwest::StatusCode::UNAUTHORIZED
                         && !chunk_refreshed_auth
                         && chunk_attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES
                     {
                         chunk_refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("PUT", "401");
-                        session.token = self
+                        session.token = match self
                             .inner
                             .auth()
-                            .get_access_token(session.acc, true)
-                            .await?;
+                            .get_access_token_controlled(session.acc, true, abort_ctx)
+                            .await?
+                        {
+                            ControlledTokenOutcome::Token(tok) => tok,
+                            ControlledTokenOutcome::Aborted(_) => bail!("任务已取消"),
+                        };
                         continue;
                     }
                     let is_retryable = is_retryable_transfer_status(status, &txt);
@@ -725,7 +986,14 @@ impl GdriveDriveClient<'_> {
                         let local_dur = self.transfer_backoff_duration(chunk_attempt);
                         let dur =
                             super::super::http::compute_rate_limit_delay(local_dur, retry_after);
-                        tokio::time::sleep(dur).await;
+                        if self
+                            .inner
+                            .sleep_retry_backoff(dur, abort_ctx)
+                            .await
+                            .is_some()
+                        {
+                            bail!("任务已取消");
+                        }
                         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                             continue;
                         }
@@ -750,7 +1018,17 @@ impl GdriveDriveClient<'_> {
                             .context(format!("断点续传分片 ({}) 发生网络错误", content_range)));
                     }
                     crate::metrics::record_gdrive_retry("PUT", "network");
-                    tokio::time::sleep(self.transfer_backoff_duration(chunk_attempt)).await;
+                    if self
+                        .inner
+                        .sleep_retry_backoff(
+                            self.transfer_backoff_duration(chunk_attempt),
+                            abort_ctx,
+                        )
+                        .await
+                        .is_some()
+                    {
+                        bail!("任务已取消");
+                    }
                     match self.reconcile_resumable_offset(session, file).await? {
                         ReconcileOutcome::Completed(node) => {
                             return Ok(ChunkSendOutcome::Completed(node));

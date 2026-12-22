@@ -198,6 +198,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let tried = tried_clone.clone();
@@ -246,6 +247,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let tried = fatal_clone.clone();
@@ -284,6 +286,7 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: Some("file-999"),
+                control: None,
             },
             move |acc| {
                 let tried = dq_clone.clone();
@@ -1057,6 +1060,7 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let c = dispatched_cb.clone();
@@ -1102,6 +1106,7 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let slot = dispatched_at_cb.clone();
@@ -1146,6 +1151,7 @@ async fn test_execute_pooled_bounds_rate_limit_failover_amplification() {
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let t = tried_cb.clone();
@@ -1279,6 +1285,7 @@ async fn test_write_not_found_bounded_non_poisoning_failover() {
                 record_drive_denied: true,
                 empty_pool_msg: "no writable",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let attempts_clone = attempts_clone.clone();
@@ -1329,6 +1336,7 @@ async fn test_write_not_found_bounded_non_poisoning_failover() {
                 record_drive_denied: true,
                 empty_pool_msg: "no writable",
                 download_quota_file_id: None,
+                control: None,
             },
             move |acc| {
                 let all_404_clone = all_404_clone.clone();
@@ -1386,6 +1394,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |a| {
                 let c = rl_attempts_cb.clone();
@@ -1428,6 +1437,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |a| {
                 let c = tr_attempts_cb.clone();
@@ -1463,6 +1473,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             move |_| {
                 let c = exhausted_hits_cb.clone();
@@ -1493,6 +1504,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                 record_drive_denied: true,
                 empty_pool_msg: "empty",
                 download_quota_file_id: None,
+                control: None,
             },
             |a| async move { Ok(a.id) },
         )
@@ -1534,6 +1546,7 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
                     record_drive_denied: true,
                     empty_pool_msg: "empty",
                     download_quota_file_id: None,
+                    control: None,
                 },
                 move |_| {
                     let c = hits_cb.clone();

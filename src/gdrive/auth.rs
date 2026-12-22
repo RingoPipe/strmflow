@@ -1,6 +1,7 @@
+use super::http::{read_bounded_bytes, BoundedBodyError, MAX_GDRIVE_JSON_RESPONSE_BYTES};
 use super::{
-    AuthBackoffState, CachedSigningKey, CachedToken, HubInner, DEFAULT_TOKEN_TTL_SECS,
-    TOKEN_EXPIRY_SAFETY_MARGIN_SECS,
+    AbortReason, AuthBackoffState, CachedSigningKey, CachedToken, ControlledTokenOutcome, HubInner,
+    RequestAbortCtx, DEFAULT_TOKEN_TTL_SECS, TOKEN_EXPIRY_SAFETY_MARGIN_SECS,
 };
 use crate::models::GoogleAccount;
 use anyhow::{anyhow, bail, Context, Result};
@@ -414,7 +415,11 @@ impl GdriveAuthClient<'_> {
             .context("连接 Google OAuth2 令牌端点失败")
     }
 
-    async fn check_auth_backoff_locked(&self, account_id: &str) -> Result<()> {
+    async fn check_auth_backoff_locked(
+        &self,
+        account_id: &str,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<Option<AbortReason>> {
         let active = {
             let mut backoffs = self.inner.auth_backoffs.write();
             let now = Instant::now();
@@ -431,7 +436,9 @@ impl GdriveAuthClient<'_> {
             if entry.rate_limited {
                 bail!("OAuth2 令牌刷新失败 (HTTP 429)");
             }
-            tokio::time::sleep(remaining).await;
+            if let Some(reason) = self.inner.sleep_retry_backoff(remaining, abort_ctx).await {
+                return Ok(Some(reason));
+            }
             let mut backoffs = self.inner.auth_backoffs.write();
             if backoffs
                 .get(account_id)
@@ -440,7 +447,7 @@ impl GdriveAuthClient<'_> {
                 backoffs.remove(account_id);
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub async fn get_access_token(
@@ -448,18 +455,54 @@ impl GdriveAuthClient<'_> {
         acc: &GoogleAccount,
         force_refresh: bool,
     ) -> Result<String> {
+        match self
+            .get_access_token_controlled(acc, force_refresh, None)
+            .await?
+        {
+            ControlledTokenOutcome::Token(token) => Ok(token),
+            ControlledTokenOutcome::Aborted(_) => bail!("OAuth2 令牌刷新已取消"),
+        }
+    }
+
+    pub(in crate::gdrive) async fn get_access_token_controlled(
+        &self,
+        acc: &GoogleAccount,
+        force_refresh: bool,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledTokenOutcome> {
+        if let Some(ctx) = abort_ctx {
+            if let Some(reason) = ctx.check_aborted() {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+        }
         let now = Instant::now();
         let prev_obtained_at = {
             let tokens = self.inner.tokens.read();
             if !force_refresh {
                 if let Some(tok) = tokens.get(&acc.id) {
                     if tok.is_fresh(now) {
-                        return Ok(tok.access_token.clone());
+                        return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
                     }
                 }
             }
             tokens.get(&acc.id).map(|t| t.obtained_at)
         };
+        Box::pin(self.refresh_access_token_controlled(
+            acc,
+            force_refresh,
+            prev_obtained_at,
+            abort_ctx,
+        ))
+        .await
+    }
+
+    async fn refresh_access_token_controlled(
+        &self,
+        acc: &GoogleAccount,
+        force_refresh: bool,
+        prev_obtained_at: Option<Instant>,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledTokenOutcome> {
         let before_lock = Instant::now();
         let lock = {
             let mut locks = self.inner.token_locks.lock();
@@ -469,7 +512,20 @@ impl GdriveAuthClient<'_> {
                 .clone()
         };
 
-        let _refresh_guard = lock.lock().await;
+        let _refresh_guard = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+            tokio::select! {
+                biased;
+                reason = ctx.wait_aborted() => return Ok(ControlledTokenOutcome::Aborted(reason)),
+                guard = lock.lock() => guard,
+            }
+        } else {
+            lock.lock().await
+        };
+        if let Some(ctx) = abort_ctx {
+            if let Some(reason) = ctx.check_aborted() {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+        }
         {
             let tokens = self.inner.tokens.read();
             if let Some(tok) = tokens.get(&acc.id) {
@@ -481,18 +537,38 @@ impl GdriveAuthClient<'_> {
                     true
                 };
                 if fresh && refreshed_by_peer {
-                    return Ok(tok.access_token.clone());
+                    return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
                 }
             }
         }
 
-        self.check_auth_backoff_locked(&acc.id).await?;
+        if let Some(reason) = self.check_auth_backoff_locked(&acc.id, abort_ctx).await? {
+            return Ok(ControlledTokenOutcome::Aborted(reason));
+        }
 
         let client = self.inner.get_client();
         let resp = if acc.is_service_account() {
-            self.exchange_sa_jwt_token(&client, acc).await?
+            let req_fut = self.exchange_sa_jwt_token(&client, acc);
+            if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    reason = ctx.wait_aborted() => return Ok(ControlledTokenOutcome::Aborted(reason)),
+                    res = req_fut => res?,
+                }
+            } else {
+                req_fut.await?
+            }
         } else {
-            self.refresh_oauth_token(&client, acc).await?
+            let req_fut = self.refresh_oauth_token(&client, acc);
+            if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    reason = ctx.wait_aborted() => return Ok(ControlledTokenOutcome::Aborted(reason)),
+                    res = req_fut => res?,
+                }
+            } else {
+                req_fut.await?
+            }
         };
 
         let status = resp.status();
@@ -501,7 +577,23 @@ impl GdriveAuthClient<'_> {
         } else {
             None
         };
-        let body = resp.text().await?;
+        let bytes = match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, abort_ctx).await
+        {
+            Ok(b) => b,
+            Err(BoundedBodyError::Aborted(reason)) => {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+            Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                bail!(
+                    "OAuth2 令牌响应异常: {}",
+                    BoundedBodyError::format_too_large(max_bytes, actual)
+                );
+            }
+            Err(BoundedBodyError::Transport(e)) => {
+                return Err(anyhow::Error::new(e).context("读取 OAuth2 令牌响应失败"));
+            }
+        };
+        let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let backoff = retry_after.filter(|d| !d.is_zero()).unwrap_or_else(|| {
@@ -545,7 +637,7 @@ impl GdriveAuthClient<'_> {
             );
             bail!("OAuth2 令牌刷新失败 (HTTP {})", status.as_u16());
         }
-        let val: serde_json::Value = serde_json::from_str(&body)?;
+        let val: serde_json::Value = serde_json::from_slice(&bytes)?;
         let token = val
             .get("access_token")
             .and_then(|v| v.as_str())
@@ -558,7 +650,7 @@ impl GdriveAuthClient<'_> {
             acc.id.clone(),
             CachedToken::new(token.clone(), Instant::now(), ttl),
         );
-        Ok(token)
+        Ok(ControlledTokenOutcome::Token(token))
     }
 
     pub async fn fetch_account_email(&self, acc: &GoogleAccount) -> Result<String> {

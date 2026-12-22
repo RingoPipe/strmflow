@@ -3,13 +3,13 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { TasksPanel } from './TasksPanel';
 import { ConfirmProvider } from './ui/ConfirmDialog';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
 import { installFetchRouter, makeAccount, makeConfig, makeDrive, makeTask } from '../test/fixtures';
 
 describe('TasksPanel interactive flows', () => {
   it('populates creation defaults, validates required fields, updates folder mappings, and creates a task', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
     const cfg = makeConfig({
       strm_defaults: {
         default_strm_output_root: '/media/strm-default',
@@ -27,23 +27,24 @@ describe('TasksPanel interactive flows', () => {
 
     const calls = installFetchRouter({
       'POST /api/tasks': (req) => ({ ...req.body, id: 'task-new' }),
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
+    });
+
+    setAppDomainsStateForTest({
+      tasks: [],
+      drives: [makeDrive()],
+      pools: [],
+      accounts: [makeAccount()],
+      config: cfg,
     });
 
     render(
       <ConfirmProvider>
         <TasksPanel
-          tasks={[]}
-          drives={[makeDrive()]}
-          pools={[]}
-          accounts={[makeAccount()]}
-          config={cfg}
-          activeJobs={[]}
           presetDraft={null}
           onClearPresetDraft={vi.fn()}
           onOpenDriveDuplicates={vi.fn()}
-          onRefreshAll={onRefreshAll}
-          onTriggerJobPoll={vi.fn()}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -60,7 +61,9 @@ describe('TasksPanel interactive flows', () => {
     // Validation blocks saving when name is empty
     await user.clear(nameInput);
     await user.click(screen.getByRole('button', { name: '保存任务' }));
-    expect(notify).toHaveBeenCalledWith('error', '请填写任务名称与输出根目录');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请填写任务名称与输出根目录' })
+    );
     expect(calls).toHaveLength(0);
 
     // Fill task name, update first folder mapping row, and save
@@ -72,23 +75,21 @@ describe('TasksPanel interactive flows', () => {
     await user.click(screen.getByRole('button', { name: '保存任务' }));
 
     await waitFor(() => {
-      expect(calls).toHaveLength(1);
+      expect(calls.some((c) => c.method === 'POST' && c.url === '/api/tasks')).toBe(true);
+      expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/tasks')).toHaveLength(1);
     });
-    expect(calls[0].method).toBe('POST');
-    expect(calls[0].url).toBe('/api/tasks');
-    expect(calls[0].body.name).toBe('Anime Library');
-    expect(calls[0].body.strm_output_dir).toBe('/media/strm-default');
-    expect(calls[0].body.folder_mappings[0].cloud_path).toBe('/Anime');
-    expect(calls[0].body.cloud_monitor_path).toBe('/Anime');
-    expect(onRefreshAll).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('success', '同步任务已保存');
+    const postCall = calls.find((c) => c.method === 'POST' && c.url === '/api/tasks')!;
+    expect(postCall.body.name).toBe('Anime Library');
+    expect(postCall.body.strm_output_dir).toBe('/media/strm-default');
+    expect(postCall.body.folder_mappings[0].cloud_path).toBe('/Anime');
+    expect(postCall.body.cloud_monitor_path).toBe('/Anime');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '同步任务已保存' })
+    );
   });
 
   it('triggers live full_tree sync and dry-run sync with expected payloads and renders report', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
-    const onTriggerJobPoll = vi.fn();
     const task = makeTask({ id: 'task-42', name: '4K Movies' });
 
     let seq = 0;
@@ -136,23 +137,24 @@ describe('TasksPanel interactive flows', () => {
         error: null,
         finished_at: '2026-12-13T18:00:01Z',
       }),
+      'GET /api/tasks': () => [task],
+      'GET /api/overview': () => ({}),
+    });
+
+    setAppDomainsStateForTest({
+      tasks: [task],
+      drives: [makeDrive()],
+      pools: [],
+      accounts: [makeAccount()],
+      config: makeConfig(),
     });
 
     render(
       <ConfirmProvider>
         <TasksPanel
-          tasks={[task]}
-          drives={[makeDrive()]}
-          pools={[]}
-          accounts={[makeAccount()]}
-          config={makeConfig()}
-          activeJobs={[]}
           presetDraft={null}
           onClearPresetDraft={vi.fn()}
           onOpenDriveDuplicates={vi.fn()}
-          onRefreshAll={onRefreshAll}
-          onTriggerJobPoll={onTriggerJobPoll}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -183,6 +185,6 @@ describe('TasksPanel interactive flows', () => {
       dry_run: true,
       duplicate_policy: 'skip',
     });
-    expect(onRefreshAll).toHaveBeenCalledTimes(2);
+    expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/tasks')).toHaveLength(2);
   });
 });

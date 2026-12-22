@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerJobPollTrigger } from '../stores/appDomainsStore';
 import { useJobPollTrigger } from './useJobPollTrigger';
 
 describe('useJobPollTrigger', () => {
@@ -13,7 +14,8 @@ describe('useJobPollTrigger', () => {
 
   it('invokes callback immediately on triggerNow and zero/negative/empty schedulePoll delays', () => {
     const onPoll = vi.fn();
-    const { result } = renderHook(() => useJobPollTrigger(onPoll));
+    registerJobPollTrigger(onPoll);
+    const { result } = renderHook(() => useJobPollTrigger());
 
     act(() => {
       result.current.triggerNow();
@@ -31,19 +33,18 @@ describe('useJobPollTrigger', () => {
     expect(onPoll).toHaveBeenCalledTimes(4);
   });
 
-  it('schedules multiple delayed polls and invokes the latest callback reference', () => {
+  it('schedules multiple delayed polls and invokes the latest registered callback reference', () => {
     const firstCallback = vi.fn();
     const secondCallback = vi.fn();
-    const { result, rerender } = renderHook(({ cb }) => useJobPollTrigger(cb), {
-      initialProps: { cb: firstCallback },
-    });
+    registerJobPollTrigger(firstCallback);
+    const { result } = renderHook(() => useJobPollTrigger());
 
     act(() => {
       result.current.schedulePoll(100, 350);
     });
 
     // Update callback before timers fire
-    rerender({ cb: secondCallback });
+    registerJobPollTrigger(secondCallback);
 
     act(() => {
       vi.advanceTimersByTime(99);
@@ -65,7 +66,8 @@ describe('useJobPollTrigger', () => {
 
   it('cancels pending timers via clearPendingPolls and on unmount', () => {
     const onPoll = vi.fn();
-    const { result, unmount } = renderHook(() => useJobPollTrigger(onPoll));
+    registerJobPollTrigger(onPoll);
+    const { result, unmount } = renderHook(() => useJobPollTrigger());
 
     act(() => {
       result.current.schedulePoll(200, 500);

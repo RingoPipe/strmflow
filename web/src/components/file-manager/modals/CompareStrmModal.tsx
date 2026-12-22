@@ -3,6 +3,7 @@ import { FilePlus2, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmCompareStrmResp, SyncTask } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
+import { notify } from '../../../stores/toastStore';
 import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
 import { Modal } from '../../ui/Modal';
 import { PathDisplay } from '../../ui/PathDisplay';
@@ -19,7 +20,6 @@ export function CompareStrmModal({
   cloudPath,
   tasks,
   onClose,
-  notify,
 }: {
   open?: boolean;
   driveId: string;
@@ -27,7 +27,6 @@ export function CompareStrmModal({
   cloudPath: string;
   tasks: SyncTask[];
   onClose: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const confirmDialog = useConfirm();
   const formRef = useRef<HTMLFormElement | null>(null);

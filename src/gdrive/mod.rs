@@ -28,7 +28,7 @@ pub use calibration::{
 #[allow(unused_imports)]
 pub use drive::{
     classify_drive_capabilities, watch_register_http_error, DriveChangeEntry, GdriveDriveClient,
-    SharedDriveBrief, WatchRegistration,
+    MetadataUploadSpec, ResumableUploadSpec, SharedDriveBrief, WatchRegistration,
 };
 #[allow(unused_imports)]
 pub use http::format_google_api_hard_error;
@@ -283,6 +283,11 @@ impl<'a> RequestAbortCtx<'a> {
 
 enum ControlledJsonOutcome {
     Value(serde_json::Value),
+    Aborted(AbortReason),
+}
+
+pub(in crate::gdrive) enum ControlledTokenOutcome {
+    Token(String),
     Aborted(AbortReason),
 }
 

@@ -7,6 +7,8 @@ import { installFetchRouter, jsonResponse, makeWorkflow } from '../../test/fixtu
 import type { WorkflowDefinition, WorkflowRunRecord } from '../../types';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useWorkflowsPersistence } from './useWorkflowsPersistence';
+import { registerJobPollTrigger } from '../../stores/appDomainsStore';
+import { getToasts, resetToastStore } from '../../stores/toastStore';
 
 function makeRun(overrides: Partial<WorkflowRunRecord> = {}): WorkflowRunRecord {
   return {
@@ -55,7 +57,6 @@ describe('useWorkflowsPersistence', () => {
     const wf1 = makeWorkflow({ id: 'wf-1', name: 'Pipeline A' });
     const wf2 = makeWorkflow({ id: 'wf-2', name: 'Pipeline B' });
     const run1 = makeRun({ id: 'run-1', workflow_id: 'wf-1' });
-    const notify = vi.fn();
 
     installFetchRouter({
       'GET /api/workflows': () => [wf1, wf2],
@@ -65,8 +66,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -85,11 +84,10 @@ describe('useWorkflowsPersistence', () => {
     expect(result.current.activeRun?.id).toBe('run-1');
     expect(result.current.nodeRunMap.n1?.status).toBe('success');
     expect(result.current.nodeRunMap.n2?.summary).toBe('Synced 12 files');
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('handles empty workflow list and API errors during initial load', async () => {
-    const notify = vi.fn();
     installFetchRouter({
       'GET /api/workflows': () => [],
     });
@@ -97,8 +95,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -114,7 +110,6 @@ describe('useWorkflowsPersistence', () => {
     expect(result.current.runs).toEqual([]);
 
     // Now simulate server error on load
-    const errNotify = vi.fn();
     installFetchRouter({
       'GET /api/workflows': () => jsonResponse({ error: 'database unavailable' }, 500),
     });
@@ -122,8 +117,6 @@ describe('useWorkflowsPersistence', () => {
     renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify: errNotify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -132,9 +125,11 @@ describe('useWorkflowsPersistence', () => {
     );
 
     await waitFor(() => {
-      expect(errNotify).toHaveBeenCalledWith(
-        'error',
-        expect.stringContaining('database unavailable')
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('database unavailable'),
+        })
       );
     });
   });
@@ -154,8 +149,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify: vi.fn(),
           onResetSelection,
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -207,7 +200,6 @@ describe('useWorkflowsPersistence', () => {
   });
 
   it('creates workflow, reveals one-time webhook token, saves draft, and handles save errors', async () => {
-    const notify = vi.fn();
     const onWorkflowCreated = vi.fn();
     let stored: WorkflowDefinition[] = [makeWorkflow({ id: 'wf-1', name: 'Initial WF' })];
 
@@ -236,8 +228,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify,
           onResetSelection: vi.fn(),
           onWorkflowCreated,
           onShowRuns: vi.fn(),
@@ -258,9 +248,11 @@ describe('useWorkflowsPersistence', () => {
     });
     expect(onWorkflowCreated).toHaveBeenCalledTimes(1);
     expect(result.current.revealedTokens['wf-new']).toBe('one-time-tok-123');
-    expect(notify).toHaveBeenCalledWith(
-      'success',
-      expect.stringContaining('Webhook 密钥仅展示一次')
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: expect.stringContaining('Webhook 密钥仅展示一次'),
+      })
     );
 
     // Edit & save successfully
@@ -276,7 +268,9 @@ describe('useWorkflowsPersistence', () => {
     expect(saveOk).toBe(true);
     expect(result.current.dirty).toBe(false);
     expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/workflows/wf-new')).toBe(true);
-    expect(notify).toHaveBeenCalledWith('success', '工作流已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '工作流已保存' })
+    );
 
     // Edit & fail save -> dirty stays true, returns false, and error is notified
     act(() => {
@@ -287,7 +281,9 @@ describe('useWorkflowsPersistence', () => {
     });
     expect(saveOk).toBe(false);
     expect(result.current.dirty).toBe(true);
-    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('save rejected'));
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: expect.stringContaining('save rejected') })
+    );
   });
 
   it('guards createNewWorkflow when dirty and resets selection on confirmation', async () => {
@@ -313,8 +309,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify: vi.fn(),
           onResetSelection,
           onWorkflowCreated,
           onShowRuns: vi.fn(),
@@ -364,7 +358,6 @@ describe('useWorkflowsPersistence', () => {
   });
 
   it('aborts runCurrentWorkflow when auto-save fails with HTTP 400 or 500', async () => {
-    const notify = vi.fn();
     const onShowRuns = vi.fn();
     let failStatus = 400;
     const stored: WorkflowDefinition[] = [makeWorkflow({ id: 'wf-1', name: 'Guarded Run WF' })];
@@ -380,8 +373,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns,
@@ -407,7 +398,9 @@ describe('useWorkflowsPersistence', () => {
     );
     expect(result.current.dirty).toBe(true);
     expect(onShowRuns).not.toHaveBeenCalled();
-    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('save failed 400'));
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: expect.stringContaining('save failed 400') })
+    );
 
     // HTTP 500 save failure also aborts run
     failStatus = 500;
@@ -418,13 +411,15 @@ describe('useWorkflowsPersistence', () => {
       false
     );
     expect(result.current.dirty).toBe(true);
-    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('save failed 500'));
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: expect.stringContaining('save failed 500') })
+    );
   });
 
   it('auto-saves dirty draft before running, polls jobs, shows runs, rotates token, and deletes workflow', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
     const onShowRuns = vi.fn();
     let stored: WorkflowDefinition[] = [makeWorkflow({ id: 'wf-1', name: 'Runnable WF' })];
     let runRecords: WorkflowRunRecord[] = [];
@@ -454,8 +449,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll,
-          notify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns,
@@ -483,9 +476,11 @@ describe('useWorkflowsPersistence', () => {
     expect(result.current.activeRun?.id).toBe('run-99');
     expect(onShowRuns).toHaveBeenCalledTimes(1);
     expect(onTriggerJobPoll).toHaveBeenCalled();
-    expect(notify).toHaveBeenCalledWith(
-      'success',
-      '工作流「Runnable WF」运行完成：Completed cleanly'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '工作流「Runnable WF」运行完成：Completed cleanly',
+      })
     );
 
     // Rotate webhook token with confirmation
@@ -499,9 +494,11 @@ describe('useWorkflowsPersistence', () => {
     });
 
     expect(result.current.revealedTokens['wf-1']).toBe('rotated-tok-789');
-    expect(notify).toHaveBeenCalledWith(
-      'success',
-      '已重置 Webhook 密钥，新密钥仅展示一次，请立即复制保存'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '已重置 Webhook 密钥，新密钥仅展示一次，请立即复制保存',
+      })
     );
 
     // Delete workflow with confirmation
@@ -518,12 +515,13 @@ describe('useWorkflowsPersistence', () => {
       expect(result.current.workflows).toEqual([]);
       expect(result.current.draft).toBeNull();
     });
-    expect(notify).toHaveBeenCalledWith('info', '已删除工作流');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已删除工作流' })
+    );
   });
 
   it('catches deleteCurrentWorkflow errors and reports an error toast', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const wf = makeWorkflow({ id: 'wf-err', name: 'Locked WF' });
 
     installFetchRouter({
@@ -536,8 +534,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -558,7 +554,9 @@ describe('useWorkflowsPersistence', () => {
       await deletePromise!;
     });
 
-    expect(notify).toHaveBeenCalledWith('error', '工作流正在运行，无法删除');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '工作流正在运行，无法删除' })
+    );
   });
 
   it('tracks loadingWorkflows and loadingRuns and ignores stale aborted requests', async () => {
@@ -586,8 +584,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify: vi.fn(),
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -640,8 +636,6 @@ describe('useWorkflowsPersistence', () => {
       const { result, unmount } = renderHook(
         () =>
           useWorkflowsPersistence({
-            onTriggerJobPoll: vi.fn(),
-            notify: vi.fn(),
             onResetSelection: vi.fn(),
             onWorkflowCreated: vi.fn(),
             onShowRuns: vi.fn(),
@@ -730,8 +724,6 @@ describe('useWorkflowsPersistence', () => {
     const { result } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify: vi.fn(),
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns,
@@ -782,9 +774,9 @@ describe('useWorkflowsPersistence', () => {
   it('polls async runs across multiple backoff attempts until the returned run ID appears', async () => {
     vi.useFakeTimers();
     try {
-      const notify = vi.fn();
       const onShowRuns = vi.fn();
       const onTriggerJobPoll = vi.fn();
+      registerJobPollTrigger(onTriggerJobPoll);
       let wf = makeWorkflow({ id: 'wf-1', name: 'Async Poll Flow', last_status: '' });
       let runListCalls = 0;
 
@@ -820,8 +812,6 @@ describe('useWorkflowsPersistence', () => {
       const { result } = renderHook(
         () =>
           useWorkflowsPersistence({
-            onTriggerJobPoll,
-            notify,
             onResetSelection: vi.fn(),
             onWorkflowCreated: vi.fn(),
             onShowRuns,
@@ -861,9 +851,11 @@ describe('useWorkflowsPersistence', () => {
       expect(result.current.runs.map((r) => r.id)).toEqual(['run-async-42', 'run-older']);
       expect(result.current.workflows[0]?.last_status).toContain('成功 2');
       expect(onShowRuns).toHaveBeenCalledTimes(1);
-      expect(notify).toHaveBeenCalledWith(
-        'success',
-        '工作流「Async Poll Flow」运行完成：成功 2 / 失败 0 / 跳过 0（3400ms）'
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'success',
+          text: '工作流「Async Poll Flow」运行完成：成功 2 / 失败 0 / 跳过 0（3400ms）',
+        })
       );
 
       // No further polls after the matching run is found.
@@ -909,8 +901,6 @@ describe('useWorkflowsPersistence', () => {
       const { result, unmount } = renderHook(
         () =>
           useWorkflowsPersistence({
-            onTriggerJobPoll: vi.fn(),
-            notify: vi.fn(),
             onResetSelection: vi.fn(),
             onWorkflowCreated: vi.fn(),
             onShowRuns,
@@ -990,8 +980,6 @@ describe('useWorkflowsPersistence', () => {
       const { result } = renderHook(
         () =>
           useWorkflowsPersistence({
-            onTriggerJobPoll: vi.fn(),
-            notify: vi.fn(),
             onResetSelection: vi.fn(),
             onWorkflowCreated: vi.fn(),
             onShowRuns: vi.fn(),
@@ -1036,9 +1024,9 @@ describe('useWorkflowsPersistence', () => {
   it('keeps active async run polling alive when a duplicate run trigger is rejected with HTTP 409', async () => {
     vi.useFakeTimers();
     try {
-      const notify = vi.fn();
       const onShowRuns = vi.fn();
       const onTriggerJobPoll = vi.fn();
+      registerJobPollTrigger(onTriggerJobPoll);
       let wf = makeWorkflow({ id: 'wf-1', name: 'Conflict Poll Flow', last_status: '' });
       let runPostCalls = 0;
       let runListCalls = 0;
@@ -1075,8 +1063,6 @@ describe('useWorkflowsPersistence', () => {
       const { result } = renderHook(
         () =>
           useWorkflowsPersistence({
-            onTriggerJobPoll,
-            notify,
             onResetSelection: vi.fn(),
             onWorkflowCreated: vi.fn(),
             onShowRuns,
@@ -1107,7 +1093,9 @@ describe('useWorkflowsPersistence', () => {
       await act(async () => {
         await result.current.runCurrentWorkflow();
       });
-      expect(notify).toHaveBeenCalledWith('error', '工作流已在运行中');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '工作流已在运行中' })
+      );
 
       // Second poll at +1500ms still fires and completes run-first.
       await act(async () => {
@@ -1116,9 +1104,11 @@ describe('useWorkflowsPersistence', () => {
       expect(result.current.activeRun?.id).toBe('run-first');
       expect(result.current.workflows[0]?.last_status).toBe('success: 完成 2 个节点');
       expect(onShowRuns).toHaveBeenCalledTimes(1);
-      expect(notify).toHaveBeenCalledWith(
-        'success',
-        '工作流「Conflict Poll Flow」运行完成：完成 2 个节点'
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'success',
+          text: '工作流「Conflict Poll Flow」运行完成：完成 2 个节点',
+        })
       );
     } finally {
       vi.useRealTimers();
@@ -1157,13 +1147,10 @@ describe('useWorkflowsPersistence', () => {
     });
 
     // createNewWorkflow: unmount mid-flight suppresses notify & onWorkflowCreated
-    const createNotify = vi.fn();
     const onWorkflowCreated = vi.fn();
     const createHook = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify: createNotify,
           onResetSelection: vi.fn(),
           onWorkflowCreated,
           onShowRuns: vi.fn(),
@@ -1179,16 +1166,13 @@ describe('useWorkflowsPersistence', () => {
     createHook.unmount();
     resolveCreate(makeWorkflow({ id: 'wf-new', name: 'New WF' }));
     await createPromise;
-    expect(createNotify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
     expect(onWorkflowCreated).not.toHaveBeenCalled();
 
     // saveDraft: session reset mid-flight suppresses error toast
-    const saveNotify = vi.fn();
     const saveHook = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify: saveNotify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -1208,16 +1192,13 @@ describe('useWorkflowsPersistence', () => {
       saveOk = await savePromise;
     });
     expect(saveOk).toBe(false);
-    expect(saveNotify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
     saveHook.unmount();
 
     // rotateWebhookToken: session reset mid-flight suppresses success toast
-    const rotateNotify = vi.fn();
     const rotateHook = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify: rotateNotify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -1236,16 +1217,13 @@ describe('useWorkflowsPersistence', () => {
       resolveRotate({ ...wf, webhook_token: 'stale-rotated-token' });
       await rotatePromise;
     });
-    expect(rotateNotify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
     rotateHook.unmount();
 
     // deleteCurrentWorkflow: unmount mid-flight suppresses error toast
-    const deleteNotify = vi.fn();
     const deleteHook = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: vi.fn(),
-          notify: deleteNotify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -1262,7 +1240,7 @@ describe('useWorkflowsPersistence', () => {
     deleteHook.unmount();
     resolveDelete(jsonResponse({ error: 'stale delete error' }, 500));
     await deletePromise;
-    expect(deleteNotify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('guards runCurrentWorkflow on unmount/session reset and aborts post-run listWorkflows on unmount', async () => {
@@ -1288,14 +1266,11 @@ describe('useWorkflowsPersistence', () => {
           summary: 'ok',
         }),
     });
-
-    const notify = vi.fn();
     const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
     const { result, unmount } = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll,
-          notify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -1337,14 +1312,12 @@ describe('useWorkflowsPersistence', () => {
           resolveInFlightRun = resolve;
         }),
     });
-
-    const staleNotify = vi.fn();
+    resetToastStore();
     const staleJobPoll = vi.fn();
+    registerJobPollTrigger(staleJobPoll);
     const staleHook = renderHook(
       () =>
         useWorkflowsPersistence({
-          onTriggerJobPoll: staleJobPoll,
-          notify: staleNotify,
           onResetSelection: vi.fn(),
           onWorkflowCreated: vi.fn(),
           onShowRuns: vi.fn(),
@@ -1364,7 +1337,7 @@ describe('useWorkflowsPersistence', () => {
       );
       await staleRunPromise;
     });
-    expect(staleNotify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
     expect(staleJobPoll).not.toHaveBeenCalled();
     staleHook.unmount();
   });
@@ -1372,9 +1345,9 @@ describe('useWorkflowsPersistence', () => {
   it('keeps polling while pre-persisted async run status is still running and finalizes on terminal status', async () => {
     vi.useFakeTimers();
     try {
-      const notify = vi.fn();
       const onShowRuns = vi.fn();
       const onTriggerJobPoll = vi.fn();
+      registerJobPollTrigger(onTriggerJobPoll);
       let wf = makeWorkflow({ id: 'wf-1', name: 'Checkpoint Poll Flow', last_status: '' });
       let runListCalls = 0;
 
@@ -1444,8 +1417,6 @@ describe('useWorkflowsPersistence', () => {
       const { result } = renderHook(
         () =>
           useWorkflowsPersistence({
-            onTriggerJobPoll,
-            notify,
             onResetSelection: vi.fn(),
             onWorkflowCreated: vi.fn(),
             onShowRuns,
@@ -1461,7 +1432,7 @@ describe('useWorkflowsPersistence', () => {
       await act(async () => {
         await result.current.runCurrentWorkflow();
       });
-      notify.mockClear();
+      resetToastStore();
 
       // Poll #1 at 1000ms observes pre-persisted running row: updates live runs, does not complete.
       await act(async () => {
@@ -1470,7 +1441,7 @@ describe('useWorkflowsPersistence', () => {
       expect(result.current.runs[0]?.id).toBe('run-cp-1');
       expect(result.current.runs[0]?.status).toBe('running');
       expect(onShowRuns).not.toHaveBeenCalled();
-      expect(notify).not.toHaveBeenCalled();
+      expect(getToasts()).toHaveLength(0);
 
       // Poll #2 at +1500ms observes running row with 1 checkpointed node: still polling.
       await act(async () => {
@@ -1478,7 +1449,7 @@ describe('useWorkflowsPersistence', () => {
       });
       expect(result.current.runs[0]?.node_runs).toHaveLength(1);
       expect(onShowRuns).not.toHaveBeenCalled();
-      expect(notify).not.toHaveBeenCalled();
+      expect(getToasts()).toHaveLength(0);
 
       // Poll #3 at +2000ms observes terminal success status: completes polling and notifies.
       await act(async () => {
@@ -1488,9 +1459,11 @@ describe('useWorkflowsPersistence', () => {
       expect(result.current.activeRun?.status).toBe('success');
       expect(result.current.workflows[0]?.last_status).toContain('成功 2');
       expect(onShowRuns).toHaveBeenCalledTimes(1);
-      expect(notify).toHaveBeenCalledWith(
-        'success',
-        '工作流「Checkpoint Poll Flow」运行完成：成功 2 / 失败 0 / 跳过 0（1200ms）'
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'success',
+          text: '工作流「Checkpoint Poll Flow」运行完成：成功 2 / 失败 0 / 跳过 0（1200ms）',
+        })
       );
 
       const pollCountAfterDone = calls.filter(

@@ -187,13 +187,11 @@ export function PoolCopySaEmailsModal({
   poolName,
   emails,
   onClose,
-  notify,
 }: {
   open?: boolean;
   poolName: string;
   emails: string[];
   onClose: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   return (
     <Modal
@@ -207,7 +205,7 @@ export function PoolCopySaEmailsModal({
         </button>
       }
     >
-      <CopySaEmailsBox emails={emails} notify={notify} />
+      <CopySaEmailsBox emails={emails} />
     </Modal>
   );
 }
