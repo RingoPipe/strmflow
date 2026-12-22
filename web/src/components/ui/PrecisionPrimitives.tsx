@@ -534,6 +534,72 @@ export function SegmentedControl<T extends string>({
   );
 }
 
+const FLOATING_DOCK_SCROLL_VAR = '--scroll-pad-floating-dock';
+const FLOATING_DOCK_GAP_AND_BUFFER_REM = 2;
+const FLOATING_DOCK_GAP_AND_BUFFER_PX = 32;
+const FLOATING_DOCK_SMALL_VIEWPORT_PX = 640;
+
+interface FloatingDockMeasurement {
+  rankPx: number;
+  cssValue: string;
+}
+
+const activeFloatingDocks = new Map<symbol, FloatingDockMeasurement>();
+
+function getStaticFloatingDockFallback(): FloatingDockMeasurement {
+  const isSmallViewport =
+    typeof window !== 'undefined' && window.innerWidth < FLOATING_DOCK_SMALL_VIEWPORT_PX;
+  if (isSmallViewport) {
+    return {
+      rankPx: 168,
+      cssValue: 'calc(10.5rem + env(safe-area-inset-bottom, 0px))',
+    };
+  }
+  return {
+    rankPx: 112,
+    cssValue: 'calc(7rem + env(safe-area-inset-bottom, 0px))',
+  };
+}
+
+function buildMeasuredFloatingDockPadding(height: number): FloatingDockMeasurement {
+  const roundedPx = Math.ceil(height);
+  return {
+    rankPx: roundedPx + FLOATING_DOCK_GAP_AND_BUFFER_PX,
+    cssValue: `calc(${roundedPx}px + ${FLOATING_DOCK_GAP_AND_BUFFER_REM}rem + env(safe-area-inset-bottom, 0px))`,
+  };
+}
+
+function readFloatingDockHeight(node: HTMLElement, entry?: ResizeObserverEntry): number {
+  if (entry) {
+    const borderBox = Array.isArray(entry.borderBoxSize)
+      ? entry.borderBoxSize[0]
+      : entry.borderBoxSize;
+    if (borderBox && typeof borderBox.blockSize === 'number' && borderBox.blockSize > 0) {
+      return borderBox.blockSize;
+    }
+    if (entry.contentRect && entry.contentRect.height > 0) {
+      return entry.contentRect.height;
+    }
+  }
+  const rectHeight = node.getBoundingClientRect().height;
+  if (rectHeight > 0) return rectHeight;
+  return node.offsetHeight;
+}
+
+function syncFloatingDockScrollPadding(): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  let best: FloatingDockMeasurement | null = null;
+  for (const entry of activeFloatingDocks.values()) {
+    if (!best || entry.rankPx > best.rankPx) {
+      best = entry;
+    }
+  }
+  document.documentElement.style.setProperty(
+    FLOATING_DOCK_SCROLL_VAR,
+    best ? best.cssValue : '0px'
+  );
+}
+
 export function FloatingActionDock({
   visible,
   label,
@@ -548,6 +614,11 @@ export function FloatingActionDock({
   const { mounted, state, onAnimationEnd } = useAnimatedPresence(visible);
   const lastChildrenRef = useRef<React.ReactNode>(children);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const dockIdRef = useRef<symbol | null>(null);
+  if (!dockIdRef.current) {
+    dockIdRef.current = Symbol('FloatingActionDock');
+  }
   const isClosing = state === 'closed';
 
   if (visible) {
@@ -568,6 +639,53 @@ export function FloatingActionDock({
     }
   }, [isClosing]);
 
+  useLayoutEffect(() => {
+    const dockId = dockIdRef.current!;
+    const dockNode = dockRef.current;
+    if (!visible || !mounted || !dockNode || typeof document === 'undefined') {
+      return;
+    }
+
+    const publishHeight = (height: number) => {
+      activeFloatingDocks.set(
+        dockId,
+        height > 0 ? buildMeasuredFloatingDockPadding(height) : getStaticFloatingDockFallback()
+      );
+      syncFloatingDockScrollPadding();
+    };
+
+    if (typeof ResizeObserver === 'function') {
+      publishHeight(readFloatingDockHeight(dockNode));
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        publishHeight(readFloatingDockHeight(dockNode, entry));
+      });
+      observer.observe(dockNode);
+      return () => {
+        observer.disconnect();
+        activeFloatingDocks.delete(dockId);
+        syncFloatingDockScrollPadding();
+      };
+    }
+
+    const publishFallback = () => {
+      activeFloatingDocks.set(dockId, getStaticFloatingDockFallback());
+      syncFloatingDockScrollPadding();
+    };
+
+    publishFallback();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', publishFallback);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', publishFallback);
+      }
+      activeFloatingDocks.delete(dockId);
+      syncFloatingDockScrollPadding();
+    };
+  }, [visible, mounted]);
+
   if (!mounted || typeof document === 'undefined' || !document.body) return null;
 
   const renderedChildren = visible ? children : lastChildrenRef.current;
@@ -579,6 +697,7 @@ export function FloatingActionDock({
       className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-40 flex justify-center px-3 sm:px-4 pointer-events-none"
     >
       <div
+        ref={dockRef}
         role="region"
         aria-label={label}
         data-state={state}

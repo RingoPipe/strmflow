@@ -10,7 +10,7 @@ import {
   btnSecondaryCls,
 } from '../UiPrimitives';
 import { useIsMobile } from '../../hooks/useMediaQuery';
-import { stickyHeaderScrollCls } from '../ui/styles';
+import { floatingDockScrollCls, stickyHeaderScrollCls } from '../ui/styles';
 import { FilePaneMobileRow, FilePaneRow } from './FilePaneRow';
 import { FilePaneSelectionBar } from './FilePaneSelectionBar';
 import type { FilePaneController } from './hooks/useFilePaneState';
@@ -174,7 +174,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
         {isMobile ? (
           <div
             ref={scrollContainerRef}
-            className="sf-max-h-62vh min-h-[240px] overflow-y-auto overflow-x-hidden select-none"
+            className={`sf-max-h-62vh min-h-[240px] overflow-y-auto overflow-x-hidden select-none ${stickyHeaderScrollCls} ${floatingDockScrollCls}`}
           >
             <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 px-2.5 py-0.5 bg-surface-subtle/95 border-b border-border-subtle text-[11.5px] font-medium text-ink-muted">
               <Checkbox
@@ -303,6 +303,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
           <ScrollableTable
             ref={scrollContainerRef}
             label="文件列表"
+            hasStickyHeader
             tableClassName="w-full min-w-[580px] table-fixed border-collapse text-left"
             onContextMenu={openBlankContextMenu}
             onKeyDown={(e) => {
@@ -327,7 +328,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 handleDropOnTarget(e, listing.current_path, listing.current_id);
               }
             }}
-            className={`sf-max-h-62vh min-h-[260px] overflow-y-auto select-none ${stickyHeaderScrollCls}`}
+            className={`sf-max-h-62vh min-h-[260px] overflow-y-auto select-none ${floatingDockScrollCls}`}
           >
             <thead className="sticky top-0 z-10 bg-surface-subtle/95 border-b border-border-subtle">
               <tr className="text-[11px] font-medium text-ink-muted">

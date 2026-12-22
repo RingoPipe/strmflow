@@ -420,4 +420,169 @@ describe('PrecisionPrimitives', () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it('publishes measured --scroll-pad-floating-dock via ResizeObserver, tracks max across docks, and resets to 0px when hidden', async () => {
+    const origResizeObserver = globalThis.ResizeObserver;
+    const observers = new Map<Element, ResizeObserverCallback>();
+
+    class MockResizeObserver {
+      private cb: ResizeObserverCallback;
+      private targets = new Set<Element>();
+
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+      }
+
+      observe(target: Element) {
+        this.targets.add(target);
+        observers.set(target, this.cb);
+      }
+
+      unobserve(target: Element) {
+        this.targets.delete(target);
+        observers.delete(target);
+      }
+
+      disconnect() {
+        for (const target of this.targets) {
+          observers.delete(target);
+        }
+        this.targets.clear();
+      }
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    document.documentElement.style.removeProperty('--scroll-pad-floating-dock');
+
+    try {
+      const { rerender, unmount } = render(
+        <>
+          <FloatingActionDock visible label="文件批量操作">
+            <button type="button">下载</button>
+          </FloatingActionDock>
+          <FloatingActionDock visible={false} label="账号批量操作">
+            <button type="button">清理</button>
+          </FloatingActionDock>
+        </>
+      );
+
+      const fileDock = screen.getByRole('region', { name: '文件批量操作' });
+      const fileCb = observers.get(fileDock);
+      expect(fileCb).toBeDefined();
+
+      act(() => {
+        fileCb!(
+          [
+            {
+              target: fileDock,
+              borderBoxSize: [{ blockSize: 64, inlineSize: 320 }],
+              contentRect: { height: 64 } as DOMRectReadOnly,
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver
+        );
+      });
+      expect(document.documentElement.style.getPropertyValue('--scroll-pad-floating-dock')).toBe(
+        'calc(64px + 2rem + env(safe-area-inset-bottom, 0px))'
+      );
+
+      rerender(
+        <>
+          <FloatingActionDock visible label="文件批量操作">
+            <button type="button">下载</button>
+          </FloatingActionDock>
+          <FloatingActionDock visible label="账号批量操作">
+            <button type="button">清理</button>
+          </FloatingActionDock>
+        </>
+      );
+
+      const accountDock = screen.getByRole('region', { name: '账号批量操作' });
+      const accountCb = observers.get(accountDock);
+      expect(accountCb).toBeDefined();
+
+      act(() => {
+        accountCb!(
+          [
+            {
+              target: accountDock,
+              borderBoxSize: [{ blockSize: 136, inlineSize: 351 }],
+              contentRect: { height: 136 } as DOMRectReadOnly,
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver
+        );
+      });
+      expect(document.documentElement.style.getPropertyValue('--scroll-pad-floating-dock')).toBe(
+        'calc(136px + 2rem + env(safe-area-inset-bottom, 0px))'
+      );
+
+      const results = await axe.run(document.body, {
+        rules: { 'color-contrast': { enabled: false } },
+      });
+      expect(results.violations).toEqual([]);
+
+      rerender(
+        <>
+          <FloatingActionDock visible label="文件批量操作">
+            <button type="button">下载</button>
+          </FloatingActionDock>
+          <FloatingActionDock visible={false} label="账号批量操作">
+            <button type="button">清理</button>
+          </FloatingActionDock>
+        </>
+      );
+      expect(document.documentElement.style.getPropertyValue('--scroll-pad-floating-dock')).toBe(
+        'calc(64px + 2rem + env(safe-area-inset-bottom, 0px))'
+      );
+
+      unmount();
+      expect(document.documentElement.style.getPropertyValue('--scroll-pad-floating-dock')).toBe(
+        '0px'
+      );
+    } finally {
+      globalThis.ResizeObserver = origResizeObserver;
+      document.documentElement.style.removeProperty('--scroll-pad-floating-dock');
+    }
+  });
+
+  it('uses viewport-aware static fallback for --scroll-pad-floating-dock when ResizeObserver is unavailable', () => {
+    const origResizeObserver = globalThis.ResizeObserver;
+    const origInnerWidth = window.innerWidth;
+    vi.stubGlobal('ResizeObserver', undefined);
+    document.documentElement.style.removeProperty('--scroll-pad-floating-dock');
+
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
+      const { rerender } = render(
+        <FloatingActionDock visible label="移动端批量操作">
+          <button type="button">删除</button>
+        </FloatingActionDock>
+      );
+      expect(document.documentElement.style.getPropertyValue('--scroll-pad-floating-dock')).toBe(
+        'calc(10.5rem + env(safe-area-inset-bottom, 0px))'
+      );
+
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(document.documentElement.style.getPropertyValue('--scroll-pad-floating-dock')).toBe(
+        'calc(7rem + env(safe-area-inset-bottom, 0px))'
+      );
+
+      rerender(
+        <FloatingActionDock visible={false} label="移动端批量操作">
+          <button type="button">删除</button>
+        </FloatingActionDock>
+      );
+      expect(document.documentElement.style.getPropertyValue('--scroll-pad-floating-dock')).toBe(
+        '0px'
+      );
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth });
+      globalThis.ResizeObserver = origResizeObserver;
+      document.documentElement.style.removeProperty('--scroll-pad-floating-dock');
+    }
+  });
 });
