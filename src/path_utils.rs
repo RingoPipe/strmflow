@@ -1111,6 +1111,12 @@ pub fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<(
         Err(first_err) => {
             #[cfg(windows)]
             {
+                if std::fs::symlink_metadata(io_dst.as_ref()).is_ok_and(|m| m.is_dir()) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::IsADirectory,
+                        "destination path is a directory",
+                    ));
+                }
                 let mut last_err = first_err;
                 let retryable = is_windows_retryable_rename_err(&last_err)
                     || std::fs::symlink_metadata(io_dst.as_ref()).is_ok();

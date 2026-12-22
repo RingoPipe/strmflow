@@ -43,12 +43,36 @@ pub struct StrmArtifactCleanupReport {
 }
 
 /// Deduplicates and prunes nested STRM root paths so ancestor roots subsume descendants.
+fn resolve_best_effort_strm_root(path: &Path) -> PathBuf {
+    if let Ok(canon) = crate::path_utils::canonicalize_clean(path) {
+        return canon;
+    }
+    let mut cur = path;
+    let mut tail = Vec::new();
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        match cur.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => {
+                if let Ok(canon) = crate::path_utils::canonicalize_clean(parent) {
+                    let mut out = canon;
+                    for seg in tail.into_iter().rev() {
+                        out.push(seg);
+                    }
+                    return out;
+                }
+                cur = parent;
+            }
+            _ => break,
+        }
+    }
+    path.to_path_buf()
+}
+
 fn dedupe_and_prune_strm_roots(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut keyed: Vec<(String, PathBuf)> = candidates
         .into_iter()
         .filter_map(|path| {
-            let resolved =
-                crate::path_utils::canonicalize_clean(&path).unwrap_or_else(|_| path.clone());
+            let resolved = resolve_best_effort_strm_root(&path);
             let key = SyncCoordinator::normalize_strm_dir_key(&resolved);
             if key.is_empty() {
                 None

@@ -154,36 +154,50 @@ async fn test_job_control_rapid_pause_resume_cancel_transitions_multiple_waiters
     assert!(ctrl.is_cancelled());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_job_control_cancelled_wakeup_and_already_cancelled() {
     // Already cancelled resolves immediately
     let ctrl_done = JobControl::new();
     ctrl_done.cancel();
+    let started_done = tokio::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(2), ctrl_done.cancelled())
         .await
         .expect("already-cancelled JobControl::cancelled() should resolve immediately");
+    assert_eq!(started_done.elapsed(), Duration::ZERO);
 
     // Ignores pause/resume notifications and wakes immediately on cancel()
     let ctrl = Arc::new(JobControl::new());
     let ctrl_waiter = ctrl.clone();
+    let waiter_started = Arc::new(tokio::sync::Notify::new());
+    let waiter_started_bg = waiter_started.clone();
     let waiter = tokio::spawn(async move {
-        ctrl_waiter.cancelled().await;
+        let cancelled = ctrl_waiter.cancelled();
+        tokio::pin!(cancelled);
+        waiter_started_bg.notify_one();
+        cancelled.await;
     });
 
+    waiter_started.notified().await;
     tokio::task::yield_now().await;
     ctrl.pause();
     ctrl.resume();
-    tokio::time::sleep(Duration::from_millis(25)).await;
+    tokio::time::advance(Duration::from_secs(5)).await;
     assert!(
         !waiter.is_finished(),
         "pause/resume must not resolve JobControl::cancelled()"
     );
 
+    let cancel_started = tokio::time::Instant::now();
     ctrl.cancel();
     tokio::time::timeout(Duration::from_secs(2), waiter)
         .await
         .expect("cancel() must wake JobControl::cancelled() promptly")
         .expect("waiter task should not panic");
+    assert_eq!(
+        cancel_started.elapsed(),
+        Duration::ZERO,
+        "cancel() must wake JobControl::cancelled() without waiting on timers"
+    );
     assert!(ctrl.is_cancelled());
 }
 

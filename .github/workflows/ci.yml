@@ -78,5 +78,7 @@ jobs:
     uses: ./.github/workflows/ci-checks.yml
     with:
       windows_mode: ${{ (github.event_name == 'pull_request' && github.base_ref != 'main') && needs.detect-changes.outputs.windows_mode || 'full' }}
+      run_macos: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      run_linux_arm64: true
       upload_web_dist: false
       run_coverage: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}

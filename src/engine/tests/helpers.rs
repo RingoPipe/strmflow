@@ -1024,6 +1024,7 @@ async fn test_ensure_task_mount_healthy_fails_closed_on_missing_or_disabled_rule
 
 #[test]
 fn test_dedupe_and_prune_strm_roots_normalizes_and_drops_descendants() {
+    let case_insensitive_os = cfg!(any(windows, target_os = "macos"));
     let pruned = SyncCoordinator::dedupe_and_prune_strm_roots(vec![
         PathBuf::from("/Media/strm/ShowA"),
         PathBuf::from("/Media/strm/"),
@@ -1035,7 +1036,11 @@ fn test_dedupe_and_prune_strm_roots_normalizes_and_drops_descendants() {
         .iter()
         .map(|p| SyncCoordinator::normalize_strm_dir_key(p))
         .collect();
-    assert_eq!(keys, vec!["/Media/strm", "/Media/strm2"]);
+    if case_insensitive_os {
+        assert_eq!(keys, vec!["/media/strm", "/media/strm2"]);
+    } else {
+        assert_eq!(keys, vec!["/Media/strm", "/Media/strm2"]);
+    }
 
     let win_pruned = SyncCoordinator::dedupe_and_prune_strm_roots(vec![
         PathBuf::from(r"\\?\C:\Media\strm\ShowA"),
@@ -1048,24 +1053,30 @@ fn test_dedupe_and_prune_strm_roots_normalizes_and_drops_descendants() {
         .iter()
         .map(|p| SyncCoordinator::normalize_strm_dir_key(p))
         .collect();
-    #[cfg(windows)]
-    assert_eq!(
-        win_keys,
-        vec!["c:/media/strm", "c:/media/strm2", "//nas/share/strm"]
-    );
-    #[cfg(not(windows))]
-    assert_eq!(
-        win_keys,
-        vec!["C:/Media/strm", "C:/Media/strm2", "//nas/share/strm"]
-    );
+    if case_insensitive_os {
+        assert_eq!(
+            win_keys,
+            vec!["c:/media/strm", "c:/media/strm2", "//nas/share/strm"]
+        );
+    } else {
+        assert_eq!(
+            win_keys,
+            vec!["C:/Media/strm", "C:/Media/strm2", "//nas/share/strm"]
+        );
+    }
 
-    #[cfg(windows)]
-    {
+    if case_insensitive_os {
         let case_pruned = SyncCoordinator::dedupe_and_prune_strm_roots(vec![
             PathBuf::from(r"C:\Media\Strm\Sub"),
             PathBuf::from(r"c:\media\strm"),
         ]);
         assert_eq!(case_pruned.len(), 1);
+
+        let posix_case_pruned = SyncCoordinator::dedupe_and_prune_strm_roots(vec![
+            PathBuf::from("/Media/Strm/Sub"),
+            PathBuf::from("/media/strm"),
+        ]);
+        assert_eq!(posix_case_pruned.len(), 1);
     }
 }
 

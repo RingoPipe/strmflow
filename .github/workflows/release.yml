@@ -108,6 +108,8 @@ jobs:
     uses: ./.github/workflows/ci-checks.yml
     with:
       windows_mode: full
+      run_macos: false
+      run_linux_arm64: true
       upload_web_dist: false
       run_coverage: false
 

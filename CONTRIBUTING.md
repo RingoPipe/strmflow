@@ -113,4 +113,6 @@ In **Settings → Branches → Branch protection rules** (or **Rulesets**) for `
    - `CI Checks / rust-check`
    - `CI Checks / fullstack-e2e`
    - `CI Checks / rust-check-windows`
+   - `CI Checks / rust-check-macos`
+   - `CI Checks / rust-check-linux-arm64`
 3. If the repository uses **Squash and merge**, keep `Validate PR Title` as the strict required check; `Validate PR Commits` is optional because the squash commit header on `main` is taken from the PR title.

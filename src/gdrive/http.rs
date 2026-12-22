@@ -253,7 +253,7 @@ impl HubInner {
             let mut slots = self.account_slots.lock();
             slots
                 .entry(acc.id.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(Instant::now())))
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(self.now())))
                 .clone()
         };
 
@@ -278,7 +278,7 @@ impl HubInner {
         }
 
         let min_interval = self.effective_rate_interval(acc);
-        let now = Instant::now();
+        let now = self.now();
         let wait = next_slot.saturating_duration_since(now).min(min_interval);
         let (finished_at, next_interval) = if !wait.is_zero() {
             if let Some(ctx) = abort_ctx {
@@ -290,7 +290,7 @@ impl HubInner {
                 tokio::time::sleep(wait).await;
             }
             // Re-read live qps_limit after sleep so a concurrent reconfigure applies immediately.
-            (Instant::now(), self.effective_rate_interval(acc))
+            (self.now(), self.effective_rate_interval(acc))
         } else {
             (now, min_interval)
         };
