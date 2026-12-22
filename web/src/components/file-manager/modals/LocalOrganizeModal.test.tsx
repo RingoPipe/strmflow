@@ -48,7 +48,9 @@ describe('LocalOrganizeModal', () => {
     expect(screen.getByText('扫描目录：/data/strm')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeInTheDocument();
 
-    // Loading state disables re-scan and clean buttons
+    // Loading state renders KPI + list skeletons and disables re-scan and clean buttons
+    expect(screen.getAllByRole('status').length).toBeGreaterThanOrEqual(4);
+    expect(dialog.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: /重新预演/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: /确认清理 \(0\)/ })).toBeDisabled();
 
@@ -57,51 +59,64 @@ describe('LocalOrganizeModal', () => {
     expect(await screen.findByText('当前目录非常干净，没有需要清理的项')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /重新预演/ })).toBeEnabled();
     expect(screen.getByRole('button', { name: /确认清理 \(0\)/ })).toBeDisabled();
-    expect(organizeSpy).toHaveBeenCalledWith({
-      root_path: '/data/strm',
-      dry_run: true,
-      clean_empty_dirs: true,
-      clean_orphan_metas: true,
-      clean_zero_files: true,
-    });
+    expect(organizeSpy).toHaveBeenCalledWith(
+      {
+        root_path: '/data/strm',
+        dry_run: true,
+        clean_empty_dirs: true,
+        clean_orphan_metas: true,
+        clean_zero_files: true,
+      },
+      { signal: expect.any(AbortSignal) }
+    );
   });
 
-  it('passes updated option flags on re-scan, renders all item kinds, and executes live cleanup', async () => {
+  it('invalidates stale preview on option change, aborts superseded dry-run, and executes live cleanup', async () => {
     const user = userEvent.setup();
     const notify = vi.fn();
     const onDone = vi.fn();
 
+    let resolveSecondDryRun!: (resp: FmLocalOrganizeResp) => void;
+    let resolveThirdDryRun!: (resp: FmLocalOrganizeResp) => void;
     let resolveLive!: (resp: FmLocalOrganizeResp) => void;
+    const dryRunSignals: Array<AbortSignal | undefined> = [];
+
     const organizeSpy = vi
       .spyOn(fileManagerApi, 'fmLocalOrganize')
-      .mockResolvedValueOnce(
-        makeOrganizeResp({
-          dry_run: true,
-          empty_dirs: 1,
-          orphan_metas: 1,
-          zero_files: 1,
-          items: [
-            { path: '/data/strm/Empty', kind: 'empty_dir', detail: '空目录' },
-            { path: '/data/strm/Orphan.nfo', kind: 'orphan_meta', detail: '孤儿元数据' },
-            { path: '/data/strm/Broken.strm', kind: 'zero_file', detail: '0 字节文件' },
-          ],
-        })
-      )
-      .mockResolvedValueOnce(
-        makeOrganizeResp({
-          dry_run: true,
-          empty_dirs: 0,
-          orphan_metas: 1,
-          zero_files: 0,
-          items: [{ path: '/data/strm/Orphan.nfo', kind: 'orphan_meta', detail: '孤儿元数据' }],
-        })
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise<FmLocalOrganizeResp>((resolve) => {
-            resolveLive = resolve;
+      .mockImplementationOnce((_payload, opts) => {
+        dryRunSignals.push(opts?.signal);
+        return Promise.resolve(
+          makeOrganizeResp({
+            dry_run: true,
+            empty_dirs: 1,
+            orphan_metas: 1,
+            zero_files: 1,
+            items: [
+              { path: '/data/strm/Empty', kind: 'empty_dir', detail: '空目录' },
+              { path: '/data/strm/Orphan.nfo', kind: 'orphan_meta', detail: '孤儿元数据' },
+              { path: '/data/strm/Broken.strm', kind: 'zero_file', detail: '0 字节文件' },
+            ],
           })
-      );
+        );
+      })
+      .mockImplementationOnce((_payload, opts) => {
+        dryRunSignals.push(opts?.signal);
+        return new Promise<FmLocalOrganizeResp>((resolve) => {
+          resolveSecondDryRun = resolve;
+        });
+      })
+      .mockImplementationOnce((_payload, opts) => {
+        dryRunSignals.push(opts?.signal);
+        return new Promise<FmLocalOrganizeResp>((resolve) => {
+          resolveThirdDryRun = resolve;
+        });
+      })
+      .mockImplementationOnce((_payload, opts) => {
+        expect(opts).toBeUndefined();
+        return new Promise<FmLocalOrganizeResp>((resolve) => {
+          resolveLive = resolve;
+        });
+      });
 
     render(
       <LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} notify={notify} />
@@ -112,23 +127,54 @@ describe('LocalOrganizeModal', () => {
     expect(screen.getByText('/data/strm/Broken.strm')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /确认清理 \(3\)/ })).toBeEnabled();
 
-    // Uncheck empty dirs and zero files, then re-scan
+    // Unchecking empty dirs immediately invalidates stale report and disables confirm button
     await user.click(screen.getByLabelText('清理空目录'));
+    expect(screen.getByRole('button', { name: /确认清理 \(0\)/ })).toBeDisabled();
+    expect(screen.queryByText('/data/strm/Empty')).not.toBeInTheDocument();
+    expect(dryRunSignals[1]?.aborted).toBe(false);
+
+    // Unchecking zero files aborts the superseded dry-run and starts a new preview scan
     await user.click(screen.getByLabelText('清理 0 字节残缺文件'));
-    await user.click(screen.getByRole('button', { name: /重新预演/ }));
+    expect(dryRunSignals[1]?.aborted).toBe(true);
+    expect(dryRunSignals[2]?.aborted).toBe(false);
+    expect(screen.getByRole('button', { name: /确认清理 \(0\)/ })).toBeDisabled();
+
+    // Late response from the aborted dry-run must be ignored
+    resolveSecondDryRun(
+      makeOrganizeResp({
+        dry_run: true,
+        orphan_metas: 9,
+        items: [{ path: '/data/strm/Stale.nfo', kind: 'orphan_meta', detail: '孤儿元数据' }],
+      })
+    );
+
+    resolveThirdDryRun(
+      makeOrganizeResp({
+        dry_run: true,
+        empty_dirs: 0,
+        orphan_metas: 1,
+        zero_files: 0,
+        items: [{ path: '/data/strm/Orphan.nfo', kind: 'orphan_meta', detail: '孤儿元数据' }],
+      })
+    );
 
     await waitFor(() => {
-      expect(organizeSpy).toHaveBeenNthCalledWith(2, {
-        root_path: '/data/strm',
-        dry_run: true,
-        clean_empty_dirs: false,
-        clean_orphan_metas: true,
-        clean_zero_files: false,
-      });
+      expect(organizeSpy).toHaveBeenNthCalledWith(
+        3,
+        {
+          root_path: '/data/strm',
+          dry_run: true,
+          clean_empty_dirs: false,
+          clean_orphan_metas: true,
+          clean_zero_files: false,
+        },
+        { signal: expect.any(AbortSignal) }
+      );
     });
 
     const cleanBtn = await screen.findByRole('button', { name: /确认清理 \(1\)/ });
     expect(cleanBtn).toBeEnabled();
+    expect(screen.queryByText('/data/strm/Stale.nfo')).not.toBeInTheDocument();
 
     // Execute live cleanup and inspect in-flight button text
     await user.click(cleanBtn);
@@ -148,6 +194,75 @@ describe('LocalOrganizeModal', () => {
     expect(notify).toHaveBeenCalledWith('success', '本地目录整理完成：已清理 1 项');
     expect(onDone).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: /确认清理 \(1\)/ })).toBeDisabled();
+  });
+
+  it('aborts dry-run on unmount but preserves background live cleanup when closing modal', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onDone = vi.fn();
+
+    let dryRunSignal: AbortSignal | undefined;
+    const abortOnlySpy = vi
+      .spyOn(fileManagerApi, 'fmLocalOrganize')
+      .mockImplementationOnce((_payload, opts) => {
+        dryRunSignal = opts?.signal;
+        return new Promise<FmLocalOrganizeResp>(() => {});
+      });
+
+    const firstRender = render(
+      <LocalOrganizeModal
+        rootPath="/data/strm"
+        onClose={vi.fn()}
+        onDone={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+    expect(dryRunSignal?.aborted).toBe(false);
+    firstRender.unmount();
+    expect(dryRunSignal?.aborted).toBe(true);
+    abortOnlySpy.mockRestore();
+
+    let resolveLive!: (resp: FmLocalOrganizeResp) => void;
+    let liveOpts: { signal?: AbortSignal } | undefined;
+    vi.spyOn(fileManagerApi, 'fmLocalOrganize')
+      .mockResolvedValueOnce(
+        makeOrganizeResp({
+          dry_run: true,
+          empty_dirs: 2,
+          items: [{ path: '/data/strm/Empty', kind: 'empty_dir', detail: '空目录' }],
+        })
+      )
+      .mockImplementationOnce((_payload, opts) => {
+        liveOpts = opts;
+        return new Promise<FmLocalOrganizeResp>((resolve) => {
+          resolveLive = resolve;
+        });
+      });
+
+    const onClose = vi.fn();
+    const { unmount } = render(
+      <LocalOrganizeModal rootPath="/data/strm" onClose={onClose} onDone={onDone} notify={notify} />
+    );
+
+    const cleanBtn = await screen.findByRole('button', { name: /确认清理 \(2\)/ });
+    await user.click(cleanBtn);
+    expect(liveOpts).toBeUndefined();
+
+    await user.click(screen.getByRole('button', { name: '后台运行并关闭' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    unmount();
+
+    resolveLive(
+      makeOrganizeResp({
+        dry_run: false,
+        deleted_total: 2,
+      })
+    );
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('success', '本地目录整理完成：已清理 2 项');
+      expect(onDone).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('notifies errors when dry-run scan or live cleanup fails', async () => {

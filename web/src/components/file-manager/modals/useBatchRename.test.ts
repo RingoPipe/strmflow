@@ -65,19 +65,22 @@ describe('useBatchRename', () => {
     });
 
     expect(previewSpy).toHaveBeenCalledTimes(1);
-    expect(previewSpy).toHaveBeenLastCalledWith({
-      medium: 'local',
-      drive_id: '',
-      items: [{ id: 'file-1', name: 'ep01.mkv', is_dir: false, parent_id: '/data/shows' }],
-      rule: expect.objectContaining({
-        mode: 'episode',
-        season: 1,
-        ep_offset: 0,
-        ep_pad: 2,
-        keep_tags: true,
-        template: '{title} S{season}E{ep}{tags}{ext}',
-      }),
-    });
+    expect(previewSpy).toHaveBeenLastCalledWith(
+      {
+        medium: 'local',
+        drive_id: '',
+        items: [{ id: 'file-1', name: 'ep01.mkv', is_dir: false, parent_id: '/data/shows' }],
+        rule: expect.objectContaining({
+          mode: 'episode',
+          season: 1,
+          ep_offset: 0,
+          ep_pad: 2,
+          keep_tags: true,
+          template: '{title} S{season}E{ep}{tags}{ext}',
+        }),
+      },
+      { signal: expect.any(AbortSignal) }
+    );
     expect(result.current.rows).toHaveLength(1);
     expect(result.current.changedCount).toBe(1);
     expect(result.current.conflictCount).toBe(0);
@@ -111,7 +114,8 @@ describe('useBatchRename', () => {
           case_sensitive: true,
           include_ext: true,
         }),
-      })
+      }),
+      { signal: expect.any(AbortSignal) }
     );
 
     // Affix mode (prefix, suffix, trimStart, trimEnd)
@@ -135,7 +139,8 @@ describe('useBatchRename', () => {
           trim_start: 2,
           trim_end: 3,
         }),
-      })
+      }),
+      { signal: expect.any(AbortSignal) }
     );
 
     // Sequence mode clamps step >= 1, maps blank season to null, and uses seqTpl
@@ -159,7 +164,8 @@ describe('useBatchRename', () => {
           step: 1,
           template: '{title}-{num}{ext}',
         }),
-      })
+      }),
+      { signal: expect.any(AbortSignal) }
     );
   });
 
@@ -493,7 +499,8 @@ describe('useBatchRename', () => {
           start_num: 0,
           step: 1,
         }),
-      })
+      }),
+      { signal: expect.any(AbortSignal) }
     );
 
     act(() => {
@@ -511,7 +518,8 @@ describe('useBatchRename', () => {
           season: 3,
           field_overrides: { season: 'S03' },
         }),
-      })
+      }),
+      { signal: expect.any(AbortSignal) }
     );
   });
 
@@ -557,5 +565,72 @@ describe('useBatchRename', () => {
       result.current.setRuleField('templateTokens', [{ kind: 'text', value: 'Custom' }]);
     });
     expect(result.current.isDirty).toBe(true);
+  });
+
+  it('aborts in-flight preview requests when rules change across debounce windows or on unmount', async () => {
+    vi.useFakeTimers();
+    const signals: Array<AbortSignal | undefined> = [];
+    let rejectFirst!: (err: unknown) => void;
+    let resolveSecond!: (rows: FmBatchRenamePreviewRow[]) => void;
+
+    vi.spyOn(fileManagerApi, 'fmBatchRenamePreview')
+      .mockImplementationOnce((_payload, opts) => {
+        signals.push(opts?.signal);
+        return new Promise<FmBatchRenamePreviewRow[]>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      })
+      .mockImplementationOnce((_payload, opts) => {
+        signals.push(opts?.signal);
+        return new Promise<FmBatchRenamePreviewRow[]>((resolve) => {
+          resolveSecond = resolve;
+        });
+      });
+
+    const items = [makeFmEntry({ id: 'f1', name: 'ep01.mkv' })];
+    const { result, unmount } = renderHook(() =>
+      useBatchRename({
+        medium: 'local',
+        driveId: '',
+        items,
+        onClose: vi.fn(),
+        onDone: vi.fn(),
+        notify: vi.fn(),
+      })
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+    expect(signals[0]?.aborted).toBe(false);
+
+    act(() => {
+      result.current.setRuleField('title', 'NextShow');
+    });
+    expect(signals[0]?.aborted).toBe(true);
+
+    const abortErr = new Error('The operation was aborted.');
+    abortErr.name = 'AbortError';
+    await act(async () => {
+      rejectFirst(abortErr);
+      await Promise.resolve();
+    });
+    expect(result.current.previewErr).toBe('');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+    expect(signals[1]?.aborted).toBe(false);
+
+    const latestRow = makePreviewRow({ new_name: 'NextShow S01E01.mkv' });
+    await act(async () => {
+      resolveSecond([latestRow]);
+      await Promise.resolve();
+    });
+    expect(result.current.rows).toEqual([latestRow]);
+    expect(result.current.previewErr).toBe('');
+
+    unmount();
+    expect(signals[1]?.aborted).toBe(true);
   });
 });

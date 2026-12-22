@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { installFetchRouter, makeConfig, makeTask, makeWorkflow } from '../test/fixtures';
+import { fetchMock } from '../test/setup';
 import { accountsApi } from './accounts';
 import { authApi } from './auth';
 import { drivesApi } from './drives';
@@ -133,6 +134,49 @@ describe('domain API modules', () => {
     ]);
     expect(calls[4].body.delete_source).toBe(false);
     expect(calls[5].body.delete_source).toBe(true);
+  });
+
+  it('fileManagerApi forwards AbortSignal for fmBatchRenamePreview and fmLocalOrganize', async () => {
+    installFetchRouter({}, () => []);
+
+    const previewController = new AbortController();
+    await fileManagerApi.fmBatchRenamePreview(
+      {
+        medium: 'local',
+        drive_id: '',
+        items: [{ id: 'f1', name: 'a.mkv', is_dir: false, parent_id: '/data' }],
+        rule: { mode: 'episode' },
+      },
+      { signal: previewController.signal }
+    );
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/fm/batch-rename/preview',
+      expect.objectContaining({
+        method: 'POST',
+        signal: previewController.signal,
+      })
+    );
+
+    const organizeController = new AbortController();
+    await fileManagerApi.fmLocalOrganize(
+      {
+        root_path: '/data/strm',
+        dry_run: true,
+        clean_empty_dirs: true,
+        clean_orphan_metas: true,
+        clean_zero_files: true,
+      },
+      { signal: organizeController.signal }
+    );
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/fm/local-organize',
+      expect.objectContaining({
+        method: 'POST',
+        signal: organizeController.signal,
+      })
+    );
   });
 
   it('tasksApi, workflowsApi, integrationsApi, logsApi, and authApi send expected methods and default payloads', async () => {
