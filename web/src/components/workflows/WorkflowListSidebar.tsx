@@ -124,8 +124,9 @@ export function WorkflowListSidebar({
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-xs font-semibold text-ink-primary">{w.name}</span>
                   <span
+                    aria-hidden="true"
                     className={`h-2 w-2 rounded-full shrink-0 ${
-                      w.enabled ? 'bg-emerald-500' : 'bg-ink-faint'
+                      w.enabled ? 'bg-indicator-good' : 'bg-indicator-neutral'
                     }`}
                   />
                 </div>

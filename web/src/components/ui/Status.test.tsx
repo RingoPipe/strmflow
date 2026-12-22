@@ -15,19 +15,22 @@ describe('StatusDot', () => {
       <StatusDot on={true} label="Emby 1" statusText="在线" />
     );
 
-    expect(container.querySelector('[data-status-icon="on"]')).toHaveAttribute(
-      'aria-hidden',
-      'true'
-    );
+    const onIcon = container.querySelector('[data-status-icon="on"]');
+    expect(onIcon).toHaveAttribute('aria-hidden', 'true');
+    expect(onIcon).toHaveClass('text-indicator-good');
     expect(container.querySelector('[data-status-icon="off"]')).toBeNull();
     expect(screen.getByText('Emby 1')).toBeInTheDocument();
     expect(screen.getByText('· 在线')).toBeInTheDocument();
 
+    rerender(<StatusDot on={true} pulse label="Emby 1" />);
+    const pulseRing = container.querySelector('.status-pulse-ring');
+    expect(pulseRing).toHaveClass('bg-indicator-good/40');
+    expect(pulseRing).toHaveAttribute('aria-hidden', 'true');
+
     rerender(<StatusDot on={false} label="Emby 0" statusText="未连接" />);
-    expect(container.querySelector('[data-status-icon="off"]')).toHaveAttribute(
-      'aria-hidden',
-      'true'
-    );
+    const offIcon = container.querySelector('[data-status-icon="off"]');
+    expect(offIcon).toHaveAttribute('aria-hidden', 'true');
+    expect(offIcon).toHaveClass('text-indicator-neutral');
     expect(container.querySelector('[data-status-icon="on"]')).toBeNull();
     expect(screen.getByText('Emby 0')).toBeInTheDocument();
     expect(screen.getByText('· 未连接')).toBeInTheDocument();

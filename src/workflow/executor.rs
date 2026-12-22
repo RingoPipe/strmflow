@@ -861,6 +861,7 @@ pub fn dispatch_internal_event(
                     error = %err,
                     "Failed to load workflows for internal event dispatch"
                 );
+                crate::metrics::record_background_error("workflow_event", "list_workflows");
                 coord_bg.emit_log(
                     "ERROR",
                     "Workflow",
@@ -916,6 +917,8 @@ pub fn dispatch_internal_event(
                 }
             });
         }
-        while wf_tasks.join_next().await.is_some() {}
+        while let Some(res) = wf_tasks.join_next().await {
+            crate::metrics::record_join_result("workflow_event", res, Some(&coord_bg));
+        }
     });
 }

@@ -191,16 +191,18 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
     let mut pending_webhook_tasks = std::mem::take(&mut *ctx.webhook_tasks.lock());
 
     let scheduler_fut = async {
-        if tokio::time::timeout(bg_budget, &mut scheduler_handle)
-            .await
-            .is_err()
-        {
-            tracing::warn!("Timed out waiting for background scheduler task; aborting");
-            scheduler_handle.abort();
-            let _ = scheduler_handle.await;
-            false
-        } else {
-            true
+        match tokio::time::timeout(bg_budget, &mut scheduler_handle).await {
+            Ok(res) => {
+                strmflow::metrics::record_join_result("scheduler", res, Some(&ctx.coord));
+                true
+            }
+            Err(_) => {
+                tracing::warn!("Timed out waiting for background scheduler task; aborting");
+                scheduler_handle.abort();
+                let res = scheduler_handle.await;
+                strmflow::metrics::record_join_result("scheduler", res, Some(&ctx.coord));
+                false
+            }
         }
     };
     let webhook_fut = strmflow::metrics::drain_join_set(

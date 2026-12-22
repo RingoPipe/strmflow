@@ -338,6 +338,11 @@ impl IntegrationDispatcher {
         self.outbound_policy.read().validate_url(raw_url)
     }
 
+    #[cfg(test)]
+    pub(crate) fn current_outbound_policy(&self) -> OutboundPolicy {
+        self.outbound_policy.read().clone()
+    }
+
     pub async fn send_workflow_http_request(
         &self,
         method: &str,

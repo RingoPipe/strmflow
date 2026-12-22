@@ -59,14 +59,14 @@ export function SseStatusBadge({ status: statusProp, variant = 'inline' }: SseSt
           <>
             <span
               aria-hidden="true"
-              className="status-pulse-ring absolute inset-0.5 rounded-full bg-emerald-500/50"
+              className="status-pulse-ring absolute inset-0.5 rounded-full bg-indicator-good/40"
             />
             <svg
               aria-hidden="true"
               data-status-icon="connected"
               viewBox="0 0 20 20"
               fill="currentColor"
-              className="relative h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 transition-colors duration-200"
+              className="relative h-3.5 w-3.5 text-indicator-good transition-colors duration-200"
             >
               <path
                 fillRule="evenodd"

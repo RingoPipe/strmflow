@@ -1390,8 +1390,24 @@ async fn test_manual_workflow_run_async_persists_running_record_before_response(
     assert_eq!(runs[0].id, started.id);
     assert_eq!(runs[0].status, "running");
 
-    // Cancel the active workflow so teardown finishes immediately.
-    let _ = state.coord.cancel_all_active_jobs();
+    // Wait until the spawned workflow registers its active job before cancelling,
+    // so single-threaded test scheduling cannot miss cancellation and block on the 30s delay.
+    let cancel_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while state.coord.cancel_all_active_jobs() == 0 && tokio::time::Instant::now() < cancel_deadline
+    {
+        let still_running = state
+            .coord
+            .db
+            .list_workflow_runs("wf-async-immediate", 5)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.status == "running");
+        if !still_running && !state.coord.has_active_work() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert!(
         state
             .coord
