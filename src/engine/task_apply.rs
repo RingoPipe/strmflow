@@ -393,7 +393,7 @@ impl SyncCoordinator {
             Self::probe_pending_file_deletes(&mut plan, &mut stats).await?;
         }
 
-        let (mut candidate_events, pending_meta_dls, pending_meta_ups, pending_oversized_meta) =
+        let (mut candidate_events, mut pending_meta_dls, pending_meta_ups, pending_oversized_meta) =
             Self::stage_create_candidates(
                 &env,
                 &mut stats,
@@ -425,6 +425,10 @@ impl SyncCoordinator {
         } else {
             false
         };
+
+        if !dry_run && !pending_meta_dls.is_empty() {
+            Self::snapshot_pending_meta_dl_parents(&mut pending_meta_dls).await?;
+        }
 
         Ok(TaskLocalApplyOutput {
             stats,
@@ -582,6 +586,12 @@ impl SyncCoordinator {
             local_out.oversized_meta_log.take();
             None
         };
+
+        if !skip_local_deletes || local_out.strms_applied_pre_commit {
+            if let Some(ref mut staged_batch) = local_out.staged_meta_downloads {
+                staged_batch.prune_concurrently_deleted_parents().await?;
+            }
+        }
 
         let has_local_deletes = !local_out.plan.pending_folder_deletes.is_empty()
             || !local_out.plan.pending_strm_deletes.is_empty()
@@ -1795,6 +1805,8 @@ impl SyncCoordinator {
         let mut pending_meta_ups: Vec<MetaUploadItem> = Vec::new();
         let mut pending_oversized_meta: Vec<PendingOversizedMetaItem> = Vec::new();
         let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
+        let mut upload_preload_budget =
+            crate::metadata_transfer::UploadPreloadBudget::default_caps();
         let planned_delete_files: Vec<PathBuf> = plan
             .pending_meta_deletes
             .iter()
@@ -1845,6 +1857,7 @@ impl SyncCoordinator {
                     &mut staged_meta_dsts,
                     &mut pending_meta_ups,
                     &mut pending_oversized_meta,
+                    &mut upload_preload_budget,
                 )
                 .await
                 {

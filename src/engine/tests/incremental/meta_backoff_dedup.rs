@@ -107,6 +107,7 @@ async fn test_concurrent_meta_downloads_429_backoff_and_pool_rotation() {
                     local_mount_root: String::new(),
                     use_local_mount: false,
                     is_overwrite: false,
+                    require_existing_parent: false,
                 }
             })
             .collect()
@@ -322,6 +323,7 @@ async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() 
         local_mount_root: String::new(),
         use_local_mount: false,
         is_overwrite: false,
+        require_existing_parent: false,
     };
     let direct_outcome = coord
         .run_concurrent_meta_downloads(

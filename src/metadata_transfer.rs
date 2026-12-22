@@ -188,6 +188,66 @@ pub struct MetaDownloadOutcome {
     pub errors: Vec<(String, String)>,
 }
 
+/// Maximum size of a single local metadata file pre-read into memory while `strm_dir_locks` is held.
+/// Larger files (e.g., Blu-ray PGS `.sup` tracks) fall back to on-demand disk reads during upload.
+pub const UPLOAD_PRELOAD_MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum cumulative bytes pre-read into memory across a single upload batch to avoid OOM spikes.
+pub const UPLOAD_PRELOAD_MAX_BATCH_BYTES: usize = 32 * 1024 * 1024;
+
+/// Tracks per-file and cumulative batch byte limits when snapshotting local upload payloads under
+/// `strm_dir_locks`. Files exceeding either limit return `None` so uploads fall back to disk reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadPreloadBudget {
+    max_file_bytes: usize,
+    remaining_batch_bytes: usize,
+}
+
+impl UploadPreloadBudget {
+    pub fn new(max_file_bytes: usize, max_batch_bytes: usize) -> Self {
+        Self {
+            max_file_bytes,
+            remaining_batch_bytes: max_batch_bytes,
+        }
+    }
+
+    pub fn default_caps() -> Self {
+        Self::new(
+            UPLOAD_PRELOAD_MAX_FILE_BYTES,
+            UPLOAD_PRELOAD_MAX_BATCH_BYTES,
+        )
+    }
+
+    pub fn remaining_bytes(&self) -> usize {
+        self.remaining_batch_bytes
+    }
+
+    pub fn try_preload_file(&mut self, path: &Path) -> Option<Vec<u8>> {
+        let cap = self.max_file_bytes.min(self.remaining_batch_bytes);
+        if cap == 0 {
+            return None;
+        }
+        let io_path = crate::path_utils::to_windows_io_path(path);
+        let meta = std::fs::metadata(io_path.as_ref()).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let file_len = usize::try_from(meta.len()).ok()?;
+        if file_len > cap {
+            return None;
+        }
+        let file = std::fs::File::open(io_path.as_ref()).ok()?;
+        let mut buf = Vec::with_capacity(file_len);
+        let mut limited = std::io::Read::take(file, (cap as u64).saturating_add(1));
+        std::io::Read::read_to_end(&mut limited, &mut buf).ok()?;
+        if buf.len() > cap {
+            return None;
+        }
+        self.remaining_batch_bytes = self.remaining_batch_bytes.saturating_sub(buf.len());
+        Some(buf)
+    }
+}
+
 #[derive(Clone)]
 pub struct MetaUploadItem {
     pub drive_id: String,
@@ -196,6 +256,7 @@ pub struct MetaUploadItem {
     pub file_name: String,
     pub rel_path: String,
     pub src: PathBuf,
+    pub preloaded_bytes: Option<Vec<u8>>,
 }
 
 pub struct MetaUploadOptions {
@@ -521,27 +582,32 @@ impl MetadataTransferPipeline {
                         )
                         .await
                 } else {
-                    let src_path = item.src.clone();
-                    let bytes = match tokio::task::spawn_blocking(move || {
-                        std::fs::read(crate::path_utils::to_windows_io_path(&src_path))
-                    })
-                    .await
-                    {
-                        Ok(Ok(b)) => b,
-                        Ok(Err(e)) => {
-                            if ctrl.is_cancelled() {
-                                return None;
+                    let bytes = match item.preloaded_bytes {
+                        Some(b) => b,
+                        None => {
+                            let src_path = item.src.clone();
+                            match tokio::task::spawn_blocking(move || {
+                                std::fs::read(crate::path_utils::to_windows_io_path(&src_path))
+                            })
+                            .await
+                            {
+                                Ok(Ok(b)) => b,
+                                Ok(Err(e)) => {
+                                    if ctrl.is_cancelled() {
+                                        return None;
+                                    }
+                                    return Some((item.rel_path, Err(e.to_string())));
+                                }
+                                Err(e) => {
+                                    if ctrl.is_cancelled() {
+                                        return None;
+                                    }
+                                    return Some((
+                                        item.rel_path,
+                                        Err(format!("读取元数据文件任务异常: {}", e)),
+                                    ));
+                                }
                             }
-                            return Some((item.rel_path, Err(e.to_string())));
-                        }
-                        Err(e) => {
-                            if ctrl.is_cancelled() {
-                                return None;
-                            }
-                            return Some((
-                                item.rel_path,
-                                Err(format!("读取元数据文件任务异常: {}", e)),
-                            ));
                         }
                     };
                     if ctrl.is_cancelled() {
@@ -1423,6 +1489,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_upload_preload_budget_enforces_per_file_and_batch_caps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small_a = tmp.path().join("a.nfo");
+        let small_b = tmp.path().join("b.nfo");
+        let small_c = tmp.path().join("c.nfo");
+        let oversized = tmp.path().join("track.sup");
+        let tiny = tmp.path().join("tiny.nfo");
+
+        std::fs::write(&small_a, vec![b'a'; 60]).unwrap();
+        std::fs::write(&small_b, vec![b'b'; 60]).unwrap();
+        std::fs::write(&small_c, vec![b'c'; 60]).unwrap();
+        std::fs::write(&oversized, vec![b'x'; 80]).unwrap();
+        std::fs::write(&tiny, vec![b't'; 10]).unwrap();
+
+        let mut budget = UploadPreloadBudget::new(64, 130);
+
+        // Oversized single file exceeds per-file cap (80 > 64): falls back to None without
+        // consuming the cumulative batch budget.
+        assert!(budget.try_preload_file(&oversized).is_none());
+        assert_eq!(budget.remaining_bytes(), 130);
+
+        // First two small files fit within both per-file (60 <= 64) and batch (120 <= 130) caps.
+        assert_eq!(budget.try_preload_file(&small_a).unwrap(), vec![b'a'; 60]);
+        assert_eq!(budget.remaining_bytes(), 70);
+        assert_eq!(budget.try_preload_file(&small_b).unwrap(), vec![b'b'; 60]);
+        assert_eq!(budget.remaining_bytes(), 10);
+
+        // Third 60-byte file exceeds remaining batch budget (60 > 10): falls back to None.
+        assert!(budget.try_preload_file(&small_c).is_none());
+        assert_eq!(budget.remaining_bytes(), 10);
+
+        // A tiny file that still fits the remaining 10 bytes succeeds and exhausts the budget.
+        assert_eq!(budget.try_preload_file(&tiny).unwrap(), vec![b't'; 10]);
+        assert_eq!(budget.remaining_bytes(), 0);
+
+        // Once exhausted, even a 0-byte file falls back to None.
+        let empty = tmp.path().join("empty.nfo");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(budget.try_preload_file(&empty).is_none());
+    }
+
     #[tokio::test]
     async fn test_upload_batch_cancellation_aborts_inflight_tasks_promptly() {
         use axum::http::StatusCode;
@@ -1472,6 +1580,7 @@ mod tests {
                 file_name: format!("item_{}.nfo", i),
                 rel_path: format!("Show/item_{}.nfo", i),
                 src,
+                preloaded_bytes: None,
             });
         }
         let write_pool = MetaWritePool {

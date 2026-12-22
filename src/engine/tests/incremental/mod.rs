@@ -13,6 +13,7 @@ mod meta_downloads;
 mod meta_uploads;
 mod reconcile;
 mod task_locking;
+mod unlocked_transfers;
 
 use crate::models::*;
 use chrono::Utc;

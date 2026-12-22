@@ -233,6 +233,7 @@ fn process_meta_candidate(
                 file_name: node.name,
                 rel_path: rel,
                 src: dst,
+                preloaded_bytes: None,
             });
         }
         AliveMetaDecision::NoOp
