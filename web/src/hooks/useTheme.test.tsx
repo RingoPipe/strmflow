@@ -617,7 +617,15 @@ describe('useTheme', () => {
     });
     expect(lightHook.result.current.mode).toBe('system');
     expect(lightHook.result.current.theme).toBe('mist-light');
+    expect(localStorage.getItem('strmflow_theme')).toBe('system');
+    expect(localStorage.getItem('strmflow_theme_last_light')).toBe('mist-light');
     lightHook.unmount();
+
+    const remountedLightHook = renderHook(() => useTheme());
+    expect(remountedLightHook.result.current.mode).toBe('system');
+    expect(remountedLightHook.result.current.lightTheme).toBe('mist-light');
+    expect(remountedLightHook.result.current.theme).toBe('mist-light');
+    remountedLightHook.unmount();
 
     localStorage.clear();
     installMatchMediaMock(true);
@@ -633,7 +641,15 @@ describe('useTheme', () => {
     });
     expect(darkHook.result.current.mode).toBe('system');
     expect(darkHook.result.current.theme).toBe('carbon-dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('system');
+    expect(localStorage.getItem('strmflow_theme_last_dark')).toBe('carbon-dark');
     darkHook.unmount();
+
+    const remountedDarkHook = renderHook(() => useTheme());
+    expect(remountedDarkHook.result.current.mode).toBe('system');
+    expect(remountedDarkHook.result.current.darkTheme).toBe('carbon-dark');
+    expect(remountedDarkHook.result.current.theme).toBe('carbon-dark');
+    remountedDarkHook.unmount();
   });
 
   it('tracks live OS theme changes via legacy addListener and cleans up via removeListener', () => {

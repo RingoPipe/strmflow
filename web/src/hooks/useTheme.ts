@@ -426,6 +426,7 @@ export function useTheme() {
         commitFixedTheme(currentTheme);
         return;
       }
+      const prevFixedTheme = prefRef.current.fixedTheme;
       const latestSystemDark = getSystemDarkPreference();
       systemDarkRef.current = latestSystemDark;
       const nextPref: ThemePreference = {
@@ -434,6 +435,13 @@ export function useTheme() {
         fixedTheme: null,
       };
       prefRef.current = nextPref;
+      if (prevFixedTheme !== null) {
+        if (isDarkTheme(prevFixedTheme)) {
+          writeStoredVariant('dark', nextPref.darkTheme);
+        } else {
+          writeStoredVariant('light', nextPref.lightTheme);
+        }
+      }
       writeStoredSystemMode();
       const resolved = resolveTheme(nextPref, latestSystemDark);
       const commit = () => {
