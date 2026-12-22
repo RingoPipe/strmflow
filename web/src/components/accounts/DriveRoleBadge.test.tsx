@@ -1,12 +1,8 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { AccountDriveRole } from '../../types';
-import {
-  DriveRoleBadge,
-  driveRoleMeta,
-  formatDriveRoleBadge,
-  normalizeDriveRole,
-} from './DriveRoleBadge';
+import { DriveRoleBadge } from './DriveRoleBadge';
+import { driveRoleMeta, formatDriveRoleBadge, normalizeDriveRole } from './driveRoleHelpers';
 
 function makeDriveRole(overrides: Partial<AccountDriveRole> = {}): AccountDriveRole {
   return {

@@ -1709,6 +1709,7 @@ impl SyncCoordinator {
                     if let Some(acc) = peek_acc {
                         match self
                             .gdrive
+                            .drive()
                             .fetch_incremental_changes_with_progress(
                                 &acc,
                                 &drv.drive_id,
@@ -1911,7 +1912,7 @@ impl SyncCoordinator {
         Ok((stats, was_cancelled))
     }
 
-    /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty!
+    /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty.
     /// Performs SQLite/local STRM/metadata reconciliation and returns any downstream notifications
     /// to be dispatched AFTER `drive_locks` is dropped.
     #[allow(clippy::too_many_arguments, dead_code)]
@@ -3666,5 +3667,26 @@ mod startup_cleanup_tests {
         );
         remove_stage_dir_with_retry(&stage_dir);
         assert!(!crate::path_utils::to_windows_io_path(&stage_dir).exists());
+    }
+
+    #[tokio::test]
+    async fn test_stage_dir_guard_drop_inside_tokio_runtime_cleans_dir_async() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage_dir = tmp.path().join(compact_meta_stage_dir_name());
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        std::fs::write(stage_dir.join("000001.stage"), b"staged-payload").unwrap();
+
+        {
+            let _guard = StageDirGuard::new(stage_dir.clone());
+        }
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while stage_dir.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert!(
+            !stage_dir.exists(),
+            "StageDirGuard drop inside Tokio runtime must offload and remove staging dir"
+        );
     }
 }

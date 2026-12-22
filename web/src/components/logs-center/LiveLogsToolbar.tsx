@@ -13,16 +13,11 @@ import {
 import type { LogLevelStatus } from '../../api/logs';
 import type { SseConnectionStatus } from '../../stores/sseLogStore';
 import { SseStatusBadge } from '../SseStatusBadge';
-import {
-  FilterSelect,
-  PageHeader,
-  PopoverMenu,
-  PopoverMenuItem,
-  PopoverMenuSeparator,
-  SearchField,
-} from '../UiPrimitives';
+import { FilterSelect, SearchField } from '../ui/FormControls';
+import { PageHeader } from '../ui/PageHeader';
+import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from '../ui/PopoverMenu';
 
-interface LiveLogsToolbarProps {
+export interface LiveLogsToolbarState {
   count: number;
   level: string;
   keyword: string;
@@ -33,6 +28,9 @@ interface LiveLogsToolbarProps {
   sseStatus?: SseConnectionStatus;
   logLevelStatus?: LogLevelStatus | null;
   logLevelBusy?: boolean;
+}
+
+export interface LiveLogsToolbarActions {
   onChangeRuntimeLogLevel?: (level: string) => void;
   onReconnect?: () => void;
   onLevelChange: (level: string) => void;
@@ -45,34 +43,42 @@ interface LiveLogsToolbarProps {
   onClearBuffer: () => void;
 }
 
+interface LiveLogsToolbarProps {
+  state: LiveLogsToolbarState;
+  actions: LiveLogsToolbarActions;
+}
+
 const compactBtnCls =
   'inline-flex items-center justify-center gap-1.5 lg:h-8 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-150 shrink-0';
 
 const compactDangerBtnCls =
   'inline-flex items-center justify-center gap-1.5 lg:h-8 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-default bg-surface-card hover:border-border-danger hover:bg-surface-danger hover:text-ink-danger active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-muted transition-colors duration-150 shrink-0';
 
-export function LiveLogsToolbar({
-  count,
-  level,
-  keyword,
-  newestFirst,
-  autoScrollLock,
-  paused,
-  pausedDelta,
-  sseStatus = 'connected',
-  logLevelStatus = null,
-  logLevelBusy = false,
-  onChangeRuntimeLogLevel,
-  onReconnect,
-  onLevelChange,
-  onKeywordChange,
-  onToggleSortOrder,
-  onToggleAutoScrollLock,
-  onTogglePause,
-  onCopyVisible,
-  onExportLogs,
-  onClearBuffer,
-}: LiveLogsToolbarProps) {
+export function LiveLogsToolbar({ state, actions }: LiveLogsToolbarProps) {
+  const {
+    count,
+    level,
+    keyword,
+    newestFirst,
+    autoScrollLock,
+    paused,
+    pausedDelta,
+    sseStatus = 'connected',
+    logLevelStatus = null,
+    logLevelBusy = false,
+  } = state;
+  const {
+    onChangeRuntimeLogLevel,
+    onReconnect,
+    onLevelChange,
+    onKeywordChange,
+    onToggleSortOrder,
+    onToggleAutoScrollLock,
+    onTogglePause,
+    onCopyVisible,
+    onExportLogs,
+    onClearBuffer,
+  } = actions;
   const effectiveLevel = (logLevelStatus?.effective_level ?? '').toLowerCase();
   const isDebugActive = effectiveLevel === 'debug' || effectiveLevel === 'trace';
   const isLevelOverridden = Boolean(logLevelStatus?.overridden);

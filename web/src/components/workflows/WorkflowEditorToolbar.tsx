@@ -9,49 +9,32 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import type { WorkflowDefinition } from '../../types';
-import { Switch, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { Switch } from '../ui/FormControls';
+import { btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { AddNodePopover } from './AddNodePopover';
+import { useWorkflowStudioContext } from './workflowStudioContext';
 
-export function WorkflowEditorToolbar({
-  draft,
-  dirty,
-  saving,
-  running,
-  canUndo,
-  canRedo,
-  leftCollapsed = false,
-  rightCollapsed = false,
-  onToggleLeft,
-  onToggleRight,
-  onNameChange,
-  onEnabledChange,
-  onUndo,
-  onRedo,
-  onAddNode,
-  onSave,
-  onRun,
-  onDeleteWorkflow,
-}: {
-  draft: WorkflowDefinition;
-  dirty: boolean;
-  saving: boolean;
-  running: boolean;
-  canUndo: boolean;
-  canRedo: boolean;
-  leftCollapsed?: boolean;
-  rightCollapsed?: boolean;
-  onToggleLeft?: () => void;
-  onToggleRight?: () => void;
-  onNameChange: (name: string) => void;
-  onEnabledChange: (enabled: boolean) => void;
-  onUndo: () => void;
-  onRedo: () => void;
-  onAddNode: (kind: string) => void;
-  onSave: () => void;
-  onRun: () => void;
-  onDeleteWorkflow: () => void;
-}) {
+export function WorkflowEditorToolbar() {
+  const {
+    draft,
+    dirty,
+    saving,
+    running,
+    canUndo,
+    canRedo,
+    leftCollapsed,
+    rightCollapsed,
+    onToggleLeft,
+    onToggleRight,
+    onNameChange,
+    onEnabledChange,
+    onUndo,
+    onRedo,
+    onAddNode,
+    onSave,
+    onRun,
+    onDeleteWorkflow,
+  } = useWorkflowStudioContext();
   return (
     <div className="relative z-30 shrink-0 px-3 sm:px-3.5 py-2.5 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2 bg-surface-card rounded-t-xl">
       <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">

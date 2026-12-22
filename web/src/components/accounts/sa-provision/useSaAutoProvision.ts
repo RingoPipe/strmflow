@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
+import { refreshAccountsDomain } from '../../../stores/appDomainsStore';
+import { notify } from '../../../stores/toastStore';
 import type {
   AccountPool,
   DriveRecord,
@@ -11,7 +13,7 @@ import type {
   SaProvisionRunReport,
 } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
-import { isGcpApiDisabledError } from '../GcpApiEnableCard';
+import { isGcpApiDisabledError } from '../gcpApiHelpers';
 import type { SaDriveRoleOption } from '../SaAuthModeConfigurator';
 import {
   filterGcpCapableAccounts,
@@ -33,17 +35,9 @@ export interface SaAutoProvisionTabProps {
   pools: AccountPool[];
   drives: DriveRecord[];
   onOpenAddOAuth: (scopeMode: string) => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
-export function useSaAutoProvision({
-  accounts,
-  pools,
-  drives,
-  onRefreshAll,
-  notify,
-}: SaAutoProvisionTabProps) {
+export function useSaAutoProvision({ accounts, pools, drives }: SaAutoProvisionTabProps) {
   const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
   const teamDrives = useMemo(() => filterSharedDrives(drives, true), [drives]);
   const gcpCapableAccounts = useMemo(() => filterGcpCapableAccounts(accounts), [accounts]);
@@ -305,7 +299,7 @@ export function useSaAutoProvision({
       if (disabledErr) {
         setGcpApiError(disabledErr);
       }
-      await onRefreshAll();
+      await refreshAccountsDomain();
       if (res.errors.length === 0) {
         notify('success', '全自动 SA 签发/授权流程执行完成');
       } else {

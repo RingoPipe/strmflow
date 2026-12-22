@@ -1,62 +1,30 @@
 import { Loader2, ShieldCheck } from 'lucide-react';
-import type {
-  DriveAdminCheckItem,
-  DriveRecord,
-  GoogleAccount,
-  SaProvisionAuthMode,
-} from '../../../types';
-import {
-  FieldSelect,
-  FormRow,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnSecondaryCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldSelect, FormRow } from '../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnSecondaryCls, selectCls } from '../../ui/styles';
 import { DriveCheckStatusBadge } from './DriveCheckStatusBadge';
 import { ManualDriveGrantNotice } from './ManualDriveGrantNotice';
+import { useSaAuthContext } from './saAuthContext';
 import {
   POOL_MODAL_DRIVE_ROLE_OPTIONS,
   WIZARD_DRIVE_ROLE_OPTIONS,
   formatOAuthAccountOptionLabel,
 } from './saAuthHelpers';
-import type { SaAuthFieldErrors, SaAuthModeVariant, SaDriveRoleOption } from './types';
+import type { SaDriveRoleOption } from './types';
 
-interface DriveAuthorizationSectionProps {
-  variant: SaAuthModeVariant;
-  authMode: SaProvisionAuthMode;
-  oauthAccounts: GoogleAccount[];
-  teamDrives: DriveRecord[];
-  driveAdminAccountId: string;
-  onDriveAdminAccountIdChange: (id: string) => void;
-  driveRole: SaDriveRoleOption;
-  onDriveRoleChange: (role: SaDriveRoleOption) => void;
-  selectedDriveIds: string[];
-  onToggleDrive: (driveId: string) => void;
-  driveCheckMap: Map<string, DriveAdminCheckItem>;
-  checkingDrives: boolean;
-  onCheckDrives: () => Promise<void>;
-  onClearDriveChecks: () => void;
-  fieldErrors?: SaAuthFieldErrors;
-}
-
-export function DriveAuthorizationSection({
-  variant,
-  authMode,
-  oauthAccounts,
-  teamDrives,
-  driveAdminAccountId,
-  onDriveAdminAccountIdChange,
-  driveRole,
-  onDriveRoleChange,
-  selectedDriveIds,
-  onToggleDrive,
-  driveCheckMap,
-  checkingDrives,
-  onCheckDrives,
-  onClearDriveChecks,
-  fieldErrors = {},
-}: DriveAuthorizationSectionProps) {
+export function DriveAuthorizationSection() {
+  const { variant, oauthAccounts, teamDrives, value, onChange, fieldErrors, state } =
+    useSaAuthContext();
+  const { authMode, driveAdminAccountId, driveRole, selectedDriveIds } = value;
+  const {
+    toggleDrive: onToggleDrive,
+    driveCheckMap,
+    checkingDrives,
+    handleCheckDrives: onCheckDrives,
+    clearDriveChecks: onClearDriveChecks,
+  } = state;
+  const onDriveAdminAccountIdChange = (id: string) => onChange({ driveAdminAccountId: id });
+  const onDriveRoleChange = (role: SaDriveRoleOption) => onChange({ driveRole: role });
   const isDirectSa = authMode === 'direct_sa';
   const showDriveRoleAndTargets = isDirectSa || Boolean(driveAdminAccountId);
 

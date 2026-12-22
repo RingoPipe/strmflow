@@ -47,11 +47,14 @@ pub(super) async fn mkdir_cloud(
         resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "创建云端文件夹").await?;
     let node = coord
         .gdrive
+        .pool()
         .create_folder_pooled(
-            &write_pool.accts,
-            &write_pool.pool_key,
-            write_pool.strategy,
-            write_pool.cooldown_secs,
+            crate::gdrive::PoolCallCtx {
+                candidates: &write_pool.accts,
+                pool_key: &write_pool.pool_key,
+                strategy: write_pool.strategy,
+                cooldown_base_secs: write_pool.cooldown_secs,
+            },
             &write_pool.drive_id,
             &pid,
             &name,
@@ -162,6 +165,7 @@ pub(super) async fn delete_cloud_items(
                 let id_owned = node_owned.id.clone();
                 match coord
                     .gdrive
+                    .pool()
                     .trash_file_pooled(
                         &write_pool.accts,
                         &write_pool.pool_key,
@@ -430,6 +434,7 @@ async fn move_cloud_items_same_drive_batch(
         .map(|(node, old_p)| async move {
             match coord
                 .gdrive
+                .pool()
                 .move_file_parent_pooled(
                     pool_ctx,
                     &ctx.dst_drive.drive_id,

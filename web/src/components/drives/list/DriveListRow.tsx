@@ -1,5 +1,6 @@
 import { Loader2 } from 'lucide-react';
-import { MetaTag, StatusDotLabel, tableTdCls } from '../../UiPrimitives';
+import { MetaTag, StatusDotLabel } from '../../ui/PrecisionPrimitives';
+import { tableTdCls } from '../../ui/styles';
 import { DriveAccountCell } from './DriveAccountCell';
 import { formatCursorToken, getDriveTypeLabel, getWatchStatusLabel } from './driveListHelpers';
 import type { DriveRowActionHandlers, DriveRowViewModel } from './driveListTypes';

@@ -3,13 +3,10 @@ import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmLocalOrganizeResp } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
-import {
-  Modal,
-  SkeletonKpiCard,
-  SkeletonListRows,
-  btnDangerCls,
-  btnSecondaryCls,
-} from '../../UiPrimitives';
+import { notify } from '../../../stores/toastStore';
+import { Modal } from '../../ui/Modal';
+import { SkeletonKpiCard, SkeletonListRows } from '../../ui/Status';
+import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';
 import { getErrorMessage } from '../../../utils/error';
 
 export function LocalOrganizeModal({
@@ -17,13 +14,11 @@ export function LocalOrganizeModal({
   rootPath,
   onClose,
   onDone,
-  notify,
 }: {
   open?: boolean;
   rootPath: string;
   onClose: () => void;
   onDone: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const [cleanEmptyDirs, setCleanEmptyDirs] = useState(true);
   const [cleanOrphanMetas, setCleanOrphanMetas] = useState(true);
@@ -38,9 +33,7 @@ export function LocalOrganizeModal({
 
   const mountedRef = useRef(true);
   const executingRef = useRef(false);
-  const notifyRef = useRef(notify);
   const onDoneRef = useRef(onDone);
-  notifyRef.current = notify;
   onDoneRef.current = onDone;
 
   useEffect(() => {
@@ -69,7 +62,7 @@ export function LocalOrganizeModal({
           setReport(res);
         },
         onError: (e) => {
-          notifyRef.current('error', getErrorMessage(e, '目录整理失败'));
+          notify('error', getErrorMessage(e, '目录整理失败'));
         },
       }
     );
@@ -100,10 +93,10 @@ export function LocalOrganizeModal({
       if (mountedRef.current) {
         setReport(res);
       }
-      notifyRef.current('success', `本地目录整理完成：已清理 ${res.deleted_total} 项`);
+      notify('success', `本地目录整理完成：已清理 ${res.deleted_total} 项`);
       onDoneRef.current();
     } catch (e: unknown) {
-      notifyRef.current('error', getErrorMessage(e, '目录整理失败'));
+      notify('error', getErrorMessage(e, '目录整理失败'));
     } finally {
       executingRef.current = false;
       if (mountedRef.current) {

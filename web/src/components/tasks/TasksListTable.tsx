@@ -1,17 +1,10 @@
 import { useMemo } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
-import {
-  MetricStrip,
-  MetricStripCell,
-  PageHeader,
-  Panel,
-  ScrollableTable,
-  StatusDotLabel,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  stickyActionThCls,
-  tableThCls,
-} from '../UiPrimitives';
+import { MetricStrip, MetricStripCell, StatusDotLabel } from '../ui/PrecisionPrimitives';
+import { PageHeader } from '../ui/PageHeader';
+import { Panel } from '../ui/Layout';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { btnPrimaryCls, btnSecondaryCls, stickyActionThCls, tableThCls } from '../ui/styles';
 import { stickyActionScrollCls } from '../ui/styles';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { hasLocalMountTarget } from '../../utils/taskHelpers';
@@ -23,34 +16,21 @@ import {
   buildTaskListStaticIndexes,
   type TaskListLookupIndexes,
 } from './list/tasksListHelpers';
+import { useTasksListContext } from './list/tasksListContext';
 import type { TasksListTableProps } from './list/tasksListTypes';
 
-export function TasksListTable({
-  tasks,
-  filtered,
-  drives,
-  pools,
-  accounts,
-  activeJobs,
-  debounceSeconds,
-  kw,
-  statusFilter,
-  driveFilter,
-  runningTaskId,
-  runningLabel,
-  onKwChange,
-  onStatusFilterChange,
-  onDriveFilterChange,
-  onCreateNew,
-  onSyncAllIncremental,
-  syncingAll,
-  onEditTask,
-  onCloneTask,
-  onRunTask,
-  onRefreshAll,
-  onTriggerJobPoll,
-  notify,
-}: TasksListTableProps & { debounceSeconds?: number }) {
+export function TasksListTable({ debounceSeconds }: TasksListTableProps) {
+  const {
+    tasks,
+    filtered,
+    drives,
+    pools,
+    accounts,
+    activeJobs,
+    onCreateNew,
+    onSyncAllIncremental,
+    syncingAll,
+  } = useTasksListContext();
   const staticIndexes = useMemo(
     () => buildTaskListStaticIndexes(drives, pools, accounts),
     [drives, pools, accounts]
@@ -149,17 +129,7 @@ export function TasksListTable({
         />
       </MetricStrip>
 
-      <TasksListToolbar
-        tasks={tasks}
-        filteredCount={filtered.length}
-        drives={drives}
-        kw={kw}
-        statusFilter={statusFilter}
-        driveFilter={driveFilter}
-        onKwChange={onKwChange}
-        onStatusFilterChange={onStatusFilterChange}
-        onDriveFilterChange={onDriveFilterChange}
-      />
+      <TasksListToolbar />
 
       <Panel noPad title="同步任务清单" count={filtered.length}>
         {isMobile ? (
@@ -168,23 +138,7 @@ export function TasksListTable({
           ) : (
             <div className="divide-y divide-border-subtle">
               {filtered.map((task) => (
-                <TaskMobileCard
-                  key={task.id}
-                  task={task}
-                  drives={drives}
-                  pools={pools}
-                  accounts={accounts}
-                  activeJobs={activeJobs}
-                  lookupIndexes={lookupIndexes}
-                  runningTaskId={runningTaskId}
-                  runningLabel={runningLabel}
-                  onEditTask={onEditTask}
-                  onCloneTask={onCloneTask}
-                  onRunTask={onRunTask}
-                  onRefreshAll={onRefreshAll}
-                  onTriggerJobPoll={onTriggerJobPoll}
-                  notify={notify}
-                />
+                <TaskMobileCard key={task.id} task={task} lookupIndexes={lookupIndexes} />
               ))}
             </div>
           )
@@ -217,23 +171,7 @@ export function TasksListTable({
                 <TasksTableEmptyRow />
               ) : (
                 filtered.map((task) => (
-                  <TaskTableRow
-                    key={task.id}
-                    task={task}
-                    drives={drives}
-                    pools={pools}
-                    accounts={accounts}
-                    activeJobs={activeJobs}
-                    lookupIndexes={lookupIndexes}
-                    runningTaskId={runningTaskId}
-                    runningLabel={runningLabel}
-                    onEditTask={onEditTask}
-                    onCloneTask={onCloneTask}
-                    onRunTask={onRunTask}
-                    onRefreshAll={onRefreshAll}
-                    onTriggerJobPoll={onTriggerJobPoll}
-                    notify={notify}
-                  />
+                  <TaskTableRow key={task.id} task={task} lookupIndexes={lookupIndexes} />
                 ))
               )}
             </tbody>

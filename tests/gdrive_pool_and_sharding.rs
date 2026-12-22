@@ -163,7 +163,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
         let bar_c = barrier.clone();
         handles.push(tokio::spawn(async move {
             bar_c.wait().await;
-            hub_c.get_access_token(&acc_c, false).await
+            hub_c.auth().get_access_token(&acc_c, false).await
         }));
     }
 
@@ -189,7 +189,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
     );
 
     // 2. Warm cache serves immediately without hitting /token.
-    let cached = hub.get_access_token(&acc, false).await.unwrap();
+    let cached = hub.auth().get_access_token(&acc, false).await.unwrap();
     assert_eq!(cached, "oauth_tok_1");
     assert_eq!(state.token_calls.load(Ordering::SeqCst), 1);
 
@@ -206,7 +206,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
         let bar_c = barrier2.clone();
         force_handles.push(tokio::spawn(async move {
             bar_c.wait().await;
-            hub_c.get_access_token(&acc_c, true).await
+            hub_c.auth().get_access_token(&acc_c, true).await
         }));
     }
 
@@ -233,12 +233,13 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
 
     // 4. invalidate_account_cache evicts token so next non-forced call refreshes.
     hub.invalidate_account_cache(&acc.id);
-    let after_inv = hub.get_access_token(&acc, false).await.unwrap();
+    let after_inv = hub.auth().get_access_token(&acc, false).await.unwrap();
     assert_eq!(after_inv, "oauth_tok_3");
     assert_eq!(state.token_calls.load(Ordering::SeqCst), 3);
 
     // 5. exchange_oauth_code happy path and error handling against local /token.
     let (access, refresh, scope) = hub
+        .auth()
         .exchange_oauth_code("cid", "csec", "http://localhost/cb", "auth_code_1")
         .await
         .expect("exchange_oauth_code should succeed");
@@ -251,6 +252,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
         json!({ "error": "invalid_grant", "error_description": "Code expired" }),
     ));
     let err = hub
+        .auth()
         .exchange_oauth_code("cid", "csec", "http://localhost/cb", "expired_code")
         .await
         .unwrap_err();
@@ -280,7 +282,7 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
         "private_key": pem
     });
     let concat_raw = format!("{}\n{}", single_a, single_b);
-    let parsed = GoogleDriveHub::parse_service_account_jsons(&concat_raw)
+    let parsed = strmflow::gdrive::parse_service_account_jsons(&concat_raw)
         .expect("parse concatenated SA JSON objects");
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].project_id, "proj-one");
@@ -289,9 +291,9 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
         "sa-b@proj-two.iam.gserviceaccount.com"
     );
 
-    assert!(GoogleDriveHub::parse_service_account_jsons("   ").is_err());
+    assert!(strmflow::gdrive::parse_service_account_jsons("   ").is_err());
     assert!(
-        GoogleDriveHub::parse_service_account_jsons(r#"{"project_id":"missing_keys"}"#).is_err()
+        strmflow::gdrive::parse_service_account_jsons(r#"{"project_id":"missing_keys"}"#).is_err()
     );
 
     // 2. RS256 JWT signing verifies scope selection for read_only_lock true vs false.
@@ -302,7 +304,7 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
         &parsed[0].private_key,
         true,
     );
-    let jwt_ro = GoogleDriveHub::sign_service_account_jwt(&sa_ro, 1_700_000_000)
+    let jwt_ro = strmflow::gdrive::sign_service_account_jwt(&sa_ro, 1_700_000_000)
         .expect("sign read-only SA JWT");
     let parts_ro: Vec<&str> = jwt_ro.split('.').collect();
     assert_eq!(parts_ro.len(), 3);
@@ -324,7 +326,7 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
         &parsed[1].private_key,
         false,
     );
-    let jwt_rw = GoogleDriveHub::sign_service_account_jwt(&sa_rw, 1_700_000_000)
+    let jwt_rw = strmflow::gdrive::sign_service_account_jwt(&sa_rw, 1_700_000_000)
         .expect("sign read-write SA JWT");
     let claims_rw: Value = serde_json::from_slice(
         &URL_SAFE_NO_PAD
@@ -351,13 +353,19 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
     sa_untrusted.sa_token_uri = "http://127.0.0.1:9/token".to_string();
 
     // Seeded token is returned directly from cache without touching token_uri.
-    hub.seed_access_token(&sa_untrusted.id, "seeded_sa_tok");
-    let tok = hub.get_access_token(&sa_untrusted, false).await.unwrap();
+    hub.auth()
+        .seed_access_token(&sa_untrusted.id, "seeded_sa_tok");
+    let tok = hub
+        .auth()
+        .get_access_token(&sa_untrusted, false)
+        .await
+        .unwrap();
     assert_eq!(tok, "seeded_sa_tok");
 
     // After invalidation, SA refresh validates token_uri and fails locally without network I/O.
     hub.invalidate_account_cache(&sa_untrusted.id);
     let err = hub
+        .auth()
         .get_access_token(&sa_untrusted, false)
         .await
         .unwrap_err();
@@ -387,7 +395,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "OAuth2 令牌刷新失败 (HTTP 401)",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::AuthDead,
             "expected AuthDead for: {}",
             msg
@@ -396,13 +404,13 @@ fn test_pool_error_classification_all_variants_and_precedence() {
 
     // DownloadQuota / DailyQuota / RateLimited take precedence over plain HTTP 403
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        strmflow::gdrive::classify_error(
             "下载云端文件失败 (HTTP 403)：The download quota for this file has been exceeded (downloadQuotaExceeded)"
         ),
         PoolErrorKind::DownloadQuota
     );
     assert_eq!(
-        GoogleDriveHub::classify_error(
+        strmflow::gdrive::classify_error(
             "Google Drive API 返回错误 (HTTP 403)：Daily Limit Exceeded (dailyLimitExceeded)"
         ),
         PoolErrorKind::DailyQuota
@@ -413,7 +421,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "Google Drive API 返回错误 (HTTP 403)：rateLimitExceeded",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::RateLimited,
             "expected RateLimited for: {}",
             msg
@@ -426,7 +434,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "insufficientFilePermissions",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::DriveDenied,
             "expected DriveDenied on read for: {}",
             msg
@@ -437,13 +445,13 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "teamDriveFileNotFound",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::NotFound,
             "expected NotFound on item-scoped read for: {}",
             msg
         );
         assert_eq!(
-            GoogleDriveHub::classify_drive_scoped_error(msg),
+            strmflow::gdrive::classify_drive_scoped_error(msg),
             PoolErrorKind::DriveDenied,
             "expected DriveDenied on drive-scoped read for: {}",
             msg
@@ -457,7 +465,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "insufficientFilePermissions",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, true),
+            strmflow::gdrive::classify_error_for_op(msg, true),
             PoolErrorKind::WriteDenied,
             "expected WriteDenied on write for: {}",
             msg
@@ -468,7 +476,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "teamDriveFileNotFound",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error_for_op(msg, true),
+            strmflow::gdrive::classify_error_for_op(msg, true),
             PoolErrorKind::Fatal,
             "expected write 404 not to classify as DriveDenied or WriteDenied: {}",
             msg
@@ -487,7 +495,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         "error sending request for url",
     ] {
         assert_eq!(
-            GoogleDriveHub::classify_error(msg),
+            strmflow::gdrive::classify_error(msg),
             PoolErrorKind::Transient,
             "expected Transient for: {}",
             msg
@@ -496,7 +504,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
 
     // Fatal
     assert_eq!(
-        GoogleDriveHub::classify_error("unexpected json schema mismatch"),
+        strmflow::gdrive::classify_error("unexpected json schema mismatch"),
         PoolErrorKind::Fatal
     );
 }
@@ -516,6 +524,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
 
     // Disabled accounts are always skipped; Failover picks first healthy eligible account.
     let p_fo = hub
+        .pool()
         .select_from_pool(
             "pool_fo",
             PoolScheduleStrategy::Failover,
@@ -529,6 +538,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
 
     // require_write=true filters out read_only_lock=true accounts.
     let p_rw = hub
+        .pool()
         .select_from_pool(
             "pool_fo",
             PoolScheduleStrategy::Failover,
@@ -543,6 +553,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
     // Excluding the only writable account returns None for require_write=true.
     let excl_a3: HashSet<String> = ["a3".to_string()].into_iter().collect();
     assert!(hub
+        .pool()
         .select_from_pool(
             "pool_fo",
             PoolScheduleStrategy::Failover,
@@ -556,25 +567,27 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
     // RoundRobin cycles across a1 -> a2 -> a3 -> a1.
     let rr_seq: Vec<String> = (0..4)
         .map(|_| {
-            hub.select_from_pool(
-                "pool_rr",
-                PoolScheduleStrategy::RoundRobin,
-                &accts,
-                "drv_1",
-                &empty,
-                false,
-            )
-            .unwrap()
-            .id
+            hub.pool()
+                .select_from_pool(
+                    "pool_rr",
+                    PoolScheduleStrategy::RoundRobin,
+                    &accts,
+                    "drv_1",
+                    &empty,
+                    false,
+                )
+                .unwrap()
+                .id
         })
         .collect();
     assert_eq!(rr_seq, vec!["a1", "a2", "a3", "a1"]);
 
     // LeastInflight tracks AccountCallGuard RAII inflight count (including Drop on abort).
     {
-        let g1 = hub.begin_account_call("a1");
-        let g2 = hub.begin_account_call("a2");
+        let g1 = hub.pool().begin_account_call("a1");
+        let g2 = hub.pool().begin_account_call("a2");
         let picked = hub
+            .pool()
             .select_from_pool(
                 "pool_li",
                 PoolScheduleStrategy::LeastInflight,
@@ -586,7 +599,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
             .unwrap();
         assert_eq!(picked.id, "a3");
 
-        let snaps = hub.get_account_health_snapshots(&accts);
+        let snaps = hub.pool().get_account_health_snapshots(&accts);
         let s1 = snaps.iter().find(|s| s.account_id == "a1").unwrap();
         let s_dis = snaps.iter().find(|s| s.account_id == "a_disabled").unwrap();
         assert_eq!(s1.inflight, 1);
@@ -596,7 +609,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
         // g2 is dropped without mark_success/mark_error -> inflight still decrements cleanly.
         drop(g2);
     }
-    let snaps_after = hub.get_account_health_snapshots(&accts);
+    let snaps_after = hub.pool().get_account_health_snapshots(&accts);
     assert_eq!(
         snaps_after
             .iter()
@@ -615,22 +628,23 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
     );
 
     // When all eligible accounts are cooling down, select_from_pool must not bypass active cooldowns.
-    hub.record_pool_error(
+    hub.pool().record_pool_error(
         "a1",
         "drv_1",
         PoolErrorKind::DailyQuota,
         15,
         "dailyLimitExceeded",
     );
-    hub.record_pool_error("a2", "drv_1", PoolErrorKind::RateLimited, 5, "HTTP 429");
-    hub.record_pool_error(
+    hub.pool()
+        .record_pool_error("a2", "drv_1", PoolErrorKind::RateLimited, 5, "HTTP 429");
+    hub.pool().record_pool_error(
         "a3",
         "drv_1",
         PoolErrorKind::DailyQuota,
         15,
         "dailyLimitExceeded",
     );
-    let selected = hub.select_from_pool(
+    let selected = hub.pool().select_from_pool(
         "pool_cool",
         PoolScheduleStrategy::Failover,
         &accts,
@@ -681,9 +695,9 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
     let acc3 = make_oauth_account("acc3", true);
     let pool = [acc1, acc2, acc3];
 
-    hub.seed_access_token("acc1", "tok_acc1");
-    hub.seed_access_token("acc2", "tok_acc2");
-    hub.seed_access_token("acc3", "tok_acc3");
+    hub.auth().seed_access_token("acc1", "tok_acc1");
+    hub.auth().seed_access_token("acc2", "tok_acc2");
+    hub.auth().seed_access_token("acc3", "tok_acc3");
 
     // Scenario A: 429 on acc1 triggers cooldown and rotates to acc2.
     {
@@ -701,6 +715,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         );
     }
     let data = hub
+        .pool()
         .download_file_bytes_pooled(
             &pool,
             "pool_dl",
@@ -713,7 +728,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         .expect("should fail over from 429 acc1 to acc2");
     assert_eq!(data, b"ok_from_acc2");
 
-    let snaps = hub.get_account_health_snapshots(&pool);
+    let snaps = hub.pool().get_account_health_snapshots(&pool);
     let s1 = snaps.iter().find(|s| s.account_id == "acc1").unwrap();
     let s2 = snaps.iter().find(|s| s.account_id == "acc2").unwrap();
     assert_eq!(s1.status, "cooling");
@@ -739,6 +754,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         );
     }
     let data2 = hub
+        .pool()
         .download_file_bytes_pooled(
             &pool,
             "pool_dl",
@@ -751,16 +767,16 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         .expect("should fail over from 401 acc2 to acc3");
     assert_eq!(data2, b"ok_from_acc3");
 
-    let snaps2 = hub.get_account_health_snapshots(&pool);
+    let snaps2 = hub.pool().get_account_health_snapshots(&pool);
     let s2_dead = snaps2.iter().find(|s| s.account_id == "acc2").unwrap();
     assert_eq!(s2_dead.status, "dead");
     assert!(s2_dead.dead_reason.is_some());
 
     // Scenario C: reset_accounts_health restores acc1 (cooling) and acc2 (dead) to healthy.
     hub.reset_accounts_health(&["acc1".to_string(), "acc2".to_string()]);
-    hub.seed_access_token("acc1", "tok_acc1");
-    hub.seed_access_token("acc2", "tok_acc2");
-    let snaps_reset = hub.get_account_health_snapshots(&pool);
+    hub.auth().seed_access_token("acc1", "tok_acc1");
+    hub.auth().seed_access_token("acc2", "tok_acc2");
+    let snaps_reset = hub.pool().get_account_health_snapshots(&pool);
     for id in ["acc1", "acc2"] {
         let s = snaps_reset.iter().find(|s| s.account_id == id).unwrap();
         assert_eq!(s.status, "healthy");
@@ -786,6 +802,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         );
     }
     let data3 = hub
+        .pool()
         .download_file_bytes_pooled(
             &pool,
             "pool_dl",
@@ -799,6 +816,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
     assert_eq!(data3, b"ok_after_404");
 
     let s1_denied = hub
+        .pool()
         .get_account_health_snapshots(&pool)
         .into_iter()
         .find(|s| s.account_id == "acc1")
@@ -806,37 +824,39 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
     assert_eq!(s1_denied.denied_drives, vec!["drv_a".to_string()]);
     let empty = HashSet::new();
     assert_eq!(
-        hub.select_from_pool(
-            "pool_dl",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "drv_a",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_dl",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "drv_a",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "acc2"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "pool_dl",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "drv_b",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_dl",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "drv_b",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "acc1"
     );
 
     // Scenario E: DownloadQuota confirmed by 2 accounts bails early without touching acc3.
     hub.reset_accounts_health(&["acc1".to_string(), "acc2".to_string(), "acc3".to_string()]);
-    hub.seed_access_token("acc1", "tok_acc1");
-    hub.seed_access_token("acc2", "tok_acc2");
-    hub.seed_access_token("acc3", "tok_acc3");
+    hub.auth().seed_access_token("acc1", "tok_acc1");
+    hub.auth().seed_access_token("acc2", "tok_acc2");
+    hub.auth().seed_access_token("acc3", "tok_acc3");
     mock_state.calls.lock().clear();
     {
         let mut resp = mock_state.responses.lock();
@@ -855,6 +875,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         );
     }
     let dq_err = hub
+        .pool()
         .download_file_bytes_pooled(
             &pool,
             "pool_dq",
@@ -886,7 +907,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
 #[test]
 fn test_time_shard_partitioning_bisection_and_stream_caps() {
     // 1. Half-open partition (-inf, t1), [t1, t2), ..., [t_{k-1}, +inf)
-    let shards = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_400_000, 4);
+    let shards = strmflow::gdrive::build_time_shards(1_700_000_000, 1_700_400_000, 4);
     assert_eq!(shards.len(), 4);
     assert!(shards[0].start_ts.is_none() && shards[0].start_iso.is_none());
     for pair in shards.windows(2) {
@@ -896,13 +917,13 @@ fn test_time_shard_partitioning_bisection_and_stream_caps() {
     assert!(shards[3].end_ts.is_none() && shards[3].end_iso.is_none());
 
     // Narrow span <= 60s collapses to single unbounded shard
-    let narrow = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_000_060, 8);
+    let narrow = strmflow::gdrive::build_time_shards(1_700_000_000, 1_700_000_060, 8);
     assert_eq!(narrow.len(), 1);
     assert!(narrow[0].start_ts.is_none() && narrow[0].end_ts.is_none());
 
     // 2. Dynamic work-stealing bisection
     let hot = TimeShard::new(Some(1_700_000_000), None, 0);
-    let subs = GoogleDriveHub::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
+    let subs = strmflow::gdrive::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
         .expect("should split hot shard into 3 pieces");
     assert_eq!(subs.len(), 3);
     // Returned newest-first: [b1, cursor+1), [b0, b1), [start, b0)
@@ -915,7 +936,7 @@ fn test_time_shard_partitioning_bisection_and_stream_caps() {
     // Open-bottom shard preserves start_ts = None on bottommost sub-shard
     let open_bottom = TimeShard::new(None, Some(1_700_400_000), 0);
     let subs_open =
-        GoogleDriveHub::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
+        strmflow::gdrive::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
             .expect("should split open-bottom shard");
     assert_eq!(subs_open.len(), 2);
     assert!(subs_open[1].start_ts.is_none());
@@ -923,20 +944,20 @@ fn test_time_shard_partitioning_bisection_and_stream_caps() {
     // Progress guard: cursor+1 >= orig_end refuses split
     let tight = TimeShard::new(Some(1_700_000_000), Some(1_700_100_000), 0);
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_099_999, 2)
+        strmflow::gdrive::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_099_999, 2)
             .is_none()
     );
 
     // Narrow remaining span (<= 120s) refuses split
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_000_119, 2)
+        strmflow::gdrive::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_000_119, 2)
             .is_none()
     );
 
     // Max depth guard (depth >= 16) refuses split
     let deep = TimeShard::new(Some(1_700_000_000), None, 16);
     assert!(
-        GoogleDriveHub::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
+        strmflow::gdrive::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
             .is_none()
     );
 
@@ -975,17 +996,17 @@ fn test_time_shard_partitioning_bisection_and_stream_caps() {
     assert_eq!(auto_cloud_write_streams(1, 0), 4);
     assert_eq!(auto_cloud_write_streams(4, 0), 8);
 
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(0), None);
+    assert_eq!(strmflow::gdrive::recommended_workers_for_nodes(0), None);
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(10_000),
+        strmflow::gdrive::recommended_workers_for_nodes(10_000),
         Some(8)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(500_000),
+        strmflow::gdrive::recommended_workers_for_nodes(500_000),
         Some(120)
     );
     assert_eq!(
-        GoogleDriveHub::recommended_workers_for_nodes(2_000_000),
+        strmflow::gdrive::recommended_workers_for_nodes(2_000_000),
         Some(200)
     );
 }
@@ -1536,8 +1557,8 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
     let acc1 = make_oauth_account("acc1", true);
     let acc2 = make_oauth_account("acc2", true);
-    hub.seed_access_token("acc1", "tok_acc1");
-    hub.seed_access_token("acc2", "tok_acc2");
+    hub.auth().seed_access_token("acc1", "tok_acc1");
+    hub.auth().seed_access_token("acc2", "tok_acc2");
 
     let progress_calls = Arc::new(AtomicUsize::new(0));
     let progress_clone = progress_calls.clone();
@@ -1549,20 +1570,25 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
     };
 
     let result = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc1,
             &[acc1.clone(), acc2.clone()],
-            "pool_sharded",
-            PoolScheduleStrategy::Failover,
-            plan,
-            10,
-            "drv_sharded",
-            true,
-            None,
-            move |_p, _n, _w, _cal| {
-                progress_clone.fetch_add(1, Ordering::Relaxed);
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_sharded".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan,
+                cooldown_base_secs: 10,
+                control: None,
             },
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: move |_p, _n, _w, _cal| {
+                    progress_clone.fetch_add(1, Ordering::Relaxed);
+                },
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("sharded pooled pull should succeed via failover")
@@ -1586,7 +1612,9 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
     }
 
     // acc1 was marked denied for drv_sharded after 404, while acc2 succeeded.
-    let snaps = hub.get_account_health_snapshots(&[acc1, acc2.clone()]);
+    let snaps = hub
+        .pool()
+        .get_account_health_snapshots(&[acc1, acc2.clone()]);
     let s1 = snaps.iter().find(|s| s.account_id == "acc1").unwrap();
     let s2 = snaps.iter().find(|s| s.account_id == "acc2").unwrap();
     assert!(s1.denied_drives.contains(&"drv_sharded".to_string()));
@@ -1596,22 +1624,27 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
     // Personal My Drive (is_team_drive = false) falls back cleanly to single-stream mode.
     *state.fail_token_on_shard.lock() = None;
     let fallback_res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc2,
             std::slice::from_ref(&acc2),
-            "pool_personal",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 4,
-                max_streams: 8,
-                calibrate: true,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_personal".to_string(),
+                drive_id: "root".to_string(),
+                is_team_drive: false,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 4,
+                    max_streams: 8,
+                    calibrate: true,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "root",
-            false,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("personal My Drive fallback should succeed")
@@ -1685,7 +1718,7 @@ async fn test_job_control_pause_resume_and_sharded_pull_cancellation_propagation
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
     let acc = make_oauth_account("acc_cancel", true);
-    hub.seed_access_token("acc_cancel", "tok_cancel");
+    hub.auth().seed_access_token("acc_cancel", "tok_cancel");
 
     let pull_parent = Arc::new(JobControl::new());
     let pull_child = Arc::new(JobControl::new());
@@ -1693,24 +1726,29 @@ async fn test_job_control_pause_resume_and_sharded_pull_cancellation_propagation
 
     let pull_child_c = pull_child.clone();
     let pull_handle = tokio::spawn(async move {
-        hub.pull_full_drive_tree_pooled(
-            &acc,
-            std::slice::from_ref(&acc),
-            "pool_cancel",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
-            },
-            10,
-            "drv_sharded",
-            true,
-            Some(pull_child_c),
-            |_, _, _, _| {},
-            |_| {},
-        )
-        .await
+        hub.tree()
+            .pull_full_drive_tree_pooled(
+                &acc,
+                std::slice::from_ref(&acc),
+                strmflow::gdrive::ShardedPullConfig {
+                    pool_key: "pool_cancel".to_string(),
+                    drive_id: "drv_sharded".to_string(),
+                    is_team_drive: true,
+                    strategy: PoolScheduleStrategy::Failover,
+                    plan: PooledPullPlan {
+                        fixed_workers: 2,
+                        max_streams: 4,
+                        calibrate: false,
+                    },
+                    cooldown_base_secs: 10,
+                    control: Some(pull_child_c),
+                },
+                strmflow::gdrive::ShardedPullCallbacks {
+                    on_progress: |_, _, _, _| {},
+                    on_calibration_log: |_| {},
+                },
+            )
+            .await
     });
 
     tokio::time::timeout(Duration::from_secs(5), arrived.notified())
@@ -1752,25 +1790,30 @@ async fn test_sharded_incomplete_search_unordered_retry_and_hard_fail() {
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &retry_url, &retry_url).unwrap();
     let acc = make_oauth_account("acc_inc_retry", true);
-    hub.seed_access_token(&acc.id, "tok_inc_retry");
+    hub.auth().seed_access_token(&acc.id, "tok_inc_retry");
 
     let res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
-            "pool_inc_retry",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_inc_retry".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("unordered retry after ordered incompleteSearch should succeed")
@@ -1802,25 +1845,32 @@ async fn test_sharded_incomplete_search_unordered_retry_and_hard_fail() {
 
     let fail_hub = GoogleDriveHub::new_with_base_urls("", 500.0, &fail_url, &fail_url).unwrap();
     let fail_acc = make_oauth_account("acc_inc_fail", true);
-    fail_hub.seed_access_token(&fail_acc.id, "tok_inc_fail");
+    fail_hub
+        .auth()
+        .seed_access_token(&fail_acc.id, "tok_inc_fail");
 
     let err = fail_hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &fail_acc,
             std::slice::from_ref(&fail_acc),
-            "pool_inc_fail",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_inc_fail".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect_err("second incompleteSearch=true on unordered pass must fail hard");
@@ -1878,25 +1928,32 @@ async fn test_sharded_dynamic_bisection_and_non_monotonic_suppression() {
 
     let split_hub = GoogleDriveHub::new_with_base_urls("", 500.0, &split_url, &split_url).unwrap();
     let acc_split = make_oauth_account("acc_split", true);
-    split_hub.seed_access_token(&acc_split.id, "tok_split");
+    split_hub
+        .auth()
+        .seed_access_token(&acc_split.id, "tok_split");
 
     let split_res = split_hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc_split,
             std::slice::from_ref(&acc_split),
-            "pool_split",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_split".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("dynamic bisection pull should succeed")
@@ -1931,25 +1988,30 @@ async fn test_sharded_dynamic_bisection_and_non_monotonic_suppression() {
 
     let nm_hub = GoogleDriveHub::new_with_base_urls("", 500.0, &nm_url, &nm_url).unwrap();
     let acc_nm = make_oauth_account("acc_non_mono", true);
-    nm_hub.seed_access_token(&acc_nm.id, "tok_non_mono");
+    nm_hub.auth().seed_access_token(&acc_nm.id, "tok_non_mono");
 
     let nm_res = nm_hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc_nm,
             std::slice::from_ref(&acc_nm),
-            "pool_non_mono",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_non_mono".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("non-monotonic sharded pull should succeed via normal pagination")
@@ -1994,15 +2056,19 @@ async fn test_shared_drive_live_calibration_scale_up_plateau_lock_and_scale_down
     let (base_url, _server) = spawn_sharded_mock(state).await;
 
     let hub = GoogleDriveHub::new_with_base_urls("", 15.0, &base_url, &base_url).unwrap();
-    assert_eq!(hub.calibration_interval(), Duration::from_secs(4));
-    hub.set_calibration_interval(Duration::ZERO);
-    assert_eq!(hub.calibration_interval(), Duration::from_millis(10));
-    hub.set_calibration_interval(Duration::from_millis(120));
-    assert_eq!(hub.calibration_interval(), Duration::from_millis(120));
+    assert_eq!(hub.tree().calibration_interval(), Duration::from_secs(4));
+    hub.tree().set_calibration_interval(Duration::ZERO);
+    assert_eq!(hub.tree().calibration_interval(), Duration::from_millis(10));
+    hub.tree()
+        .set_calibration_interval(Duration::from_millis(120));
+    assert_eq!(
+        hub.tree().calibration_interval(),
+        Duration::from_millis(120)
+    );
 
     let mut acc = make_oauth_account("acc_cal_plateau", true);
     acc.qps_limit = None;
-    hub.seed_access_token(&acc.id, "tok_cal_plateau");
+    hub.auth().seed_access_token(&acc.id, "tok_cal_plateau");
 
     let logs = Arc::new(Mutex::new(Vec::<String>::new()));
     let logs_cb = logs.clone();
@@ -2012,28 +2078,33 @@ async fn test_shared_drive_live_calibration_scale_up_plateau_lock_and_scale_down
     let progress_cb = observed_progress.clone();
 
     let res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
-            "pool_cal_plateau",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 8,
-                calibrate: true,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_cal_plateau".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 8,
+                    calibrate: true,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            move |_p, _n, target_w, calibrating| {
-                progress_cb.lock().push((target_w, calibrating));
-            },
-            move |msg| {
-                if msg.contains("吞吐已达平台甜点") {
-                    let _ = hub_for_log.reconfigure("", 500.0, false, &[]);
-                }
-                logs_cb.lock().push(msg);
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: move |_p, _n, target_w, calibrating| {
+                    progress_cb.lock().push((target_w, calibrating));
+                },
+                on_calibration_log: move |msg: String| {
+                    if msg.contains("吞吐已达平台甜点") {
+                        let _ = hub_for_log.reconfigure("", 500.0, false, &[]);
+                    }
+                    logs_cb.lock().push(msg);
+                },
             },
         )
         .await
@@ -2090,15 +2161,16 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
     let (base_url, _server) = spawn_sharded_mock(state.clone()).await;
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
-    hub.set_calibration_interval(Duration::from_millis(120));
+    hub.tree()
+        .set_calibration_interval(Duration::from_millis(120));
     hub.set_retry_backoff_ms(0);
 
     let mut acc1 = make_oauth_account("acc_cal_rl_1", true);
     let mut acc2 = make_oauth_account("acc_cal_rl_2", true);
     acc1.qps_limit = Some(500.0);
     acc2.qps_limit = Some(500.0);
-    hub.seed_access_token(&acc1.id, "tok_cal_rl_1");
-    hub.seed_access_token(&acc2.id, "tok_cal_rl_2");
+    hub.auth().seed_access_token(&acc1.id, "tok_cal_rl_1");
+    hub.auth().seed_access_token(&acc2.id, "tok_cal_rl_2");
 
     let logs = Arc::new(Mutex::new(Vec::<String>::new()));
     let logs_cb = logs.clone();
@@ -2109,34 +2181,39 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
     let progress_cb = observed_progress.clone();
 
     let res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc1,
             &[acc1.clone(), acc2.clone()],
-            "pool_cal_rl",
-            PoolScheduleStrategy::RoundRobin,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 8,
-                calibrate: true,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_cal_rl".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::RoundRobin,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 8,
+                    calibrate: true,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            move |_p, _n, target_w, calibrating| {
-                progress_cb.lock().push((target_w, calibrating));
-            },
-            move |msg| {
-                if msg.contains("实时扩容至 4 流") {
-                    state_for_log
-                        .rate_limit_tokens
-                        .lock()
-                        .insert("tok_cal_rl_1".to_string());
-                    gate_for_log.release_scale_up();
-                } else if msg.contains("触发限流") {
-                    gate_for_log.release_backoff();
-                }
-                logs_cb.lock().push(msg);
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: move |_p, _n, target_w, calibrating| {
+                    progress_cb.lock().push((target_w, calibrating));
+                },
+                on_calibration_log: move |msg: String| {
+                    if msg.contains("实时扩容至 4 流") {
+                        state_for_log
+                            .rate_limit_tokens
+                            .lock()
+                            .insert("tok_cal_rl_1".to_string());
+                        gate_for_log.release_scale_up();
+                    } else if msg.contains("触发限流") {
+                        gate_for_log.release_backoff();
+                    }
+                    logs_cb.lock().push(msg);
+                },
             },
         )
         .await
@@ -2172,7 +2249,7 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
         "expected progress callback to observe target_workers=2 after BackoffAndLock scale-down"
     );
 
-    let snaps = hub.get_account_health_snapshots(&[acc1, acc2]);
+    let snaps = hub.pool().get_account_health_snapshots(&[acc1, acc2]);
     let s1 = snaps
         .iter()
         .find(|s| s.account_id == "acc_cal_rl_1")
@@ -2217,26 +2294,31 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
     let hub1 = GoogleDriveHub::new_with_base_urls("", 500.0, &failover_url, &failover_url).unwrap();
     let p1 = make_oauth_account("probe_acc1", true);
     let p2 = make_oauth_account("probe_acc2", true);
-    hub1.seed_access_token(&p1.id, "tok_p1");
-    hub1.seed_access_token(&p2.id, "tok_p2");
+    hub1.auth().seed_access_token(&p1.id, "tok_p1");
+    hub1.auth().seed_access_token(&p2.id, "tok_p2");
 
     let res1 = hub1
+        .tree()
         .pull_full_drive_tree_pooled(
             &p1,
             &[p1.clone(), p2.clone()],
-            "pool_probe_failover",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_probe_failover".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("startPageToken probe should fail over to healthy pool account")
@@ -2248,7 +2330,9 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
         *failover_state.start_token_calls.lock(),
         vec!["tok_p1".to_string(), "tok_p2".to_string()]
     );
-    let snaps1 = hub1.get_account_health_snapshots(&[p1.clone(), p2.clone()]);
+    let snaps1 = hub1
+        .pool()
+        .get_account_health_snapshots(&[p1.clone(), p2.clone()]);
     let snap_p1 = snaps1
         .iter()
         .find(|s| s.account_id == "probe_acc1")
@@ -2283,27 +2367,33 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
     let primary_acc = make_oauth_account("probe_primary", true);
     let pool_a = make_oauth_account("probe_pool_a", true);
     let pool_b = make_oauth_account("probe_pool_b", true);
-    hub2.seed_access_token(&primary_acc.id, "tok_primary");
-    hub2.seed_access_token(&pool_a.id, "tok_pool_a");
-    hub2.seed_access_token(&pool_b.id, "tok_pool_b");
+    hub2.auth()
+        .seed_access_token(&primary_acc.id, "tok_primary");
+    hub2.auth().seed_access_token(&pool_a.id, "tok_pool_a");
+    hub2.auth().seed_access_token(&pool_b.id, "tok_pool_b");
 
     let res2 = hub2
+        .tree()
         .pull_full_drive_tree_pooled(
             &primary_acc,
             &[pool_a.clone(), pool_b.clone()],
-            "pool_probe_primary_fallback",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_probe_primary_fallback".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect("startPageToken probe should fall back to primary_acc")
@@ -2319,7 +2409,7 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
             "tok_primary".to_string()
         ]
     );
-    let snaps2 = hub2.get_account_health_snapshots(&[pool_a, pool_b]);
+    let snaps2 = hub2.pool().get_account_health_snapshots(&[pool_a, pool_b]);
     let snap_a = snaps2
         .iter()
         .find(|s| s.account_id == "probe_pool_a")
@@ -2349,27 +2439,33 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
     let t_primary = make_oauth_account("term_primary", true);
     let t1 = make_oauth_account("term_acc1", true);
     let t2 = make_oauth_account("term_acc2", true);
-    hub3.seed_access_token(&t_primary.id, "tok_term_primary");
-    hub3.seed_access_token(&t1.id, "tok_term_1");
-    hub3.seed_access_token(&t2.id, "tok_term_2");
+    hub3.auth()
+        .seed_access_token(&t_primary.id, "tok_term_primary");
+    hub3.auth().seed_access_token(&t1.id, "tok_term_1");
+    hub3.auth().seed_access_token(&t2.id, "tok_term_2");
 
     let term_err = hub3
+        .tree()
         .pull_full_drive_tree_pooled(
             &t_primary,
             &[t1.clone(), t2.clone()],
-            "pool_probe_terminal",
-            PoolScheduleStrategy::Failover,
-            PooledPullPlan {
-                fixed_workers: 2,
-                max_streams: 4,
-                calibrate: false,
+            strmflow::gdrive::ShardedPullConfig {
+                pool_key: "pool_probe_terminal".to_string(),
+                drive_id: "drv_sharded".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::Failover,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 10,
+                control: None,
             },
-            10,
-            "drv_sharded",
-            true,
-            None,
-            |_, _, _, _| {},
-            |_| {},
+            strmflow::gdrive::ShardedPullCallbacks {
+                on_progress: |_, _, _, _| {},
+                on_calibration_log: |_| {},
+            },
         )
         .await
         .expect_err("terminal startPageToken failure across all accounts must propagate error");
@@ -2387,7 +2483,7 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
             "tok_term_primary".to_string()
         ]
     );
-    let snaps3 = hub3.get_account_health_snapshots(&[t1, t2]);
+    let snaps3 = hub3.pool().get_account_health_snapshots(&[t1, t2]);
     for snap in &snaps3 {
         assert!(snap.total_errors >= 1);
         assert!(snap.denied_drives.contains(&"drv_sharded".to_string()));
@@ -2411,7 +2507,7 @@ async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
     let acc = make_oauth_account("acc_ctrl", true);
-    hub.seed_access_token(&acc.id, "tok_ctrl");
+    hub.auth().seed_access_token(&acc.id, "tok_ctrl");
 
     // Mid-pagination HTTP 400 after page one translates to the expired-cursor error message.
     state
@@ -2419,6 +2515,7 @@ async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page
         .store(true, Ordering::SeqCst);
     let mut mid_pages = 0usize;
     let mid_err = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv_sharded", true, None, |p, _n| {
             mid_pages = p;
         })
@@ -2445,6 +2542,7 @@ async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page
     state.fail_first_page_http_400.store(true, Ordering::SeqCst);
     let mut first_pages = 0usize;
     let first_err = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv_sharded", true, None, |p, _n| {
             first_pages = p;
         })
@@ -2469,6 +2567,7 @@ async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page
         .fail_first_page_http_400
         .store(false, Ordering::SeqCst);
     let (start_tok, nodes) = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv_sharded", true, None, |_, _| {})
         .await
         .expect("healthy multi-page controlled pull should succeed")
@@ -2558,14 +2657,14 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
     let (base_url, _server) = spawn_router(app).await;
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
-    hub.set_drive_denial_ttl(Duration::from_millis(35));
+    hub.pool().set_drive_denial_ttl(Duration::from_millis(35));
 
     let viewer = make_oauth_account("acc_viewer", false);
     let writer = make_oauth_account("acc_writer", false);
     let pool = [viewer.clone(), writer.clone()];
     let empty = HashSet::new();
-    hub.seed_access_token(&viewer.id, "tok_viewer");
-    hub.seed_access_token(&writer.id, "tok_writer");
+    hub.auth().seed_access_token(&viewer.id, "tok_viewer");
+    hub.auth().seed_access_token(&writer.id, "tok_writer");
 
     // Write 403 fails over to writer, blocks viewer for writes on d1, and keeps viewer eligible for reads.
     let ctx = PoolCallCtx {
@@ -2574,44 +2673,48 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
         strategy: PoolScheduleStrategy::Failover,
         cooldown_base_secs: 10,
     };
-    hub.rename_file_pooled(ctx, "d1", "f1", "renamed.mkv")
+    hub.pool()
+        .rename_file_pooled(ctx, "d1", "f1", "renamed.mkv")
         .await
         .expect("write 403 on viewer should fail over to writer");
 
-    let snaps = hub.get_account_health_snapshots(&pool);
+    let snaps = hub.pool().get_account_health_snapshots(&pool);
     let viewer_snap = snaps.iter().find(|s| s.account_id == "acc_viewer").unwrap();
     assert!(
         viewer_snap.denied_drives.is_empty(),
         "write 403 must leave AccountHealthSnapshot::denied_drives empty"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "d1",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "d1",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "acc_viewer"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "d1",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "acc_writer"
     );
 
     let dl = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&viewer),
             "pool_mixed_dl",
@@ -2628,73 +2731,81 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
     tokio::time::sleep(Duration::from_millis(55)).await;
     state.viewer_write_restored.store(true, Ordering::SeqCst);
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "d1",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "acc_viewer"
     );
-    hub.create_folder_pooled(
-        std::slice::from_ref(&viewer),
-        "pool_mixed",
-        PoolScheduleStrategy::Failover,
-        10,
-        "d1",
-        "p0",
-        "Recovered",
-    )
-    .await
-    .expect("viewer write should succeed after TTL expiry and permission restoration");
+    hub.pool()
+        .create_folder_pooled(
+            strmflow::gdrive::PoolCallCtx {
+                candidates: std::slice::from_ref(&viewer),
+                pool_key: "pool_mixed",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+            },
+            "d1",
+            "p0",
+            "Recovered",
+        )
+        .await
+        .expect("viewer write should succeed after TTL expiry and permission restoration");
 
     // Write 404 must not poison either read or write eligibility on d1.
     state.viewer_write_restored.store(false, Ordering::SeqCst);
     *state.viewer_write_status.lock() = StatusCode::NOT_FOUND;
-    hub.trash_file_pooled(
-        std::slice::from_ref(&viewer),
-        "pool_mixed",
-        PoolScheduleStrategy::Failover,
-        10,
-        "d1",
-        "missing_file",
-    )
-    .await
-    .expect_err("write 404 should propagate error");
+    hub.pool()
+        .trash_file_pooled(
+            std::slice::from_ref(&viewer),
+            "pool_mixed",
+            PoolScheduleStrategy::Failover,
+            10,
+            "d1",
+            "missing_file",
+        )
+        .await
+        .expect_err("write 404 should propagate error");
 
     let snap_after_404 = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&viewer))
         .pop()
         .unwrap();
     assert!(snap_after_404.denied_drives.is_empty());
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            std::slice::from_ref(&viewer),
-            "d1",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                std::slice::from_ref(&viewer),
+                "d1",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "acc_viewer"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            std::slice::from_ref(&viewer),
-            "d1",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                std::slice::from_ref(&viewer),
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "acc_viewer"
     );
 }

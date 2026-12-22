@@ -1,68 +1,13 @@
 import { useEffect, useId, useState } from 'react';
 import { AlertTriangle, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
+import { CollapsiblePanel, DisclosureChevron } from '../ui/CollapsiblePanel';
+import { DisclosureButton } from '../ui/DisclosureButton';
+import { btnPrimaryCls } from '../ui/styles';
 import {
-  CollapsiblePanel,
-  DisclosureButton,
-  DisclosureChevron,
-  btnPrimaryCls,
-} from '../UiPrimitives';
-
-export const GCP_REQUIRED_APIS: {
-  id: string;
-  label: string;
-  desc: string;
-  optionalForOrg?: boolean;
-}[] = [
-  {
-    id: 'cloudresourcemanager.googleapis.com',
-    label: 'Cloud Resource Manager API',
-    desc: '列举 / 新建 GCP 项目',
-  },
-  {
-    id: 'iam.googleapis.com',
-    label: 'IAM API',
-    desc: '批量创建 / 删除 SA 及下载私钥',
-  },
-  {
-    id: 'serviceusage.googleapis.com',
-    label: 'Service Usage API',
-    desc: '自动为新建子项目启用 Drive API',
-  },
-  {
-    id: 'drive.googleapis.com',
-    label: 'Google Drive API',
-    desc: '共享盘授权与权限检测',
-  },
-  {
-    id: 'cloudidentity.googleapis.com',
-    label: 'Cloud Identity API',
-    desc: '可选 · 域名组织群组自动拉人/清理',
-    optionalForOrg: true,
-  },
-];
-
-export function extractGcpProjectFromClientOrError(errorText = '', clientId = ''): string {
-  const errMatch = errorText.match(/[?&]project=([a-zA-Z0-9_-]+)/);
-  if (errMatch?.[1]) return errMatch[1];
-  const cidMatch = clientId.trim().match(/^(\d+)-[a-zA-Z0-9_]+\.apps\.googleusercontent\.com/i);
-  if (cidMatch?.[1]) return cidMatch[1];
-  return '';
-}
-
-export function extractDisabledApiFromError(errorText = ''): string {
-  const m = errorText.match(/\/apis\/api\/([a-z0-9.-]+)\//i);
-  return m?.[1]?.toLowerCase() || '';
-}
-
-export function isGcpApiDisabledError(errorText = ''): boolean {
-  const s = errorText.toLowerCase();
-  return (
-    s.includes('service_disabled') ||
-    s.includes('尚未启用该 google cloud api') ||
-    s.includes('console.developers.google.com/apis/api/') ||
-    s.includes('has not been used in project')
-  );
-}
+  GCP_REQUIRED_APIS,
+  extractDisabledApiFromError,
+  extractGcpProjectFromClientOrError,
+} from './gcpApiHelpers';
 
 /**
  * Reusable quick-jump panel showing clickable Google Cloud Console enable links for

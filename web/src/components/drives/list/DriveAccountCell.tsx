@@ -1,4 +1,5 @@
-import { MetaTag, tableTdCls } from '../../UiPrimitives';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
+import { tableTdCls } from '../../ui/styles';
 import type { DriveCarrierMeta } from './driveListTypes';
 
 export function DriveAccountCell({ carrierMeta }: { carrierMeta: DriveCarrierMeta }) {

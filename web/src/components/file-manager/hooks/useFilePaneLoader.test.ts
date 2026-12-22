@@ -4,6 +4,7 @@ import type { FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import { useFilePaneLoader } from './useFilePaneLoader';
+import { getToasts } from '../../../stores/toastStore';
 
 const localMedium = makeMedium({
   id: 'local:/data/strm',
@@ -70,7 +71,6 @@ describe('useFilePaneLoader', () => {
 
     const onLocationChange = vi.fn();
     const onMediaChanged = vi.fn().mockResolvedValue(undefined);
-    const notify = vi.fn();
     const onResetSelection = vi.fn();
 
     const { result, rerender } = renderHook(
@@ -81,7 +81,6 @@ describe('useFilePaneLoader', () => {
           kindFilter: 'all',
           onLocationChange,
           onMediaChanged,
-          notify,
           onResetSelection,
         }),
       { initialProps: { medium: localMedium as FmStorageMedium | null, reloadSignal: 0 } }
@@ -132,7 +131,6 @@ describe('useFilePaneLoader', () => {
         kindFilter: 'all',
         onLocationChange,
         onMediaChanged: vi.fn().mockResolvedValue(undefined),
-        notify: vi.fn(),
         onResetSelection: vi.fn(),
       })
     );
@@ -200,7 +198,6 @@ describe('useFilePaneLoader', () => {
       .mockResolvedValue({ ok: true, path: '/data/missing' });
     const onLocationChange = vi.fn();
     const onMediaChanged = vi.fn().mockResolvedValue(undefined);
-    const notify = vi.fn();
 
     const { result } = renderHook(() =>
       useFilePaneLoader({
@@ -209,7 +206,6 @@ describe('useFilePaneLoader', () => {
         kindFilter: 'all',
         onLocationChange,
         onMediaChanged,
-        notify,
         onResetSelection: vi.fn(),
       })
     );
@@ -232,7 +228,9 @@ describe('useFilePaneLoader', () => {
       await result.current.handleInitMissingRoot();
     });
     expect(fmInitRootSpy).toHaveBeenCalledWith('/data/missing');
-    expect(notify).toHaveBeenCalledWith('success', '已创建本地目录：/data/missing');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已创建本地目录：/data/missing' })
+    );
     expect(onMediaChanged).toHaveBeenCalledTimes(2);
     expect(result.current.initializingRoot).toBe(false);
 
@@ -241,7 +239,9 @@ describe('useFilePaneLoader', () => {
     await act(async () => {
       await result.current.handleInitMissingRoot();
     });
-    expect(notify).toHaveBeenCalledWith('error', 'disk full');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'disk full' })
+    );
   });
 
   it('supports force-live GDrive refresh and global search with cancellation and error handling', async () => {
@@ -274,8 +274,6 @@ describe('useFilePaneLoader', () => {
       }
       return Promise.reject(new Error('search timeout'));
     });
-
-    const notify = vi.fn();
     const { result } = renderHook(() =>
       useFilePaneLoader({
         activeMedium: gdriveMedium,
@@ -283,7 +281,6 @@ describe('useFilePaneLoader', () => {
         kindFilter: 'video',
         onLocationChange: vi.fn(),
         onMediaChanged: vi.fn().mockResolvedValue(undefined),
-        notify,
         onResetSelection: vi.fn(),
       })
     );
@@ -305,7 +302,9 @@ describe('useFilePaneLoader', () => {
       }),
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
-    expect(notify).toHaveBeenCalledWith('info', '已通过 Google Drive API 实时同步当前目录');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已通过 Google Drive API 实时同步当前目录' })
+    );
 
     // First global search starts, then is superseded by second search
     act(() => {
@@ -358,7 +357,9 @@ describe('useFilePaneLoader', () => {
     await act(async () => {
       await result.current.handleGlobalSearch();
     });
-    expect(notify).toHaveBeenCalledWith('error', 'search timeout');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'search timeout' })
+    );
     expect(result.current.searchingGlobal).toBe(false);
   });
 
@@ -380,7 +381,6 @@ describe('useFilePaneLoader', () => {
           kindFilter: 'all',
           onLocationChange: vi.fn(),
           onMediaChanged: vi.fn().mockResolvedValue(undefined),
-          notify: vi.fn(),
           onResetSelection: vi.fn(),
         }),
       { initialProps: { medium: gdriveMedium as FmStorageMedium | null, reloadSignal: 0 } }
@@ -469,8 +469,6 @@ describe('useFilePaneLoader', () => {
       if (opts?.signal) searchSignals.push(opts.signal);
       return searchSignals.length === 1 ? firstSearch.promise : secondSearch.promise;
     });
-
-    const notify = vi.fn();
     const { result, rerender } = renderHook(
       ({ medium }: { medium: FmStorageMedium | null }) =>
         useFilePaneLoader({
@@ -479,7 +477,6 @@ describe('useFilePaneLoader', () => {
           kindFilter: 'all',
           onLocationChange: vi.fn(),
           onMediaChanged: vi.fn().mockResolvedValue(undefined),
-          notify,
           onResetSelection: vi.fn(),
         }),
       { initialProps: { medium: localMedium as FmStorageMedium | null } }
@@ -552,6 +549,6 @@ describe('useFilePaneLoader', () => {
       await Promise.resolve();
     });
     expect(result.current.globalResults).toBeNull();
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 });

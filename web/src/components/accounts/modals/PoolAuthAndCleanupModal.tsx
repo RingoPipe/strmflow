@@ -2,6 +2,8 @@ import { useId, useMemo, useState } from 'react';
 import { Check, KeyRound, Loader2, X } from 'lucide-react';
 import { accountsApi } from '../../../api/accounts';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
+import { refreshAccountsDomain } from '../../../stores/appDomainsStore';
+import { notify } from '../../../stores/toastStore';
 import type {
   AccountPool,
   ActiveJob,
@@ -10,9 +12,15 @@ import type {
   SaProvisionAuthMode,
   SaProvisionRunReport,
 } from '../../../types';
-import { Modal, TabPanel, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../../UiPrimitives';
+import { Modal } from '../../ui/Modal';
+import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';
 import { CopySaEmailsBox } from '../CopySaEmailsBox';
-import { SaAuthModeConfigurator, type SaDriveRoleOption } from '../SaAuthModeConfigurator';
+import {
+  SaAuthModeConfigurator,
+  type SaAuthFormValue,
+  type SaDriveRoleOption,
+} from '../SaAuthModeConfigurator';
 import { SaCleanupFlow } from '../SaCleanupFlow';
 import {
   filterOAuthAccounts,
@@ -29,10 +37,7 @@ export function PoolAuthAndCleanupModal({
   accounts,
   drives,
   activeJobs = [],
-  onTriggerJobPoll,
   onClose,
-  onRefreshAll,
-  notify,
 }: {
   open?: boolean;
   pool: AccountPool;
@@ -40,10 +45,7 @@ export function PoolAuthAndCleanupModal({
   accounts: GoogleAccount[];
   drives: DriveRecord[];
   activeJobs?: ActiveJob[];
-  onTriggerJobPoll?: () => void;
   onClose: () => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
   const defaultOrgAccId = useMemo(() => filterOrgGroupAccounts(accounts)[0]?.id || '', [accounts]);
@@ -118,7 +120,7 @@ export function PoolAuthAndCleanupModal({
         grant_group_to_drives: Boolean(authDriveAdminId && authDriveIds.length > 0),
       });
       setAuthRunReport(res);
-      await onRefreshAll();
+      await refreshAccountsDomain();
       notify(
         res.errors.length === 0 ? 'success' : 'info',
         res.errors.length === 0
@@ -139,7 +141,7 @@ export function PoolAuthAndCleanupModal({
   return (
     <Modal
       open={open}
-      title={`号池授权与全链路清理 · ${pool.name}`}
+      title={`号池授权与清理 · ${pool.name}`}
       widthCls="max-w-5xl"
       heightCls="sm:sf-modal-h-640"
       error={tab === 'grant' && grantSubmitError ? grantSubmitError : undefined}
@@ -153,7 +155,7 @@ export function PoolAuthAndCleanupModal({
           }}
           tabs={[
             { key: 'grant', label: '批量授权（3 模式）' },
-            { key: 'cleanup', label: '全链路安全清理（授权 / 群组 / SA / 本地）' },
+            { key: 'cleanup', label: '安全清理（授权 / 群组 / SA / 本地）' },
           ]}
         />
       }
@@ -172,36 +174,41 @@ export function PoolAuthAndCleanupModal({
                 variant="pool_modal"
                 oauthAccounts={oauthAccounts}
                 teamDrives={teamDrives}
-                authMode={authMode}
-                onAuthModeChange={(next) => {
-                  setAuthMode(next);
-                  grantFieldErrors.clearAll();
-                  setGrantSubmitError('');
+                value={{
+                  authMode,
+                  orgGroupAccountId: authOrgAccId,
+                  groupEmail: authGroupEmail,
+                  driveAdminAccountId: authDriveAdminId,
+                  driveRole: authDriveRole,
+                  selectedDriveIds: authDriveIds,
                 }}
-                orgGroupAccountId={authOrgAccId}
-                onOrgGroupAccountIdChange={(v) => {
-                  setAuthOrgAccId(v);
-                  grantFieldErrors.clearField('orgGroupAccountId');
-                }}
-                groupEmail={authGroupEmail}
-                onGroupEmailChange={(v) => {
-                  setAuthGroupEmail(v);
-                  grantFieldErrors.clearField('groupEmail');
-                }}
-                driveAdminAccountId={authDriveAdminId}
-                onDriveAdminAccountIdChange={(v) => {
-                  setAuthDriveAdminId(v);
-                  grantFieldErrors.clearField('driveAdminAccountId');
-                }}
-                driveRole={authDriveRole}
-                onDriveRoleChange={setAuthDriveRole}
-                selectedDriveIds={authDriveIds}
-                onSelectedDriveIdsChange={(ids) => {
-                  setAuthDriveIds(ids);
-                  grantFieldErrors.clearField('selectedDriveIds');
+                onChange={(patch: Partial<SaAuthFormValue>) => {
+                  if (patch.authMode !== undefined) {
+                    setAuthMode(patch.authMode);
+                    grantFieldErrors.clearAll();
+                    setGrantSubmitError('');
+                  }
+                  if (patch.orgGroupAccountId !== undefined) {
+                    setAuthOrgAccId(patch.orgGroupAccountId);
+                    grantFieldErrors.clearField('orgGroupAccountId');
+                  }
+                  if (patch.groupEmail !== undefined) {
+                    setAuthGroupEmail(patch.groupEmail);
+                    grantFieldErrors.clearField('groupEmail');
+                  }
+                  if (patch.driveAdminAccountId !== undefined) {
+                    setAuthDriveAdminId(patch.driveAdminAccountId);
+                    grantFieldErrors.clearField('driveAdminAccountId');
+                  }
+                  if (patch.driveRole !== undefined) {
+                    setAuthDriveRole(patch.driveRole);
+                  }
+                  if (patch.selectedDriveIds !== undefined) {
+                    setAuthDriveIds(patch.selectedDriveIds);
+                    grantFieldErrors.clearField('selectedDriveIds');
+                  }
                 }}
                 fieldErrors={grantFieldErrors.errors}
-                notify={notify}
               />
 
               <div className="flex justify-end pt-1">
@@ -231,7 +238,6 @@ export function PoolAuthAndCleanupModal({
                     <CopySaEmailsBox
                       emails={authRunReport.target_sa_emails}
                       groupEmail={authRunReport.group_email || undefined}
-                      notify={notify}
                     />
                   )}
                   {authRunReport.steps.map((s, idx) => (
@@ -254,11 +260,9 @@ export function PoolAuthAndCleanupModal({
               accounts={accounts}
               drives={drives}
               activeJobs={activeJobs}
-              onTriggerJobPoll={onTriggerJobPoll}
-              onCleaned={onRefreshAll}
+              onCleaned={refreshAccountsDomain}
               onPoolDeleted={onClose}
               onBusyChange={setCleanupBusy}
-              notify={notify}
             />
           )}
         </TabPanel>

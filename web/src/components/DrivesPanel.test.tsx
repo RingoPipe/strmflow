@@ -2,8 +2,19 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { DrivesPanel } from './DrivesPanel';
-import { ConfirmProvider } from './UiPrimitives';
-import type { ActiveJob, CloudNode, DriveDedupeReport, DriveDuplicatesSummary } from '../types';
+import { ConfirmProvider } from './ui/ConfirmDialog';
+import { registerJobPollTrigger, setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
+import type {
+  AccountDriveRole,
+  AccountPool,
+  ActiveJob,
+  CloudNode,
+  DriveDedupeReport,
+  DriveDuplicatesSummary,
+  DriveRecord,
+  GoogleAccount,
+} from '../types';
 import {
   installFetchRouter,
   jsonResponse,
@@ -123,43 +134,56 @@ function makeCloudNode(overrides: Partial<CloudNode> = {}): CloudNode {
   };
 }
 
-function renderPanel(props: Partial<Parameters<typeof DrivesPanel>[0]> = {}) {
-  const onRefreshAll = props.onRefreshAll ?? vi.fn().mockResolvedValue(undefined);
+interface RenderPanelOptions extends Partial<Parameters<typeof DrivesPanel>[0]> {
+  drives?: DriveRecord[];
+  accounts?: GoogleAccount[];
+  pools?: AccountPool[];
+  accountDriveRoles?: AccountDriveRole[];
+  onTriggerJobPoll?: ReturnType<typeof vi.fn>;
+}
+
+function renderPanel(props: RenderPanelOptions = {}) {
   const onTriggerJobPoll = props.onTriggerJobPoll ?? vi.fn();
   const onCreateTaskFromFolders = props.onCreateTaskFromFolders ?? vi.fn();
-  const notify = props.notify ?? vi.fn();
+
+  setAppDomainsStateForTest({
+    drives: props.drives ?? [makeDrive()],
+    accounts: props.accounts ?? [makeAccount()],
+    pools: props.pools ?? [],
+    accountDriveRoles: props.accountDriveRoles ?? [],
+  });
+  registerJobPollTrigger(onTriggerJobPoll);
 
   const view = render(
     <ConfirmProvider>
       <DrivesPanel
-        drives={props.drives ?? [makeDrive()]}
-        accounts={props.accounts ?? [makeAccount()]}
-        pools={props.pools ?? []}
-        accountDriveRoles={props.accountDriveRoles ?? []}
         activeJobs={props.activeJobs ?? []}
         jobsFetchedAt={props.jobsFetchedAt ?? Date.now()}
         presetDupDriveId={props.presetDupDriveId}
         onClearPresetDupDriveId={props.onClearPresetDupDriveId}
-        onRefreshAll={onRefreshAll}
-        onTriggerJobPoll={onTriggerJobPoll}
         onCreateTaskFromFolders={onCreateTaskFromFolders}
-        notify={notify}
       />
     </ConfirmProvider>
   );
 
-  return { ...view, onRefreshAll, onTriggerJobPoll, onCreateTaskFromFolders, notify };
+  return { ...view, onTriggerJobPoll, onCreateTaskFromFolders };
 }
 
 describe('DrivesPanel', () => {
   it('renders empty state when no drives exist and supports adding and importing drives', async () => {
     const user = userEvent.setup();
     const calls = installFetchRouter({
+      'GET /api/drives': () => [],
+      'GET /api/accounts': () => [],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/overview': () => ({}),
       'POST /api/drives': (req) => ({ ...makeDrive(), ...req.body }),
       'POST /api/drives/import-bench-db': () => ({ drives_imported: 2, nodes_imported: 1500 }),
     });
 
-    const { onRefreshAll, notify } = renderPanel({
+    renderPanel({
       drives: [],
       accounts: [makeAccount({ id: 'acc-1', name: 'Primary OAuth' })],
     });
@@ -175,19 +199,22 @@ describe('DrivesPanel', () => {
     await user.click(within(addDialog).getByRole('button', { name: '确定' }));
 
     await waitFor(() => {
-      expect(calls).toHaveLength(1);
+      const addCall = calls.find((c) => c.method === 'POST' && c.url === '/api/drives');
+      expect(addCall).toBeDefined();
+      expect(addCall?.body).toMatchObject({
+        account_id: 'acc-1',
+        drive_id: '0ABcDefGhIjK',
+        drive_name: '4K Library',
+        remark: 'Main team drive',
+        is_team_drive: true,
+      });
     });
-    expect(calls[0].method).toBe('POST');
-    expect(calls[0].url).toBe('/api/drives');
-    expect(calls[0].body).toMatchObject({
-      account_id: 'acc-1',
-      drive_id: '0ABcDefGhIjK',
-      drive_name: '4K Library',
-      remark: 'Main team drive',
-      is_team_drive: true,
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已添加网盘' })
+    );
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'GET' && c.url === '/api/drives')).toBe(true);
     });
-    expect(notify).toHaveBeenCalledWith('success', '已添加网盘');
-    expect(onRefreshAll).toHaveBeenCalledTimes(1);
 
     // Open Import Snapshot modal and submit
     await user.click(screen.getByRole('button', { name: /导入快照/ }));
@@ -196,11 +223,15 @@ describe('DrivesPanel', () => {
     await user.click(within(importDialog).getByRole('button', { name: '开始导入' }));
 
     await waitFor(() => {
-      expect(calls).toHaveLength(2);
+      const importCall = calls.find(
+        (c) => c.method === 'POST' && c.url === '/api/drives/import-bench-db'
+      );
+      expect(importCall).toBeDefined();
+      expect(importCall?.body).toEqual({ sqlite_path: '/data/bench.db', account_id: 'acc-1' });
     });
-    expect(calls[1].url).toBe('/api/drives/import-bench-db');
-    expect(calls[1].body).toEqual({ sqlite_path: '/data/bench.db', account_id: 'acc-1' });
-    expect(notify).toHaveBeenCalledWith('success', '导入 2 个盘，1500 节点');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '导入 2 个盘，1500 节点' })
+    );
   });
 
   it('edits a drive, runs incremental/pull-tree/watch actions, and guards destructive drive deletion', async () => {
@@ -213,6 +244,12 @@ describe('DrivesPanel', () => {
     });
 
     const calls = installFetchRouter({
+      'GET /api/drives': () => [drive],
+      'GET /api/accounts': () => [],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/overview': () => ({}),
       'PUT /api/drives/drv-1': (req) => ({
         drive: { ...drive, ...req.body },
         notice: null,
@@ -223,7 +260,7 @@ describe('DrivesPanel', () => {
       'DELETE /api/drives/drv-1': () => ({ ok: true }),
     });
 
-    const { onRefreshAll, notify } = renderPanel({
+    renderPanel({
       drives: [drive],
       pools: [makePool({ id: 'pool-1', name: 'SA Pool 1' })],
     });
@@ -243,24 +280,34 @@ describe('DrivesPanel', () => {
     await user.click(within(editDialog).getByRole('button', { name: '保存修改' }));
 
     await waitFor(() => {
-      expect(calls[0]?.method).toBe('PUT');
+      const putCall = calls.find((c) => c.method === 'PUT' && c.url === '/api/drives/drv-1');
+      expect(putCall).toBeDefined();
+      expect(putCall?.body.drive_name).toBe('Renamed Drive');
     });
-    expect(calls[0].body.drive_name).toBe('Renamed Drive');
-    expect(notify).toHaveBeenCalledWith('success', '已保存网盘配置');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已保存网盘配置' })
+    );
 
     // Incremental sync
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
     await user.click(await screen.findByRole('menuitem', { name: '增量同步' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '增量完成，触发 1 个任务');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '增量完成，触发 1 个任务' })
+      );
     });
-    expect(onRefreshAll).toHaveBeenCalledWith(['tasks', 'approvals']);
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'GET' && c.url === '/api/tasks')).toBe(true);
+      expect(calls.some((c) => c.method === 'GET' && c.url === '/api/approvals')).toBe(true);
+    });
 
     // Register Push watch
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
     await user.click(await screen.findByRole('menuitem', { name: '注册 Push 监听' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '已注册 Push');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已注册 Push' })
+      );
     });
 
     // Destructive delete: cancel first -> no DELETE call
@@ -277,14 +324,18 @@ describe('DrivesPanel', () => {
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/drives/drv-1')).toBe(true);
     });
-    expect(onRefreshAll).toHaveBeenCalledWith(['accounts']);
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'GET' && c.url === '/api/accounts')).toBe(true);
+    });
 
     // Full tree pull with confirmation sets pending busy state and disables remove item
     await user.click(screen.getByRole('button', { name: '全量' }));
     expect(await screen.findByText('全量拉取目录树')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '确认拉取' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('info', '目录树拉取已启动');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'info', text: '目录树拉取已启动' })
+      );
     });
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
     expect(await screen.findByRole('menuitem', { name: '移除网盘' })).toHaveAttribute(
@@ -316,7 +367,7 @@ describe('DrivesPanel', () => {
       'POST /api/jobs/job-99/cancel': () => ({ ok: true }),
     });
 
-    const { onTriggerJobPoll, notify } = renderPanel({
+    const { onTriggerJobPoll } = renderPanel({
       drives: [makeDrive()],
       activeJobs: [activeJob],
     });
@@ -327,7 +378,9 @@ describe('DrivesPanel', () => {
     await waitFor(() => {
       expect(calls.some((c) => c.url === '/api/jobs/job-99/pause')).toBe(true);
     });
-    expect(notify).toHaveBeenCalledWith('info', '已暂停「Media Team Drive」');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已暂停「Media Team Drive」' })
+    );
     expect(onTriggerJobPoll).toHaveBeenCalled();
 
     // Cancel requires confirmation dialog
@@ -338,7 +391,9 @@ describe('DrivesPanel', () => {
     await waitFor(() => {
       expect(calls.some((c) => c.url === '/api/jobs/job-99/cancel')).toBe(true);
     });
-    expect(notify).toHaveBeenCalledWith('info', '正在安全停止「Media Team Drive」...');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '正在安全停止「Media Team Drive」...' })
+    );
   });
 
   it('browses drive tree, selects folders via accessible checkboxes, and creates a task from selection', async () => {
@@ -415,7 +470,7 @@ describe('DrivesPanel', () => {
       }),
     });
 
-    const { notify, onTriggerJobPoll } = renderPanel();
+    const { onTriggerJobPoll } = renderPanel();
 
     await user.click(screen.getByRole('tab', { name: /重名检测与整合/ }));
 
@@ -441,7 +496,9 @@ describe('DrivesPanel', () => {
     // Run dry-run preview
     await user.click(within(dedupeDialog).getByRole('button', { name: /生成预览 \(Dry-Run\)/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('info', '预览完成，预计剩余重名组：0');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'info', text: '预览完成，预计剩余重名组：0' })
+      );
     });
     expect(execBtn).toBeEnabled();
 
@@ -453,7 +510,9 @@ describe('DrivesPanel', () => {
     await waitFor(() => {
       expect(calls.some((c) => c.url === '/api/drives/drv-1/dedupe/start')).toBe(true);
     });
-    expect(notify).toHaveBeenCalledWith('success', '后台整合任务已启动');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '后台整合任务已启动' })
+    );
     expect(onTriggerJobPoll).toHaveBeenCalled();
   });
 
@@ -463,17 +522,21 @@ describe('DrivesPanel', () => {
       'GET /api/drives/drv-1/duplicates': () => jsonResponse({ error: '扫描失败' }, 500),
     });
 
-    const { notify } = renderPanel();
+    renderPanel();
     await user.click(screen.getByRole('tab', { name: /重名检测与整合/ }));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '扫描失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '扫描失败' })
+      );
     });
   });
 
   it('resets AddDriveModal and ImportBenchDbModal fields on reopen after discard or submit', async () => {
     const user = userEvent.setup();
     installFetchRouter({
+      'GET /api/drives': () => [],
+      'GET /api/overview': () => ({}),
       'POST /api/drives': (req) => ({ ...makeDrive(), ...req.body }),
       'POST /api/drives/import-bench-db': () => ({ drives_imported: 1, nodes_imported: 10 }),
     });

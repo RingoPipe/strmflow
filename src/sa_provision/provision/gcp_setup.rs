@@ -1,5 +1,5 @@
 use super::ProvisionJobCtx;
-use crate::gdrive::{GoogleDriveHub, ParsedServiceAccountJson};
+use crate::gdrive::ParsedServiceAccountJson;
 use crate::models::{
     AccountPool, GoogleAccount, GoogleAuthType, PoolScheduleStrategy, SaProvisionRunReport,
     SaProvisionRunReq, SaProvisionStepLog,
@@ -56,6 +56,7 @@ impl SaProvisionService {
         );
         let existing_sas = self
             .gdrive
+            .admin()
             .list_project_service_accounts(&gcp_acc, &project_id)
             .await
             .unwrap_or_default();
@@ -65,7 +66,7 @@ impl SaProvisionService {
         } else {
             req.sa_name_prefix.trim()
         };
-        let planned_ids = GoogleDriveHub::plan_next_sa_ids(prefix, sa_count, &existing_set);
+        let planned_ids = crate::gdrive::plan_next_sa_ids(prefix, sa_count, &existing_set);
 
         self.emit_log(
             "INFO",
@@ -117,10 +118,22 @@ impl SaProvisionService {
             }
 
             // Ensure minimum IAM propagation headroom even for small tail batches.
-            if pending_keys.len() <= 3 {
-                gentle_throttle_sleep(1800, 300).await;
+            let cancelled = if pending_keys.len() <= 3 {
+                gentle_throttle_sleep(1800, 300, Some(ctx.ctrl)).await
             } else {
-                gentle_throttle_sleep(750, 250).await;
+                gentle_throttle_sleep(750, 250, Some(ctx.ctrl)).await
+            };
+            if cancelled {
+                report.cancelled = true;
+                self.rollback_unpersisted_sas(
+                    &gcp_acc,
+                    &project_id,
+                    &pending_keys,
+                    "任务已取消",
+                    report,
+                )
+                .await;
+                break;
             }
 
             let chunk_outcome = self
@@ -177,7 +190,7 @@ impl SaProvisionService {
         let pid = if !req.project_id.trim().is_empty() {
             req.project_id.trim().to_lowercase()
         } else {
-            let prefix = GoogleDriveHub::sanitize_sa_prefix(&raw_name);
+            let prefix = crate::gdrive::sanitize_sa_prefix(&raw_name);
             let suffix = &Uuid::new_v4().simple().to_string()[..6];
             let mut cand = format!("{}-{}", prefix, suffix);
             if cand.len() > 30 {
@@ -194,6 +207,7 @@ impl SaProvisionService {
             Some(sa_count),
         );
         self.gdrive
+            .admin()
             .create_gcp_project(gcp_acc, &pid, &raw_name)
             .await?;
         report.steps.push(SaProvisionStepLog {
@@ -228,6 +242,7 @@ impl SaProvisionService {
             );
             let enabled = self
                 .gdrive
+                .admin()
                 .is_gcp_service_enabled(gcp_acc, project_id, svc)
                 .await
                 .unwrap_or(false);
@@ -236,6 +251,7 @@ impl SaProvisionService {
             }
             match self
                 .gdrive
+                .admin()
                 .enable_gcp_service(gcp_acc, project_id, svc)
                 .await
             {
@@ -288,12 +304,16 @@ impl SaProvisionService {
 
             match self
                 .gdrive
+                .admin()
                 .create_service_account(gcp_acc, project_id, sa_id, sa_id)
                 .await
             {
                 Ok(em) => {
                     pending_keys.push((sa_id.clone(), em));
-                    gentle_throttle_sleep(450, 200).await;
+                    if gentle_throttle_sleep(450, 200, Some(ctx.ctrl)).await {
+                        report.cancelled = true;
+                        break;
+                    }
                 }
                 Err(e) => {
                     let msg = format!("创建 SA '{}' 失败: {}", sa_id, e);
@@ -304,7 +324,10 @@ impl SaProvisionService {
                         ok: false,
                         message: msg,
                     });
-                    gentle_throttle_sleep(1200, 300).await;
+                    if gentle_throttle_sleep(1200, 300, Some(ctx.ctrl)).await {
+                        report.cancelled = true;
+                        break;
+                    }
                 }
             }
         }
@@ -389,7 +412,7 @@ impl SaProvisionService {
             };
 
             let acc = Self::build_provisioned_sa_account(req, project_id, sa_id, &parsed);
-            if let Err(e) = GoogleDriveHub::sign_service_account_jwt(&acc, Utc::now().timestamp()) {
+            if let Err(e) = crate::gdrive::sign_service_account_jwt(&acc, Utc::now().timestamp()) {
                 let msg = format!("验证 SA '{}' JWT 私钥失败: {}", sa_email, e);
                 self.emit_log("WARN", "AutoSA", msg.clone());
                 report.errors.push(msg);
@@ -435,7 +458,20 @@ impl SaProvisionService {
                 report.created_sa_count,
                 Some(total_planned),
             );
-            gentle_throttle_sleep(350, 150).await;
+            if gentle_throttle_sleep(350, 150, Some(ctx.ctrl)).await {
+                report.cancelled = true;
+                if idx + 1 < pending_keys.len() {
+                    self.rollback_unpersisted_sas(
+                        gcp_acc,
+                        project_id,
+                        &pending_keys[idx + 1..],
+                        "任务已取消",
+                        report,
+                    )
+                    .await;
+                }
+                break;
+            }
         }
         ChunkKeyOutcome::Completed
     }
@@ -464,6 +500,7 @@ impl SaProvisionService {
     ) {
         match self
             .gdrive
+            .admin()
             .delete_service_account(gcp_acc, project_id, sa_email)
             .await
         {
@@ -506,6 +543,7 @@ impl SaProvisionService {
     ) -> Result<ParsedServiceAccountJson> {
         let mut key_res = self
             .gdrive
+            .admin()
             .create_service_account_key(gcp_acc, project_id, sa_email)
             .await;
         let Err(ref first_err) = key_res else {
@@ -531,13 +569,17 @@ impl SaProvisionService {
                     SA_KEY_RETRY_DELAYS_MS.len()
                 ),
             );
-            gentle_throttle_sleep(delay_ms, 300).await;
+            if gentle_throttle_sleep(delay_ms, 300, Some(ctx.ctrl)).await {
+                report.cancelled = true;
+                break;
+            }
             if ctx.ctrl.wait_if_paused_or_cancelled().await {
                 report.cancelled = true;
                 break;
             }
             match self
                 .gdrive
+                .admin()
                 .create_service_account_key(gcp_acc, project_id, sa_email)
                 .await
             {

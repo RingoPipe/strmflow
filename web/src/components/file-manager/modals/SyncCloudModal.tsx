@@ -1,17 +1,9 @@
 import { FolderSync, Loader2, Play } from 'lucide-react';
 import type { FmEntry, MetaConflictPolicy, MetaDownloadSource, SyncTask } from '../../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FormField,
-  Modal,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
 import { SyncCloudAdvancedSection } from './SyncCloudAdvancedSection';
 import { type SyncPresetKey, useSyncCloudModal } from './useSyncCloudModal';
 
@@ -23,7 +15,6 @@ export function SyncCloudModal({
   defaultOutputDir,
   onClose,
   onDone,
-  notify,
 }: {
   open?: boolean;
   driveId: string;
@@ -32,7 +23,6 @@ export function SyncCloudModal({
   defaultOutputDir?: string;
   onClose: () => void;
   onDone?: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const {
     driveTasks,
@@ -49,7 +39,6 @@ export function SyncCloudModal({
     tasks,
     defaultOutputDir,
     onDone,
-    notify,
   });
 
   const presetCards: { key: SyncPresetKey; title: string; desc: string; disabled?: boolean }[] = [
@@ -67,7 +56,7 @@ export function SyncCloudModal({
     {
       key: 'strm_only',
       title: '仅同步 STRM',
-      desc: '跳过元数据，极速生成/更新 STRM',
+      desc: '跳过元数据，仅生成或更新 STRM',
     },
     {
       key: 'force_overwrite',

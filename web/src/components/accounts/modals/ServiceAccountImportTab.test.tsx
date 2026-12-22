@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { installFetchRouter, jsonResponse, makePool } from '../../../test/fixtures';
+import { getToasts } from '../../../stores/toastStore';
 import { ServiceAccountImportTab } from './ServiceAccountImportTab';
 
 function makeJsonFile(content: string, name: string): File {
@@ -14,13 +15,12 @@ function makeJsonFile(content: string, name: string): File {
 
 function renderTab(overrides: Partial<React.ComponentProps<typeof ServiceAccountImportTab>> = {}) {
   const onImported = vi.fn().mockResolvedValue(undefined);
-  const notify = vi.fn();
 
   const view = render(
-    <ServiceAccountImportTab pools={[]} onImported={onImported} notify={notify} {...overrides} />
+    <ServiceAccountImportTab pools={[]} onImported={onImported} {...overrides} />
   );
 
-  return { ...view, onImported, notify };
+  return { ...view, onImported };
 }
 
 describe('ServiceAccountImportTab', () => {
@@ -45,7 +45,7 @@ describe('ServiceAccountImportTab', () => {
   });
 
   it('merges uploaded JSON files into textarea and reports invalid JSON files', async () => {
-    const { notify, container } = renderTab();
+    const { container } = renderTab();
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
     expect(fileInput).not.toBeNull();
 
@@ -63,7 +63,9 @@ describe('ServiceAccountImportTab', () => {
     await waitFor(() => {
       expect(screen.getByText('已载入 2 个文件')).toBeInTheDocument();
     });
-    expect(notify).toHaveBeenCalledWith('info', '已读取 2 个 SA JSON 文件，共 2 条记录');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已读取 2 个 SA JSON 文件，共 2 条记录' })
+    );
     const textarea = screen.getByLabelText(/SA JSON 内容/, {
       selector: 'textarea',
     }) as HTMLTextAreaElement;
@@ -75,7 +77,12 @@ describe('ServiceAccountImportTab', () => {
     fireEvent.change(fileInput, { target: { files: [brokenFile] } });
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('解析 JSON 文件失败'));
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('解析 JSON 文件失败'),
+        })
+      );
     });
   });
 
@@ -90,7 +97,7 @@ describe('ServiceAccountImportTab', () => {
       }),
     });
     const pool = makePool({ id: 'pool-existing', name: '已有只读池', account_ids: ['a1'] });
-    const { notify, onImported } = renderTab({ pools: [pool] });
+    const { onImported } = renderTab({ pools: [pool] });
 
     const textarea = screen.getByLabelText(/SA JSON 内容/, {
       selector: 'textarea',
@@ -127,9 +134,11 @@ describe('ServiceAccountImportTab', () => {
         new_pool_name: '',
       },
     });
-    expect(notify).toHaveBeenCalledWith(
-      'success',
-      '导入完成：新增 2 个，更新 1 个 Service Account'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '导入完成：新增 2 个，更新 1 个 Service Account',
+      })
     );
     expect(onImported).toHaveBeenCalledTimes(1);
     expect(textarea.value).toBe('');
@@ -155,7 +164,7 @@ describe('ServiceAccountImportTab', () => {
     installFetchRouter({
       'POST /api/accounts/import-sa': () => jsonResponse({ error: 'invalid PEM private key' }, 400),
     });
-    const { notify, onImported } = renderTab();
+    const { onImported } = renderTab();
 
     const textarea = screen.getByLabelText(/SA JSON 内容/, {
       selector: 'textarea',
@@ -164,9 +173,11 @@ describe('ServiceAccountImportTab', () => {
     await user.click(screen.getByRole('button', { name: /校验私钥并批量导入/ }));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith(
-        'error',
-        expect.stringContaining('invalid PEM private key')
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('invalid PEM private key'),
+        })
       );
     });
     expect(onImported).not.toHaveBeenCalled();

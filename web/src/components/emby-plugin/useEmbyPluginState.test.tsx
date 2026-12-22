@@ -8,10 +8,12 @@ import type {
   EmbyServerConfig,
   EmbyTestResult,
   MoviePilotTestResult,
+  MpTemplateParseResult,
 } from '../../types';
 import { installFetchRouter, jsonResponse, makeConfig } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useEmbyPluginState } from './useEmbyPluginState';
+import { getToasts, resetToastStore } from '../../stores/toastStore';
 
 function makeServer(overrides: Partial<EmbyServerConfig> = {}): EmbyServerConfig {
   return {
@@ -41,9 +43,8 @@ describe('useEmbyPluginState', () => {
   it('handles adding, validating, editing, toggling, and saving Emby servers', async () => {
     const config = makeConfig({ emby_servers: [] });
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
-    const notify = vi.fn();
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -61,7 +62,9 @@ describe('useEmbyPluginState', () => {
     await act(async () => {
       await result.current.saveServer();
     });
-    expect(notify).toHaveBeenCalledWith('error', '请填写名称、内网地址与 API Key');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请填写名称、内网地址与 API Key' })
+    );
     expect(onSaveConfig).not.toHaveBeenCalled();
 
     // Fill api_key and save
@@ -77,7 +80,9 @@ describe('useEmbyPluginState', () => {
     });
     expect(onSaveConfig).toHaveBeenCalledTimes(1);
     expect(onSaveConfig.mock.calls[0][0].emby_servers).toHaveLength(1);
-    expect(notify).toHaveBeenCalledWith('success', 'Emby 服务器已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Emby 服务器已保存' })
+    );
     expect(result.current.editSrv).toBeNull();
 
     // Open edit modal and close without saving
@@ -99,7 +104,6 @@ describe('useEmbyPluginState', () => {
     const server = makeServer();
     const config = makeConfig({ emby_servers: [server] });
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
-    const notify = vi.fn();
     let shouldFail = false;
 
     installFetchRouter({
@@ -116,7 +120,7 @@ describe('useEmbyPluginState', () => {
       },
     });
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -134,7 +138,9 @@ describe('useEmbyPluginState', () => {
     await act(async () => {
       await result.current.testServerInline(server);
     });
-    expect(notify).toHaveBeenCalledWith('success', 'Home Emby v4.8.10 (1 个媒体库)');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Home Emby v4.8.10 (1 个媒体库)' })
+    );
 
     // Modal test no-op when editSrv is null
     await act(async () => {
@@ -150,7 +156,9 @@ describe('useEmbyPluginState', () => {
       await result.current.testEditingServer();
     });
     expect(result.current.testInfo?.server_name).toBe('Home Emby');
-    expect(notify).toHaveBeenCalledWith('success', '连接成功: Home Emby v4.8.10');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '连接成功: Home Emby v4.8.10' })
+    );
 
     // API error notifies error
     shouldFail = true;
@@ -158,7 +166,9 @@ describe('useEmbyPluginState', () => {
       await result.current.testServerInline(server);
       await result.current.testEditingServer();
     });
-    expect(notify).toHaveBeenCalledWith('error', '连接超时');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '连接超时' })
+    );
   });
 
   it('guards server deletion with confirmDialog and supports jumpToForceRefresh + runForceRefresh', async () => {
@@ -166,7 +176,6 @@ describe('useEmbyPluginState', () => {
     const server = makeServer();
     const config = makeConfig({ emby_servers: [server] });
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
-    const notify = vi.fn();
 
     installFetchRouter({
       'POST /api/emby/force-refresh': () => ({
@@ -174,7 +183,7 @@ describe('useEmbyPluginState', () => {
       }),
     });
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -203,7 +212,9 @@ describe('useEmbyPluginState', () => {
     await act(async () => {
       await result.current.runForceRefresh();
     });
-    expect(notify).toHaveBeenCalledWith('error', '请填写刷新路径');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请填写刷新路径' })
+    );
 
     // Jump from library location switches tab and populates server + path
     act(() => {
@@ -223,7 +234,9 @@ describe('useEmbyPluginState', () => {
     });
     expect(result.current.forcing).toBe(false);
     expect(result.current.forceLogs).toEqual(['[OK] refreshed /mnt/strm/Movies']);
-    expect(notify).toHaveBeenCalledWith('success', '已下发刷新指令');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已下发刷新指令' })
+    );
   });
 
   it('rotates webhook secret, tracks dirty state, resets draft, and handles save success/error', async () => {
@@ -234,9 +247,8 @@ describe('useEmbyPluginState', () => {
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {
       if (failSave) throw new Error('保存失败');
     });
-    const notify = vi.fn();
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -259,7 +271,9 @@ describe('useEmbyPluginState', () => {
     await act(async () => {
       await result.current.saveWebhookConfig();
     });
-    expect(notify).toHaveBeenCalledWith('error', '保存失败');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '保存失败' })
+    );
     expect(result.current.savingWebhook).toBe(false);
 
     // Save success
@@ -268,7 +282,9 @@ describe('useEmbyPluginState', () => {
       await result.current.saveWebhookConfig();
     });
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', 'Emby Webhook 配置已保存');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: 'Emby Webhook 配置已保存' })
+      );
     });
 
     // Reset draft restores original config
@@ -287,16 +303,17 @@ describe('useEmbyPluginState', () => {
       .fn<(next: AppConfig) => Promise<void>>()
       .mockRejectedValueOnce(new Error('切换 Emby 失败'))
       .mockRejectedValueOnce(new Error('删除 Emby 失败'));
-    const notify = vi.fn();
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
     await act(async () => {
       await result.current.toggleServerEnabled(0, server, false);
     });
-    expect(notify).toHaveBeenCalledWith('error', '切换 Emby 失败');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '切换 Emby 失败' })
+    );
 
     let deletePromise: Promise<void> | undefined;
     act(() => {
@@ -306,7 +323,9 @@ describe('useEmbyPluginState', () => {
     await act(async () => {
       await deletePromise;
     });
-    expect(notify).toHaveBeenCalledWith('error', '删除 Emby 失败');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '删除 Emby 失败' })
+    );
   });
 
   it('preserves concurrent user edits during syncMpTemplates via functional state merge', async () => {
@@ -321,9 +340,8 @@ describe('useEmbyPluginState', () => {
 
     const config = makeConfig();
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
-    const notify = vi.fn();
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -367,7 +385,9 @@ describe('useEmbyPluginState', () => {
     expect(result.current.mpCfg.api_key).toBe('live-edited-key');
     expect(result.current.mpCfg.movie_rename_format).toBe('{{title}} ({{year}})');
     expect(result.current.mpCfg.tv_rename_format).toBe('user-edited-tv-format');
-    expect(notify).toHaveBeenCalledWith('success', '模板同步成功（请点击保存使其生效）');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '模板同步成功（请点击保存使其生效）' })
+    );
   });
 
   it('aborts stale inline and modal Emby server tests and prevents stale state updates', async () => {
@@ -375,7 +395,6 @@ describe('useEmbyPluginState', () => {
     const serverB = makeServer({ id: 'emby-b', name: 'Server B' });
     const config = makeConfig({ emby_servers: [serverA, serverB] });
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
-    const notify = vi.fn();
 
     const resolvers: Array<(res: EmbyTestResult) => void> = [];
     const signals: Array<AbortSignal | undefined> = [];
@@ -386,7 +405,7 @@ describe('useEmbyPluginState', () => {
       });
     });
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -417,7 +436,7 @@ describe('useEmbyPluginState', () => {
       await inlineA;
     });
     expect(result.current.testingServerId).toBe('emby-b');
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
 
     await act(async () => {
       resolvers[1]({
@@ -429,7 +448,9 @@ describe('useEmbyPluginState', () => {
       await inlineB;
     });
     expect(result.current.testingServerId).toBeNull();
-    expect(notify).toHaveBeenCalledWith('success', 'Fresh B v4.8.10 (1 个媒体库)');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Fresh B v4.8.10 (1 个媒体库)' })
+    );
 
     // Modal test canceled when switching to another server modal
     act(() => {
@@ -458,15 +479,14 @@ describe('useEmbyPluginState', () => {
       await modalTestA;
     });
     expect(result.current.testInfo).toBeNull();
-    expect(notify).toHaveBeenCalledTimes(1);
+    expect(getToasts()).toHaveLength(1);
   });
 
   it('saves and discards combined dirty webhook and MoviePilot drafts together', async () => {
     const config = makeConfig();
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
-    const notify = vi.fn();
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -485,7 +505,9 @@ describe('useEmbyPluginState', () => {
     expect(onSaveConfig).toHaveBeenCalledTimes(1);
     expect(onSaveConfig.mock.calls[0][0].moviepilot?.host).toBe('http://mp.internal:3000');
     expect(onSaveConfig.mock.calls[0][0].emby_webhook.callback_secret).toMatch(/^[0-9a-f]{32}$/);
-    expect(notify).toHaveBeenCalledWith('success', 'Webhook 与 MoviePilot 配置已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Webhook 与 MoviePilot 配置已保存' })
+    );
 
     // Dirty both again and discard both at once
     act(() => {
@@ -508,10 +530,9 @@ describe('useEmbyPluginState', () => {
     const serverB = makeServer({ id: 'emby-b', name: 'Emby B' });
     let currentConfig = makeConfig({ emby_servers: [serverA, serverB] });
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
-    const notify = vi.fn();
 
     const { result, rerender } = renderHook(
-      ({ cfg }) => useEmbyPluginState({ config: cfg, onSaveConfig, notify }),
+      ({ cfg }) => useEmbyPluginState({ config: cfg, onSaveConfig }),
       {
         initialProps: { cfg: currentConfig },
         wrapper,
@@ -557,9 +578,8 @@ describe('useEmbyPluginState', () => {
           resolveSave = resolve;
         })
     );
-    const notify = vi.fn();
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -595,7 +615,6 @@ describe('useEmbyPluginState', () => {
     const disabledSrv = makeServer({ id: 'emby-off', name: 'Emby Off', enabled: false });
     const config = makeConfig({ emby_servers: [enabledSrv, disabledSrv] });
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
-    const notify = vi.fn();
 
     installFetchRouter({
       'POST /api/emby/force-refresh': () => ({
@@ -608,7 +627,7 @@ describe('useEmbyPluginState', () => {
       }),
     });
 
-    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
       wrapper,
     });
 
@@ -623,10 +642,12 @@ describe('useEmbyPluginState', () => {
     expect(result.current.editSrv).not.toBeNull();
     expect(result.current.tab).toBe('servers');
     expect(result.current.forceServerId).toBe('');
-    expect(notify).toHaveBeenCalledWith('error', '请先保存该 Emby 服务器后再跳转强制刷新');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请先保存该 Emby 服务器后再跳转强制刷新' })
+    );
 
     // Disabled server cannot be submitted
-    notify.mockClear();
+    resetToastStore();
     act(() => {
       result.current.setForceServerId('emby-off');
       result.current.setForcePath('/mnt/strm/Movies');
@@ -634,14 +655,16 @@ describe('useEmbyPluginState', () => {
     await act(async () => {
       await result.current.runForceRefresh();
     });
-    expect(notify).toHaveBeenCalledWith(
-      'error',
-      '服务器「Emby Off」已禁用，请先启用或切换目标服务器'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: '服务器「Emby Off」已禁用，请先启用或切换目标服务器',
+      })
     );
     expect(result.current.forceLogs).toEqual([]);
 
     // Partial failure keeps forceLogs and shows error toast
-    notify.mockClear();
+    resetToastStore();
     act(() => {
       result.current.setForceServerId('');
     });
@@ -652,6 +675,151 @@ describe('useEmbyPluginState', () => {
       'Emby [Emby OK] 深度刷新成功 ItemId=[ep-1]',
       'Emby [Emby Bad] 刷新失败: connection refused',
     ]);
-    expect(notify).toHaveBeenCalledWith('error', '部分服务器刷新失败（1 台失败），请查看下方日志');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: '部分服务器刷新失败（1 台失败），请查看下方日志',
+      })
+    );
+  });
+
+  it('aborts stale and post-unmount testMpConnection and testMpParse requests', async () => {
+    const config = makeConfig();
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+
+    const connSignals: Array<AbortSignal | undefined> = [];
+    const connResolvers: Array<(res: MoviePilotTestResult) => void> = [];
+    const connRejectors: Array<(err: unknown) => void> = [];
+    vi.spyOn(integrationsApi, 'testMoviePilot').mockImplementation((_cfg, opts) => {
+      connSignals.push(opts?.signal);
+      return new Promise<MoviePilotTestResult>((resolve, reject) => {
+        connResolvers.push(resolve);
+        connRejectors.push(reject);
+      });
+    });
+
+    const parseSignals: Array<AbortSignal | undefined> = [];
+    const parseResolvers: Array<(res: MpTemplateParseResult) => void> = [];
+    vi.spyOn(integrationsApi, 'testMoviePilotParse').mockImplementation((_payload, opts) => {
+      parseSignals.push(opts?.signal);
+      return new Promise<MpTemplateParseResult>((resolve) => {
+        parseResolvers.push(resolve);
+      });
+    });
+
+    const makeParseResult = (title: string): MpTemplateParseResult => ({
+      matched_by: 'tv_template',
+      title,
+      year: '2025',
+      season_episode: 'S01E01',
+      quality: '1080p',
+      media_specs: '1080p',
+      specs: {
+        resolution: '1080p',
+        source: '',
+        video_codec: '',
+        hdr_range: '',
+        bit_depth: '',
+        audio_codec: '',
+        release_group: 'VCB-Studio',
+        language: '简繁内封',
+      },
+    });
+
+    const { result, unmount } = renderHook(() => useEmbyPluginState({ config, onSaveConfig }), {
+      wrapper,
+    });
+
+    // Overlapping testMpConnection aborts the first call and suppresses its late error.
+    let conn1!: Promise<void>;
+    let conn2!: Promise<void>;
+    act(() => {
+      conn1 = result.current.testMpConnection();
+    });
+    expect(result.current.testingMp).toBe(true);
+    expect(connSignals[0]?.aborted).toBe(false);
+
+    act(() => {
+      conn2 = result.current.testMpConnection();
+    });
+    expect(connSignals[0]?.aborted).toBe(true);
+    expect(connSignals[1]?.aborted).toBe(false);
+
+    await act(async () => {
+      connRejectors[0](new DOMException('Aborted', 'AbortError'));
+      await conn1;
+    });
+    expect(result.current.testingMp).toBe(true);
+    expect(getToasts()).toEqual([]);
+
+    await act(async () => {
+      connResolvers[1]({
+        connected: true,
+        message: 'MoviePilot 连接成功',
+        movie_rename_format: '',
+        tv_rename_format: '',
+      });
+      await conn2;
+    });
+    expect(result.current.testingMp).toBe(false);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'MoviePilot 连接成功' })
+    );
+
+    // Overlapping testMpParse aborts the first call and ignores its stale parseResult.
+    let parse1!: Promise<void>;
+    let parse2!: Promise<void>;
+    act(() => {
+      parse1 = result.current.testMpParse('Old Sample S01E01.mkv', 'episode');
+    });
+    expect(result.current.testingParse).toBe(true);
+    expect(parseSignals[0]?.aborted).toBe(false);
+
+    act(() => {
+      parse2 = result.current.testMpParse('New Sample S01E02.mkv', 'episode');
+    });
+    expect(parseSignals[0]?.aborted).toBe(true);
+    expect(parseSignals[1]?.aborted).toBe(false);
+
+    await act(async () => {
+      parseResolvers[0](makeParseResult('Stale Show'));
+      await parse1;
+    });
+    expect(result.current.parseResult).toBeNull();
+    expect(result.current.testingParse).toBe(true);
+
+    await act(async () => {
+      parseResolvers[1](makeParseResult('Fresh Show'));
+      await parse2;
+    });
+    expect(result.current.testingParse).toBe(false);
+    expect(result.current.parseResult?.title).toBe('Fresh Show');
+
+    // Unmounting aborts in-flight connection and parse requests without post-unmount toasts.
+    resetToastStore();
+    let conn3!: Promise<void>;
+    let parse3!: Promise<void>;
+    act(() => {
+      conn3 = result.current.testMpConnection();
+      parse3 = result.current.testMpParse('After Unmount S01E03.mkv', 'episode');
+    });
+    expect(connSignals[2]?.aborted).toBe(false);
+    expect(parseSignals[2]?.aborted).toBe(false);
+
+    unmount();
+    expect(connSignals[2]?.aborted).toBe(true);
+    expect(parseSignals[2]?.aborted).toBe(true);
+
+    await act(async () => {
+      connResolvers[2]({
+        connected: true,
+        message: 'Stale after unmount',
+        movie_rename_format: '',
+        tv_rename_format: '',
+      });
+      parseResolvers[2](makeParseResult('Stale after unmount'));
+      await Promise.all([conn3, parse3]);
+    });
+    expect(getToasts()).toEqual([]);
   });
 });

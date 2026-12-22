@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../../types';
 import { installFetchRouter, jsonResponse, makeDrive } from '../../../test/fixtures';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import type { DriveTreeController } from '../useDriveTree';
 import type { PendingDriveJob } from './driveListTypes';
 import { useDriveRowActions } from './useDriveRowActions';

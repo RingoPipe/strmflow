@@ -1,48 +1,33 @@
-import React from 'react';
 import { Loader2 } from 'lucide-react';
+import { FilterSelect, SearchField } from '../../ui/FormControls';
+import { LiveStatus } from '../../ui/Status';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnGhostCls } from '../../ui/styles';
 import {
-  FilterSelect,
-  LiveStatus,
-  SearchField,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnGhostCls,
-} from '../../UiPrimitives';
+  useFilePaneMeta,
+  useFilePaneNavigation,
+  useFilePaneSearch,
+} from '../context/filePaneContext';
 import { KIND_FILTER_OPTIONS, getSearchFieldConfig } from './toolbarHelpers';
 
-interface ToolbarSearchFilterProps {
-  isGdrive: boolean;
-  searchMode: 'local' | 'global';
-  searchInput: string;
-  searchingGlobal: boolean;
-  kindFilter: string;
-  filteredCount?: number;
-  loading?: boolean;
-  hasGlobalResults?: boolean;
-  onSelectLocalMode: () => void;
-  onSelectGlobalMode: () => void;
-  onSearchInputChange: (next: string) => void;
-  onSearchClear: () => void;
-  onSubmitGlobalSearch: (e: React.FormEvent) => void;
-  onKindFilterChange: (kind: string) => void;
-}
-
-export function ToolbarSearchFilter({
-  isGdrive,
-  searchMode,
-  searchInput,
-  searchingGlobal,
-  kindFilter,
-  filteredCount,
-  loading = false,
-  hasGlobalResults = false,
-  onSelectLocalMode,
-  onSelectGlobalMode,
-  onSearchInputChange,
-  onSearchClear,
-  onSubmitGlobalSearch,
-  onKindFilterChange,
-}: ToolbarSearchFilterProps) {
+export function ToolbarSearchFilter() {
+  const { isGdrive } = useFilePaneMeta();
+  const { listing, loading } = useFilePaneNavigation();
+  const {
+    searchMode,
+    setSearchMode,
+    searchInput,
+    setSearchInput,
+    searchingGlobal,
+    kindFilter,
+    setKindFilter,
+    entryCounts,
+    globalResults,
+    setGlobalResults,
+    handleGlobalSearch,
+  } = useFilePaneSearch();
+  const filteredCount = listing ? entryCounts?.total : undefined;
+  const hasGlobalResults = Boolean(globalResults);
   const { label, placeholder } = getSearchFieldConfig(searchMode, isGdrive);
   const statusMessage =
     loading || filteredCount === undefined
@@ -53,7 +38,7 @@ export function ToolbarSearchFilter({
 
   return (
     <form
-      onSubmit={onSubmitGlobalSearch}
+      onSubmit={(e) => void handleGlobalSearch(e)}
       className="relative flex flex-wrap items-center gap-1.5 flex-1 min-w-0"
     >
       {!hasGlobalResults && (
@@ -70,7 +55,10 @@ export function ToolbarSearchFilter({
       >
         <ToggleButton
           pressed={searchMode === 'local'}
-          onClick={onSelectLocalMode}
+          onClick={() => {
+            setSearchMode('local');
+            setGlobalResults(null);
+          }}
           className={`px-2.5 lg:px-2 h-10 lg:h-6 rounded-[5px] text-xs lg:text-[11px] font-medium transition-[color,background-color,box-shadow] duration-150 ${
             searchMode === 'local'
               ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
@@ -81,7 +69,7 @@ export function ToolbarSearchFilter({
         </ToggleButton>
         <ToggleButton
           pressed={searchMode === 'global'}
-          onClick={onSelectGlobalMode}
+          onClick={() => setSearchMode('global')}
           className={`px-2.5 lg:px-2 h-10 lg:h-6 rounded-[5px] text-xs lg:text-[11px] font-medium transition-[color,background-color,box-shadow] duration-150 ${
             searchMode === 'global'
               ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
@@ -94,8 +82,14 @@ export function ToolbarSearchFilter({
 
       <SearchField
         value={searchInput}
-        onChange={onSearchInputChange}
-        onClear={onSearchClear}
+        onChange={(next) => {
+          setSearchInput(next);
+          if (!next.trim()) setGlobalResults(null);
+        }}
+        onClear={() => {
+          setSearchInput('');
+          setGlobalResults(null);
+        }}
         label={label}
         placeholder={placeholder}
         size="compact"
@@ -122,7 +116,7 @@ export function ToolbarSearchFilter({
         label="按文件类型筛选"
         size="compact"
         value={kindFilter}
-        onChange={(e) => onKindFilterChange(e.target.value)}
+        onChange={(e) => setKindFilter(e.target.value)}
         className="w-full sm:w-auto text-ink-secondary"
       >
         {KIND_FILTER_OPTIONS.map((opt) => (

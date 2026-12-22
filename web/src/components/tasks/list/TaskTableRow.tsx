@@ -1,52 +1,27 @@
-import type {
-  AccountPool,
-  ActiveJob,
-  DriveRecord,
-  GoogleAccount,
-  SyncTask,
-  SyncTriggerMode,
-} from '../../../types';
+import type { SyncTask } from '../../../types';
 import { tasksApi } from '../../../api/tasks';
+import { refreshTasksDomain } from '../../../stores/appDomainsStore';
+import { notify } from '../../../stores/toastStore';
 import { runMutation } from '../../../utils/runMutation';
-import { MetaTag, Switch, tableTdCls } from '../../UiPrimitives';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
+import { Switch } from '../../ui/FormControls';
+import { tableTdCls } from '../../ui/styles';
 import { TaskActionButtons, TaskActionsCell } from './TaskActionsCell';
 import { TaskMappingsCell } from './TaskMappingsCell';
 import { TaskSourceCell } from './TaskSourceCell';
 import { TaskStatusCell, TaskStatusContent } from './TaskStatusCell';
+import { useTasksListContext } from './tasksListContext';
 import { deriveTaskRowState, type TaskListLookupIndexes } from './tasksListHelpers';
 
-export function TaskMobileCard(props: {
+export function TaskMobileCard({
+  task,
+  lookupIndexes,
+}: {
   task: SyncTask;
-  drives: DriveRecord[];
-  pools: AccountPool[];
-  accounts: GoogleAccount[];
-  activeJobs: ActiveJob[];
   lookupIndexes?: TaskListLookupIndexes;
-  runningTaskId: string;
-  runningLabel: string;
-  onEditTask: (task: SyncTask) => void;
-  onCloneTask: (task: SyncTask) => void;
-  onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
-  onRefreshAll: () => Promise<void>;
-  onTriggerJobPoll: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
-  const {
-    task,
-    drives,
-    pools,
-    accounts,
-    activeJobs,
-    lookupIndexes,
-    runningTaskId,
-    runningLabel,
-    onEditTask,
-    onCloneTask,
-    onRunTask,
-    onRefreshAll,
-    onTriggerJobPoll,
-    notify,
-  } = props;
+  const { drives, pools, accounts, activeJobs, runningTaskId, runningLabel } =
+    useTasksListContext();
   const derived = deriveTaskRowState({
     task,
     drives,
@@ -108,7 +83,7 @@ export function TaskMobileCard(props: {
           onChange={(v) => {
             void runMutation(async () => {
               await tasksApi.updateTask(task.id, { ...task, enabled: v });
-              await onRefreshAll();
+              await refreshTasksDomain();
             }, notify);
           }}
         />
@@ -141,20 +116,10 @@ export function TaskMobileCard(props: {
             activeJob={derived.activeJob}
             isTaskBusy={derived.isTaskBusy}
             runningLabel={runningLabel}
-            onTriggerJobPoll={onTriggerJobPoll}
-            notify={notify}
             showSparkline={false}
           />
         </div>
-        <TaskActionButtons
-          task={task}
-          isTaskBusy={derived.isTaskBusy}
-          onRunTask={onRunTask}
-          onEditTask={onEditTask}
-          onCloneTask={onCloneTask}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
+        <TaskActionButtons task={task} isTaskBusy={derived.isTaskBusy} />
       </div>
     </div>
   );
@@ -162,35 +127,13 @@ export function TaskMobileCard(props: {
 
 export function TaskTableRow({
   task,
-  drives,
-  pools,
-  accounts,
-  activeJobs,
   lookupIndexes,
-  runningTaskId,
-  runningLabel,
-  onEditTask,
-  onCloneTask,
-  onRunTask,
-  onRefreshAll,
-  onTriggerJobPoll,
-  notify,
 }: {
   task: SyncTask;
-  drives: DriveRecord[];
-  pools: AccountPool[];
-  accounts: GoogleAccount[];
-  activeJobs: ActiveJob[];
   lookupIndexes?: TaskListLookupIndexes;
-  runningTaskId: string;
-  runningLabel: string;
-  onEditTask: (task: SyncTask) => void;
-  onCloneTask: (task: SyncTask) => void;
-  onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
-  onRefreshAll: () => Promise<void>;
-  onTriggerJobPoll: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const { drives, pools, accounts, activeJobs, runningTaskId, runningLabel } =
+    useTasksListContext();
   const derived = deriveTaskRowState({
     task,
     drives,
@@ -210,7 +153,7 @@ export function TaskTableRow({
           onChange={(v) => {
             void runMutation(async () => {
               await tasksApi.updateTask(task.id, { ...task, enabled: v });
-              await onRefreshAll();
+              await refreshTasksDomain();
             }, notify);
           }}
         />
@@ -229,18 +172,8 @@ export function TaskTableRow({
         activeJob={derived.activeJob}
         isTaskBusy={derived.isTaskBusy}
         runningLabel={runningLabel}
-        onTriggerJobPoll={onTriggerJobPoll}
-        notify={notify}
       />
-      <TaskActionsCell
-        task={task}
-        isTaskBusy={derived.isTaskBusy}
-        onRunTask={onRunTask}
-        onEditTask={onEditTask}
-        onCloneTask={onCloneTask}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
-      />
+      <TaskActionsCell task={task} isTaskBusy={derived.isTaskBusy} />
     </tr>
   );
 }

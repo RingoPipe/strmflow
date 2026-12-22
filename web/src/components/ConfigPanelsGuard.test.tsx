@@ -1,9 +1,10 @@
-import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { App } from '../App';
-import { ConfirmProvider } from './UiPrimitives';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import { SystemSettingsPanel } from './system-settings';
 import { NotifyPipelinesPanel } from './notify-pipelines';
 import { StoragePanel } from './StoragePanel';
@@ -54,7 +55,6 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
 
   it('SystemSettingsPanel disables save when clean, shows sticky bar on edit, resets allowlistText on discard, and syncs on JSON backup restore', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const initialConfig = makeConfig({
       server: {
         ...makeConfig().server,
@@ -62,24 +62,16 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
         outbound_allowlist: ['127.0.0.1', 'emby'],
       },
     });
+    installFetchRouter({
+      'PUT /api/config': (req: { body: AppConfig }) => structuredClone(req.body),
+    });
+    setAppDomainsStateForTest({ config: initialConfig });
 
-    function Wrapper() {
-      const [cfg, setCfg] = useState<AppConfig>(initialConfig);
-      return (
-        <ConfirmProvider>
-          <SystemSettingsPanel
-            config={cfg}
-            onSaveConfig={async (next) => {
-              // Simulate server normalizing response
-              setCfg(structuredClone(next));
-            }}
-            notify={notify}
-          />
-        </ConfirmProvider>
-      );
-    }
-
-    render(<Wrapper />);
+    render(
+      <ConfirmProvider>
+        <SystemSettingsPanel />
+      </ConfirmProvider>
+    );
 
     // Clean state: header save button disabled, sticky bar hidden
     const headerSaveBtn = screen.getByRole('button', { name: /保存当前设置/ });
@@ -130,7 +122,9 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     await user.upload(fileInput, file);
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '配置已恢复');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '配置已恢复' })
+      );
     });
 
     // Verify restored draft & allowlistText are synced and clean
@@ -146,13 +140,12 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
   it('NotifyPipelinesPanel, StoragePanel (shared_regex), and EmbyPluginPanel (webhook) track dirty state and discard cleanly', async () => {
     const user = userEvent.setup();
     const cfg = makeConfig();
-    const onSaveConfig = vi.fn(async () => {});
-    const notify = vi.fn();
+    setAppDomainsStateForTest({ config: cfg, tasks: [] });
 
     // 1. NotifyPipelinesPanel
     const notifyView = render(
       <ConfirmProvider>
-        <NotifyPipelinesPanel config={cfg} onSaveConfig={onSaveConfig} notify={notify} />
+        <NotifyPipelinesPanel />
       </ConfirmProvider>
     );
     const notifySaveBtn = screen.getByRole('button', { name: /保存配置/ });
@@ -169,7 +162,7 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     // 2. StoragePanel (shared_regex)
     const storageView = render(
       <ConfirmProvider>
-        <StoragePanel config={cfg} onSaveConfig={onSaveConfig} notify={notify} />
+        <StoragePanel />
       </ConfirmProvider>
     );
     await user.click(screen.getByRole('tab', { name: /Rclone 全局正则映射/ }));
@@ -185,7 +178,7 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     // 3. EmbyPluginPanel (webhook)
     const embyView = render(
       <ConfirmProvider>
-        <EmbyPluginPanel config={cfg} tasks={[]} onSaveConfig={onSaveConfig} notify={notify} />
+        <EmbyPluginPanel />
       </ConfirmProvider>
     );
     await user.click(screen.getByRole('tab', { name: /Webhook 回调与同步删除/ }));

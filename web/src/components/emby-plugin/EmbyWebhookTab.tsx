@@ -1,13 +1,8 @@
-import {
-  CopyButton,
-  FieldInput,
-  FormRow,
-  MetaTag,
-  Panel,
-  Switch,
-  btnSecondaryCls,
-  inputCls,
-} from '../UiPrimitives';
+import { CopyButton } from '../ui/CopyButton';
+import { FieldInput, FormRow, Switch } from '../ui/FormControls';
+import { MetaTag } from '../ui/PrecisionPrimitives';
+import { Panel } from '../ui/Layout';
+import { btnSecondaryCls, inputCls } from '../ui/styles';
 import type {
   EmbyServerWebhookUrl,
   EmbyWebhookConfig,

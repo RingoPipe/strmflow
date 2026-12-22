@@ -4,9 +4,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import { useFilePaneActions } from './useFilePaneActions';
+import { getToasts } from '../../../stores/toastStore';
 
 const localMedium = makeMedium({
   id: 'local:/data/strm',
@@ -66,7 +67,6 @@ function setupActions(
   const setBusyAction = vi.fn();
   const onAnyPaneShouldReload = vi.fn();
   const onMediaChanged = vi.fn().mockResolvedValue(undefined);
-  const notify = vi.fn();
 
   const hook = renderHook(
     () =>
@@ -85,7 +85,6 @@ function setupActions(
         setBusyAction,
         onAnyPaneShouldReload,
         onMediaChanged,
-        notify,
         ...overrides,
       }),
     { wrapper }
@@ -101,7 +100,6 @@ function setupActions(
     setBusyAction,
     onAnyPaneShouldReload,
     onMediaChanged,
-    notify,
   };
 }
 
@@ -135,7 +133,9 @@ describe('useFilePaneActions', () => {
       parent_id: '/data/strm/Movies',
       name: 'Action',
     });
-    expect(ok.notify).toHaveBeenCalledWith('success', '已新建文件夹「Action」');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已新建文件夹「Action」' })
+    );
     expect(ok.setMkdirName).toHaveBeenCalledWith('');
     expect(ok.setShowMkdir).toHaveBeenCalledWith(false);
     expect(ok.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
@@ -145,7 +145,9 @@ describe('useFilePaneActions', () => {
     await act(async () => {
       await ok.result.current.handleMkdir(makeFormEvent());
     });
-    expect(ok.notify).toHaveBeenCalledWith('error', 'already exists');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'already exists' })
+    );
     expect(ok.setMkdirBusy).toHaveBeenLastCalledWith(false);
   });
 
@@ -155,8 +157,7 @@ describe('useFilePaneActions', () => {
       .mockResolvedValueOnce({ ok: true })
       .mockRejectedValueOnce(new Error('invalid name'));
 
-    const { result, setRenameTarget, setRenameBusy, onAnyPaneShouldReload, notify } =
-      setupActions();
+    const { result, setRenameTarget, setRenameBusy, onAnyPaneShouldReload } = setupActions();
 
     await act(async () => {
       await result.current.handleSingleRename(makeFormEvent());
@@ -168,7 +169,9 @@ describe('useFilePaneActions', () => {
       item_id: 'i1',
       new_name: 'Renamed.mkv',
     });
-    expect(notify).toHaveBeenCalledWith('success', '已重命名为「Renamed.mkv」');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已重命名为「Renamed.mkv」' })
+    );
     expect(setRenameTarget).toHaveBeenCalledWith(null);
     expect(onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
     expect(setRenameBusy).toHaveBeenLastCalledWith(false);
@@ -176,7 +179,9 @@ describe('useFilePaneActions', () => {
     await act(async () => {
       await result.current.handleSingleRename(makeFormEvent());
     });
-    expect(notify).toHaveBeenCalledWith('error', 'invalid name');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'invalid name' })
+    );
   });
 
   it('gates handleDelete behind confirmation dialog and reports success, partial failure, and trash wording for GDrive', async () => {
@@ -211,7 +216,9 @@ describe('useFilePaneActions', () => {
       drive_id: '',
       item_ids: ['i1', 'i2'],
     });
-    expect(local.notify).toHaveBeenCalledWith('success', '已删除 2 个项目');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已删除 2 个项目' })
+    );
     expect(local.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
     expect(local.setBusyAction).toHaveBeenLastCalledWith(false);
     local.unmount();
@@ -226,7 +233,9 @@ describe('useFilePaneActions', () => {
     await user.click(screen.getByRole('button', { name: '移入回收站' }));
     await gdPromise;
 
-    expect(gd.notify).toHaveBeenCalledWith('error', '删除完成：成功 1，失败 1（locked）');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '删除完成：成功 1，失败 1（locked）' })
+    );
     expect(gd.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
   });
 
@@ -240,7 +249,7 @@ describe('useFilePaneActions', () => {
       .mockResolvedValueOnce({ succeeded: 2, failed: 0, errors: [], messages: [] })
       .mockRejectedValueOnce(new Error('network down'));
 
-    const { result, onAnyPaneShouldReload, notify, setBusyAction } = setupActions();
+    const { result, onAnyPaneShouldReload, setBusyAction } = setupActions();
     const target = { medium: 'gdrive', drive_id: 'drv-1', path: '/Archive', folder_id: 'f-arch' };
 
     // Copy selected items -> success
@@ -256,27 +265,35 @@ describe('useFilePaneActions', () => {
       dst_path: '/Archive',
       dst_folder_id: 'f-arch',
     });
-    expect(notify).toHaveBeenCalledWith('success', '已复制 2 个项目');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已复制 2 个项目' })
+    );
     expect(onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
 
     // Copy partial failure
     await act(async () => {
       await result.current.handleTransferSelectedTo('copy', target);
     });
-    expect(notify).toHaveBeenCalledWith('error', '复制完成：成功 1，失败 1（quota exceeded）');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '复制完成：成功 1，失败 1（quota exceeded）' })
+    );
 
     // Move success
     await act(async () => {
       await result.current.handleTransferSelectedTo('move', target);
     });
     expect(moveSpy).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('success', '已移动 2 个项目');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已移动 2 个项目' })
+    );
 
     // Move thrown error
     await act(async () => {
       await result.current.handleTransferSelectedTo('move', target);
     });
-    expect(notify).toHaveBeenCalledWith('error', 'network down');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'network down' })
+    );
     expect(setBusyAction).toHaveBeenLastCalledWith(false);
   });
 
@@ -287,7 +304,7 @@ describe('useFilePaneActions', () => {
       .mockResolvedValue({ succeeded: 1, failed: 0, errors: [], messages: ['已触发 Emby 刷新'] });
     const deleteRootSpy = vi.spyOn(fileManagerApi, 'fmDeleteRoot').mockResolvedValue({ ok: true });
 
-    const { result, notify, onMediaChanged } = setupActions();
+    const { result, onMediaChanged } = setupActions();
 
     // Uses selectedItems paths by default
     await act(async () => {
@@ -300,7 +317,9 @@ describe('useFilePaneActions', () => {
       refresh_rclone: false,
       refresh_emby: true,
     });
-    expect(notify).toHaveBeenCalledWith('success', '已触发 Emby 刷新');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已触发 Emby 刷新' })
+    );
 
     // Override paths take precedence
     await act(async () => {
@@ -332,13 +351,17 @@ describe('useFilePaneActions', () => {
       await result.current.handleCopyPath('/data/strm/Movies');
     });
     expect(writeText).toHaveBeenCalledWith('/data/strm/Movies');
-    expect(notify).toHaveBeenCalledWith('info', '已复制路径：/data/strm/Movies');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已复制路径：/data/strm/Movies' })
+    );
 
     writeText.mockRejectedValueOnce(new Error('denied'));
     await act(async () => {
       await result.current.handleCopyPath('/data/strm/Fail');
     });
-    expect(notify).toHaveBeenCalledWith('error', '复制路径失败：/data/strm/Fail');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '复制路径失败：/data/strm/Fail' })
+    );
   });
 
   it('guards handleDownloadArchive and handleDownloadDirect when activeMedium is null or items are empty', async () => {
@@ -355,7 +378,7 @@ describe('useFilePaneActions', () => {
     expect(downloadUrlSpy).not.toHaveBeenCalled();
     expect(clickSpy).not.toHaveBeenCalled();
     expect(noMedium.setBusyAction).not.toHaveBeenCalled();
-    expect(noMedium.notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
     noMedium.unmount();
 
     const emptyItems = setupActions({ activeMedium: localMedium });
@@ -367,7 +390,7 @@ describe('useFilePaneActions', () => {
     expect(downloadUrlSpy).not.toHaveBeenCalled();
     expect(clickSpy).not.toHaveBeenCalled();
     expect(emptyItems.setBusyAction).not.toHaveBeenCalled();
-    expect(emptyItems.notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('prepares archive downloads with zip_store default, triggers and cleans up hidden anchor, and resets busy state on error', async () => {
@@ -385,7 +408,7 @@ describe('useFilePaneActions', () => {
       })
       .mockRejectedValueOnce(new Error('archive failed'));
 
-    const { result, setBusyAction, notify } = setupActions({ activeMedium: gdriveMedium });
+    const { result, setBusyAction } = setupActions({ activeMedium: gdriveMedium });
 
     await act(async () => {
       await result.current.handleDownloadArchive([item1, item2]);
@@ -399,7 +422,12 @@ describe('useFilePaneActions', () => {
     });
     expect(setBusyAction).toHaveBeenNthCalledWith(1, true);
     expect(setBusyAction).toHaveBeenLastCalledWith(false);
-    expect(notify).toHaveBeenCalledWith('success', '开始打包下载「Movies.zip」（共 2 个文件）');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '开始打包下载「Movies.zip」（共 2 个文件）',
+      })
+    );
     expect(clickSpy).toHaveBeenCalledTimes(1);
 
     const anchor = document.body.querySelector('a[download="Movies.zip"]') as HTMLAnchorElement;
@@ -428,7 +456,9 @@ describe('useFilePaneActions', () => {
       item_ids: ['i1'],
       format: 'tar_gz',
     });
-    expect(notify).toHaveBeenCalledWith('error', 'archive failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'archive failed' })
+    );
     expect(setBusyAction).toHaveBeenLastCalledWith(false);
     expect(clickSpy).toHaveBeenCalledTimes(1);
   });
@@ -448,7 +478,9 @@ describe('useFilePaneActions', () => {
       drive_id: '',
       item_id: 'i1',
     });
-    expect(single.notify).toHaveBeenCalledWith('info', '开始下载「One.mkv」');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '开始下载「One.mkv」' })
+    );
     expect(clickSpy).toHaveBeenCalledTimes(1);
 
     const singleAnchor = document.body.querySelector('a[download="One.mkv"]') as HTMLAnchorElement;
@@ -468,7 +500,9 @@ describe('useFilePaneActions', () => {
     await act(async () => {
       await staggered.result.current.handleDownloadDirect([item1, item2, item3]);
     });
-    expect(staggered.notify).toHaveBeenCalledWith('info', '已发起 3 个文件的直接下载');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已发起 3 个文件的直接下载' })
+    );
     expect(clickSpy).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -551,7 +585,7 @@ describe('useFilePaneActions', () => {
       })
     );
 
-    const { result, notify } = setupActions({ activeMedium: localMedium });
+    const { result } = setupActions({ activeMedium: localMedium });
 
     await act(async () => {
       await result.current.handleDownloadDirect([item1, dirItem]);
@@ -562,7 +596,12 @@ describe('useFilePaneActions', () => {
       item_ids: ['i1', 'dir-1'],
       format: 'zip_store',
     });
-    expect(notify).toHaveBeenCalledWith('success', '开始打包下载「Folder.zip」（共 3 个文件）');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '开始打包下载「Folder.zip」（共 3 个文件）',
+      })
+    );
 
     await act(async () => {
       await result.current.handleDownloadDirect(sixItems);
@@ -573,7 +612,9 @@ describe('useFilePaneActions', () => {
       item_ids: sixItems.map((i) => i.id),
       format: 'zip_store',
     });
-    expect(notify).toHaveBeenCalledWith('success', '开始打包下载「Batch.zip」（共 6 个文件）');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '开始打包下载「Batch.zip」（共 6 个文件）' })
+    );
     expect(downloadUrlSpy).not.toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalledTimes(2);
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import {
   installFetchRouter,
   makeFmEntry,
@@ -46,7 +46,6 @@ function makeProps(overrides: Partial<FilePaneProps> = {}): FilePaneProps {
     isActivePane: true,
     onActivatePane: vi.fn(),
     media: [localMedium],
-    tasks: [],
     initialMediumId: localMedium.id,
     compact: false,
     peerLocation: null,
@@ -57,7 +56,6 @@ function makeProps(overrides: Partial<FilePaneProps> = {}): FilePaneProps {
     onAnyPaneShouldReload: vi.fn(),
     onMediaChanged: vi.fn().mockResolvedValue(undefined),
     onOpenAddRoot: vi.fn(),
-    notify: vi.fn(),
     ...overrides,
   };
 }

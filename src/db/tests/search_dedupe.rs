@@ -1592,3 +1592,119 @@ fn test_inspect_duplicate_siblings_summary_50k_latency_benchmark() {
         median_ms
     );
 }
+
+#[test]
+fn test_active_descendants_recursive_query_plan_uses_partial_parent_index() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("eqp_descendants.db")).unwrap();
+    let bdb = db.blocking();
+    let conn = bdb.read_conn().unwrap();
+
+    let assert_plan = |label: &str, plan: &[String]| {
+        let joined = plan.join(" | ");
+        let setup_idx = plan
+            .iter()
+            .position(|line| line.contains("SETUP"))
+            .unwrap_or_else(|| panic!("{label}: expected SETUP in query plan: {joined}"));
+        let recursive_idx = plan
+            .iter()
+            .position(|line| line.contains("RECURSIVE STEP"))
+            .unwrap_or_else(|| panic!("{label}: expected RECURSIVE STEP in query plan: {joined}"));
+        let setup_plan = plan[setup_idx + 1..recursive_idx].join(" | ");
+        let recursive_plan = plan[recursive_idx + 1..].join(" | ");
+        assert!(
+            setup_plan.contains("idx_nodes_drive_active_parent_name_dir")
+                || setup_plan.contains("idx_nodes_drive_parent_dir_name"),
+            "{label}: SETUP must use covering/partial drive+parent index; setup={setup_plan} (full={joined})"
+        );
+        assert!(
+            recursive_plan.contains("idx_nodes_drive_active_parent_name_dir")
+                || recursive_plan.contains("idx_nodes_drive_parent_dir_name"),
+            "{label}: RECURSIVE STEP must use covering/partial drive+parent index; recursive={recursive_plan} (full={joined})"
+        );
+        assert!(
+            !joined.contains("idx_nodes_parent"),
+            "{label}: must not fall back to idx_nodes_parent; plan={joined}"
+        );
+        assert!(
+            !joined.contains("SCAN n"),
+            "{label}: outer join must seek gd_nodes n by primary key; plan={joined}"
+        );
+        assert!(
+            !joined.contains("AUTOMATIC COVERING INDEX"),
+            "{label}: must not build an automatic covering index; plan={joined}"
+        );
+        assert!(
+            !joined.contains("USE TEMP B-TREE"),
+            "{label}: must avoid temporary B-tree; plan={joined}"
+        );
+    };
+
+    let mut single_stmt = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             WITH RECURSIVE sub(id, is_dir) AS (
+                 SELECT g.id, g.is_dir
+                 FROM gd_nodes g
+                 WHERE g.drive_id = ?1
+                   AND g.parent_id = ?2
+                   AND g.trashed = 0
+                   AND g.id != ?1
+                 UNION
+                 SELECT c.id, c.is_dir
+                 FROM sub s
+                 CROSS JOIN gd_nodes c
+                 WHERE s.is_dir = 1
+                   AND c.drive_id = ?1
+                   AND c.parent_id = s.id
+                   AND c.trashed = 0
+                   AND c.id != ?1
+             )
+             SELECT n.id, n.drive_id, n.parent_id, n.name, n.mime_type, n.is_dir, n.size,
+                    n.md5_checksum, n.modified_time, n.shortcut_target_id, n.shortcut_target_mime, n.trashed
+             FROM sub s
+             CROSS JOIN gd_nodes n
+             WHERE n.id = s.id",
+        )
+        .unwrap();
+    let single_plan: Vec<String> = single_stmt
+        .query_map(params!["drv_eqp", "p1"], |r| r.get::<_, String>(3))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_plan("single-root active descendants", &single_plan);
+
+    let mut multi_stmt = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             WITH RECURSIVE sub(id, is_dir) AS (
+                 SELECT g.id, g.is_dir
+                 FROM gd_nodes g
+                 WHERE g.drive_id = ?1
+                   AND g.parent_id IN (?2, ?3)
+                   AND g.trashed = 0
+                   AND g.id != ?1
+                 UNION
+                 SELECT c.id, c.is_dir
+                 FROM sub s
+                 CROSS JOIN gd_nodes c
+                 WHERE s.is_dir = 1
+                   AND c.drive_id = ?1
+                   AND c.parent_id = s.id
+                   AND c.trashed = 0
+                   AND c.id != ?1
+             )
+             SELECT n.id, n.drive_id, n.parent_id, n.name, n.mime_type, n.is_dir, n.size,
+                    n.md5_checksum, n.modified_time, n.shortcut_target_id, n.shortcut_target_mime, n.trashed
+             FROM sub s
+             CROSS JOIN gd_nodes n
+             WHERE n.id = s.id",
+        )
+        .unwrap();
+    let multi_plan: Vec<String> = multi_stmt
+        .query_map(params!["drv_eqp", "p1", "p2"], |r| r.get::<_, String>(3))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_plan("multi-root active descendants", &multi_plan);
+}

@@ -32,7 +32,4 @@ export interface AddAccountModalProps {
   onOAuthSessionChange?: (session: AddOAuthSessionState) => void;
   onClearOAuthSession?: () => void;
   onClose: () => void;
-  onRefreshConfig?: () => Promise<void>;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }

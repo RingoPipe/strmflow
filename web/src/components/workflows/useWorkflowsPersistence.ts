@@ -4,16 +4,15 @@ import { isAbortError } from '../../api/client';
 import { workflowsApi } from '../../api/workflows';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { getActiveJobsSessionEpoch } from '../../stores/activeJobsStore';
+import { triggerJobPoll } from '../../stores/appDomainsStore';
+import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
-import { useConfirm } from '../UiPrimitives';
-import type { WorkflowNotifyFn } from './types';
+import { useConfirm } from '../ui/confirmContext';
 import { useWorkflowHistory } from './useWorkflowHistory';
 import { buildBlankWorkflowPayload } from './workflowEditorHelpers';
 
 interface UseWorkflowsPersistenceOptions {
-  onTriggerJobPoll: () => void;
-  notify: WorkflowNotifyFn;
   onResetSelection: () => void;
   onWorkflowCreated: () => void;
   onShowRuns: () => void;
@@ -24,8 +23,6 @@ const ASYNC_RUN_POLL_DELAYS_MS = [
 ] as const;
 
 export function useWorkflowsPersistence({
-  onTriggerJobPoll,
-  notify,
   onResetSelection,
   onWorkflowCreated,
   onShowRuns,
@@ -150,7 +147,7 @@ export function useWorkflowsPersistence({
               matched.status === 'success' ? 'success' : 'info',
               `工作流「${wfName}」运行完成：${matched.summary}`
             );
-            onTriggerJobPoll();
+            triggerJobPoll();
             try {
               const updatedWorkflows = await workflowsApi.listWorkflows({ signal: ctrl.signal });
               if (
@@ -183,7 +180,7 @@ export function useWorkflowsPersistence({
 
       scheduleAttempt(0);
     },
-    [isSessionActive, notify, onShowRuns, onTriggerJobPoll]
+    [isSessionActive, onShowRuns]
   );
 
   useUnsavedChangesGuard(dirty, {
@@ -253,7 +250,7 @@ export function useWorkflowsPersistence({
         }
       }
     },
-    [activeId, loadRuns, notify, resetHistory]
+    [activeId, loadRuns, resetHistory]
   );
 
   const loadWorkflowsRef = useRef(loadWorkflows);
@@ -387,7 +384,7 @@ export function useWorkflowsPersistence({
     jobPollTimerRef.current = setTimeout(() => {
       jobPollTimerRef.current = null;
       if (!isSessionActive(sessionEpoch)) return;
-      onTriggerJobPoll();
+      triggerJobPoll();
     }, 250);
     try {
       const rec = await workflowsApi.runWorkflow(targetId);
@@ -397,7 +394,7 @@ export function useWorkflowsPersistence({
           'info',
           `工作流「${targetName}」已在后台启动，关闭页面也不会中断，可在运行日志和执行历史查看进度`
         );
-        onTriggerJobPoll();
+        triggerJobPoll();
         if (isSessionActive(sessionEpoch) && activeIdRef.current === targetId) {
           startRunPolling(targetId, targetName, rec.id);
         }
@@ -437,7 +434,7 @@ export function useWorkflowsPersistence({
         setRunning(false);
       }
       if (isSessionActive(sessionEpoch)) {
-        onTriggerJobPoll();
+        triggerJobPoll();
       }
     }
   };

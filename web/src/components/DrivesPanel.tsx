@@ -1,24 +1,13 @@
 import { useId } from 'react';
 import { Plus, Upload } from 'lucide-react';
-import type {
-  AccountDriveRole,
-  AccountPool,
-  ActiveJob,
-  DriveRecord,
-  GoogleAccount,
-  TaskFolderMapping,
-} from '../types';
-import {
-  LazyModalPresence,
-  PageHeader,
-  Skeleton,
-  TabPanel,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-} from './UiPrimitives';
-import type { AppDomainKey } from '../hooks/useAppDomains';
+import type { ActiveJob, TaskFolderMapping } from '../types';
+import { LazyModalPresence } from './ui/LazyModalPresence';
+import { PageHeader } from './ui/PageHeader';
+import { Skeleton } from './ui/Status';
+import { TabPanel, UnderlineTabs } from './ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls } from './ui/styles';
 import { useActiveJobsState } from '../stores/activeJobsStore';
+import { useAccountsDomain, useDrives } from '../stores/appDomainsStore';
 import { useSubPageTitle } from '../stores/pageTitleStore';
 import { DrivesListTab } from './drives/DrivesListTab';
 import { useDriveTree } from './drives/useDriveTree';
@@ -55,32 +44,20 @@ function TabLoadingFallback() {
 }
 
 export function DrivesPanel({
-  drives,
-  accounts,
-  pools = [],
-  accountDriveRoles = [],
   activeJobs: activeJobsProp,
   jobsFetchedAt: jobsFetchedAtProp,
   presetDupDriveId,
   onClearPresetDupDriveId,
-  onRefreshAll,
-  onTriggerJobPoll,
   onCreateTaskFromFolders,
-  notify,
 }: {
-  drives: DriveRecord[];
-  accounts: GoogleAccount[];
-  pools?: AccountPool[];
-  accountDriveRoles?: AccountDriveRole[];
   activeJobs?: ActiveJob[];
   jobsFetchedAt?: number;
   presetDupDriveId?: string;
   onClearPresetDupDriveId?: () => void;
-  onRefreshAll: (extraDomains?: AppDomainKey[]) => Promise<void>;
-  onTriggerJobPoll: () => void;
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const drives = useDrives();
+  const { accounts, pools, accountDriveRoles } = useAccountsDomain();
   const storeJobsState = useActiveJobsState();
   const activeJobs = activeJobsProp ?? storeJobsState.activeJobs;
   const jobsFetchedAt = jobsFetchedAtProp ?? storeJobsState.jobsFetchedAt;
@@ -93,10 +70,7 @@ export function DrivesPanel({
     jobsFetchedAt,
     presetDupDriveId,
     onClearPresetDupDriveId,
-    onRefreshAll,
-    onTriggerJobPoll,
     onCreateTaskFromFolders,
-    notify,
   });
 
   const tabsPrefix = useId();

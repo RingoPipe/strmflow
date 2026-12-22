@@ -1,14 +1,6 @@
 import type { AppConfig, WorkflowNode } from '../../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FieldTextarea,
-  FormField,
-  Switch,
-  inputCls,
-  selectCls,
-  textareaCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FieldTextarea, FormField, Switch } from '../../ui/FormControls';
+import { inputCls, selectCls, textareaCls } from '../../ui/styles';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 

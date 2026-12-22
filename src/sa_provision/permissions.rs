@@ -1,4 +1,3 @@
-use crate::gdrive::GoogleDriveHub;
 use crate::job_control::JobControl;
 use crate::models::{
     DriveAdminCheckItem, DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRevokeReport,
@@ -106,7 +105,12 @@ impl SaProvisionService {
             already_present_count: 0,
             error: String::new(),
         };
-        match self.gdrive.get_drive_admin_meta(acc, &drv.drive_id).await {
+        match self
+            .gdrive
+            .admin()
+            .get_drive_admin_meta(acc, &drv.drive_id)
+            .await
+        {
             Ok((can_manage, domain_only)) => {
                 item.can_manage_members = can_manage;
                 item.domain_users_only = domain_only;
@@ -116,7 +120,12 @@ impl SaProvisionService {
                 return item;
             }
         }
-        match self.gdrive.list_drive_permissions(acc, &drv.drive_id).await {
+        match self
+            .gdrive
+            .admin()
+            .list_drive_permissions(acc, &drv.drive_id)
+            .await
+        {
             Ok(perms) => {
                 item.total_members = perms.len();
                 item.group_members = perms
@@ -155,10 +164,12 @@ impl SaProvisionService {
         perm_type: &str,
         email: &str,
         target_role: &str,
+        control: Option<&JobControl>,
         report: &mut SaProvisionRunReport,
     ) -> Result<()> {
         let perms = self
             .gdrive
+            .admin()
             .list_drive_permissions(admin_acc, drive_id)
             .await?;
         let email_low = email.trim().to_lowercase();
@@ -168,6 +179,7 @@ impl SaProvisionService {
 
         let Some(existing) = existing else {
             self.gdrive
+                .admin()
                 .create_drive_permission(admin_acc, drive_id, perm_type, email, target_role)
                 .await?;
             report.drive_perms_created += 1;
@@ -179,7 +191,9 @@ impl SaProvisionService {
                     drive_name, email, perm_type, target_role
                 ),
             });
-            gentle_throttle_sleep(1000, 300).await;
+            if gentle_throttle_sleep(1000, 300, control).await {
+                report.cancelled = true;
+            }
             return Ok(());
         };
 
@@ -197,6 +211,7 @@ impl SaProvisionService {
         }
 
         self.gdrive
+            .admin()
             .update_drive_permission(admin_acc, drive_id, &existing.id, target_role)
             .await?;
         report.drive_perms_updated += 1;
@@ -208,7 +223,9 @@ impl SaProvisionService {
                 drive_name, email, existing.role, target_role
             ),
         });
-        gentle_throttle_sleep(900, 250).await;
+        if gentle_throttle_sleep(900, 250, control).await {
+            report.cancelled = true;
+        }
         Ok(())
     }
 
@@ -233,7 +250,9 @@ impl SaProvisionService {
                 let is_td = drv.is_team_drive;
                 join_set.spawn(async move {
                     let _p = permit;
-                    hub.probe_account_drive_role(&acc_c, &did, is_td).await
+                    hub.drive()
+                        .probe_account_drive_role(&acc_c, &did, is_td)
+                        .await
                 });
             }
         }
@@ -406,6 +425,7 @@ impl SaProvisionService {
     ) {
         let perms = match self
             .gdrive
+            .admin()
             .list_drive_permissions(admin_acc, &drv.drive_id)
             .await
         {
@@ -417,7 +437,7 @@ impl SaProvisionService {
                 return;
             }
         };
-        let matched = GoogleDriveHub::match_permissions_for_revoke(&perms, target_emails);
+        let matched = crate::gdrive::match_permissions_for_revoke(&perms, target_emails);
         for p in matched {
             self.revoke_single_permission(admin_acc, drv, p, dry_run, report)
                 .await;
@@ -449,6 +469,7 @@ impl SaProvisionService {
 
         match self
             .gdrive
+            .admin()
             .delete_drive_permission(admin_acc, &drv.drive_id, &perm.id)
             .await
         {
@@ -483,7 +504,7 @@ impl SaProvisionService {
                 });
             }
         }
-        gentle_throttle_sleep(750, 200).await;
+        gentle_throttle_sleep(750, 200, None).await;
     }
 }
 
@@ -492,6 +513,7 @@ mod drop_cancel_tests {
     use super::*;
     use crate::db::Database;
     use crate::engine::SyncCoordinator;
+    use crate::gdrive::GoogleDriveHub;
     use crate::integrations::IntegrationDispatcher;
     use crate::models::GoogleAuthType;
     use axum::{routing::get, Json, Router};

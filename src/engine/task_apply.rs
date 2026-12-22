@@ -1016,7 +1016,7 @@ impl SyncCoordinator {
         }
 
         // Surviving-sibling protection on rename/move: do NOT delete the old local
-        // STRM/meta if another live cloud duplicate still occupies `(old_parent_id, old_name)`!
+        // STRM/meta if another live cloud duplicate still occupies `(old_parent_id, old_name)`.
         if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
             stats.duplicate_siblings_spared += 1;
             if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
@@ -2441,7 +2441,9 @@ mod tests {
             watch_expiration: None,
             total_nodes: 0,
         };
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut expected_count = 2usize;
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut changes = vec![
             ResolvedCloudChange {
                 file_id: "f_norm".into(),

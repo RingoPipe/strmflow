@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { SaCleanupReport } from '../../../types';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import {
   installFetchRouter,
   jsonResponse,
@@ -11,6 +11,7 @@ import {
   makePool,
 } from '../../../test/fixtures';
 import { DirectSaCleanupModal } from './DirectSaCleanupModal';
+import { getToasts } from '../../../stores/toastStore';
 
 function makeCleanupReport(overrides: Partial<SaCleanupReport> = {}): SaCleanupReport {
   return {
@@ -72,7 +73,6 @@ function renderModal(overrides: Partial<React.ComponentProps<typeof DirectSaClea
 
   const onClose = vi.fn();
   const onCleaned = vi.fn().mockResolvedValue(undefined);
-  const notify = vi.fn();
 
   const view = render(
     <ConfirmProvider>
@@ -83,13 +83,12 @@ function renderModal(overrides: Partial<React.ComponentProps<typeof DirectSaClea
         drives={[drive]}
         onClose={onClose}
         onCleaned={onCleaned}
-        notify={notify}
         {...overrides}
       />
     </ConfirmProvider>
   );
 
-  return { ...view, onClose, onCleaned, notify };
+  return { ...view, onClose, onCleaned };
 }
 
 describe('DirectSaCleanupModal', () => {
@@ -112,7 +111,7 @@ describe('DirectSaCleanupModal', () => {
         });
       },
     });
-    const { notify, onCleaned } = renderModal();
+    const { onCleaned } = renderModal();
 
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
     expect(
@@ -157,9 +156,11 @@ describe('DirectSaCleanupModal', () => {
       delete_org_group: false,
       delete_pool: false,
     });
-    expect(notify).toHaveBeenCalledWith(
-      'success',
-      '联动清理完成：收回共享盘 1、移出群组 0、删 GCP SA 1、删本地 SA 2'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '联动清理完成：收回共享盘 1、移出群组 0、删 GCP SA 1、删本地 SA 2',
+      })
     );
   });
 
@@ -170,14 +171,16 @@ describe('DirectSaCleanupModal', () => {
       'POST /api/sa-provision/cleanup': () =>
         jsonResponse({ error: 'drive admin token expired' }, 500),
     });
-    const { notify, onClose } = renderModal();
+    const { onClose } = renderModal();
 
     await user.click(screen.getByRole('button', { name: /演练预览/ }));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith(
-        'error',
-        expect.stringContaining('drive admin token expired')
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('drive admin token expired'),
+        })
       );
     });
     expect(screen.queryByRole('button', { name: /确认执行清理/ })).not.toBeInTheDocument();

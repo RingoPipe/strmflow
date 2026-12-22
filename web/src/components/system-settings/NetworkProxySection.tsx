@@ -1,5 +1,6 @@
 import type { AppConfig } from '../../types';
-import { FieldInput, FieldTextarea, FormRow, Switch, inputCls } from '../UiPrimitives';
+import { FieldInput, FieldTextarea, FormRow, Switch } from '../ui/FormControls';
+import { inputCls } from '../ui/styles';
 
 interface NetworkProxySectionProps {
   draft: AppConfig;

@@ -3,8 +3,9 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount } from '../../../test/fixtures';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { PoolCopySaEmailsModal, PoolEditorModal, type EditingPoolDraft } from './PoolEditorModal';
+import { getToasts } from '../../../stores/toastStore';
 
 function makeDraft(overrides: Partial<EditingPoolDraft> = {}): EditingPoolDraft {
   return {
@@ -196,20 +197,12 @@ describe('PoolCopySaEmailsModal', () => {
     const user = userEvent.setup();
     const writeTextSpy = vi.spyOn(navigator.clipboard, 'writeText');
     const onClose = vi.fn();
-    const notify = vi.fn();
     const emails = Array.from(
       { length: 12 },
       (_, idx) => `sa-${idx + 1}@proj.iam.gserviceaccount.com`
     );
 
-    render(
-      <PoolCopySaEmailsModal
-        poolName="影视并发池"
-        emails={emails}
-        onClose={onClose}
-        notify={notify}
-      />
-    );
+    render(<PoolCopySaEmailsModal poolName="影视并发池" emails={emails} onClose={onClose} />);
 
     expect(
       screen.getByRole('heading', { name: '复制 SA 邮箱（每批 10 个） - 影视并发池' })
@@ -219,12 +212,16 @@ describe('PoolCopySaEmailsModal', () => {
 
     await user.click(screen.getByRole('button', { name: /复制全部 \(12\)/ }));
     expect(writeTextSpy).toHaveBeenCalledWith(emails.join(', '));
-    expect(notify).toHaveBeenCalledWith('success', '已复制 全部 12 个邮箱');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已复制 全部 12 个邮箱' })
+    );
 
     const batchCopyButtons = screen.getAllByRole('button', { name: /一键复制本批/ });
     await user.click(batchCopyButtons[1]);
     expect(writeTextSpy).toHaveBeenLastCalledWith(emails.slice(10).join(', '));
-    expect(notify).toHaveBeenLastCalledWith('success', '已复制 第 2 批 (2 个)');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'success', text: '已复制 第 2 批 (2 个)' })
+    );
 
     await user.click(screen.getByRole('button', { name: '关闭' }));
     expect(onClose).toHaveBeenCalledTimes(1);

@@ -7,7 +7,10 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../types';
-import { LazyModalPresence, Toolbar, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
+import { refreshAccountsDomain } from '../stores/appDomainsStore';
+import { LazyModalPresence } from './ui/LazyModalPresence';
+import { Toolbar } from './ui/Layout';
+import { btnPrimaryCls, btnSecondaryCls } from './ui/styles';
 import { PoolListSection } from './account-pool/PoolListSection';
 import { useAccountPools } from './account-pool/useAccountPools';
 import { PoolDeleteModal } from './accounts/modals/PoolDeleteModal';
@@ -26,17 +29,6 @@ const invalidAccountAuditModalLoader = createRetryableLazy(() =>
   }))
 );
 
-export {
-  DriveRoleBadge,
-  HealthBadge,
-  POOL_SCALE_PRESETS,
-  driveRoleMeta,
-  formatNodeScale,
-  recommendPoolSizing,
-  strategyLabel,
-} from './account-pool/poolScalePresets';
-export type { PoolScalePreset } from './account-pool/poolScalePresets';
-
 export function AccountPoolTab({
   accounts,
   pools,
@@ -44,9 +36,6 @@ export function AccountPoolTab({
   driveRoles = [],
   drives = [],
   activeJobs = [],
-  onTriggerJobPoll,
-  onRefreshAll,
-  notify,
 }: {
   accounts: GoogleAccount[];
   pools: AccountPool[];
@@ -54,9 +43,6 @@ export function AccountPoolTab({
   driveRoles?: AccountDriveRole[];
   drives?: DriveRecord[];
   activeJobs?: ActiveJob[];
-  onTriggerJobPoll?: () => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const ctrl = useAccountPools({
     accounts,
@@ -64,8 +50,6 @@ export function AccountPoolTab({
     healthList,
     driveRoles,
     drives,
-    onRefreshAll,
-    notify,
   });
 
   return (
@@ -98,7 +82,11 @@ export function AccountPoolTab({
                 )}
               </button>
             )}
-            <button type="button" onClick={() => void onRefreshAll()} className={btnSecondaryCls}>
+            <button
+              type="button"
+              onClick={() => void refreshAccountsDomain()}
+              className={btnSecondaryCls}
+            >
               <RefreshCw className="h-3.5 w-3.5" /> 刷新状态
             </button>
             <button type="button" onClick={ctrl.openNewPool} className={btnPrimaryCls}>
@@ -134,7 +122,6 @@ export function AccountPoolTab({
             poolName={copyEmailsModal.poolName}
             emails={copyEmailsModal.emails}
             onClose={() => ctrl.setCopyEmailsModal(null)}
-            notify={notify}
           />
         )}
       </LazyModalPresence>
@@ -159,7 +146,7 @@ export function AccountPoolTab({
           <LazyModalSlot
             loader={poolAuthAndCleanupModalLoader}
             open={open}
-            label="号池授权与全链路清理"
+            label="号池授权与清理"
             contextDescription="当前号池列表状态已保留"
             onClose={() => ctrl.setAuthModalState(null)}
             render={(PoolAuthAndCleanupModal) => (
@@ -171,10 +158,7 @@ export function AccountPoolTab({
                 accounts={accounts}
                 drives={drives}
                 activeJobs={activeJobs}
-                onTriggerJobPoll={onTriggerJobPoll}
                 onClose={() => ctrl.setAuthModalState(null)}
-                onRefreshAll={onRefreshAll}
-                notify={notify}
               />
             )}
           />
@@ -195,8 +179,7 @@ export function AccountPoolTab({
                 poolId={auditingPool.id}
                 poolName={auditingPool.name}
                 onClose={() => ctrl.setAuditingPool(null)}
-                onCleaned={onRefreshAll}
-                notify={notify}
+                onCleaned={refreshAccountsDomain}
               />
             )}
           />

@@ -1,56 +1,29 @@
 import { Loader2, RefreshCw } from 'lucide-react';
-import type { GoogleAccount, OrgGroupBrief } from '../../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
+import { useSaAuthContext } from './saAuthContext';
 import { formatOAuthAccountOptionLabel } from './saAuthHelpers';
-import type { SaAuthFieldErrors, SaAuthModeVariant } from './types';
 
-interface OrgGroupAuthSectionProps {
-  variant: SaAuthModeVariant;
-  oauthAccounts: GoogleAccount[];
-  orgGroupAccountId: string;
-  onOrgGroupAccountIdChange: (id: string) => void;
-  groupEmail: string;
-  onGroupEmailChange: (email: string) => void;
-  trimmedGroupEmail: string;
-  groupName: string;
-  onGroupNameChange?: (name: string) => void;
-  createGroupIfMissing: boolean;
-  onCreateGroupIfMissingChange?: (val: boolean) => void;
-  orgGroups: OrgGroupBrief[];
-  loadingOrgGroups: boolean;
-  onClearOrgGroups: () => void;
-  onLoadOrgGroups: (accountId: string) => Promise<void>;
-  fieldErrors?: SaAuthFieldErrors;
-}
-
-export function OrgGroupAuthSection({
-  variant,
-  oauthAccounts,
-  orgGroupAccountId,
-  onOrgGroupAccountIdChange,
-  groupEmail,
-  onGroupEmailChange,
-  trimmedGroupEmail,
-  groupName,
-  onGroupNameChange,
-  createGroupIfMissing,
-  onCreateGroupIfMissingChange,
-  orgGroups,
-  loadingOrgGroups,
-  onClearOrgGroups,
-  onLoadOrgGroups,
-  fieldErrors = {},
-}: OrgGroupAuthSectionProps) {
+export function OrgGroupAuthSection() {
+  const { variant, oauthAccounts, value, onChange, fieldErrors, state } = useSaAuthContext();
+  const {
+    orgGroupAccountId,
+    groupEmail,
+    groupName = 'StrmFlow SA Pool',
+    createGroupIfMissing = true,
+  } = value;
+  const trimmedGroupEmail = state.freeGroupInfo.trimmed;
+  const {
+    orgGroups,
+    loadingOrgGroups,
+    clearOrgGroups: onClearOrgGroups,
+    handleLoadOrgGroups: onLoadOrgGroups,
+  } = state;
+  const onOrgGroupAccountIdChange = (id: string) => onChange({ orgGroupAccountId: id });
+  const onGroupEmailChange = (email: string) => onChange({ groupEmail: email });
+  const onGroupNameChange = (name: string) => onChange({ groupName: name });
+  const onCreateGroupIfMissingChange = (val: boolean) => onChange({ createGroupIfMissing: val });
   if (variant === 'pool_modal') {
     return (
       <>

@@ -8,6 +8,7 @@ import { makeFmEntry } from '../../test/fixtures';
 import type { PaneLocation } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import { FilePaneSelectionBar } from './FilePaneSelectionBar';
+import { FilePaneProvider } from './context/FilePaneProvider';
 
 const selectedEntries: FmEntry[] = [
   makeFmEntry({ id: 'f1', name: 'One.mkv', path: '/data/strm/Movies/One.mkv' }),
@@ -68,7 +69,11 @@ describe('FilePaneSelectionBar', () => {
       listing: defaultListing,
     });
 
-    const { rerender } = render(<FilePaneSelectionBar ctrl={ctrl} />);
+    const { rerender } = render(
+      <FilePaneProvider ctrl={ctrl}>
+        <FilePaneSelectionBar />
+      </FilePaneProvider>
+    );
 
     expect(screen.queryByText(/已选/)).not.toBeInTheDocument();
     expect(
@@ -80,9 +85,11 @@ describe('FilePaneSelectionBar', () => {
 
     // Compact mode omits shortcut hint and null listing shows '-'
     rerender(
-      <FilePaneSelectionBar
+      <FilePaneProvider
         ctrl={createMockController({ selectedItems: [], compact: true, listing: null })}
-      />
+      >
+        <FilePaneSelectionBar />
+      </FilePaneProvider>
     );
     expect(screen.getByText('共 10 项（文件夹 3，文件 7）')).toBeInTheDocument();
     expect(screen.queryByText(/Ctrl\/Shift 多选/)).not.toBeInTheDocument();
@@ -97,7 +104,11 @@ describe('FilePaneSelectionBar', () => {
       canTransferToPeer: true,
     });
 
-    const { container } = render(<FilePaneSelectionBar ctrl={ctrl} />);
+    const { container } = render(
+      <FilePaneProvider ctrl={ctrl}>
+        <FilePaneSelectionBar />
+      </FilePaneProvider>
+    );
 
     expect(screen.getByText('已选 2 项')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '同步' })).not.toBeInTheDocument();
@@ -111,7 +122,7 @@ describe('FilePaneSelectionBar', () => {
     expect(ctrl.setSelectedIds).toHaveBeenCalledWith(new Set());
     expect(ctrl.anchorIdxRef.current).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: '智能重命名' }));
+    await user.click(screen.getByRole('button', { name: '批量重命名' }));
     expect(ctrl.setShowBatchRename).toHaveBeenCalledWith(true);
 
     await user.click(screen.getByRole('button', { name: '复制' }));
@@ -149,7 +160,11 @@ describe('FilePaneSelectionBar', () => {
       readOnly: false,
       canTransferToPeer: false,
     });
-    const { rerender } = render(<FilePaneSelectionBar ctrl={gdCtrl} />);
+    const { rerender } = render(
+      <FilePaneProvider ctrl={gdCtrl}>
+        <FilePaneSelectionBar />
+      </FilePaneProvider>
+    );
 
     await user.click(screen.getByRole('button', { name: '同步' }));
     expect(gdCtrl.setShowSyncModal).toHaveBeenCalledWith(true);
@@ -158,28 +173,32 @@ describe('FilePaneSelectionBar', () => {
 
     // Read-only hides mutating actions
     rerender(
-      <FilePaneSelectionBar
+      <FilePaneProvider
         ctrl={createMockController({ isGdrive: true, readOnly: true, canTransferToPeer: true })}
-      />
+      >
+        <FilePaneSelectionBar />
+      </FilePaneProvider>
     );
     expect(screen.getByRole('button', { name: '同步' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制到对侧' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '智能重命名' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '批量重命名' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '移动' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '移动到对侧' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '移入回收站' })).not.toBeInTheDocument();
 
     // Busy disables transfer and delete actions
     rerender(
-      <FilePaneSelectionBar
+      <FilePaneProvider
         ctrl={createMockController({
           isGdrive: false,
           readOnly: false,
           canTransferToPeer: true,
           busyAction: true,
         })}
-      />
+      >
+        <FilePaneSelectionBar />
+      </FilePaneProvider>
     );
     expect(screen.getByRole('button', { name: '复制' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '移动' })).toBeDisabled();
@@ -193,7 +212,11 @@ describe('FilePaneSelectionBar', () => {
     const user = userEvent.setup();
     const ctrl = createMockController();
 
-    render(<FilePaneSelectionBar ctrl={ctrl} />);
+    render(
+      <FilePaneProvider ctrl={ctrl}>
+        <FilePaneSelectionBar />
+      </FilePaneProvider>
+    );
 
     const trigger = screen.getByRole('button', { name: '打包下载' });
     await user.click(trigger);

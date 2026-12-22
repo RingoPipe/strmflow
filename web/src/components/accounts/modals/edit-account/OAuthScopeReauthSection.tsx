@@ -1,16 +1,12 @@
 import { useId } from 'react';
 import { ExternalLink } from 'lucide-react';
-import {
-  AlertBanner,
-  CollapsiblePanel,
-  CopyButton,
-  DisclosureButton,
-  DisclosureChevron,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-  inputCls,
-} from '../../../UiPrimitives';
+import { AlertBanner } from '../../../ui/AlertBanner';
+import { CollapsiblePanel, DisclosureChevron } from '../../../ui/CollapsiblePanel';
+import { CopyButton } from '../../../ui/CopyButton';
+import { DisclosureButton } from '../../../ui/DisclosureButton';
+import { Switch } from '../../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../../ui/ToggleButtonGroup';
+import { inputCls } from '../../../ui/styles';
 import type { DriveScopeChoice } from '../../oauthScopeHelpers';
 import { DRIVE_SCOPE_OPTIONS, RCLONE_LOCAL_REDIRECT_URI } from './editAccountHelpers';
 import type { EditAccountBusyAction, EditingAccountState } from './editAccountTypes';

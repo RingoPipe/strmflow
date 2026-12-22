@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { formatPerAccountLoad } from '../../utils/streamCalibration';
-import { CollapsiblePanel, FormRow } from '../UiPrimitives';
+import { CollapsiblePanel } from '../ui/CollapsiblePanel';
+import { FormRow } from '../ui/FormControls';
 import { ManualStreamInput, StreamModeHeader, StreamPolicyWarning } from './StreamPolicyControls';
 import { computeDedupeWritePolicy } from './streamPolicyHelpers';
 import type { DedupeWriteStreamPolicyProps } from './streamPolicyTypes';

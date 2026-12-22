@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { TabPanel } from '../../UiPrimitives';
+import { TabPanel } from '../../ui/UnderlineTabs';
 import { InspectorHeader } from './InspectorHeader';
 
 function ControlledInspectorTabs({ onRefresh = vi.fn() }: { onRefresh?: () => void }) {

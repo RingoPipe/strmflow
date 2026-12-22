@@ -1,17 +1,15 @@
 import { FolderPlus, Plus, Trash2, X } from 'lucide-react';
 import type { AppConfig, DriveRecord, SyncTask, TaskFolderMapping } from '../../types';
+import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
+import { ScrollableTable } from '../ui/ScrollableTable';
 import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  ScrollableTable,
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
   selectCls,
   tableThCls,
-} from '../UiPrimitives';
+} from '../ui/styles';
 import { getEffectiveMappings } from './taskFormHelpers';
 import { type TaskFieldErrors, getMissingMountCheckError } from './useTaskEditor';
 

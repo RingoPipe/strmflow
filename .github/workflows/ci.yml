@@ -28,6 +28,6 @@ jobs:
     name: CI Checks
     uses: ./.github/workflows/ci-checks.yml
     with:
-      run_windows: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      run_windows: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
       upload_web_dist: false
-      run_coverage: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      run_coverage: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}

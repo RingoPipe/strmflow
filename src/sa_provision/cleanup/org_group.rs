@@ -97,6 +97,7 @@ impl SaProvisionService {
         );
         let members = match self
             .gdrive
+            .admin()
             .org_list_group_members(org_acc, ge_trimmed)
             .await
         {
@@ -146,6 +147,7 @@ impl SaProvisionService {
             );
             match self
                 .gdrive
+                .admin()
                 .org_remove_group_member(org_acc, ge_trimmed, mem)
                 .await
             {
@@ -172,7 +174,10 @@ impl SaProvisionService {
                     });
                 }
             }
-            gentle_throttle_sleep(400, 150).await;
+            if gentle_throttle_sleep(400, 150, ctx.ctrl.map(std::sync::Arc::as_ref)).await {
+                report.cancelled = true;
+                break;
+            }
         }
 
         let stage_ok = report.errors.len() == errors_before;
@@ -220,7 +225,12 @@ impl SaProvisionService {
             0,
             Some(1),
         );
-        match self.gdrive.org_delete_group(org_acc, ge_trimmed).await {
+        match self
+            .gdrive
+            .admin()
+            .org_delete_group(org_acc, ge_trimmed)
+            .await
+        {
             Ok(()) => {
                 report.org_group_deleted = true;
                 report.steps.push(SaProvisionStepLog {

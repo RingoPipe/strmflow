@@ -2,8 +2,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { LogsCenterPanel } from './LogsCenterPanel';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import { seedSseLogs, syncSseConnection } from '../stores/sseLogStore';
+import { getToasts } from '../stores/toastStore';
 import { MockEventSource } from '../test/setup';
 import { installFetchRouter } from '../test/fixtures';
 
@@ -20,7 +21,7 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
 
     render(
       <ConfirmProvider>
-        <LogsCenterPanel mode="logs" notify={vi.fn()} />
+        <LogsCenterPanel mode="logs" />
       </ConfirmProvider>
     );
 
@@ -73,7 +74,7 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
       }),
     });
 
-    render(<LogsCenterPanel mode="records" notify={vi.fn()} />);
+    render(<LogsCenterPanel mode="records" />);
 
     const tablist = screen.getByRole('tablist', { name: '执行记录视图' });
     expect(tablist).toBeInTheDocument();
@@ -108,7 +109,7 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
 
     render(
       <ConfirmProvider>
-        <LogsCenterPanel mode="logs" notify={vi.fn()} />
+        <LogsCenterPanel mode="logs" />
       </ConfirmProvider>
     );
 
@@ -143,7 +144,6 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
       configurable: true,
       value: { writeText },
     });
-    const notify = vi.fn();
 
     syncSseConnection(true);
     const es = MockEventSource.instances[MockEventSource.instances.length - 1];
@@ -167,7 +167,7 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
 
     render(
       <ConfirmProvider>
-        <LogsCenterPanel mode="logs" notify={notify} />
+        <LogsCenterPanel mode="logs" />
       </ConfirmProvider>
     );
 
@@ -243,7 +243,9 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
       expect(writeText).toHaveBeenCalledTimes(1);
     });
     expect(writeText.mock.calls[0][0]).toContain('[ERROR] [strm_sync] error event');
-    expect(notify).toHaveBeenCalledWith('success', '已复制 1 条日志');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已复制 1 条日志' })
+    );
 
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
@@ -265,7 +267,9 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     expect(createUrlMock).toHaveBeenCalledTimes(1);
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(revokeUrlMock).toHaveBeenCalledWith('blob:mock-log');
-    expect(notify).toHaveBeenCalledWith('success', '已导出 1 条日志');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已导出 1 条日志' })
+    );
 
     Object.defineProperty(URL, 'createObjectURL', {
       configurable: true,
@@ -282,7 +286,6 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
 
   it('guards clear buffer behind ConfirmDialog and reports success or API error via notify', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     let failClear = false;
 
     const calls = installFetchRouter({
@@ -309,7 +312,7 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
 
     render(
       <ConfirmProvider>
-        <LogsCenterPanel mode="logs" notify={notify} />
+        <LogsCenterPanel mode="logs" />
       </ConfirmProvider>
     );
 
@@ -326,7 +329,9 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     await user.click(screen.getByRole('button', { name: /清空缓冲/ }));
     await user.click(await screen.findByRole('button', { name: '确认清空' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('clear failed'));
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: expect.stringContaining('clear failed') })
+      );
     });
     expect(screen.getByText('to-be-cleared')).toBeInTheDocument();
 
@@ -335,7 +340,9 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     await user.click(screen.getByRole('button', { name: /清空缓冲/ }));
     await user.click(await screen.findByRole('button', { name: '确认清空' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '已清空运行日志缓冲');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已清空运行日志缓冲' })
+      );
     });
     expect(screen.getByText('暂无日志')).toBeInTheDocument();
   });
@@ -358,7 +365,7 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
 
     render(
       <ConfirmProvider>
-        <LogsCenterPanel mode="logs" notify={vi.fn()} />
+        <LogsCenterPanel mode="logs" />
       </ConfirmProvider>
     );
 

@@ -1,15 +1,6 @@
-import type { AppConfig, EmbyServerConfig, MoviePilotConfig, SyncTask } from '../../types';
+import type { AppConfig, EmbyServerConfig, MoviePilotConfig } from '../../types';
 
 export type EmbyPluginTab = 'servers' | 'refresh' | 'webhook' | 'moviepilot';
-
-type EmbyNotifyFn = (type: 'success' | 'error' | 'info', msg: string) => void;
-
-export interface EmbyPluginPanelProps {
-  config: AppConfig;
-  tasks: SyncTask[];
-  onSaveConfig: (next: AppConfig) => Promise<void>;
-  notify: EmbyNotifyFn;
-}
 
 export interface EmbyServerWebhookUrl {
   serverId: string;

@@ -4,8 +4,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../types';
 import { authApi } from '../../api/auth';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useDriveJobs } from './useDriveJobs';
+import { registerJobPollTrigger } from '../../stores/appDomainsStore';
+import { getToasts } from '../../stores/toastStore';
 
 function makeJob(overrides: Partial<ActiveJob> = {}): ActiveJob {
   return {
@@ -48,8 +50,6 @@ describe('useDriveJobs', () => {
       () =>
         useDriveJobs({
           activeJobs: [incJob, pullJob, dedupeJob, otherJob, drv2Inc, drv2Dedupe],
-          triggerJobPoll: vi.fn(),
-          notify: vi.fn(),
         }),
       { wrapper }
     );
@@ -68,12 +68,9 @@ describe('useDriveJobs', () => {
 
   it('clears pendingJobs when matching active job arrives or after 15s timeout', () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(100_000);
-    const triggerJobPoll = vi.fn();
-    const notify = vi.fn();
 
     const { result, rerender } = renderHook(
-      ({ activeJobs }: { activeJobs: ActiveJob[] }) =>
-        useDriveJobs({ activeJobs, triggerJobPoll, notify }),
+      ({ activeJobs }: { activeJobs: ActiveJob[] }) => useDriveJobs({ activeJobs }),
       {
         initialProps: { activeJobs: [] as ActiveJob[] },
         wrapper,
@@ -105,26 +102,27 @@ describe('useDriveJobs', () => {
     const pauseSpy = vi.spyOn(authApi, 'pauseJob').mockResolvedValue({ ok: true });
     const resumeSpy = vi.spyOn(authApi, 'resumeJob').mockResolvedValue({ ok: true });
     const triggerJobPoll = vi.fn();
-    const notify = vi.fn();
+    registerJobPollTrigger(triggerJobPoll);
     const job = makeJob({ id: 'job-42', target_name: 'Movies Drive' });
 
-    const { result } = renderHook(
-      () => useDriveJobs({ activeJobs: [job], triggerJobPoll, notify }),
-      { wrapper }
-    );
+    const { result } = renderHook(() => useDriveJobs({ activeJobs: [job] }), { wrapper });
 
     await act(async () => {
       await result.current.controlDriveJob(job, 'pause');
     });
     expect(pauseSpy).toHaveBeenCalledWith('job-42');
-    expect(notify).toHaveBeenCalledWith('info', '已暂停「Movies Drive」');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已暂停「Movies Drive」' })
+    );
     expect(triggerJobPoll).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       await result.current.controlDriveJob(job, 'resume');
     });
     expect(resumeSpy).toHaveBeenCalledWith('job-42');
-    expect(notify).toHaveBeenCalledWith('info', '已继续「Movies Drive」');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已继续「Movies Drive」' })
+    );
     expect(triggerJobPoll).toHaveBeenCalledTimes(2);
   });
 
@@ -132,13 +130,10 @@ describe('useDriveJobs', () => {
     const user = userEvent.setup();
     const cancelSpy = vi.spyOn(authApi, 'cancelJob').mockResolvedValue({ ok: true });
     const triggerJobPoll = vi.fn();
-    const notify = vi.fn();
+    registerJobPollTrigger(triggerJobPoll);
     const job = makeJob({ id: 'job-77', target_name: 'Anime Drive', action_label: '一键整合' });
 
-    const { result } = renderHook(
-      () => useDriveJobs({ activeJobs: [job], triggerJobPoll, notify }),
-      { wrapper }
-    );
+    const { result } = renderHook(() => useDriveJobs({ activeJobs: [job] }), { wrapper });
 
     // Dismiss confirmation dialog -> no cancel API call
     let pendingPromise: Promise<void>;
@@ -166,26 +161,27 @@ describe('useDriveJobs', () => {
     await waitFor(() => {
       expect(cancelSpy).toHaveBeenCalledWith('job-77');
     });
-    expect(notify).toHaveBeenCalledWith('info', '正在安全停止「Anime Drive」...');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '正在安全停止「Anime Drive」...' })
+    );
     expect(triggerJobPoll).toHaveBeenCalledTimes(1);
   });
 
   it('surfaces API errors without triggering job poll', async () => {
     vi.spyOn(authApi, 'pauseJob').mockRejectedValue(new Error('任务不存在'));
     const triggerJobPoll = vi.fn();
-    const notify = vi.fn();
+    registerJobPollTrigger(triggerJobPoll);
     const job = makeJob({ id: 'job-err' });
 
-    const { result } = renderHook(
-      () => useDriveJobs({ activeJobs: [job], triggerJobPoll, notify }),
-      { wrapper }
-    );
+    const { result } = renderHook(() => useDriveJobs({ activeJobs: [job] }), { wrapper });
 
     await act(async () => {
       await result.current.controlDriveJob(job, 'pause');
     });
 
-    expect(notify).toHaveBeenCalledWith('error', '任务不存在');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '任务不存在' })
+    );
     expect(triggerJobPoll).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,4 @@
 use super::ProvisionJobCtx;
-use crate::gdrive::GoogleDriveHub;
 use crate::models::{
     DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRunReport, SaProvisionRunReq,
     SaProvisionStepLog,
@@ -137,6 +136,7 @@ impl SaProvisionService {
         );
         let group_handle = self
             .gdrive
+            .admin()
             .org_ensure_group(&org_acc, ge, &req.group_name, req.create_group_if_missing)
             .await?;
         let ci_res = if group_handle.starts_with("groups/") {
@@ -219,12 +219,16 @@ impl SaProvisionService {
             );
             match self
                 .gdrive
+                .admin()
                 .org_add_group_member(org_acc, ge, ci_res, email)
                 .await
             {
                 Ok(true) => {
                     report.group_members_added += 1;
-                    gentle_throttle_sleep(550, 200).await;
+                    if gentle_throttle_sleep(550, 200, Some(ctx.ctrl)).await {
+                        report.cancelled = true;
+                        break;
+                    }
                 }
                 Ok(false) => {
                     report.group_members_skipped += 1;
@@ -282,11 +286,17 @@ impl SaProvisionService {
                     "group",
                     ge,
                     norm_role,
+                    Some(ctx.ctrl),
                     report,
                 )
                 .await
             {
-                Ok(()) => granted_any = true,
+                Ok(()) => {
+                    granted_any = true;
+                    if report.cancelled {
+                        break;
+                    }
+                }
                 Err(e) => {
                     let msg = format!(
                         "授权{}到网盘「{}」失败: {}",
@@ -378,6 +388,7 @@ impl SaProvisionService {
         let target_count = report.target_sa_emails.len();
         match self
             .gdrive
+            .admin()
             .get_drive_admin_meta(admin_acc, &drv.drive_id)
             .await
         {
@@ -407,6 +418,7 @@ impl SaProvisionService {
 
         let existing_perms = match self
             .gdrive
+            .admin()
             .list_drive_permissions(admin_acc, &drv.drive_id)
             .await
         {
@@ -431,7 +443,7 @@ impl SaProvisionService {
             .filter(|em| !existing_by_email.contains_key(&em.to_lowercase()))
             .count();
         if let Err(e) =
-            GoogleDriveHub::check_drive_member_headroom(existing_perms.len(), new_unique, 595)
+            crate::gdrive::check_drive_member_headroom(existing_perms.len(), new_unique, 595)
         {
             let msg = format!("网盘「{}」：{}", drv.drive_name, e);
             report.errors.push(msg.clone());
@@ -473,6 +485,7 @@ impl SaProvisionService {
                     email,
                     norm_role,
                     existing,
+                    Some(ctx.ctrl),
                     &mut drv_created,
                     &mut drv_updated,
                     &mut drv_skipped,
@@ -481,6 +494,9 @@ impl SaProvisionService {
                 .await
             {
                 granted_any = true;
+            }
+            if report.cancelled {
+                break;
             }
         }
 
@@ -503,6 +519,7 @@ impl SaProvisionService {
         email: &str,
         norm_role: &str,
         existing: Option<&DrivePermissionBrief>,
+        control: Option<&crate::job_control::JobControl>,
         drv_created: &mut usize,
         drv_updated: &mut usize,
         drv_skipped: &mut usize,
@@ -516,6 +533,7 @@ impl SaProvisionService {
             }
             let ok = match self
                 .gdrive
+                .admin()
                 .update_drive_permission(admin_acc, &drv.drive_id, &ex.id, norm_role)
                 .await
             {
@@ -532,12 +550,15 @@ impl SaProvisionService {
                     false
                 }
             };
-            gentle_throttle_sleep(950, 250).await;
+            if gentle_throttle_sleep(950, 250, control).await {
+                report.cancelled = true;
+            }
             return ok;
         }
 
         let ok = match self
             .gdrive
+            .admin()
             .create_drive_permission(admin_acc, &drv.drive_id, "user", email, norm_role)
             .await
         {
@@ -554,7 +575,9 @@ impl SaProvisionService {
                 false
             }
         };
-        gentle_throttle_sleep(1050, 300).await;
+        if gentle_throttle_sleep(1050, 300, control).await {
+            report.cancelled = true;
+        }
         ok
     }
 }

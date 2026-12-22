@@ -8,20 +8,18 @@ import type {
 } from '../../types';
 import { accountsApi } from '../../api/accounts';
 import { drivesApi } from '../../api/drives';
+import { refreshAccountsDomain } from '../../stores/appDomainsStore';
+import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
-import {
-  CapsuleBar,
-  Checkbox,
-  MetricStrip,
-  MetricStripCell,
-  Panel,
-  RingGauge,
-  ScrollableTable,
-  btnGhostCls,
-  tableThCls,
-  useConfirm,
-} from '../UiPrimitives';
+import { CapsuleBar } from '../ui/CapsuleBar';
+import { Checkbox } from '../ui/FormControls';
+import { MetricStrip, MetricStripCell } from '../ui/PrecisionPrimitives';
+import { Panel } from '../ui/Layout';
+import { RingGauge } from '../ui/RingGauge';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { btnGhostCls, tableThCls } from '../ui/styles';
+import { useConfirm } from '../ui/confirmContext';
 import { isServiceAccount } from '../accounts/accountFilters';
 import type { DiscoveredDrivesData } from '../accounts/modals/DiscoveredDrivesModal';
 import { useIsMobile } from '../../hooks/useMediaQuery';
@@ -30,7 +28,6 @@ import { AccountListPagination } from './AccountListPagination';
 import { AccountMobileCard, AccountTableRow } from './AccountTableRow';
 import { SelectedSaBatchBar } from './SelectedSaBatchBar';
 import { buildHealthMap, findPersonalDrive } from './accountListHelpers';
-import type { NotifyFn } from './types';
 import type { AccountListState } from './useAccountListState';
 
 interface AccountsListTabProps {
@@ -45,8 +42,6 @@ interface AccountsListTabProps {
   onEditAccount: (account: GoogleAccount) => void;
   onOpenDirectCleanup: (targets: GoogleAccount[]) => void;
   onDiscoveredDrives: (data: DiscoveredDrivesData) => void;
-  onRefreshAll: () => Promise<void>;
-  notify: NotifyFn;
 }
 
 export function AccountsListTab({
@@ -61,8 +56,6 @@ export function AccountsListTab({
   onEditAccount,
   onOpenDirectCleanup,
   onDiscoveredDrives,
-  onRefreshAll,
-  notify,
 }: AccountsListTabProps) {
   const confirmDialog = useConfirm();
   const [busyAccountId, setBusyAccountId] = useState('');
@@ -89,19 +82,16 @@ export function AccountsListTab({
         setBusyAccountId('');
       }
     },
-    [notify, onDiscoveredDrives]
+    [onDiscoveredDrives]
   );
 
-  const handleResetHealth = useCallback(
-    async (acc: GoogleAccount) => {
-      await runMutation(async () => {
-        await accountsApi.resetAccountHealth(acc.id);
-        notify('info', `已重置「${acc.name}」的调度状态`);
-        await onRefreshAll();
-      }, notify);
-    },
-    [notify, onRefreshAll]
-  );
+  const handleResetHealth = useCallback(async (acc: GoogleAccount) => {
+    await runMutation(async () => {
+      await accountsApi.resetAccountHealth(acc.id);
+      notify('info', `已重置「${acc.name}」的调度状态`);
+      await refreshAccountsDomain();
+    }, notify);
+  }, []);
 
   const handleRemovePersonalDrive = useCallback(
     async (personalDrive: DriveRecord) => {
@@ -117,12 +107,12 @@ export function AccountsListTab({
       try {
         await drivesApi.deleteDrive(personalDrive.drive_id);
         notify('info', '已取消添加个人云端硬盘');
-        await onRefreshAll();
+        await refreshAccountsDomain();
       } catch (e: unknown) {
         notify('error', getErrorMessage(e));
       }
     },
-    [confirmDialog, notify, onRefreshAll]
+    [confirmDialog]
   );
 
   const handleAddPersonalDrive = useCallback(
@@ -135,12 +125,12 @@ export function AccountsListTab({
           is_team_drive: false,
         });
         notify('success', '已添加个人云端硬盘');
-        await onRefreshAll();
+        await refreshAccountsDomain();
       } catch (e: unknown) {
         notify('error', getErrorMessage(e));
       }
     },
-    [config.google.personal_drive_alias, notify, onRefreshAll]
+    [config.google.personal_drive_alias]
   );
 
   const handleDeleteAccount = useCallback(
@@ -157,10 +147,10 @@ export function AccountsListTab({
       await runMutation(async () => {
         await accountsApi.deleteAccount(acc.id);
         notify('info', '账号已删除并从号池移出');
-        await onRefreshAll();
+        await refreshAccountsDomain();
       }, notify);
     },
-    [confirmDialog, notify, onRefreshAll]
+    [confirmDialog]
   );
 
   const healthStats = useMemo(() => {

@@ -1,16 +1,10 @@
 import { useId } from 'react';
 import { ArrowDown, ArrowUp, SlidersHorizontal } from 'lucide-react';
 import type { CloudLinkType, StrmMode } from '../../../types';
-import {
-  CollapsiblePanel,
-  DisclosureButton,
-  DisclosureChevron,
-  FieldInput,
-  FieldSelect,
-  FormField,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
+import { DisclosureButton } from '../../ui/DisclosureButton';
+import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
+import { inputCls, selectCls } from '../../ui/styles';
 import type { SyncCloudFormFields, SyncCloudState } from './useSyncCloudModal';
 
 export function SyncCloudAdvancedSection({

@@ -3,7 +3,9 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../../types';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
+import { registerJobPollTrigger } from '../../../stores/appDomainsStore';
+import { getToasts } from '../../../stores/toastStore';
 import {
   installFetchRouter,
   jsonResponse,
@@ -14,11 +16,12 @@ import {
 } from '../../../test/fixtures';
 import { TasksListTable } from '../TasksListTable';
 import * as tasksListHelpers from './tasksListHelpers';
-import type { TasksListTableProps } from './tasksListTypes';
+import { TasksListProvider } from './TasksListProvider';
+import type { TasksListContextValue } from './tasksListContext';
 
-function renderTable(overrides: Partial<TasksListTableProps> = {}) {
+function renderTable(overrides: Partial<TasksListContextValue> = {}) {
   const defaultTask = makeTask();
-  const props: TasksListTableProps = {
+  const props: TasksListContextValue = {
     tasks: [defaultTask],
     filtered: [defaultTask],
     drives: [makeDrive()],
@@ -30,6 +33,7 @@ function renderTable(overrides: Partial<TasksListTableProps> = {}) {
     driveFilter: '',
     runningTaskId: '',
     runningLabel: '',
+    syncingAll: false,
     onKwChange: vi.fn(),
     onStatusFilterChange: vi.fn(),
     onDriveFilterChange: vi.fn(),
@@ -37,19 +41,29 @@ function renderTable(overrides: Partial<TasksListTableProps> = {}) {
     onEditTask: vi.fn(),
     onCloneTask: vi.fn(),
     onRunTask: vi.fn(),
-    onRefreshAll: vi.fn().mockResolvedValue(undefined),
-    onTriggerJobPoll: vi.fn(),
-    notify: vi.fn(),
     ...overrides,
   };
 
   const utils = render(
     <ConfirmProvider>
-      <TasksListTable {...props} />
+      <TasksListProvider value={props}>
+        <TasksListTable />
+      </TasksListProvider>
     </ConfirmProvider>
   );
 
-  return { ...utils, props };
+  return {
+    ...utils,
+    props,
+    rerenderWith: (patch: Partial<TasksListContextValue>) =>
+      utils.rerender(
+        <ConfirmProvider>
+          <TasksListProvider value={{ ...props, ...patch }}>
+            <TasksListTable />
+          </TasksListProvider>
+        </ConfirmProvider>
+      ),
+  };
 }
 
 describe('TasksListTable', () => {
@@ -127,6 +141,8 @@ describe('TasksListTable', () => {
     const calls = installFetchRouter({
       'PUT /api/tasks/task-7': (req) => req.body,
       'DELETE /api/tasks/task-7': () => ({ ok: true }),
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
     });
 
     const { props } = renderTable({ tasks: [task], filtered: [task] });
@@ -134,11 +150,11 @@ describe('TasksListTable', () => {
     // Toggle enabled switch
     await user.click(screen.getByRole('switch', { name: '启用任务 TV Shows' }));
     await waitFor(() => {
-      expect(calls).toHaveLength(1);
+      expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/tasks/task-7')).toBe(true);
+      expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/tasks')).toHaveLength(1);
     });
-    expect(calls[0].method).toBe('PUT');
-    expect(calls[0].body.enabled).toBe(false);
-    expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
+    const putCall = calls.find((c) => c.method === 'PUT' && c.url === '/api/tasks/task-7')!;
+    expect(putCall.body.enabled).toBe(false);
 
     // Trigger sync actions
     await user.click(screen.getByRole('button', { name: '树同步' }));
@@ -174,11 +190,9 @@ describe('TasksListTable', () => {
     await user.click(screen.getByRole('button', { name: '确认删除' }));
 
     await waitFor(() => {
-      expect(calls).toHaveLength(2);
+      expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/tasks/task-7')).toBe(true);
+      expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/tasks')).toHaveLength(2);
     });
-    expect(calls[1].method).toBe('DELETE');
-    expect(calls[1].url).toBe('/api/tasks/task-7');
-    expect(props.onRefreshAll).toHaveBeenCalledTimes(2);
   });
 
   it('applies responsive scroll-padding-right on the table scroll wrapper for sticky actions', () => {
@@ -213,7 +227,9 @@ describe('TasksListTable', () => {
       'POST /api/jobs/job-99/cancel': () => ({ ok: true }),
     });
 
-    const { props } = renderTable({
+    const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
+    renderTable({
       tasks: [task],
       filtered: [task],
       activeJobs: [activeJob],
@@ -244,8 +260,10 @@ describe('TasksListTable', () => {
     });
     expect(calls[0].method).toBe('POST');
     expect(calls[0].url).toBe('/api/jobs/job-99/cancel');
-    expect(props.notify).toHaveBeenCalledWith('info', '正在安全停止「Busy Task」...');
-    expect(props.onTriggerJobPoll).toHaveBeenCalledTimes(1);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '正在安全停止「Busy Task」...' })
+    );
+    expect(onTriggerJobPoll).toHaveBeenCalledTimes(1);
   });
 
   it('shows cancelling state without cancel button when active job is cancelling', () => {
@@ -299,7 +317,7 @@ describe('TasksListTable', () => {
       };
       const jobTick2: ActiveJob = { ...jobTick1, phase: '阶段二', processed: 60 };
 
-      const { rerender, props } = renderTable({
+      const { rerenderWith } = renderTable({
         tasks: [task],
         filtered: [task],
         drives,
@@ -312,11 +330,7 @@ describe('TasksListTable', () => {
       expect(jobSpy).toHaveBeenCalledTimes(1);
       expect(screen.getByText(/阶段一/)).toBeInTheDocument();
 
-      rerender(
-        <ConfirmProvider>
-          <TasksListTable {...props} activeJobs={[jobTick2]} />
-        </ConfirmProvider>
-      );
+      rerenderWith({ activeJobs: [jobTick2] });
 
       expect(staticSpy).toHaveBeenCalledTimes(1);
       expect(jobSpy).toHaveBeenCalledTimes(2);
@@ -334,18 +348,22 @@ describe('TasksListTable', () => {
       'DELETE /api/tasks/task-err': () => jsonResponse({ error: '删除任务失败' }, 500),
     });
 
-    const { props } = renderTable({ tasks: [task], filtered: [task] });
+    renderTable({ tasks: [task], filtered: [task] });
 
     await user.click(screen.getByRole('switch', { name: '启用任务 Failing Task' }));
     await waitFor(() => {
-      expect(props.notify).toHaveBeenCalledWith('error', '更新任务状态失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '更新任务状态失败' })
+      );
     });
 
     await user.click(screen.getByRole('button', { name: '更多任务操作：Failing Task' }));
     await user.click(await screen.findByRole('menuitem', { name: '删除任务' }));
     await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
-      expect(props.notify).toHaveBeenCalledWith('error', '删除任务失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '删除任务失败' })
+      );
     });
   });
 
@@ -448,7 +466,7 @@ describe('TasksListTable', () => {
     try {
       const t1 = makeTask({ id: 't1', name: 'Movies Sync', enabled: true });
       const t2 = makeTask({ id: 't2', name: 'Shows Sync', enabled: false });
-      const { container, rerender, props } = renderTable({ tasks: [t1, t2], filtered: [t1, t2] });
+      const { container, rerenderWith } = renderTable({ tasks: [t1, t2], filtered: [t1, t2] });
 
       const liveRegion = screen.getByRole('status');
       expect(liveRegion).toHaveAttribute('aria-live', 'polite');
@@ -459,20 +477,12 @@ describe('TasksListTable', () => {
       searchInput.focus();
       expect(document.activeElement).toBe(searchInput);
 
-      rerender(
-        <ConfirmProvider>
-          <TasksListTable {...props} filtered={[t1]} kw="Movies" />
-        </ConfirmProvider>
-      );
+      rerenderWith({ filtered: [t1], kw: 'Movies' });
       await vi.advanceTimersByTimeAsync(250);
       expect(liveRegion).toHaveTextContent('当前显示 1 个同步任务');
       expect(document.activeElement).toBe(searchInput);
 
-      rerender(
-        <ConfirmProvider>
-          <TasksListTable {...props} filtered={[]} kw="Missing" />
-        </ConfirmProvider>
-      );
+      rerenderWith({ filtered: [], kw: 'Missing' });
       await vi.advanceTimersByTimeAsync(250);
       expect(liveRegion).toHaveTextContent('暂无匹配的同步任务');
       expect(document.activeElement).toBe(searchInput);
