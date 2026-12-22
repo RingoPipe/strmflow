@@ -80,6 +80,7 @@ describe('DryRunMenu', () => {
       name: 'Cloud Only',
       drive_id: 'drv-1',
       local_mount_root: '',
+      folder_mappings: [],
     });
 
     rerender(<DryRunMenu task={cloudOnlyTask} onRunDryRun={vi.fn()} />);
@@ -140,5 +141,81 @@ describe('DryRunMenu', () => {
     const trigger = screen.getByRole('button', { name: /演练/ });
     expect(trigger).toBeDisabled();
     expect(trigger).toHaveAttribute('data-disabled', '');
+  });
+
+  it('shows local dry-run option for pure-local and drive-backed per-mapping mount tasks', async () => {
+    const user = userEvent.setup();
+    const onRunDryRun = vi.fn();
+    const pureLocalPerMapping = makeTask({
+      name: 'Per-Mapping Local Only',
+      drive_id: '',
+      local_mount_root: '',
+      folder_mappings: [
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: '',
+          strm_sub_dir: 'movies',
+          local_mount_path: '/mnt/rclone/movies',
+        },
+      ],
+    });
+
+    const { rerender } = render(
+      <DryRunMenu task={pureLocalPerMapping} onRunDryRun={onRunDryRun} />
+    );
+
+    await user.click(screen.getByRole('button', { name: /演练/ }));
+    expect(screen.queryByRole('menuitem', { name: '演练 · 树同步' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '演练 · 增量变更' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: '演练 · 扫本地挂载' }));
+    expect(onRunDryRun).toHaveBeenLastCalledWith(pureLocalPerMapping, 'full_local');
+
+    const driveBackedPerMapping = makeTask({
+      name: 'Per-Mapping Drive Backed',
+      drive_id: 'drv-1',
+      local_mount_root: '   ',
+      folder_mappings: [
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: 'f1',
+          strm_sub_dir: 'movies',
+          local_mount_path: '',
+        },
+        {
+          cloud_path: '/TV',
+          cloud_folder_id: 'f2',
+          strm_sub_dir: 'tv',
+          local_mount_path: '/mnt/rclone/tv',
+        },
+      ],
+    });
+
+    rerender(<DryRunMenu task={driveBackedPerMapping} onRunDryRun={onRunDryRun} />);
+
+    await user.click(screen.getByRole('button', { name: /演练/ }));
+    expect(screen.getByRole('menuitem', { name: '演练 · 树同步' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '演练 · 增量变更' })).toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: '演练 · 扫本地挂载' }));
+    expect(onRunDryRun).toHaveBeenLastCalledWith(driveBackedPerMapping, 'full_local');
+
+    const whitespaceOnlyMounts = makeTask({
+      name: 'Whitespace Mounts',
+      drive_id: 'drv-1',
+      local_mount_root: '   ',
+      folder_mappings: [
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: 'f1',
+          strm_sub_dir: 'movies',
+          local_mount_path: '  \t ',
+        },
+      ],
+    });
+
+    rerender(<DryRunMenu task={whitespaceOnlyMounts} onRunDryRun={onRunDryRun} />);
+
+    await user.click(screen.getByRole('button', { name: /演练/ }));
+    expect(screen.getByRole('menuitem', { name: '演练 · 树同步' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '演练 · 扫本地挂载' })).not.toBeInTheDocument();
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } from 'lucide-react';
 import type { FmEntry, FmPreviewResp } from '../../../types';
+import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
 import {
   AlertBanner,
@@ -41,26 +42,32 @@ export function PreviewEditModal({
   const [saveErr, setSaveErr] = useState('');
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    setData(null);
+    setContent('');
     setLoading(true);
     setErr('');
     setSaveErr('');
     fileManagerApi
-      .fmPreview({ medium, drive_id: driveId, item_id: item.id })
+      .fmPreview({ medium, drive_id: driveId, item_id: item.id }, { signal: controller.signal })
       .then((res) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setData(res);
           setContent(res.content);
         }
       })
       .catch((e: unknown) => {
-        if (!cancelled) setErr(getErrorMessage(e, '加载预览失败'));
+        if (!controller.signal.aborted && !isAbortError(e)) {
+          setErr(getErrorMessage(e, '加载预览失败'));
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [medium, driveId, item.id]);
 

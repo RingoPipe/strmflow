@@ -47,7 +47,7 @@ describe('SystemSettingsPanel', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders auth section, toggles SSL fields, regenerates API token, and saves changes', async () => {
+  it('renders auth section, toggles domain restriction, regenerates API token, and saves changes', async () => {
     const user = userEvent.setup();
     const { notify, onSaveConfig } = renderSettings();
 
@@ -55,17 +55,14 @@ describe('SystemSettingsPanel', () => {
     const saveBtn = screen.getByRole('button', { name: /保存当前设置/ });
     expect(saveBtn).toBeDisabled();
 
-    // SSL certificate fields are hidden until SSL is enabled
+    // Unimplemented built-in SSL controls are omitted
+    expect(screen.queryByText('启用内置 SSL')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('SSL 证书路径')).not.toBeInTheDocument();
 
     const switches = screen.getAllByRole('switch');
-    // Switches in auth section: 登录密码鉴权 (0), 限制域名访问 (1), 启用内置 SSL (2)
-    await user.click(switches[2]);
-    expect(screen.getByLabelText('SSL 证书路径')).toBeInTheDocument();
-    expect(screen.getByLabelText('SSL 私钥路径')).toBeInTheDocument();
-
-    await user.type(screen.getByLabelText('SSL 证书路径'), '/certs/fullchain.pem');
-    await user.type(screen.getByLabelText('SSL 私钥路径'), '/certs/privkey.pem');
+    expect(switches).toHaveLength(2);
+    // Switches in auth section: 登录密码鉴权 (0), 限制域名访问 (1)
+    await user.click(switches[1]);
 
     // Regenerate API Bearer Token
     await user.click(screen.getByRole('button', { name: '重新生成' }));
@@ -79,9 +76,7 @@ describe('SystemSettingsPanel', () => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
     const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
-    expect(saved.server.ssl_enabled).toBe(true);
-    expect(saved.server.ssl_cert_path).toBe('/certs/fullchain.pem');
-    expect(saved.server.ssl_key_path).toBe('/certs/privkey.pem');
+    expect(saved.server.restrict_to_domain).toBe(true);
     expect(saved.auth.api_token.length).toBeGreaterThan(0);
     expect(notify).toHaveBeenCalledWith('success', '系统设置已保存');
     expect(saveBtn).toBeDisabled();

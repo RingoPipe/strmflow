@@ -6,6 +6,8 @@
 #   2. Container volume mount /Media matches across README.md, USAGE.md, docker-compose.yml, and Dockerfile.
 #   3. Dockerfile uses pnpm (with web/pnpm-lock.yaml and --frozen-lockfile) instead of npm install.
 #   4. README.md does not hardcode -e STRMFLOW_LOG_LEVEL= in docker run.
+#   5. .github/workflows/docker.yml excludes hyphenated pre-release tags from :latest,
+#      {{major}}.{{minor}}, and STRMFLOW_BUILD_CHANNEL=stable.
 
 set -eu
 
@@ -23,6 +25,7 @@ README_MD="$ROOT_DIR/README.md"
 USAGE_MD="$ROOT_DIR/USAGE.md"
 COMPOSE_YML="$ROOT_DIR/docker-compose.yml"
 DOCKERFILE="$ROOT_DIR/Dockerfile"
+DOCKER_WORKFLOW="$ROOT_DIR/.github/workflows/docker.yml"
 
 FAILURES=0
 
@@ -39,7 +42,7 @@ if [ ! -d "$SRC_DIR" ]; then
   fail "Required directory not found: $SRC_DIR"
 fi
 
-for f in "$MAIN_RS" "$ENTRYPOINT_SH" "$README_MD" "$USAGE_MD" "$COMPOSE_YML" "$DOCKERFILE"; do
+for f in "$MAIN_RS" "$ENTRYPOINT_SH" "$README_MD" "$USAGE_MD" "$COMPOSE_YML" "$DOCKERFILE" "$DOCKER_WORKFLOW"; do
   if [ ! -f "$f" ]; then
     fail "Required file not found: $f"
   fi
@@ -154,6 +157,34 @@ if grep -Eq -- '-e[[:space:]]+STRMFLOW_LOG_LEVEL=' "$README_MD"; then
   fail "README.md hardcodes -e STRMFLOW_LOG_LEVEL= in docker run (overrides persisted SQLite log settings)"
 else
   pass "README.md does not hardcode -e STRMFLOW_LOG_LEVEL= in docker run"
+fi
+
+# -----------------------------------------------------------------------------
+# Check 5: .github/workflows/docker.yml excludes hyphenated pre-release tags
+#          from :latest, {{major}}.{{minor}}, and STRMFLOW_BUILD_CHANNEL=stable
+# -----------------------------------------------------------------------------
+METADATA_STEPS="$(grep -Ec -- '^[[:space:]]*uses:[[:space:]]*docker/metadata-action@v6([[:space:]]|$)' "$DOCKER_WORKFLOW" || true)"
+GUARDED_LATEST="$(grep -Ec -- "^[[:space:]]*latest=\\\$\\{\\{[[:space:]]*startsWith\\(github\\.ref,[[:space:]]*'refs/tags/v'\\)[[:space:]]*&&[[:space:]]*!contains\\(github\\.ref_name,[[:space:]]*'-'\\)[[:space:]]*\\}\\}[[:space:]]*$" "$DOCKER_WORKFLOW" || true)"
+GUARDED_MINOR="$(grep -Ec -- "^[[:space:]]*type=semver,pattern=\\{\\{major\\}\\}\\.\\{\\{minor\\}\\},enable=\\\$\\{\\{[[:space:]]*!contains\\(github\\.ref_name,[[:space:]]*'-'\\)[[:space:]]*\\}\\}[[:space:]]*$" "$DOCKER_WORKFLOW" || true)"
+CHANNEL_ARGS="$(grep -Ec -- '^[[:space:]]*STRMFLOW_BUILD_CHANNEL=' "$DOCKER_WORKFLOW" || true)"
+GUARDED_CHANNEL="$(grep -Ec -- "^[[:space:]]*STRMFLOW_BUILD_CHANNEL=\\\$\\{\\{.*contains\\(github\\.ref_name,[[:space:]]*'-'\\).*&&[[:space:]]*'dev'[[:space:]]*\\|\\|[[:space:]]*'stable'[[:space:]]*\\}\\}[[:space:]]*$" "$DOCKER_WORKFLOW" || true)"
+
+if [ "$METADATA_STEPS" -ge 3 ] && [ "$GUARDED_LATEST" -eq "$METADATA_STEPS" ]; then
+  pass ".github/workflows/docker.yml guards latest tag against hyphenated pre-releases in all $METADATA_STEPS metadata steps"
+else
+  fail ".github/workflows/docker.yml must guard latest with !contains(github.ref_name, '-') in all docker/metadata-action@v6 steps (found $GUARDED_LATEST/$METADATA_STEPS, expected >=3)"
+fi
+
+if [ "$METADATA_STEPS" -ge 3 ] && [ "$GUARDED_MINOR" -eq "$METADATA_STEPS" ]; then
+  pass ".github/workflows/docker.yml guards {{major}}.{{minor}} tag against hyphenated pre-releases in all $METADATA_STEPS metadata steps"
+else
+  fail ".github/workflows/docker.yml must guard type=semver,pattern={{major}}.{{minor}} with enable=\${{ !contains(github.ref_name, '-') }} in all docker/metadata-action@v6 steps (found $GUARDED_MINOR/$METADATA_STEPS, expected >=3)"
+fi
+
+if [ "$CHANNEL_ARGS" -ge 3 ] && [ "$GUARDED_CHANNEL" -eq "$CHANNEL_ARGS" ]; then
+  pass ".github/workflows/docker.yml maps hyphenated pre-release tags to STRMFLOW_BUILD_CHANNEL=dev in all $CHANNEL_ARGS build-args"
+else
+  fail ".github/workflows/docker.yml must set STRMFLOW_BUILD_CHANNEL to dev for hyphenated pre-release tags in all build-args (found $GUARDED_CHANNEL/$CHANNEL_ARGS, expected >=3)"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

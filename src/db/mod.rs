@@ -13,7 +13,10 @@ pub use drives::{
     ClearWatchChannelOutcome, ClearedWatchChannel, DriveMetadataUpsert, DriveSettingsUpdate,
     DriveSettingsUpdateOutcome, WatchChannelCas,
 };
-pub use nodes::{CloudTransferDbBatch, DEFAULT_SELF_UPLOAD_TTL_SECS};
+pub use nodes::{
+    CloudTransferDbBatch, IncrementalCommitSideEffects, IncrementalDeleteEvent,
+    DEFAULT_SELF_UPLOAD_TTL_SECS,
+};
 pub use tasks_logs::OverviewCounts;
 pub(crate) use tasks_logs::EMBY_DELETE_APPROVAL_REASON_PREFIX;
 pub use workflows::WorkflowRecoveryReport;

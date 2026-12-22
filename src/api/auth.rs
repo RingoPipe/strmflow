@@ -533,6 +533,47 @@ fn verify_session_cookie(st: &ApiState, headers: &HeaderMap, auth_cfg: &AuthConf
     true
 }
 
+fn is_domain_restriction_exempt_path(path: &str) -> bool {
+    matches!(path, "/healthz" | "/readyz" | "/metrics")
+}
+
+pub(super) async fn domain_restriction_middleware(
+    State(st): State<ApiState>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    if is_domain_restriction_exempt_path(req.uri().path()) {
+        return next.run(req).await;
+    }
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Domain restriction middleware failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Domain restriction configuration unavailable",
+            )
+            .into_response();
+        }
+    };
+    if !cfg.server.restrict_to_domain {
+        return next.run(req).await;
+    }
+    let host_allowed = effective_request_host(req.headers())
+        .is_some_and(|host| url_matches_request_origin(&cfg.server.public_url, host, None));
+    if !host_allowed {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Access restricted to configured public domain",
+        )
+        .into_response();
+    }
+    next.run(req).await
+}
+
 pub(super) async fn auth_guard_middleware(
     State(st): State<ApiState>,
     req: Request<Body>,

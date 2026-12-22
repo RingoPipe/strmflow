@@ -145,12 +145,16 @@ describe('TargetDirPickerModal', () => {
     expect(screen.getByText('复制 2 个项目到目标位置')).toBeInTheDocument();
     await screen.findByText('Movies');
     expect(screen.queryByText('readme.txt')).not.toBeInTheDocument();
-    expect(listSpy).toHaveBeenNthCalledWith(1, {
-      medium: 'local',
-      drive_id: '',
-      path: '/data/strm',
-      folder_id: '',
-    });
+    expect(listSpy).toHaveBeenNthCalledWith(
+      1,
+      {
+        medium: 'local',
+        drive_id: '',
+        path: '/data/strm',
+        folder_id: '',
+      },
+      { signal: expect.any(AbortSignal) }
+    );
 
     await user.click(screen.getByRole('button', { name: 'Movies' }));
     await screen.findByText('当前目录下没有子文件夹，可直接放到这里');
@@ -163,12 +167,16 @@ describe('TargetDirPickerModal', () => {
 
     await user.selectOptions(screen.getByRole('combobox'), 'gd-rw');
     await screen.findByText('Anime');
-    expect(listSpy).toHaveBeenNthCalledWith(4, {
-      medium: 'gdrive',
-      drive_id: 'drv-1',
-      path: '',
-      folder_id: '',
-    });
+    expect(listSpy).toHaveBeenNthCalledWith(
+      4,
+      {
+        medium: 'gdrive',
+        drive_id: 'drv-1',
+        path: '',
+        folder_id: '',
+      },
+      { signal: expect.any(AbortSignal) }
+    );
 
     const confirmBtn = screen.getByRole('button', { name: '确定复制到此目录' });
     await user.click(confirmBtn);
@@ -211,5 +219,126 @@ describe('TargetDirPickerModal', () => {
     await user.click(screen.getByRole('button', { name: '取消' }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('aborts stale medium request, ignores late response, renders skeleton while loading, and confirms consistent target', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+
+    let resolveLocal!: (resp: FmListResp) => void;
+    let resolveCloud!: (resp: FmListResp) => void;
+    const signals: Array<AbortSignal | undefined> = [];
+
+    vi.spyOn(fileManagerApi, 'fmList')
+      .mockImplementationOnce((_params, opts) => {
+        signals.push(opts?.signal);
+        return new Promise<FmListResp>((resolve) => {
+          resolveLocal = resolve;
+        });
+      })
+      .mockImplementationOnce((_params, opts) => {
+        signals.push(opts?.signal);
+        return new Promise<FmListResp>((resolve) => {
+          resolveCloud = resolve;
+        });
+      });
+
+    render(
+      <TargetDirPickerModal
+        action="move"
+        itemCount={3}
+        media={MEDIA}
+        initialMediumId="local-rw"
+        onClose={onClose}
+        onConfirm={onConfirm}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByText('加载目录中...')).toHaveClass('sr-only');
+    expect(dialog.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: '确定移动到此目录' })).toBeDisabled();
+
+    await user.selectOptions(screen.getByRole('combobox'), 'gd-rw');
+
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+    expect(screen.getByRole('button', { name: '确定移动到此目录' })).toBeDisabled();
+
+    resolveCloud(
+      makeListResp({
+        medium: 'gdrive',
+        drive_id: 'drv-1',
+        current_path: '/CloudRoot',
+        current_id: 'fld-cloud',
+        entries: [
+          makeFmEntry({
+            id: 'fld-series',
+            name: 'Series',
+            path: '/CloudRoot/Series',
+            is_dir: true,
+          }),
+        ],
+      })
+    );
+
+    expect(await screen.findByText('Series')).toBeInTheDocument();
+    expect(screen.getByText('目标：/CloudRoot')).toBeInTheDocument();
+
+    // Late response from the aborted local medium request must not overwrite cloud listing
+    resolveLocal(
+      makeListResp({
+        medium: 'local',
+        drive_id: '',
+        current_path: '/data/strm/StaleLocal',
+        current_id: '',
+        entries: [
+          makeFmEntry({
+            id: '/data/strm/StaleLocal',
+            name: 'StaleLocal',
+            path: '/data/strm/StaleLocal',
+            is_dir: true,
+          }),
+        ],
+      })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Series')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('StaleLocal')).not.toBeInTheDocument();
+    expect(screen.getByText('目标：/CloudRoot')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '确定移动到此目录' }));
+    expect(onConfirm).toHaveBeenCalledWith({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      path: '/CloudRoot',
+      folder_id: 'fld-cloud',
+    });
+  });
+
+  it('aborts in-flight directory request on unmount', () => {
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(fileManagerApi, 'fmList').mockImplementationOnce((_params, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise<FmListResp>(() => {});
+    });
+
+    const { unmount } = render(
+      <TargetDirPickerModal
+        action="copy"
+        itemCount={1}
+        media={MEDIA}
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+      />
+    );
+
+    expect(capturedSignal?.aborted).toBe(false);
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
   });
 });

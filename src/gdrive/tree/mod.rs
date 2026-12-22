@@ -112,6 +112,13 @@ impl GoogleDriveHub {
             if page_token.is_empty() {
                 break;
             }
+            if self
+                .sleep_list_delay(Some(RequestAbortCtx::from_control(control)))
+                .await
+                .is_some()
+            {
+                return Ok(None);
+            }
         }
         if control.map(|c| c.is_cancelled()).unwrap_or(false) {
             return Ok(None);

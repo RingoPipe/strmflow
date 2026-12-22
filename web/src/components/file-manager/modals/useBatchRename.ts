@@ -5,6 +5,7 @@ import type {
   FmEntry,
   FmRenameTemplateToken,
 } from '../../../types';
+import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
 import { getErrorMessage } from '../../../utils/error';
 import { DEFAULT_TEMPLATE_TOKENS } from './renameTemplateHelpers';
@@ -224,29 +225,37 @@ export function useBatchRename({
   }, [ruleState]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     dispatch({ type: 'PREVIEW_START' });
     const timer = setTimeout(async () => {
+      if (controller.signal.aborted) return;
       try {
-        const res = await fileManagerApi.fmBatchRenamePreview({
-          medium,
-          drive_id: driveId,
-          items: items.map((it) => ({
-            id: it.id,
-            name: it.name,
-            is_dir: it.is_dir,
-            parent_id: it.parent_id,
-          })),
-          rule,
-        });
-        if (!cancelled) dispatch({ type: 'PREVIEW_SUCCESS', rows: res });
+        const res = await fileManagerApi.fmBatchRenamePreview(
+          {
+            medium,
+            drive_id: driveId,
+            items: items.map((it) => ({
+              id: it.id,
+              name: it.name,
+              is_dir: it.is_dir,
+              parent_id: it.parent_id,
+            })),
+            rule,
+          },
+          { signal: controller.signal }
+        );
+        if (!controller.signal.aborted) {
+          dispatch({ type: 'PREVIEW_SUCCESS', rows: res });
+        }
       } catch (e: unknown) {
-        if (!cancelled) dispatch({ type: 'PREVIEW_ERROR', error: getErrorMessage(e, '预览失败') });
+        if (!controller.signal.aborted && !isAbortError(e)) {
+          dispatch({ type: 'PREVIEW_ERROR', error: getErrorMessage(e, '预览失败') });
+        }
       }
     }, 180);
     return () => {
-      cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [medium, driveId, items, rule]);
 

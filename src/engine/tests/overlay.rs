@@ -132,6 +132,7 @@ fn test_staged_overlay_atomic_commit_and_rename_sibling_protection() {
         &overlay.deleted_dir_ids,
         &overlay.deleted_file_ids,
         Some("tok_new"),
+        &crate::db::IncrementalCommitSideEffects::default(),
     )
     .unwrap();
     assert_eq!(

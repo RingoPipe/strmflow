@@ -247,3 +247,352 @@ async fn test_pool_probe_api_omits_upstream_token_error_body() {
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn test_pool_accounts_drop_and_shutdown_abort_probes_and_stop_health_mutations() {
+    use axum::routing::post;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_c = Arc::clone(&hits);
+    let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(0usize);
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+
+    let mock_router = Router::new().route(
+        "/token",
+        post(move || {
+            let hits = Arc::clone(&hits_c);
+            let entered = entered_tx.clone();
+            let mut rel = release_rx.clone();
+            async move {
+                let count = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                let _ = entered.send(count);
+                let _ = rel.wait_for(|&v| v).await;
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    r#"{"error":"server_error"}"#,
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock token server");
+    let addr = listener.local_addr().expect("mock token addr");
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "pool-drop-token".into();
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    state
+        .coord
+        .gdrive
+        .set_test_token_uri_override(format!("http://{}/token", addr));
+
+    let pem = crate::gdrive::test_sa_private_key_pem().to_string();
+    let account_count = POOL_ACCOUNT_TEST_CONCURRENCY + 8;
+    let mut account_ids = Vec::with_capacity(account_count);
+    let mut accounts = Vec::with_capacity(account_count);
+    for i in 0..account_count {
+        let acc_id = format!("sa-pool-drop-{}", i);
+        let acc = GoogleAccount {
+            id: acc_id.clone(),
+            name: format!("SA Drop {}", i),
+            email: format!("sa-drop-{}@demo.iam.gserviceaccount.com", i),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: pem.clone(),
+            sa_project_id: "proj-drop".to_string(),
+            sa_token_uri: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            oauth_scopes: String::new(),
+            created_at: Utc::now(),
+        };
+        state.coord.db.upsert_account(&acc).await.unwrap();
+        account_ids.push(acc_id);
+        accounts.push(acc);
+    }
+
+    let pool = AccountPool {
+        id: "pool-drop-test".to_string(),
+        name: "Drop Test Pool".to_string(),
+        description: String::new(),
+        account_ids,
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 16,
+        cooldown_base_secs: 30,
+        created_at: Utc::now(),
+    };
+    state.coord.db.upsert_pool(&pool).await.unwrap();
+
+    // Dropping the request future mid-flight aborts remaining OAuth probes and stops health mutations.
+    {
+        let app = build_router(state.clone());
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/pools/pool-drop-test/test")
+            .header(header::AUTHORIZATION, "Bearer pool-drop-token")
+            .body(Body::empty())
+            .unwrap();
+        let fut = app.oneshot(req);
+        tokio::pin!(fut);
+        tokio::select! {
+            _ = &mut fut => panic!("pool test should wait on release gate"),
+            res = entered_rx.wait_for(|&n| n >= 1) => {
+                res.unwrap();
+            }
+        }
+    }
+    release_tx.send(true).unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let hits_after_drop = hits.load(Ordering::SeqCst);
+    assert!(
+        hits_after_drop < account_count,
+        "dropping test_pool_accounts must abort remaining OAuth requests, got {}/{}",
+        hits_after_drop,
+        account_count
+    );
+    let health = state.coord.gdrive.get_account_health_snapshots(&accounts);
+    assert!(
+        health
+            .iter()
+            .all(|h| h.total_errors == 0 && h.consecutive_failures == 0 && h.inflight == 0),
+        "aborted pool test tasks must not mutate pool health state: {:?}",
+        health
+    );
+
+    // Signalling shutdown_rx mid-flight aborts remaining probes promptly.
+    hits.store(0, Ordering::SeqCst);
+    release_tx.send(false).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    state.shutdown_rx = shutdown_rx.clone();
+    state.coord = state.coord.with_shutdown_rx(shutdown_rx);
+
+    let app = build_router(state.clone());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/pools/pool-drop-test/test")
+        .header(header::AUTHORIZATION, "Bearer pool-drop-token")
+        .body(Body::empty())
+        .unwrap();
+    let fut = app.oneshot(req);
+    tokio::pin!(fut);
+    tokio::select! {
+        _ = &mut fut => panic!("pool test should wait before shutdown"),
+        res = entered_rx.wait_for(|&n| n >= 1) => {
+            res.unwrap();
+        }
+    }
+    shutdown_tx.send(true).unwrap();
+    let resp = tokio::time::timeout(Duration::from_secs(3), fut)
+        .await
+        .expect("test_pool_accounts must exit promptly on shutdown")
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let hits_after_shutdown = hits.load(Ordering::SeqCst);
+    assert!(
+        hits_after_shutdown < account_count,
+        "shutdown must abort remaining pool test probes, got {}/{}",
+        hits_after_shutdown,
+        account_count
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn test_probe_pool_drive_roles_drop_and_shutdown_abort_probes() {
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_c = Arc::clone(&hits);
+    let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(0usize);
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+
+    let mock_router = Router::new().route(
+        "/drive/v3/drives/:drive_id",
+        get(move || {
+            let hits = Arc::clone(&hits_c);
+            let entered = entered_tx.clone();
+            let mut rel = release_rx.clone();
+            async move {
+                let count = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                let _ = entered.send(count);
+                let _ = rel.wait_for(|&v| v).await;
+                Json(serde_json::json!({
+                    "id": "drv-probe-drop",
+                    "name": "Probe Drop Drive",
+                    "capabilities": { "canListChildren": true }
+                }))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock drive server");
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "pool-role-drop-token".into();
+    let mut state = build_test_api_state_with_gdrive_urls(tmp.path(), &cfg, &base_url, &base_url);
+
+    let account_count = 24usize;
+    let mut account_ids = Vec::with_capacity(account_count);
+    for i in 0..account_count {
+        let acc_id = format!("sa-role-drop-{}", i);
+        let acc = GoogleAccount {
+            id: acc_id.clone(),
+            name: format!("SA Role {}", i),
+            email: format!("sa-role-{}@demo.iam.gserviceaccount.com", i),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "proj-role".to_string(),
+            sa_token_uri: String::new(),
+            qps_limit: Some(500.0),
+            enabled: true,
+            read_only_lock: true,
+            oauth_scopes: String::new(),
+            created_at: Utc::now(),
+        };
+        state.coord.db.upsert_account(&acc).await.unwrap();
+        state
+            .coord
+            .gdrive
+            .seed_test_access_token(&acc_id, "tok-role");
+        account_ids.push(acc_id);
+    }
+
+    let pool = AccountPool {
+        id: "pool-role-drop".to_string(),
+        name: "Role Drop Pool".to_string(),
+        description: String::new(),
+        account_ids,
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 16,
+        cooldown_base_secs: 30,
+        created_at: Utc::now(),
+    };
+    state.coord.db.upsert_pool(&pool).await.unwrap();
+    state
+        .coord
+        .db
+        .upsert_drive(&DriveRecord {
+            drive_id: "drv-probe-drop".into(),
+            account_id: "sa-role-drop-0".into(),
+            watch_account_id: String::new(),
+            pool_id: pool.id.clone(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Probe Drop Drive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        })
+        .await
+        .unwrap();
+
+    // Dropping the handler future aborts remaining drive role probes and skips DB writes.
+    {
+        let app = build_router(state.clone());
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/pools/pool-role-drop/probe-roles")
+            .header(header::AUTHORIZATION, "Bearer pool-role-drop-token")
+            .body(Body::empty())
+            .unwrap();
+        let fut = app.oneshot(req);
+        tokio::pin!(fut);
+        tokio::select! {
+            _ = &mut fut => panic!("probe_pool_drive_roles should wait on release gate"),
+            res = entered_rx.wait_for(|&n| n >= 1) => {
+                res.unwrap();
+            }
+        }
+    }
+    release_tx.send(true).unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let hits_after_drop = hits.load(Ordering::SeqCst);
+    assert!(
+        hits_after_drop < account_count,
+        "dropping probe_pool_drive_roles must abort remaining probes, got {}/{}",
+        hits_after_drop,
+        account_count
+    );
+    assert!(
+        state
+            .coord
+            .db
+            .list_account_drive_roles()
+            .await
+            .unwrap()
+            .is_empty(),
+        "dropped role probe must not persist roles"
+    );
+
+    // Signalling shutdown_rx mid-flight aborts remaining role probes promptly.
+    hits.store(0, Ordering::SeqCst);
+    release_tx.send(false).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    state.shutdown_rx = shutdown_rx.clone();
+    state.coord = state.coord.with_shutdown_rx(shutdown_rx);
+
+    let app = build_router(state.clone());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/pools/pool-role-drop/probe-roles")
+        .header(header::AUTHORIZATION, "Bearer pool-role-drop-token")
+        .body(Body::empty())
+        .unwrap();
+    let fut = app.oneshot(req);
+    tokio::pin!(fut);
+    tokio::select! {
+        _ = &mut fut => panic!("probe_pool_drive_roles should wait before shutdown"),
+        res = entered_rx.wait_for(|&n| n >= 1) => {
+            res.unwrap();
+        }
+    }
+    shutdown_tx.send(true).unwrap();
+    let resp = tokio::time::timeout(Duration::from_secs(3), fut)
+        .await
+        .expect("probe_pool_drive_roles must exit promptly on shutdown")
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let hits_after_shutdown = hits.load(Ordering::SeqCst);
+    assert!(
+        hits_after_shutdown < account_count,
+        "shutdown must abort remaining role probes, got {}/{}",
+        hits_after_shutdown,
+        account_count
+    );
+
+    server_handle.abort();
+}

@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry, makeTask } from '../../../test/fixtures';
 import type { FmSyncSelectedResp } from '../../../types';
+import { ConfirmProvider } from '../../UiPrimitives';
 import { SyncCloudModal } from './SyncCloudModal';
 
 afterEach(() => {
@@ -214,5 +215,92 @@ describe('SyncCloudModal', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('closes cleanly after toggling advanced section only, confirms dirty close, and allows immediate background close while running', async () => {
+    const user = userEvent.setup();
+    const onCloseClean = vi.fn();
+
+    const { unmount } = render(
+      <ConfirmProvider>
+        <SyncCloudModal
+          driveId="drv-1"
+          selectedItems={[makeFmEntry({ id: 'gd-1', name: 'Movie.mkv' })]}
+          tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1' })]}
+          onClose={onCloseClean}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /高级 STRM 与过滤参数/ }));
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    expect(screen.queryByRole('heading', { name: '放弃未保存的修改？' })).not.toBeInTheDocument();
+    expect(onCloseClean).toHaveBeenCalledTimes(1);
+    unmount();
+
+    const onCloseDirty = vi.fn();
+    let resolveSync!: (res: FmSyncSelectedResp) => void;
+    vi.spyOn(fileManagerApi, 'fmSync').mockImplementation(
+      () =>
+        new Promise<FmSyncSelectedResp>((resolve) => {
+          resolveSync = resolve;
+        })
+    );
+
+    render(
+      <ConfirmProvider>
+        <SyncCloudModal
+          driveId="drv-1"
+          selectedItems={[makeFmEntry({ id: 'gd-1', name: 'Movie.mkv' })]}
+          tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1' })]}
+          onClose={onCloseDirty}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const outputInput =
+      screen.getByPlaceholderText('留空自动写入任务输出目录，填路径则改输出到该处');
+    await user.type(outputInput, '/data/strm/Edited');
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onCloseDirty).not.toHaveBeenCalled();
+    expect(outputInput).toHaveValue('/data/strm/Edited');
+
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onCloseDirty).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '关闭弹窗' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(onCloseDirty).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: /开始同步/ }));
+    const bgCloseBtn = screen.getByRole('button', { name: '后台运行并关闭' });
+    await user.click(bgCloseBtn);
+    expect(screen.queryByRole('heading', { name: '放弃未保存的修改？' })).not.toBeInTheDocument();
+    expect(onCloseDirty).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveSync({
+        dry_run: false,
+        output_dir: '/data/strm/Edited',
+        succeeded: 1,
+        failed: 0,
+        strm_created: 1,
+        strm_updated: 0,
+        meta_downloaded: 0,
+        meta_uploaded: 0,
+        skipped: 0,
+        messages: [],
+        errors: [],
+      });
+      await Promise.resolve();
+    });
   });
 });

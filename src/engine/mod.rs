@@ -35,8 +35,10 @@ pub(crate) use locks::StrmDirLockGuard;
 #[allow(unused_imports)]
 pub(crate) use overlay::{ResolvedCloudChange, StagedTreeOverlay};
 pub use watch::{
-    renew_drive_watch_channel, renew_expiring_watch_channels, should_renew_watch_channel,
-    try_renew_drive_watch_channel, WatchRenewalOutcome, WATCH_RENEW_WINDOW_MS,
+    clear_watch_renewal_throttle, prune_watch_renewal_throttles, renew_drive_watch_channel,
+    renew_drive_watch_channel_scheduled, renew_expiring_watch_channels, should_renew_watch_channel,
+    try_renew_drive_watch_channel, try_renew_drive_watch_channel_scheduled, WatchRenewalOutcome,
+    WATCH_RENEW_WINDOW_MS,
 };
 
 use crate::db::Database;
@@ -116,6 +118,8 @@ pub struct SyncCoordinator {
     background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     internal_event_sink: Option<InternalEventSink>,
     pub allowed_local_roots: Vec<PathBuf>,
+    #[cfg(test)]
+    test_post_token_check_notify: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 /// Waits until `rx` observes `true`. If all senders are dropped without sending `true`,
@@ -133,8 +137,15 @@ pub async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
 impl SyncCoordinator {
     pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
         let (log_tx, _) = broadcast::channel(512);
+        let loaded_cfg = db.load_config().ok();
         #[cfg_attr(not(test), allow(unused_mut))]
-        let mut initial_logging = db.load_config().map(|c| c.logging).unwrap_or_default();
+        let mut initial_logging = loaded_cfg
+            .as_ref()
+            .map(|c| c.logging.clone())
+            .unwrap_or_default();
+        if let Some(cfg) = loaded_cfg.as_ref() {
+            gdrive.set_list_delay_ms(cfg.google.list_delay_ms);
+        }
         // Prevent parallel unit tests from contending on the shared workspace `./logs`
         // directory while preserving explicit TempDir log_dir configurations.
         #[cfg(test)]
@@ -181,6 +192,8 @@ impl SyncCoordinator {
             background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             internal_event_sink: None,
             allowed_local_roots: Vec::new(),
+            #[cfg(test)]
+            test_post_token_check_notify: Arc::new(Mutex::new(None)),
         };
         coord.refresh_validated_log_dir();
         coord
@@ -196,6 +209,11 @@ impl SyncCoordinator {
     pub fn with_shutdown_tx(mut self, shutdown_tx: tokio::sync::watch::Sender<bool>) -> Self {
         self.restart_shutdown_tx = Some(Arc::new(shutdown_tx));
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_post_token_check_notify(&self, notify: Arc<tokio::sync::Notify>) {
+        *self.test_post_token_check_notify.lock() = Some(notify);
     }
 
     pub fn request_graceful_shutdown(&self) {

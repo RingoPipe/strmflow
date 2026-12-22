@@ -286,4 +286,87 @@ describe('useSyncCloudModal', () => {
     expect(onDone).toHaveBeenCalledTimes(2);
     expect(result.current.state.running).toBe(false);
   });
+
+  it('tracks isDirty across editable fields while ignoring view/runtime state and resets baseline after clean live sync', async () => {
+    const syncSpy = vi
+      .spyOn(fileManagerApi, 'fmSync')
+      .mockResolvedValueOnce(makeSyncResp({ dry_run: true, failed: 0 }))
+      .mockResolvedValueOnce(makeSyncResp({ dry_run: false, failed: 1, errors: ['partial error'] }))
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce(makeSyncResp({ dry_run: false, failed: 0 }));
+
+    const taskA = makeTask({ id: 'task-a', drive_id: 'drv-1', conflict_policy: 'keep_local' });
+    const taskB = makeTask({ id: 'task-b', drive_id: 'drv-1', conflict_policy: 'newer_wins' });
+
+    const { result } = renderHook(() =>
+      useSyncCloudModal({
+        driveId: 'drv-1',
+        selectedItems: [makeFmEntry({ id: 'n1' })],
+        tasks: [taskA, taskB],
+        notify: vi.fn(),
+      })
+    );
+
+    expect(result.current.isDirty).toBe(false);
+
+    // Toggling the advanced panel is view-only and should not mark the form dirty
+    act(() => {
+      result.current.toggleAdvanced();
+    });
+    expect(result.current.state.showAdvanced).toBe(true);
+    expect(result.current.isDirty).toBe(false);
+
+    // Modifying an editable field marks dirty, and reverting restores clean state
+    act(() => {
+      result.current.setField('outputDir', '/data/strm/Custom');
+    });
+    expect(result.current.isDirty).toBe(true);
+
+    act(() => {
+      result.current.setField('outputDir', '');
+    });
+    expect(result.current.isDirty).toBe(false);
+
+    // Switching preset or task marks dirty
+    act(() => {
+      result.current.applyPreset('strm_only');
+    });
+    expect(result.current.isDirty).toBe(true);
+
+    act(() => {
+      result.current.handleTaskSelect('task-b');
+    });
+    expect(result.current.isDirty).toBe(true);
+
+    // Dry-run leaves isDirty intact
+    await act(async () => {
+      await result.current.runSync(true);
+    });
+    expect(result.current.isDirty).toBe(true);
+
+    // Live sync with failures leaves isDirty intact
+    await act(async () => {
+      await result.current.runSync(false);
+    });
+    expect(result.current.isDirty).toBe(true);
+
+    // Rejected live sync leaves isDirty intact
+    await act(async () => {
+      await result.current.runSync(false);
+    });
+    expect(result.current.isDirty).toBe(true);
+
+    // Clean live sync (failed === 0) resets the baseline snapshot
+    await act(async () => {
+      await result.current.runSync(false);
+    });
+    expect(syncSpy).toHaveBeenCalledTimes(4);
+    expect(result.current.isDirty).toBe(false);
+
+    // Subsequent edits mark dirty again relative to the new baseline
+    act(() => {
+      result.current.setField('notifyRclone', true);
+    });
+    expect(result.current.isDirty).toBe(true);
+  });
 });

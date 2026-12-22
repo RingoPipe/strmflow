@@ -182,6 +182,10 @@ pub fn build_router_with_archive_token_config(
         .merge(drives::public_router())
         .route_layer(middleware::from_fn(system::http_metrics_middleware))
         .fallback(fallback_router)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::domain_restriction_middleware,
+        ))
         .with_state(state)
 }
 
