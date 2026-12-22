@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef } from 'react';
 import type React from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
@@ -27,17 +27,17 @@ export function MetaTag({ children, className = '', title }: MetaTagProps) {
 export type StatusTone = 'good' | 'warn' | 'bad' | 'neutral';
 
 const DOT_TONE_CLS: Record<StatusTone, string> = {
-  good: 'bg-emerald-600 dark:bg-emerald-400',
-  warn: 'bg-amber-600 dark:bg-amber-400',
-  bad: 'bg-red-600 dark:bg-red-400',
-  neutral: 'bg-ink-subtle',
+  good: 'bg-indicator-good',
+  warn: 'bg-indicator-warn',
+  bad: 'bg-indicator-bad',
+  neutral: 'bg-indicator-neutral',
 };
 
 const PULSE_TONE_CLS: Record<StatusTone, string> = {
-  good: 'border-emerald-600/60 dark:border-emerald-400/60',
-  warn: 'border-amber-600/60 dark:border-amber-400/60',
-  bad: 'border-red-600/60 dark:border-red-400/60',
-  neutral: 'border-ink-subtle/50',
+  good: 'border-indicator-good/60',
+  warn: 'border-indicator-warn/60',
+  bad: 'border-indicator-bad/60',
+  neutral: 'border-indicator-neutral/50',
 };
 
 export interface StatusDotLabelProps {
@@ -82,19 +82,30 @@ export interface MetricStripProps {
   className?: string;
 }
 
+const MetricStripColumnsContext = createContext<2 | 3 | 4>(4);
+
 const GRID_COLS: Record<2 | 3 | 4, string> = {
   2: 'grid-cols-1 sm:grid-cols-2',
   3: 'grid-cols-1 sm:grid-cols-3',
   4: 'grid-cols-2 lg:grid-cols-4',
 };
 
+const CELL_DIVIDER_CLS: Record<2 | 3 | 4, string> = {
+  2: 'max-sm:[&:not(:first-child)]:border-t max-sm:[&:not(:first-child)]:border-border-subtle sm:[&:nth-child(n+3)]:border-t sm:[&:nth-child(n+3)]:border-border-subtle sm:[&:nth-child(even)]:before:content-[""] sm:[&:nth-child(even)]:before:absolute sm:[&:nth-child(even)]:before:left-0 sm:[&:nth-child(even)]:before:top-3.5 sm:[&:nth-child(even)]:before:bottom-3.5 sm:[&:nth-child(even)]:before:w-px sm:[&:nth-child(even)]:before:bg-border-subtle',
+  3: 'max-sm:[&:not(:first-child)]:border-t max-sm:[&:not(:first-child)]:border-border-subtle sm:[&:nth-child(n+4)]:border-t sm:[&:nth-child(n+4)]:border-border-subtle sm:[&:not(:nth-child(3n+1))]:before:content-[""] sm:[&:not(:nth-child(3n+1))]:before:absolute sm:[&:not(:nth-child(3n+1))]:before:left-0 sm:[&:not(:nth-child(3n+1))]:before:top-3.5 sm:[&:not(:nth-child(3n+1))]:before:bottom-3.5 sm:[&:not(:nth-child(3n+1))]:before:w-px sm:[&:not(:nth-child(3n+1))]:before:bg-border-subtle',
+  4: 'max-lg:[&:nth-child(n+3)]:border-t max-lg:[&:nth-child(n+3)]:border-border-subtle max-lg:[&:nth-child(even)]:before:content-[""] max-lg:[&:nth-child(even)]:before:absolute max-lg:[&:nth-child(even)]:before:left-0 max-lg:[&:nth-child(even)]:before:top-3.5 max-lg:[&:nth-child(even)]:before:bottom-3.5 max-lg:[&:nth-child(even)]:before:w-px max-lg:[&:nth-child(even)]:before:bg-border-subtle lg:[&:nth-child(n+5)]:border-t lg:[&:nth-child(n+5)]:border-border-subtle lg:[&:not(:nth-child(4n+1))]:before:content-[""] lg:[&:not(:nth-child(4n+1))]:before:absolute lg:[&:not(:nth-child(4n+1))]:before:left-0 lg:[&:not(:nth-child(4n+1))]:before:top-3.5 lg:[&:not(:nth-child(4n+1))]:before:bottom-3.5 lg:[&:not(:nth-child(4n+1))]:before:w-px lg:[&:not(:nth-child(4n+1))]:before:bg-border-subtle',
+};
+
 export function MetricStrip({ children, columns = 4, className = '' }: MetricStripProps) {
   return (
-    <div
-      className={`grid ${GRID_COLS[columns]} rounded-[13px] border border-border-default surface-card overflow-hidden ${className}`.trim()}
-    >
-      {children}
-    </div>
+    <MetricStripColumnsContext.Provider value={columns}>
+      <div
+        data-columns={columns}
+        className={`grid ${GRID_COLS[columns]} rounded-[13px] border border-border-default surface-card overflow-hidden ${className}`.trim()}
+      >
+        {children}
+      </div>
+    </MetricStripColumnsContext.Provider>
   );
 }
 
@@ -117,8 +128,8 @@ export function MetricStripCell({
   onClick,
   className = '',
 }: MetricStripCellProps) {
-  const baseCls =
-    'relative min-w-0 px-3.5 sm:px-4 py-3 text-left transition-colors duration-150 max-lg:[&:nth-child(n+3)]:border-t max-lg:[&:nth-child(n+3)]:border-border-subtle max-lg:[&:nth-child(even)]:before:content-[""] max-lg:[&:nth-child(even)]:before:absolute max-lg:[&:nth-child(even)]:before:left-0 max-lg:[&:nth-child(even)]:before:top-3.5 max-lg:[&:nth-child(even)]:before:bottom-3.5 max-lg:[&:nth-child(even)]:before:w-px max-lg:[&:nth-child(even)]:before:bg-border-subtle lg:[&:not(:first-child)]:before:content-[""] lg:[&:not(:first-child)]:before:absolute lg:[&:not(:first-child)]:before:left-0 lg:[&:not(:first-child)]:before:top-3.5 lg:[&:not(:first-child)]:before:bottom-3.5 lg:[&:not(:first-child)]:before:w-px lg:[&:not(:first-child)]:before:bg-border-subtle';
+  const columns = useContext(MetricStripColumnsContext);
+  const baseCls = `relative min-w-0 px-3.5 sm:px-4 py-3 text-left transition-colors duration-150 ${CELL_DIVIDER_CLS[columns]}`;
 
   const inner = (
     <>
@@ -337,25 +348,32 @@ export function DeliveryDotMatrix({
   states: Array<'ok' | 'fail' | 'idle'>;
   label?: string;
 }) {
+  const okCount = states.filter((st) => st === 'ok').length;
+  const failCount = states.filter((st) => st === 'fail').length;
+  const idleCount = states.filter((st) => st === 'idle').length;
+  const summary = `正常 ${okCount}，异常 ${failCount}，空闲 ${idleCount}`;
+  const accessibleLabel = label ? `${label}：${summary}` : `投递状态：${summary}`;
+
   return (
     <span
-      title={label}
-      role={label ? 'img' : undefined}
-      aria-label={label}
-      className="inline-flex items-center gap-1"
+      title={accessibleLabel}
+      role="img"
+      aria-label={accessibleLabel}
+      className="inline-flex items-center gap-1.5"
       data-testid="delivery-dot-matrix"
     >
       {states.map((st, idx) => (
         <span
           key={idx}
           aria-hidden="true"
-          className={`h-1.5 w-1.5 rounded-full ${
+          data-state={st}
+          className={
             st === 'ok'
-              ? 'bg-emerald-600/85 dark:bg-emerald-400/85'
+              ? 'h-2 w-2 rounded-full bg-indicator-good shrink-0'
               : st === 'fail'
-                ? 'bg-red-600/85 dark:bg-red-400/85'
-                : 'bg-border-strong/70'
-          }`}
+                ? 'h-2 w-2 rotate-45 rounded-[1px] bg-indicator-bad shrink-0'
+                : 'h-2 w-2 rounded-full border-[1.5px] border-indicator-neutral bg-transparent shrink-0'
+          }
         />
       ))}
     </span>
@@ -370,29 +388,44 @@ export function ActivityPulseStrip({
   label?: string;
 }) {
   const max = Math.max(...buckets.map((b) => b.count), 1);
+  const activeCount = buckets.filter((b) => b.count > 0 || b.hasError).length;
+  const errorCount = buckets.filter((b) => Boolean(b.hasError)).length;
+  const summary = `共 ${buckets.length} 个时段，活跃 ${activeCount}，异常 ${errorCount}`;
+  const accessibleLabel = label ? `${label}：${summary}` : `同步活动节拍：${summary}`;
+
   return (
     <div
-      title={label}
-      role={label ? 'img' : undefined}
-      aria-label={label}
+      title={accessibleLabel}
+      role="img"
+      aria-label={accessibleLabel}
       className="inline-flex items-end gap-[2px] h-4"
       data-testid="activity-pulse-strip"
     >
       {buckets.map((bucket, idx) => {
-        const pct = bucket.count === 0 ? 15 : Math.max(25, Math.round((bucket.count / max) * 100));
+        const isError = Boolean(bucket.hasError);
+        const isEmpty = bucket.count === 0 && !isError;
+        const rawPct = isEmpty ? 18 : Math.max(25, Math.round((bucket.count / max) * 100));
+        const pct = isError ? Math.min(rawPct, 75) : rawPct;
         return (
           <span
             key={idx}
             aria-hidden="true"
-            className={`w-[2.5px] rounded-[1px] transition-all duration-200 ${
-              bucket.count === 0
-                ? 'bg-border-default'
-                : bucket.hasError
-                  ? 'bg-red-500/85 dark:bg-red-400/85'
-                  : 'bg-ink-secondary/75'
-            }`}
-            style={{ height: `${pct}%` }}
-          />
+            data-bucket-state={isEmpty ? 'empty' : isError ? 'error' : 'active'}
+            className="inline-flex h-full flex-col items-center justify-end gap-[1px]"
+          >
+            {isError && (
+              <span
+                data-error-cue="true"
+                className="h-[3px] w-[3px] rotate-45 bg-indicator-bad shrink-0"
+              />
+            )}
+            <span
+              className={`w-[2.5px] rounded-[1px] transition-all duration-200 ${
+                isEmpty ? 'bg-indicator-neutral' : isError ? 'bg-indicator-bad' : 'bg-ink-secondary'
+              }`}
+              style={{ height: `${pct}%` }}
+            />
+          </span>
         );
       })}
     </div>

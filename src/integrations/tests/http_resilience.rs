@@ -1550,3 +1550,285 @@ async fn test_rclone_noop_probe_is_single_shot_and_bypasses_open_breaker() {
         "POST /api/test/rclone (/rc/noop) must be single-shot with no retries"
     );
 }
+
+#[test]
+fn test_resolve_retry_delay_respects_max_retry_after_and_fails_fast() {
+    use super::super::http::{resolve_retry_delay, RetryPolicy};
+    use chrono::{TimeZone, Utc};
+    use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+
+    let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+    let policy = RetryPolicy::outbound_default();
+
+    let mut h_secs = HeaderMap::new();
+    h_secs.insert(RETRY_AFTER, HeaderValue::from_static("3"));
+    assert_eq!(
+        resolve_retry_delay(policy, 1, Some(&h_secs), now),
+        Some(Duration::from_secs(3))
+    );
+
+    let mut h_large = HeaderMap::new();
+    h_large.insert(RETRY_AFTER, HeaderValue::from_static("120"));
+    assert_eq!(
+        resolve_retry_delay(policy, 1, Some(&h_large), now),
+        None,
+        "Retry-After exceeding max_retry_after must fail fast instead of retrying early"
+    );
+
+    let mut h_date_within = HeaderMap::new();
+    h_date_within.insert(
+        RETRY_AFTER,
+        HeaderValue::from_static("Mon, 01 Jun 2026 12:00:04 GMT"),
+    );
+    assert_eq!(
+        resolve_retry_delay(policy, 1, Some(&h_date_within), now),
+        Some(Duration::from_secs(4))
+    );
+
+    let mut h_date_over = HeaderMap::new();
+    h_date_over.insert(
+        RETRY_AFTER,
+        HeaderValue::from_static("Mon, 01 Jun 2026 12:05:00 GMT"),
+    );
+    assert_eq!(
+        resolve_retry_delay(policy, 1, Some(&h_date_over), now),
+        None,
+        "HTTP-date Retry-After exceeding max_retry_after must fail fast"
+    );
+
+    let mut h_date_past = HeaderMap::new();
+    h_date_past.insert(
+        RETRY_AFTER,
+        HeaderValue::from_static("Mon, 01 Jun 2026 11:59:50 GMT"),
+    );
+    assert_eq!(
+        resolve_retry_delay(policy, 1, Some(&h_date_past), now),
+        Some(Duration::ZERO)
+    );
+
+    let mut h_invalid = HeaderMap::new();
+    h_invalid.insert(RETRY_AFTER, HeaderValue::from_static("not-a-date"));
+    let fallback = resolve_retry_delay(policy, 1, Some(&h_invalid), now);
+    assert!(
+        fallback.is_some_and(|d| d > Duration::ZERO && d <= policy.max_delay),
+        "invalid Retry-After should fall back to bounded backoff, got {:?}",
+        fallback
+    );
+}
+
+#[tokio::test]
+async fn test_bounded_retry_fails_fast_on_large_retry_after_and_aborts_on_shutdown() {
+    use super::super::http::{
+        send_measured_bounded_retry, CancelSignal, IntegrationTarget, RetryPolicy, RetrySendError,
+    };
+    use axum::http::header;
+
+    let large_ra_hits = Arc::new(AtomicUsize::new(0));
+    let slow_ra_hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/large-ra",
+            post({
+                let hits = Arc::clone(&large_ra_hits);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(header::RETRY_AFTER, "120")],
+                        "back off 120s",
+                    )
+                }
+            }),
+        )
+        .route(
+            "/slow-ra",
+            post({
+                let hits = Arc::clone(&slow_ra_hits);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(header::RETRY_AFTER, "5")],
+                        "wait 5s",
+                    )
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let mut cancel = CancelSignal::from_dispatcher(&dispatcher, None);
+    let large_url = format!("http://{}/large-ra", addr);
+    let t0 = Instant::now();
+    let (resp, _) = send_measured_bounded_retry(
+        IntegrationTarget::Webhook,
+        RetryPolicy::outbound_default(),
+        &mut cancel,
+        || dispatcher.lan_client.post(&large_url),
+    )
+    .await
+    .expect("large Retry-After should return 429 response instead of transport error");
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        large_ra_hits.load(Ordering::SeqCst),
+        1,
+        "Retry-After: 120 exceeding max_retry_after (5s) must fail fast after 1 attempt"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "fail-fast on large Retry-After should not sleep, took {:?}",
+        t0.elapsed()
+    );
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let shutdown_dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(shutdown_rx);
+    let mut shutdown_cancel = CancelSignal::from_dispatcher(&shutdown_dispatcher, None);
+    let slow_url = format!("http://{}/slow-ra", addr);
+
+    let trigger = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = shutdown_tx.send(true);
+    });
+    let t_cancel = Instant::now();
+    let res = send_measured_bounded_retry(
+        IntegrationTarget::Webhook,
+        RetryPolicy::outbound_default(),
+        &mut shutdown_cancel,
+        || shutdown_dispatcher.lan_client.post(&slow_url),
+    )
+    .await;
+    let _ = trigger.await;
+    assert!(
+        matches!(res, Err(RetrySendError::Cancelled)),
+        "expected Cancelled error during Retry-After sleep, got {:?}",
+        res
+    );
+    assert_eq!(slow_ra_hits.load(Ordering::SeqCst), 1);
+    assert!(
+        t_cancel.elapsed() < Duration::from_secs(1),
+        "shutdown signal must abort Retry-After sleep promptly, took {:?}",
+        t_cancel.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn test_alist_retries_429_5xx_and_classifies_dispatch_report() {
+    use axum::http::header;
+    use parking_lot::Mutex;
+
+    let path_hits = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+    let app = Router::new().route(
+        "/api/fs/list",
+        post({
+            let hits = path_hits.clone();
+            move |Json(body): Json<serde_json::Value>| async move {
+                let path = body["path"].as_str().unwrap_or_default().to_string();
+                let n = {
+                    let mut map = hits.lock();
+                    let entry = map.entry(path.clone()).or_insert(0);
+                    *entry += 1;
+                    *entry
+                };
+                match path.as_str() {
+                    "/RateLimited" if n == 1 => (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 429, "message": "slow down" })),
+                    ),
+                    "/Flaky5xx" if n == 1 => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 503, "message": "upstream busy" })),
+                    ),
+                    "/Forbidden403" => (
+                        StatusCode::FORBIDDEN,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 403, "message": "forbidden" })),
+                    ),
+                    "/AppErr401" => (
+                        StatusCode::OK,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 401, "message": "bad token ALIST_SECRET_TOK" })),
+                    ),
+                    _ => (
+                        StatusCode::OK,
+                        [(header::RETRY_AFTER, "0")],
+                        Json(json!({ "code": 200, "message": "success" })),
+                    ),
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let target = AlistTarget {
+        id: "al-retry".into(),
+        name: "AlistRetry".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        token: "ALIST_SECRET_TOK".into(),
+        timeout_seconds: 10,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+
+    let paths = vec![
+        ("/RateLimited/a.mkv".into(), false),
+        ("/Flaky5xx/b.mkv".into(), false),
+        ("/Forbidden403/c.mkv".into(), false),
+        ("/AppErr401/d.mkv".into(), false),
+    ];
+
+    let report = dispatcher.notify_alist_report(&[target], &paths).await;
+
+    assert_eq!(report.succeeded, 2);
+    assert_eq!(report.failed.len(), 2);
+    assert!(report.has_failures());
+
+    {
+        let hits = path_hits.lock();
+        assert_eq!(hits.get("/RateLimited").copied(), Some(2));
+        assert_eq!(hits.get("/Flaky5xx").copied(), Some(2));
+        assert_eq!(
+            hits.get("/Forbidden403").copied(),
+            Some(1),
+            "HTTP 403 must not be retried"
+        );
+        assert_eq!(
+            hits.get("/AppErr401").copied(),
+            Some(1),
+            "HTTP 200 application error code 401 must not be retried"
+        );
+    }
+
+    let classified = report.into_classified_logs();
+    assert_eq!(classified.len(), 4);
+    for (_, msg) in &classified {
+        assert!(!msg.contains("ALIST_SECRET_TOK"));
+    }
+    assert!(classified
+        .iter()
+        .any(|(is_fail, m)| !*is_fail && m.contains("/RateLimited")));
+    assert!(classified
+        .iter()
+        .any(|(is_fail, m)| !*is_fail && m.contains("/Flaky5xx")));
+    assert!(classified
+        .iter()
+        .any(|(is_fail, m)| *is_fail && m.contains("/Forbidden403") && m.contains("HTTP 403")));
+    assert!(classified
+        .iter()
+        .any(|(is_fail, m)| *is_fail && m.contains("/AppErr401") && m.contains("code=401")));
+}

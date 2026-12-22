@@ -25,6 +25,7 @@ import { clearAllToasts } from './stores/toastStore';
 import { runSessionResetHandlers } from './stores/sessionResetRegistry';
 import { type AppDomainKey, domainsForCompletedJobs, useAppDomains } from './hooks/useAppDomains';
 import { UnsavedChangesProvider, useUnsavedChanges } from './hooks/useUnsavedChangesGuard';
+import { useMediaQuery } from './hooks/useMediaQuery';
 import { useTheme } from './hooks/useTheme';
 import { useVisibilityPolling } from './hooks/useVisibilityPolling';
 import { AppNavigation } from './components/shell/AppNavigation';
@@ -293,17 +294,13 @@ function AppShell() {
     }
   }, [activeTab, authRequired, pageSubTitle]);
 
+  const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
+
   useEffect(() => {
-    const mq = window.matchMedia('(min-width: 1024px)');
-    const handleChange = (e: MediaQueryListEvent | MediaQueryList) => {
-      if (e.matches) {
-        setMobileNavOpen(false);
-      }
-    };
-    handleChange(mq);
-    mq.addEventListener('change', handleChange);
-    return () => mq.removeEventListener('change', handleChange);
-  }, []);
+    if (isDesktopLayout) {
+      setMobileNavOpen(false);
+    }
+  }, [isDesktopLayout]);
 
   useEffect(() => {
     if (authRequired) return;

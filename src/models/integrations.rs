@@ -54,7 +54,7 @@ fn default_emby_aggregate_window_secs() -> u64 {
     5
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelegramChannelConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -146,7 +146,7 @@ impl Default for TelegramChannelConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeChatChannelConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -218,7 +218,7 @@ impl Default for WeChatChannelConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomMessageNotifyConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -257,13 +257,13 @@ impl Default for CustomMessageNotifyConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathRule {
     pub from_prefix: String,
     pub to_prefix: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegexMappingRule {
     pub regex: String,
     pub replacement: String,
@@ -279,7 +279,7 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RcloneTarget {
     pub id: String,
     pub name: String,
@@ -303,7 +303,7 @@ pub struct RcloneTarget {
     pub regex_mappings: Vec<RegexMappingRule>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlistTarget {
     pub id: String,
     pub name: String,
@@ -323,7 +323,7 @@ fn default_delay_1() -> u64 {
     1
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbyServerConfig {
     pub id: String,
     pub name: String,
@@ -347,7 +347,7 @@ pub struct EmbyServerConfig {
     pub path_mappings: Vec<PathRule>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbyWebhookPluginConfig {
     #[serde(default)]
     pub callback_secret: String,
@@ -379,7 +379,7 @@ pub enum WebhookFormat {
     CustomTemplate,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundWebhookConfig {
     pub id: String,
     pub name: String,

@@ -80,7 +80,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         className={
           isPanel
             ? 'mx-auto my-8 flex items-center justify-center p-4 text-slate-900 dark:text-zinc-100'
-            : 'min-h-dvh flex items-center justify-center surface-canvas p-6 text-slate-900 dark:text-zinc-100'
+            : 'sf-min-h-viewport flex items-center justify-center surface-canvas p-6 text-slate-900 dark:text-zinc-100'
         }
       >
         <div className="w-full max-w-md rounded-xl border border-red-200/90 dark:border-red-900/60 surface-elevated p-6 shadow-modal space-y-4">

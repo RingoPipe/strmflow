@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { FilterSelect } from '../UiPrimitives';
 import { ACCOUNT_PAGE_SIZE_OPTIONS } from './accountListHelpers';
 import type { AccountPageItem } from './types';
 
@@ -39,18 +40,19 @@ export function AccountListPagination({
       </div>
 
       <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
-        <select
+        <FilterSelect
+          label="每页条数"
+          size="compact"
           value={pageSize}
           onChange={(e) => onPageSizeChange(Number(e.target.value))}
-          className="h-10 lg:h-7 shrink-0 rounded-md border border-border-default hover:border-border-strong bg-surface-card px-2.5 lg:px-2 text-base lg:text-xs text-ink-secondary focus:border-ink-success"
-          aria-label="每页条数"
+          className="px-2.5 lg:px-2 text-ink-secondary"
         >
           {ACCOUNT_PAGE_SIZE_OPTIONS.map((n) => (
             <option key={n} value={n}>
               {n} 条 / 页
             </option>
           ))}
-        </select>
+        </FilterSelect>
 
         <div className="inline-flex flex-wrap items-center gap-1">
           <button

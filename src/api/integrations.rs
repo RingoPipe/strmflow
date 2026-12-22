@@ -630,10 +630,10 @@ async fn emby_force_refresh(
             resolved.effective_path
         )));
     }
-    let mut msgs = st
+    let report = st
         .coord
         .dispatcher
-        .manual_force_refresh_emby_with_options(
+        .manual_force_refresh_emby_report(
             &cfg.emby_servers,
             req.server_id.as_deref().filter(|s| !s.is_empty()),
             &resolved.effective_path,
@@ -646,8 +646,12 @@ async fn emby_force_refresh(
         )
         .await
         .map_err(bad_request_err)?;
-    for m in &msgs {
-        st.coord.emit_log("SUCCESS", "EmbyForceRefresh", m.clone());
+    let mut msgs = Vec::with_capacity(report.entries.len() + 1);
+    for entry in &report.entries {
+        let level = if entry.failed { "WARN" } else { "SUCCESS" };
+        st.coord
+            .emit_log(level, "EmbyForceRefresh", entry.message.clone());
+        msgs.push(entry.message.clone());
     }
     if let Some(source_kind) = resolved.rewritten_from {
         let note = format!(
@@ -657,10 +661,14 @@ async fn emby_force_refresh(
         st.coord.emit_log("INFO", "EmbyForceRefresh", note.clone());
         msgs.insert(0, note);
     }
+    let failed_count = report.failed_count;
+    let partial_failure = failed_count > 0;
     Ok(Json(json!({
         "results": msgs,
         "resolved_path": resolved.effective_path,
-        "rewritten_from": resolved.rewritten_from
+        "rewritten_from": resolved.rewritten_from,
+        "failed_count": failed_count,
+        "partial_failure": partial_failure
     })))
 }
 
@@ -1155,12 +1163,29 @@ async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<se
                 let coord = coord.clone();
                 drive_tasks.spawn(async move {
                     let _permit = permit;
-                    let _ = coord
+                    if let Err(err) = coord
                         .run_drive_incremental_sync(&did, "QuickActionSyncAll", false)
-                        .await;
+                        .await
+                    {
+                        tracing::error!(
+                            component = "sync_all",
+                            kind = "drive_sync",
+                            drive_id = %did,
+                            error = %err,
+                            "Quick action sync-all incremental sync failed"
+                        );
+                        crate::metrics::record_background_error("sync_all", "drive_sync");
+                        coord.emit_log(
+                            "ERROR",
+                            "QuickActionSyncAll",
+                            format!("一键增量同步异常 ({}): {}", did, err),
+                        );
+                    }
                 });
             }
-            while drive_tasks.join_next().await.is_some() {}
+            while let Some(res) = drive_tasks.join_next().await {
+                crate::metrics::record_join_result("sync_all", res, Some(&coord));
+            }
         });
         if !spawned {
             return Err(err_resp(
@@ -1411,7 +1436,7 @@ async fn test_outbound_webhook(
     let logs = st
         .coord
         .dispatcher
-        .notify_outbound_webhooks(&[hook], "Manual-Test", "test_drive", &[ev], &[])
+        .test_outbound_webhooks(&[hook], "Manual-Test", "test_drive", &[ev], &[])
         .await;
     for l in &logs {
         st.coord.emit_log("INFO", "WebhookTest", l.clone());

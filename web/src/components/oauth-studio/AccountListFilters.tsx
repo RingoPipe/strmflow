@@ -1,6 +1,6 @@
 import { Search, X } from 'lucide-react';
 import type { AccountPool } from '../../types';
-import { ToggleButton, ToggleButtonGroup, inputCls } from '../UiPrimitives';
+import { FilterSelect, ToggleButton, ToggleButtonGroup, inputCls } from '../UiPrimitives';
 import type { AccountTypeFilter } from './types';
 
 interface AccountListFiltersProps {
@@ -64,11 +64,12 @@ export function AccountListFilters({
         </ToggleButtonGroup>
 
         {pools.length > 0 && (
-          <select
+          <FilterSelect
+            label="按号池筛选"
+            size="compact"
             value={poolFilter}
             onChange={(e) => onPoolFilterChange(e.target.value)}
-            className="w-full sm:w-auto sm:max-w-[220px] h-11 lg:h-8 shrink-0 rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-2.5 text-base lg:text-xs text-ink-secondary focus:border-ink-success"
-            aria-label="按号池筛选"
+            className="w-full sm:w-auto sm:max-w-[220px] lg:h-8 rounded-lg px-2.5 text-ink-secondary"
           >
             <option value="all">全部号池归属</option>
             {pools.map((p) => (
@@ -77,7 +78,7 @@ export function AccountListFilters({
               </option>
             ))}
             <option value="__unpooled__">未入池账号</option>
-          </select>
+          </FilterSelect>
         )}
       </div>
 

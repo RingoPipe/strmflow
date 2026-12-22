@@ -131,9 +131,10 @@ export function LiveLogsToolbar({
         <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 w-full sm:w-auto">
           <FilterSelect
             label="按日志级别筛选"
+            size="compact"
             value={level}
             onChange={(e) => onLevelChange(e.target.value)}
-            className="lg:h-8 max-lg:min-h-[44px] rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-2.5 text-base lg:text-xs leading-normal text-ink-primary w-28 shrink-0"
+            className="lg:h-8 max-lg:min-h-[44px] rounded-lg px-2.5 w-28"
           >
             <option value="ALL">全部级别</option>
             <option value="DEBUG">DEBUG</option>

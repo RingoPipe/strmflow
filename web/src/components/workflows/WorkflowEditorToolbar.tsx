@@ -84,7 +84,7 @@ export function WorkflowEditorToolbar({
         />
         {dirty && (
           <span className="shrink-0 inline-flex items-center gap-1.5 rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-warning">
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+            <span className="h-1.5 w-1.5 rounded-full bg-indicator-warn" aria-hidden="true" />
             未保存
           </span>
         )}

@@ -80,7 +80,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
         <CloudDirTree
           variant="table"
           hideBreadcrumbs
-          scrollContainerClassName={`h-[calc(100dvh-230px)] min-h-[360px] overflow-y-auto ${stickyActionScrollCls}`}
+          scrollContainerClassName={`sf-drive-tree-h min-h-[360px] overflow-y-auto ${stickyActionScrollCls}`}
           breadcrumbs={breadcrumbs}
           onNavigateBreadcrumb={(b) => currentDrive && browseDrive(currentDrive, b.id, b.name)}
           items={treeItems}

@@ -501,4 +501,157 @@ describe('useEmbyPluginState', () => {
     expect(result.current.isWebhookDirty).toBe(false);
     expect(result.current.isMpDirty).toBe(false);
   });
+
+  it('resets forceServerId when the selected server is deleted or removed from config', async () => {
+    const user = userEvent.setup();
+    const serverA = makeServer({ id: 'emby-a', name: 'Emby A' });
+    const serverB = makeServer({ id: 'emby-b', name: 'Emby B' });
+    let currentConfig = makeConfig({ emby_servers: [serverA, serverB] });
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+    const notify = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ cfg }) => useEmbyPluginState({ config: cfg, onSaveConfig, notify }),
+      {
+        initialProps: { cfg: currentConfig },
+        wrapper,
+      }
+    );
+
+    act(() => {
+      result.current.setForceServerId('emby-a');
+    });
+    expect(result.current.forceServerId).toBe('emby-a');
+
+    // Deleting the selected server resets forceServerId immediately even before config prop updates
+    let deletePromise: Promise<void> | undefined;
+    act(() => {
+      deletePromise = result.current.deleteServer(0, serverA);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await deletePromise;
+    });
+    expect(result.current.forceServerId).toBe('');
+
+    // Selecting serverB then removing it from config prop also resets forceServerId
+    act(() => {
+      result.current.setForceServerId('emby-b');
+    });
+    expect(result.current.forceServerId).toBe('emby-b');
+
+    currentConfig = makeConfig({ emby_servers: [serverA] });
+    rerender({ cfg: currentConfig });
+    expect(result.current.forceServerId).toBe('');
+  });
+
+  it('preserves a newer forceServerId selection if switched while deleteServer is in flight', async () => {
+    const user = userEvent.setup();
+    const serverA = makeServer({ id: 'emby-a', name: 'Emby A' });
+    const serverB = makeServer({ id: 'emby-b', name: 'Emby B' });
+    const config = makeConfig({ emby_servers: [serverA, serverB] });
+    let resolveSave!: () => void;
+    const onSaveConfig = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+    const notify = vi.fn();
+
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    act(() => {
+      result.current.setForceServerId('emby-a');
+    });
+    expect(result.current.forceServerId).toBe('emby-a');
+
+    let deletePromise: Promise<void> | undefined;
+    act(() => {
+      deletePromise = result.current.deleteServer(0, serverA);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch target server while deleteServer save is still in flight
+    act(() => {
+      result.current.setForceServerId('emby-b');
+    });
+    expect(result.current.forceServerId).toBe('emby-b');
+
+    await act(async () => {
+      resolveSave();
+      await deletePromise;
+    });
+    expect(result.current.forceServerId).toBe('emby-b');
+  });
+
+  it('rejects unsaved server IDs in jumpToForceRefresh, blocks disabled servers, and notifies error on partial_failure', async () => {
+    const enabledSrv = makeServer({ id: 'emby-ok', name: 'Emby OK', enabled: true });
+    const disabledSrv = makeServer({ id: 'emby-off', name: 'Emby Off', enabled: false });
+    const config = makeConfig({ emby_servers: [enabledSrv, disabledSrv] });
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+    const notify = vi.fn();
+
+    installFetchRouter({
+      'POST /api/emby/force-refresh': () => ({
+        results: [
+          'Emby [Emby OK] 深度刷新成功 ItemId=[ep-1]',
+          'Emby [Emby Bad] 刷新失败: connection refused',
+        ],
+        failed_count: 1,
+        partial_failure: true,
+      }),
+    });
+
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    // Unsaved server modal stays open and forceServerId is not assigned
+    act(() => {
+      result.current.openAddServer();
+    });
+    const unsavedId = result.current.editSrv!.item.id;
+    act(() => {
+      result.current.jumpToForceRefresh(unsavedId, '/mnt/strm/Movies');
+    });
+    expect(result.current.editSrv).not.toBeNull();
+    expect(result.current.tab).toBe('servers');
+    expect(result.current.forceServerId).toBe('');
+    expect(notify).toHaveBeenCalledWith('error', '请先保存该 Emby 服务器后再跳转强制刷新');
+
+    // Disabled server cannot be submitted
+    notify.mockClear();
+    act(() => {
+      result.current.setForceServerId('emby-off');
+      result.current.setForcePath('/mnt/strm/Movies');
+    });
+    await act(async () => {
+      await result.current.runForceRefresh();
+    });
+    expect(notify).toHaveBeenCalledWith(
+      'error',
+      '服务器「Emby Off」已禁用，请先启用或切换目标服务器'
+    );
+    expect(result.current.forceLogs).toEqual([]);
+
+    // Partial failure keeps forceLogs and shows error toast
+    notify.mockClear();
+    act(() => {
+      result.current.setForceServerId('');
+    });
+    await act(async () => {
+      await result.current.runForceRefresh();
+    });
+    expect(result.current.forceLogs).toEqual([
+      'Emby [Emby OK] 深度刷新成功 ItemId=[ep-1]',
+      'Emby [Emby Bad] 刷新失败: connection refused',
+    ]);
+    expect(notify).toHaveBeenCalledWith('error', '部分服务器刷新失败（1 台失败），请查看下方日志');
+  });
 });

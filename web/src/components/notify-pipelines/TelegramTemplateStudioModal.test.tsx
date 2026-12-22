@@ -732,4 +732,35 @@ describe('TelegramTemplateStudioModal', () => {
     expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('exposes customized tab status with aria-hidden bg-indicator-good dot and sr-only label instead of raw bullet', () => {
+    render(
+      <ConfirmProvider>
+        <TelegramTemplateStudioModal
+          open
+          event="emby_event"
+          initialTab="standard"
+          telegramConfig={makeTelegramConfig({
+            custom_templates: {
+              emby_event: '<b>已自定义普通模板</b>',
+            },
+          })}
+          onApply={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const stdTab = screen.getByRole('tab', { name: /普通模板.*已自定义/ });
+    expect(stdTab).toBeInTheDocument();
+    expect(stdTab.textContent).not.toContain('•');
+
+    const customizedDot = screen.getByTestId('studio-tab-customized-standard');
+    expect(customizedDot).toHaveAttribute('aria-hidden', 'true');
+    expect(customizedDot).toHaveClass('bg-indicator-good');
+
+    const richTab = screen.getByRole('tab', { name: 'Rich Message' });
+    expect(richTab).toBeInTheDocument();
+    expect(screen.queryByTestId('studio-tab-customized-rich')).not.toBeInTheDocument();
+  });
 });

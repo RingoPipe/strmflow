@@ -116,7 +116,7 @@ pub struct AccountPool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountHealthSnapshot {
     pub account_id: String,
-    /// "healthy" | "cooling" | "dead" | "disabled"
+    /// "healthy" | "restricted" | "cooling" | "dead" | "disabled"
     pub status: String,
     pub inflight: usize,
     pub total_requests: u64,
@@ -126,6 +126,8 @@ pub struct AccountHealthSnapshot {
     pub cooldown_remaining_secs: u64,
     pub dead_reason: Option<String>,
     pub denied_drives: Vec<String>,
+    #[serde(default)]
+    pub write_denied_drives: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

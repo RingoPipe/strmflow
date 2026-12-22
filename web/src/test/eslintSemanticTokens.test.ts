@@ -97,7 +97,31 @@ describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () =
     ]);
   });
 
-  it('allows semantic tone props and bg-indicator-* tokens on ProgressBar and CapsuleBar', async () => {
+  it('flags raw bg-emerald-500 and bg-amber-500 classes on rounded-full indicator dots', async () => {
+    const code = `
+      export function BadIndicatorDots({ active }: { active: boolean }) {
+        return (
+          <div>
+            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+            <span className="status-pulse-ring rounded-full bg-emerald-500/50" />
+            <span className={\`h-2 w-2 rounded-full \${active ? 'bg-emerald-500' : 'bg-amber-500'}\`} />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(5);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+    ]);
+  });
+
+  it('allows semantic tone props and bg-indicator-* tokens on ProgressBar, CapsuleBar, and rounded-full indicator dots', async () => {
     const code = `
       import { ProgressBar, CapsuleBar } from './UiPrimitives';
       export function ValidIndicators({ paused }: { paused: boolean }) {
@@ -113,7 +137,9 @@ describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () =
               className="w-16"
               segments={[{ key: 'g', percent: 100, tone: 'good' }]}
             />
-            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span className="h-2 w-2 rounded-full bg-indicator-good" />
+            <span className="h-2 w-2 rounded-full bg-indicator-warn" />
+            <span className="rounded px-1 bg-emerald-500/15 text-ink-success">diff</span>
           </div>
         );
       }
@@ -180,6 +206,88 @@ describe('strmflow-tokens/no-menuitem-outline-none ESLint guardrail', () => {
               Custom Item
             </button>
           </PopoverMenu>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(0);
+  });
+});
+
+describe('strmflow-tokens/no-hairline-form-control-border ESLint guardrail', () => {
+  const ruleId = 'strmflow-tokens/no-hairline-form-control-border';
+
+  it('flags border-border-default, border-border-subtle, and hover:border-border-strong on form controls', async () => {
+    const code = `
+      import {
+        FieldInput,
+        FieldSelect,
+        FieldTextarea,
+        FilterSelect,
+        SearchField,
+      } from './UiPrimitives';
+      export function BadFormControls({ compact }: { compact: boolean }) {
+        return (
+          <div>
+            <input className="border border-border-default bg-surface-card" />
+            <select className="border border-border-subtle hover:border-border-strong" />
+            <textarea className={\`border \${compact ? 'border-border-default' : ''}\`} />
+            <FieldInput className="border border-border-default" />
+            <FieldSelect className="border border-border-subtle" />
+            <FieldTextarea className="border hover:border-border-strong" />
+            <FilterSelect label="Level" className="border border-border-default" />
+            <SearchField
+              label="Search"
+              value=""
+              onChange={() => {}}
+              inputClassName="border border-border-default hover:border-border-strong"
+            />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(10);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('hover:border-control-border-hover'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('hover:border-control-border-hover'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('hover:border-control-border-hover'),
+    ]);
+  });
+
+  it('allows calibrated control borders on form controls and hairline borders on containers', async () => {
+    const code = `
+      import {
+        FieldInput,
+        FieldSelect,
+        FieldTextarea,
+        FilterSelect,
+        SearchField,
+      } from './UiPrimitives';
+      export function GoodFormControls() {
+        return (
+          <div className="rounded-lg border border-border-default bg-surface-card">
+            <div className="border-b border-border-subtle">
+              <button type="button" className="border border-border-default hover:border-border-strong">
+                Action
+              </button>
+            </div>
+            <input className="border border-control-border hover:border-control-border-hover" />
+            <select className="border border-control-border hover:border-control-border-hover" />
+            <textarea className="border border-control-border hover:border-control-border-hover" />
+            <FieldInput className="border border-control-border hover:border-control-border-hover" />
+            <FieldSelect className="border border-control-border hover:border-control-border-hover" />
+            <FieldTextarea className="border border-control-border hover:border-control-border-hover" />
+            <FilterSelect label="Level" size="compact" className="w-28" />
+            <SearchField label="Search" size="compact" value="" onChange={() => {}} />
+          </div>
         );
       }
     `;

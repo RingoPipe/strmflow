@@ -1671,3 +1671,53 @@ async fn test_run_shutdown_teardown_flushes_emby_batches_and_drains_notify_queue
     assert!(payloads.iter().any(|p| p.contains("S01 E03")));
     assert!(payloads.iter().any(|p| p.contains("Sync Finished")));
 }
+
+#[tokio::test]
+async fn test_run_shutdown_teardown_records_panicking_scheduler_join() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("shutdown_scheduler_panic.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_disk_logging_disabled()
+    .with_shutdown_rx(shutdown_rx);
+
+    let scheduler_handle = tokio::spawn(async move {
+        panic!("scheduler panic test");
+    });
+
+    let budgets = ShutdownBudgets {
+        total: Duration::from_millis(4500),
+        http_drain_cap: Duration::from_millis(100),
+        log_flush_timeout: Duration::from_millis(300),
+        wal_checkpoint_timeout: Duration::from_millis(4000),
+    };
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord: coord.clone(),
+        db,
+        scheduler_handle,
+        webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        shutdown_started_at: Some(Instant::now()),
+        budgets,
+    })
+    .await;
+
+    assert!(report.scheduler_drained);
+    let logs = coord.get_buffered_logs();
+    assert!(
+        logs.iter().any(|ev| {
+            ev.level == "ERROR"
+                && ev.scope == "BackgroundTask"
+                && ev.message.contains("'scheduler'")
+                && ev.message.contains("scheduler panic test")
+        }),
+        "expected BackgroundTask panic log for scheduler pool, got: {:?}",
+        logs
+    );
+}

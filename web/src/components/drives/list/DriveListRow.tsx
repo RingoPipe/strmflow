@@ -21,8 +21,8 @@ export function DriveMobileCard({
       className={`p-3.5 space-y-2.5 ${isBusy ? 'sf-row-selected' : ''}`}
       data-testid={`drive-mobile-card-${drive.drive_id}`}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-[150px] flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-sm text-ink-primary break-words">
               {drive.drive_name}
@@ -39,7 +39,9 @@ export function DriveMobileCard({
             {drive.drive_id}
           </div>
         </div>
-        <DriveRowActionButtons row={row} actions={actions} />
+        <div className="ml-auto shrink-0">
+          <DriveRowActionButtons row={row} actions={actions} />
+        </div>
       </div>
 
       {(activeJob || pendingJob) && (
@@ -68,6 +70,14 @@ export function DriveMobileCard({
         </span>
         {carrierMeta.accountName && (
           <span className="text-ink-muted truncate max-w-full">{carrierMeta.accountName}</span>
+        )}
+        {carrierMeta.watchAccountName && (
+          <MetaTag title="专用 Webhook / 增量通知监听账号">
+            Push：{carrierMeta.watchAccountName}
+          </MetaTag>
+        )}
+        {carrierMeta.carrierBadge && (
+          <MetaTag title={carrierMeta.carrierBadge.title}>{carrierMeta.carrierBadge.label}</MetaTag>
         )}
       </div>
 

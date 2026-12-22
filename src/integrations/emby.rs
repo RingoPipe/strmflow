@@ -25,7 +25,7 @@ use super::http::{
     send_measured, validate_target_url, IntegrationTarget, MAX_CONTROL_RESPONSE_BYTES,
     MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
 };
-use super::mapping::apply_prefix_rules;
+use super::mapping::{apply_prefix_rules, reverse_apply_prefix_rules_with_score};
 use super::notifications::EmbyMediaNotifyCard;
 use super::IntegrationDispatcher;
 
@@ -557,13 +557,25 @@ pub(super) async fn manual_force_refresh_emby(
     .await
 }
 
-pub(super) async fn manual_force_refresh_emby_with_options(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbyForceRefreshEntry {
+    pub message: String,
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbyForceRefreshReport {
+    pub entries: Vec<EmbyForceRefreshEntry>,
+    pub failed_count: usize,
+}
+
+pub(super) async fn manual_force_refresh_emby_report(
     dispatcher: &IntegrationDispatcher,
     servers: &[EmbyServerConfig],
     server_id: Option<&str>,
     target_path: &str,
     opts: EmbyManualRefreshOptions,
-) -> Result<Vec<String>> {
+) -> Result<EmbyForceRefreshReport> {
     let active: Vec<EmbyServerConfig> = servers
         .iter()
         .filter(|s| s.enabled && !s.host.trim().is_empty() && server_id.is_none_or(|id| id == s.id))
@@ -583,26 +595,47 @@ pub(super) async fn manual_force_refresh_emby_with_options(
         .buffered(MAX_CONCURRENT_EMBY_SERVERS)
         .collect()
         .await;
-    let mut results = Vec::with_capacity(outcomes.len());
+    let mut entries = Vec::with_capacity(outcomes.len());
     let mut errors = Vec::new();
     let mut succeeded = 0usize;
     for (srv_name, outcome) in outcomes {
         match outcome {
-            Ok(msg) => {
+            Ok(message) => {
                 succeeded += 1;
-                results.push(msg);
+                entries.push(EmbyForceRefreshEntry {
+                    message,
+                    failed: false,
+                });
             }
             Err(e) => {
                 let err_msg = format!("Emby [{}] 刷新失败: {}", srv_name, e);
                 errors.push(err_msg.clone());
-                results.push(err_msg);
+                entries.push(EmbyForceRefreshEntry {
+                    message: err_msg,
+                    failed: true,
+                });
             }
         }
     }
     if succeeded == 0 {
         bail!("{}", errors.join("；"));
     }
-    Ok(results)
+    Ok(EmbyForceRefreshReport {
+        failed_count: errors.len(),
+        entries,
+    })
+}
+
+pub(super) async fn manual_force_refresh_emby_with_options(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    server_id: Option<&str>,
+    target_path: &str,
+    opts: EmbyManualRefreshOptions,
+) -> Result<Vec<String>> {
+    let report =
+        manual_force_refresh_emby_report(dispatcher, servers, server_id, target_path, opts).await?;
+    Ok(report.entries.into_iter().map(|e| e.message).collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -760,10 +793,30 @@ async fn resolve_video_targets_for_emby_path(
     let mut query_paths = Vec::new();
     if is_external_subtitle_path(raw_target_path) {
         let raw_owned = raw_target_path.to_string();
-        let paired_local =
-            tokio::task::spawn_blocking(move || find_paired_strm_paths_for_subtitle(&raw_owned))
-                .await
-                .unwrap_or_default();
+        let mut reverse_candidates = Vec::new();
+        for candidate in [raw_target_path, mapped_emby_path] {
+            if let Some((_, reversed)) =
+                reverse_apply_prefix_rules_with_score(candidate, &srv.path_mappings)
+            {
+                if reversed != raw_target_path && !reverse_candidates.contains(&reversed) {
+                    reverse_candidates.push(reversed);
+                }
+            }
+        }
+        let paired_local = tokio::task::spawn_blocking(move || {
+            let mut paired = find_paired_strm_paths_for_subtitle(&raw_owned);
+            if paired.is_empty() {
+                for local_sub in reverse_candidates {
+                    paired = find_paired_strm_paths_for_subtitle(&local_sub);
+                    if !paired.is_empty() {
+                        break;
+                    }
+                }
+            }
+            paired
+        })
+        .await
+        .unwrap_or_default();
         for p in paired_local {
             query_paths.push(apply_prefix_rules(&p, &srv.path_mappings));
         }

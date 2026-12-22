@@ -111,4 +111,35 @@ describe('EmbyForceRefreshTab', () => {
     expect(screen.getByText('[OK] 主 Emby refreshed /mnt/strm/Anime')).toBeInTheDocument();
     expect(screen.getByText('[SKIP] Emby 从节点 disabled')).toBeInTheDocument();
   });
+
+  it('marks disabled servers in select, blocks submitting a disabled server, and highlights partial-failure logs', () => {
+    renderTab({
+      servers: [
+        makeServer({ id: 'emby-1', name: '主 Emby', enabled: true }),
+        makeServer({
+          id: 'emby-2',
+          name: '备用 Emby',
+          host: 'http://127.0.0.1:8097',
+          enabled: false,
+        }),
+      ],
+      forceServerId: 'emby-2',
+      forceLogs: [
+        'Emby [主 Emby] 深度刷新成功 ItemId=[ep-1]',
+        'Emby [备用 Emby] 刷新失败: connection refused',
+      ],
+    });
+
+    const disabledOpt = screen.getByRole('option', {
+      name: '备用 Emby (http://127.0.0.1:8097)（已禁用）',
+    });
+    expect(disabledOpt).toBeDisabled();
+    expect(screen.getByText('该服务器已禁用，请先启用或选择其他目标服务器')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /立即刷新/ })).toBeDisabled();
+
+    const okLine = screen.getByText('Emby [主 Emby] 深度刷新成功 ItemId=[ep-1]');
+    const failLine = screen.getByText('Emby [备用 Emby] 刷新失败: connection refused');
+    expect(okLine).toHaveClass('text-emerald-700');
+    expect(failLine).toHaveClass('text-red-700');
+  });
 });

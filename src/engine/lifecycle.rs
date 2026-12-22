@@ -401,19 +401,9 @@ impl SyncCoordinator {
                 return true;
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let drained = tokio::time::timeout(remaining, async {
-                while pending.join_next().await.is_some() {}
-            })
-            .await
-            .is_ok();
-            if !drained {
-                let rem_count = pending.len();
-                tracing::warn!(
-                    "Timed out waiting for {} background task(s) to exit; aborting remaining tasks",
-                    rem_count
-                );
-                pending.abort_all();
-                while pending.join_next().await.is_some() {}
+            if !crate::metrics::drain_join_set(&mut pending, remaining, "background", Some(self))
+                .await
+            {
                 return false;
             }
         }
