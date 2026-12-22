@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowEdge, WorkflowNode } from '../../../types';
 import { CanvasEdgesLayer } from './CanvasEdgesLayer';
@@ -171,5 +172,65 @@ describe('CanvasEdgesLayer', () => {
     expect(dashedPath).toBeInTheDocument();
     expect(dashedPath).toHaveAttribute('stroke', 'var(--edge-true)');
     expect(dashedPath?.getAttribute('d')).toMatch(/^M 588 122\.8 C /);
+  });
+
+  it('inverse-scales edge hit strokeWidth and selected-edge delete button across zoom levels with zero axe violations', async () => {
+    const baseProps = {
+      edges: EDGES,
+      nodeById: NODES,
+      selectedEdgeId: 'e-true',
+      focusedEdgeId: null,
+      wiring: null,
+      edgeRefs: { current: {} as Record<string, SVGGElement | null> },
+      onSelectNode: vi.fn(),
+      onSelectEdge: vi.fn(),
+      onFocusEdge: vi.fn(),
+      onDeleteEdge: vi.fn(),
+      announce: vi.fn(),
+    };
+
+    const { container, rerender } = render(<CanvasEdgesLayer {...baseProps} zoom={1} />);
+
+    const getHitPaths = () => Array.from(container.querySelectorAll('path[stroke="transparent"]'));
+    expect(getHitPaths()).toHaveLength(3);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '24');
+    }
+
+    const deleteBtn = screen.getByRole('button', { name: '删除连线：条件判断 到 成功通知' });
+    expect(deleteBtn.style.minWidth).toBe('max(24px, calc(24px / var(--canvas-zoom, 1)))');
+    expect(deleteBtn.style.minHeight).toBe('max(24px, calc(24px / var(--canvas-zoom, 1)))');
+    expect(deleteBtn.className.split(/\s+/)).toContain('z-10');
+    const visualCircle = deleteBtn.querySelector('span[aria-hidden="true"]');
+    expect(visualCircle).toBeInTheDocument();
+    expect(visualCircle?.className).toContain('h-6');
+    expect(visualCircle?.className).toContain('w-6');
+
+    rerender(<CanvasEdgesLayer {...baseProps} zoom={1.6} />);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '24');
+    }
+
+    rerender(<CanvasEdgesLayer {...baseProps} zoom={0.5} />);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '48');
+    }
+
+    rerender(<CanvasEdgesLayer {...baseProps} zoom={0.45} />);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '54');
+    }
+
+    rerender(<CanvasEdgesLayer {...baseProps} zoom={0} />);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '24');
+    }
+
+    const results = await axe.run(container, {
+      rules: {
+        'color-contrast': { enabled: false },
+      },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

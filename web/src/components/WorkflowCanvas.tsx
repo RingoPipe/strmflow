@@ -285,7 +285,7 @@ export function WorkflowCanvas({
       {pendingConnection && pendingSourceNode && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-14 left-3 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface-card/95 px-3 py-1.5 text-xs text-ink-primary shadow-sm backdrop-blur-sm"
+          className="absolute bottom-3 left-3 sm:bottom-auto sm:top-14 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface-card/95 px-3 py-1.5 text-xs text-ink-primary shadow-sm backdrop-blur-sm"
         >
           <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
           <span>
@@ -332,6 +332,7 @@ export function WorkflowCanvas({
           selectedEdgeId={selectedEdgeId}
           focusedEdgeId={focusedEdgeId}
           wiring={wiring}
+          zoom={zoom}
           edgeRefs={edgeRefs}
           onSelectNode={onSelectNode}
           onSelectEdge={onSelectEdge}

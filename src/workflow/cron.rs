@@ -67,18 +67,18 @@ pub fn tick_cron_workflows_with_loaded(
         let sem = std::sync::Arc::clone(&sem);
         let mut rx = shutdown_rx.clone();
         tasks.spawn(async move {
-            if *rx.borrow() {
+            if *rx.borrow() || c.is_shutting_down() {
                 return;
             }
             let _permit = tokio::select! {
                 biased;
-                _ = rx.wait_for(|v| *v) => return,
+                _ = crate::engine::wait_for_shutdown(&mut rx) => return,
                 res = sem.acquire_owned() => match res {
                     Ok(p) => p,
                     Err(_) => return,
                 }
             };
-            if *rx.borrow() {
+            if *rx.borrow() || c.is_shutting_down() {
                 return;
             }
             if let Err(err) = execute_workflow(

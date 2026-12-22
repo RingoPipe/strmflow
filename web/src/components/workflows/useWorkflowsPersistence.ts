@@ -140,6 +140,10 @@ export function useWorkflowsPersistence({
             runsAbortRef.current = null;
             setLoadingRuns(false);
             setRuns(list);
+            if (matched.status === 'running') {
+              scheduleAttempt(attempt + 1);
+              return;
+            }
             setActiveRunId(matched.id);
             onShowRuns();
             notify(

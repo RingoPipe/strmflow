@@ -214,7 +214,6 @@ async fn validate_sync_local_dirs(
     allowed_roots: Arc<Vec<PathBuf>>,
     out_root_raw: PathBuf,
     base_task: &mut SyncTask,
-    dry_run: bool,
 ) -> Result<PathBuf> {
     let coord_init = coord.clone();
     let mount_root_raw = base_task.local_mount_root.clone();
@@ -240,9 +239,6 @@ async fn validate_sync_local_dirs(
             } else {
                 None
             };
-            if !dry_run {
-                std::fs::create_dir_all(&out_root)?;
-            }
             Ok((out_root, validated_mount))
         },
     )
@@ -252,6 +248,58 @@ async fn validate_sync_local_dirs(
         base_task.local_mount_root = valid_mount;
     }
     Ok(out_root)
+}
+
+async fn reconcile_uploaded_metadata(
+    coord: &SyncCoordinator,
+    drive_id: &str,
+    uploaded_nodes: Vec<CloudNode>,
+    out: &mut FmSyncSelectedResp,
+) {
+    if uploaded_nodes.is_empty() {
+        return;
+    }
+    let should_fallback = match coord
+        .reconcile_drive_after_cloud_mutation(
+            drive_id,
+            "FileManagerSyncSelected",
+            uploaded_nodes.len(),
+        )
+        .await
+    {
+        Ok(outcome) => outcome.should_write_sqlite_fallback(),
+        Err(e) => {
+            coord.emit_log(
+                "WARN",
+                "FileManager",
+                format!(
+                    "文件管理同步回传 {} 个元数据后同步追平失败: {}",
+                    uploaded_nodes.len(),
+                    e
+                ),
+            );
+            false
+        }
+    };
+    if !should_fallback {
+        return;
+    }
+    let drive_id_w = drive_id.to_string();
+    let db_res = {
+        let drive_lock = coord.lock_for_drive(drive_id);
+        let _guard = drive_lock.lock().await;
+        coord
+            .db
+            .run_blocking_write(move |db| {
+                db.upsert_nodes_batch(&uploaded_nodes)?;
+                db.refresh_drive_node_count(&drive_id_w)?;
+                Ok(())
+            })
+            .await
+    };
+    if let Err(e) = db_res {
+        out.errors.push(format!("更新本地目录树失败: {}", e));
+    }
 }
 
 type SyncCandidatesResult = (Vec<(CloudNode, String)>, Vec<RcloneRefreshHint>);
@@ -345,9 +393,8 @@ pub async fn sync_selected_from_cloud(
     let out_root = validate_sync_local_dirs(
         coord,
         Arc::clone(&allowed_roots),
-        out_root_raw,
+        out_root_raw.clone(),
         &mut base_task,
-        req.dry_run,
     )
     .await?;
 
@@ -361,6 +408,31 @@ pub async fn sync_selected_from_cloud(
         strategy: w_strat,
         cooldown_base_secs: w_cd,
     };
+
+    let fs_guard = if !req.dry_run {
+        let mut lock_dirs = vec![out_root_raw.clone()];
+        if !crate::path_utils::path_eq(&out_root_raw, &out_root) {
+            lock_dirs.push(out_root.clone());
+        }
+        let guard = coord
+            .lock_for_strm_dirs_cancellable(&lock_dirs, None)
+            .await?;
+        let out_root_mkdir = out_root.clone();
+        run_blocking_fs(
+            coord,
+            BlockingFsTier::Interactive,
+            "创建同步输出目录",
+            move || -> Result<()> {
+                std::fs::create_dir_all(&out_root_mkdir)?;
+                Ok(())
+            },
+        )
+        .await?;
+        Some(guard)
+    } else {
+        None
+    };
+
     let mut plan = plan_strm_and_metadata_ops(SyncPlanInput {
         coord: coord.clone(),
         allowed_roots: Arc::clone(&allowed_roots),
@@ -393,8 +465,14 @@ pub async fn sync_selected_from_cloud(
         )
         .await;
     }
+    // Release directory locks as soon as local writes finish so reconciliation never nests locks.
+    drop(fs_guard);
+
     if !req.dry_run && !plan.pending_ups.is_empty() {
-        run_pooled_meta_uploads(&transfer_ctx, &write_pool, plan.pending_ups, &mut plan.out).await;
+        let uploaded_nodes =
+            run_pooled_meta_uploads(&transfer_ctx, &write_pool, plan.pending_ups, &mut plan.out)
+                .await;
+        reconcile_uploaded_metadata(coord, &drive.drive_id, uploaded_nodes, &mut plan.out).await;
     }
 
     emit_sync_notifications(coord, &cfg, req, &rclone_hints, &plan.events, &out_root).await;

@@ -23,6 +23,7 @@ describe('WebhookWatchSection', () => {
     const callbackInput = screen.getByLabelText('完整回调 URL');
     expect(callbackInput).toHaveAttribute('readonly');
     expect(callbackInput).toHaveValue('https://strm.example.com/gd-webhook');
+    expect(screen.getByText(/系统会自动在后台重新注册已启用的 Watch 通道/)).toBeInTheDocument();
 
     const publicUrl = screen.getByLabelText('公网 HTTPS 域名');
     await user.clear(publicUrl);

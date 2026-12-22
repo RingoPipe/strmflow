@@ -895,3 +895,39 @@ async fn test_sa_cleanup_job_supports_pause_resume_and_cancel() {
     drop(guard);
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_begin_job_links_to_shutdown_rx_before_and_after_shutdown() {
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&_tmp_dir_guard.path().join("begin_job_shutdown.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx);
+
+    let active_guard = coord.begin_job("workflow", "wf_1", "WF 1", "Workflow", "running");
+    assert!(!active_guard.control().is_cancelled());
+
+    // Firing shutdown_tx must cancel the begin_job control cooperatively without calling cancel_all_active_jobs.
+    shutdown_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), active_guard.control().cancelled())
+        .await
+        .expect("begin_job control must cancel promptly when shutdown_tx fires");
+    drop(active_guard);
+
+    // Entering begin_job after shutdown_tx fired must return an immediately cancelled JobControl.
+    let late_guard = coord.begin_job("workflow", "wf_2", "WF 2", "Workflow", "running");
+    assert!(late_guard.control().is_cancelled());
+    let late_job = coord
+        .list_active_jobs()
+        .into_iter()
+        .find(|j| j.id == late_guard.id())
+        .expect("late job should be registered until guard drops");
+    assert_eq!(late_job.state, "cancelling");
+
+    drop(late_guard);
+    coord.shutdown_log_writer().await;
+}

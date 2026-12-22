@@ -542,6 +542,23 @@ async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<Ser
         tracing::warn!(error = %err, "Startup recovery task failed");
     }
 
+    match db.recover_interrupted_workflow_runs().await {
+        Ok(report) if report.interrupted_runs > 0 => {
+            tracing::info!(
+                interrupted_runs = report.interrupted_runs,
+                updated_workflows = report.updated_workflows,
+                "Recovered interrupted workflow runs from previous shutdown"
+            );
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Failed to recover interrupted workflow runs during startup"
+            );
+        }
+    }
+
     let startup_tasks = db.list_tasks().await.unwrap_or_else(|err| {
         tracing::warn!(
             error = %err,
@@ -563,6 +580,7 @@ async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<Ser
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::clone(&webhook_tasks),
+        webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
