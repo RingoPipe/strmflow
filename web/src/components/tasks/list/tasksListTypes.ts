@@ -1,4 +1,7 @@
-import type { AccountPool, ActiveJob, DriveRecord, TaskFolderMapping } from '../../../types';
+import type { AccountPool } from '../../../types/accounts';
+import type { ActiveJob } from '../../../types/common';
+import type { DriveRecord } from '../../../types/drives';
+import type { TaskFolderMapping } from '../../../types/tasks';
 import type { CarrierSummary } from '../../../utils/streamCalibration';
 
 export type TaskStatusFilter = 'all' | 'on' | 'off';

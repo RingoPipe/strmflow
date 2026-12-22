@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
-import type { FmLocalOrganizeResp } from '../../../types';
+import type { FmLocalOrganizeResp } from '../../../types/filemanager';
 import { LocalOrganizeModal } from './LocalOrganizeModal';
 import { getToasts } from '../../../stores/toastStore';
 

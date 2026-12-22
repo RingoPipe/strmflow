@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { SyncTask } from '../../types';
+import type { SyncTask } from '../../types/tasks';
 import { makeAccount, makeDrive, makePool, makeTask } from '../../test/fixtures';
 import { TaskMetaTab } from './TaskMetaTab';
 

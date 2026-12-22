@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivesApi } from '../../api/drives';
-import type { CloudNode } from '../../types';
+import type { CloudNode } from '../../types/drives';
 import { TaskDirPickerModal } from './TaskDirPickerModal';
 import { getToasts } from '../../stores/toastStore';
 

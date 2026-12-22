@@ -10,7 +10,12 @@ import {
 } from 'lucide-react';
 import { authApi } from '../../api/auth';
 import { useAbortableRequest } from '../../hooks/useAbortableRequest';
-import type { AppConfig, UpdateCapability, UpdateConfig, UpdateStatusSnapshot } from '../../types';
+import type {
+  AppConfig,
+  UpdateCapability,
+  UpdateConfig,
+  UpdateStatusSnapshot,
+} from '../../types/config';
 import { copyToClipboard } from '../../utils/clipboard';
 import { getErrorMessage } from '../../utils/error';
 import { AlertBanner } from '../ui/AlertBanner';

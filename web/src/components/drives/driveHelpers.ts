@@ -1,4 +1,4 @@
-import type { DriveDedupeOptions } from '../../types';
+import type { DriveDedupeOptions } from '../../types/drives';
 import {
   computeJobElapsedSec,
   formatBytes as formatBytesBase,

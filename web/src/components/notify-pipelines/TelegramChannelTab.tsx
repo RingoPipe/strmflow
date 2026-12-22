@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../types';
+import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../types/config';
 import { LazyModalPresence } from '../ui/LazyModalPresence';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyModalSlot } from '../ui/LazyModalSlot';

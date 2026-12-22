@@ -1,4 +1,4 @@
-import type { FmListResp, FmStorageMedium } from '../../../types';
+import type { FmListResp, FmStorageMedium } from '../../../types/filemanager';
 
 interface KindFilterOption {
   value: string;

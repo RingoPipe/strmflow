@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { FilePlus2, Loader2, RefreshCw, Trash2 } from 'lucide-react';
-import type { FmCompareStrmResp, SyncTask } from '../../../types';
+import type { FmCompareStrmResp } from '../../../types/filemanager';
+import type { SyncTask } from '../../../types/tasks';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
 import { notify } from '../../../stores/toastStore';

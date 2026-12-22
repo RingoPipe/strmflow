@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Columns2, FolderPlus, RefreshCw, PanelTop } from 'lucide-react';
-import type { FmStorageMedium } from '../types';
+import type { FmStorageMedium } from '../types/filemanager';
 import { isAbortError } from '../api/client';
 import { fileManagerApi } from '../api/filemanager';
 import { refreshConfig, useDrives, useTasks } from '../stores/appDomainsStore';

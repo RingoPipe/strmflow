@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeConfig, makeDrive, makeTask, makeWorkflow } from '../../../test/fixtures';
-import type { WorkflowNode } from '../../../types';
+import type { WorkflowNode } from '../../../types/workflows';
 import { WorkflowInspector } from '../WorkflowInspector';
 import { WorkflowStudioProvider } from '../WorkflowStudioProvider';
 import type { WorkflowStudioContextValue } from '../workflowStudioContext';

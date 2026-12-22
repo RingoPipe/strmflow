@@ -8,7 +8,7 @@ import {
   makeMedium,
   type MockRouteHandler,
 } from '../../../test/fixtures';
-import type { FmEntry, FmListResp } from '../../../types';
+import type { FmEntry, FmListResp } from '../../../types/filemanager';
 import type { FilePaneProps } from '../fileManagerTypes';
 import { compareFmEntries, useFilePaneState } from './useFilePaneState';
 

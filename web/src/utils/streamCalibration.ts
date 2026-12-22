@@ -1,4 +1,4 @@
-import type { AccountPool, GoogleAccount } from '../types';
+import type { AccountPool, GoogleAccount } from '../types/accounts';
 
 export interface CarrierSummary {
   accountCount: number;

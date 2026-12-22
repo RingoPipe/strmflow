@@ -1,4 +1,6 @@
-import type { AccountPool, DriveRecord, GoogleAccount, SyncTask } from '../../types';
+import type { AccountPool, GoogleAccount } from '../../types/accounts';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask } from '../../types/tasks';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';

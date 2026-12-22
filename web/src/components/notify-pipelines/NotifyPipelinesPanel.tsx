@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { Plus, Save, Send } from 'lucide-react';
-import type { AppConfig, OutboundWebhookConfig } from '../../types';
+import type { AppConfig, OutboundWebhookConfig } from '../../types/config';
 import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';

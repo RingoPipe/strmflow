@@ -1,4 +1,4 @@
-import type { AccountPool } from '../../../types';
+import type { AccountPool } from '../../../types/accounts';
 import { Panel } from '../../ui/Layout';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { ExistingPoolSourceSection } from './ExistingPoolSourceSection';

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { resetActiveJobsStore } from '../../stores/activeJobsStore';
 import { installFetchRouter, jsonResponse, makeWorkflow } from '../../test/fixtures';
-import type { WorkflowDefinition, WorkflowRunRecord } from '../../types';
+import type { WorkflowDefinition, WorkflowRunRecord } from '../../types/workflows';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useWorkflowsPersistence } from './useWorkflowsPersistence';
 import { registerJobPollTrigger } from '../../stores/appDomainsStore';

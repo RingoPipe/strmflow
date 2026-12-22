@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { SyncTask } from '../../types';
+import type { SyncTask } from '../../types/tasks';
 import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { TaskConfiguratorModal } from './TaskConfiguratorModal';

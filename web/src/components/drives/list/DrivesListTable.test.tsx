@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { ActiveJob } from '../../../types';
+import type { ActiveJob } from '../../../types/common';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
 import * as streamCalibration from '../../../utils/streamCalibration';
 import * as driveListHelpers from './driveListHelpers';

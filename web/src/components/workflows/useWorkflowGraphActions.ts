@@ -1,5 +1,7 @@
 import { useCallback, useEffect } from 'react';
-import type { DriveRecord, SyncTask, WorkflowDefinition, WorkflowNode } from '../../types';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask } from '../../types/tasks';
+import type { WorkflowDefinition, WorkflowNode } from '../../types/workflows';
 import { autoLayoutGraph } from '../../utils/workflowHelpers';
 import type { WorkflowRightMode } from './types';
 import type { CommitHistoryOptions } from './useWorkflowHistory';

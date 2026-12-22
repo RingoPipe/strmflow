@@ -2,7 +2,7 @@ import type React from 'react';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { fileManagerApi } from '../../../api/filemanager';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';

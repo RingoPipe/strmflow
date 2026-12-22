@@ -1,11 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
-import type {
-  AccountHealthSnapshot,
-  AccountPool,
-  AppConfig,
-  DriveRecord,
-  GoogleAccount,
-} from '../../types';
+import type { AccountHealthSnapshot, AccountPool, GoogleAccount } from '../../types/accounts';
+import type { AppConfig } from '../../types/config';
+import type { DriveRecord } from '../../types/drives';
 import { accountsApi } from '../../api/accounts';
 import { drivesApi } from '../../api/drives';
 import { refreshAccountsDomain } from '../../stores/appDomainsStore';

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget, SyncTask } from '../../types';
+import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types/config';
+import type { SyncTask } from '../../types/tasks';
 import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';

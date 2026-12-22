@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import { getToasts } from '../../../stores/toastStore';
-import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types';
+import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types/accounts';
 import { useSaAuthModeState } from './useSaAuthModeState';
 import type { FreeGroupCandidate, SaAuthFormValue } from './types';
 

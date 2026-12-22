@@ -1,4 +1,4 @@
-import type { AccountHealthSnapshot } from '../../types';
+import type { AccountHealthSnapshot } from '../../types/accounts';
 
 export interface HealthBadgeProps {
   health?: AccountHealthSnapshot;

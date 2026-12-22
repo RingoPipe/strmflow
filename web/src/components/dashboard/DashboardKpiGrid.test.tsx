@@ -2,7 +2,9 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { AccountHealthSnapshot, DashboardMediaResp, PendingApprovalBatch } from '../../types';
+import type { AccountHealthSnapshot } from '../../types/accounts';
+import type { DashboardMediaResp } from '../../types/dashboard';
+import type { PendingApprovalBatch } from '../../types/tasks';
 import { makeConfig, makeDrive, makeOverview, makeTask } from '../../test/fixtures';
 import { DashboardKpiGrid } from './DashboardKpiGrid';
 

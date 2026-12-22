@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { CloudNode, TaskFolderMapping } from '../../types';
+import type { CloudNode } from '../../types/drives';
+import type { TaskFolderMapping } from '../../types/tasks';
 import { notify } from '../../stores/toastStore';
 import { Modal } from '../ui/Modal';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';

@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { AccountDriveRole } from '../../types';
+import type { AccountDriveRole } from '../../types/accounts';
 import { DriveRoleBadge } from './DriveRoleBadge';
 import { driveRoleMeta, formatDriveRoleBadge, normalizeDriveRole } from './driveRoleHelpers';
 

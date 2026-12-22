@@ -5,12 +5,12 @@ import { useFieldErrors } from '../../../hooks/useFieldErrors';
 import { notify } from '../../../stores/toastStore';
 import type {
   AccountPool,
-  ActiveJob,
-  DriveRecord,
   GoogleAccount,
   OrgGroupBrief,
   SaCleanupReport,
-} from '../../../types';
+} from '../../../types/accounts';
+import type { ActiveJob } from '../../../types/common';
+import type { DriveRecord } from '../../../types/drives';
 import { useConfirm } from '../../ui/confirmContext';
 import {
   filterGcpCapableAccounts,

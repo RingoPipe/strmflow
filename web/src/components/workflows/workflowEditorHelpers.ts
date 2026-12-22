@@ -1,4 +1,6 @@
-import type { DriveRecord, SyncTask, WorkflowDefinition, WorkflowNode } from '../../types';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask } from '../../types/tasks';
+import type { WorkflowDefinition, WorkflowNode } from '../../types/workflows';
 import { getNodeMeta, isTriggerNode } from './canvas/nodeCatalog';
 import { uid } from './starterTemplates';
 

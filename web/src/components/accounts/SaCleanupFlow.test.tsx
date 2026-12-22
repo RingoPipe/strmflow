@@ -6,7 +6,7 @@ import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { SaCleanupFlow } from './SaCleanupFlow';
 import { getToasts } from '../../stores/toastStore';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
-import type { SaCleanupReport } from '../../types';
+import type { SaCleanupReport } from '../../types/accounts';
 
 function makeCleanupReport(overrides: Partial<SaCleanupReport> = {}): SaCleanupReport {
   return {

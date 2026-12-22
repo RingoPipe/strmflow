@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useMemo, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { Code2, Plus, RotateCcw } from 'lucide-react';
-import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types';
+import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types/config';
 import { Panel } from '../../ui/Layout';
 import { ScrollableRegion } from '../../ui/ScrollableRegion';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';

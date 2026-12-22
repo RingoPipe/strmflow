@@ -1,5 +1,5 @@
 import { Copy, Edit3, FlaskConical, FolderSearch, RefreshCw, Trash2 } from 'lucide-react';
-import type { SyncTask } from '../../../types';
+import type { SyncTask } from '../../../types/tasks';
 import { tasksApi } from '../../../api/tasks';
 import { refreshTasksDomain } from '../../../stores/appDomainsStore';
 import { notify } from '../../../stores/toastStore';

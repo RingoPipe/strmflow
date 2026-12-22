@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeAccount } from '../../../test/fixtures';
-import type { DriveAdminCheckItem } from '../../../types';
+import type { DriveAdminCheckItem } from '../../../types/accounts';
 import {
   POOL_MODAL_AUTH_MODES,
   POOL_MODAL_DRIVE_ROLE_OPTIONS,

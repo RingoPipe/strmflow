@@ -3,10 +3,10 @@ import type {
   AccountDriveRole,
   AccountHealthSnapshot,
   AccountPool,
-  ActiveJob,
-  DriveRecord,
   GoogleAccount,
-} from '../types';
+} from '../types/accounts';
+import type { ActiveJob } from '../types/common';
+import type { DriveRecord } from '../types/drives';
 import { refreshAccountsDomain } from '../stores/appDomainsStore';
 import { LazyModalPresence } from './ui/LazyModalPresence';
 import { Toolbar } from './ui/Layout';

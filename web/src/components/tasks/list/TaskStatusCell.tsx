@@ -1,5 +1,6 @@
 import { Loader2, Square } from 'lucide-react';
-import type { ActiveJob, SyncTask } from '../../../types';
+import type { ActiveJob } from '../../../types/common';
+import type { SyncTask } from '../../../types/tasks';
 import { authApi } from '../../../api/auth';
 import { triggerJobPoll } from '../../../stores/appDomainsStore';
 import { notify } from '../../../stores/toastStore';

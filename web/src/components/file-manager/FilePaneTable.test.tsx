@@ -14,7 +14,7 @@ import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { setAppDomainsStateForTest } from '../../stores/appDomainsStore';
 import { FilePaneRow } from './FilePaneRow';
 import { compareFmEntries, FILE_NAME_COLLATOR, useFilePaneState } from './hooks/useFilePaneState';
-import type { FmEntry } from '../../types';
+import type { FmEntry } from '../../types/filemanager';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import { FilePaneTable } from './FilePaneTable';
 import { FilePaneProvider } from './context/FilePaneProvider';

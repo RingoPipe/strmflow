@@ -6,12 +6,12 @@ import { refreshAccountsDomain } from '../../../stores/appDomainsStore';
 import { notify } from '../../../stores/toastStore';
 import type {
   AccountPool,
-  ActiveJob,
-  DriveRecord,
   GoogleAccount,
   SaProvisionAuthMode,
   SaProvisionRunReport,
-} from '../../../types';
+} from '../../../types/accounts';
+import type { ActiveJob } from '../../../types/common';
+import type { DriveRecord } from '../../../types/drives';
 import { Modal } from '../../ui/Modal';
 import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';
 import { btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';

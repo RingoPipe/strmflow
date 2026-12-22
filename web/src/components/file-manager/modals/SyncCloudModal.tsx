@@ -1,5 +1,7 @@
 import { FolderSync, Loader2, Play } from 'lucide-react';
-import type { FmEntry, MetaConflictPolicy, MetaDownloadSource, SyncTask } from '../../../types';
+import type { MetaConflictPolicy, MetaDownloadSource } from '../../../types/config';
+import type { FmEntry } from '../../../types/filemanager';
+import type { SyncTask } from '../../../types/tasks';
 import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
 import { Modal } from '../../ui/Modal';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';

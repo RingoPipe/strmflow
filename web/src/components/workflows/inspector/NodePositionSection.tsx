@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
-import type { WorkflowNode } from '../../../types';
+import type { WorkflowNode } from '../../../types/workflows';
 import { FieldInput, FormField } from '../../ui/FormControls';
 import { IconButton } from '../../ui/IconButton';
 import { btnGhostCls, inputCls } from '../../ui/styles';

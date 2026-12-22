@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react';
-import type { WorkflowRunRecord } from '../../types';
+import type { WorkflowRunRecord } from '../../types/workflows';
 import { SkeletonListRows } from '../ui/Status';
 import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
 

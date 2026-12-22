@@ -9,7 +9,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
-import type { FmRenameTemplateToken } from '../../../types';
+import type { FmRenameTemplateToken } from '../../../types/filemanager';
 import { FieldInput, FormField } from '../../ui/FormControls';
 import { inputCls } from '../../ui/styles';
 import {

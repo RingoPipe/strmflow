@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { WorkflowDefinition, WorkflowNode } from '../../../types';
+import type { WorkflowDefinition, WorkflowNode } from '../../../types/workflows';
 import { btnDangerCls, btnPrimaryCls, selectCls } from '../../ui/styles';
 import {
   type ConnectionPort,

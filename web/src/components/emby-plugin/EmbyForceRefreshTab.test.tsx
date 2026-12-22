@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { EmbyServerConfig } from '../../types';
+import type { EmbyServerConfig } from '../../types/config';
 import {
   EmbyForceRefreshTab,
   type EmbyForceRefreshActions,

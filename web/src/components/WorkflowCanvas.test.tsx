@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkflowEdge, WorkflowNode, WorkflowNodeRun } from '../types';
+import type { WorkflowEdge, WorkflowNode, WorkflowNodeRun } from '../types/workflows';
 import { WorkflowCanvas } from './WorkflowCanvas';
 
 const SAMPLE_NODES: WorkflowNode[] = [

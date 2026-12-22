@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import type React from 'react';
-import type { WorkflowNode } from '../../../types';
+import type { WorkflowNode } from '../../../types/workflows';
 import type { WiringState } from './useCanvasViewport';
 
 export interface ActiveWire {

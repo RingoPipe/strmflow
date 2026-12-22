@@ -1,4 +1,7 @@
-import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount, SyncTask } from '../../../types';
+import type { AccountPool, GoogleAccount } from '../../../types/accounts';
+import type { ActiveJob } from '../../../types/common';
+import type { DriveRecord } from '../../../types/drives';
+import type { SyncTask } from '../../../types/tasks';
 import {
   autoMetaDownloadStreams,
   buildCarrierLookupIndex,

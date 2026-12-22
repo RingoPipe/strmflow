@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types';
+import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types/config';
 import { ApiError } from '../../api/client';
 import { installFetchRouter, jsonResponse, makeConfig, makeTask } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';

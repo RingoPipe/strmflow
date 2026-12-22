@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import type { FmEntry } from '../../../types';
+import type { FmEntry } from '../../../types/filemanager';
 import { useTasks } from '../../../stores/appDomainsStore';
 import { useDragDropController } from './useDragDropController';
 import { useFilePaneActions } from './useFilePaneActions';

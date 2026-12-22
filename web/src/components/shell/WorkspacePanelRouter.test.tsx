@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ModuleTabKey } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
 import { setAppDomainsStateForTest } from '../../stores/appDomainsStore';
 import { makeConfig, makeTask } from '../../test/fixtures';
 import { PanelErrorBoundary } from './PanelErrorBoundary';

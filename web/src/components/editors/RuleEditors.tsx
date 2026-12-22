@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Play, Plus, Trash2 } from 'lucide-react';
-import type { PathRule, RegexMappingRule } from '../../types';
+import type { PathRule, RegexMappingRule } from '../../types/common';
 import { integrationsApi } from '../../api/integrations';
 import { getErrorMessage } from '../../utils/error';
 import { AlertBanner } from '../ui/AlertBanner';

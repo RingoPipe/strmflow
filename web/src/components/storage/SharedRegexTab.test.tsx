@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { RegexMappingRule } from '../../types';
+import type { RegexMappingRule } from '../../types/common';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
 import { SharedRegexTab } from './SharedRegexTab';
 

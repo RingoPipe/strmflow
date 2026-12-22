@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { triggerJobPoll } from '../../stores/appDomainsStore';
-import type { ActiveJob } from '../../types';
+import type { ActiveJob } from '../../types/common';
 
 interface UseActiveJobPollingOptions {
   enabled: boolean;

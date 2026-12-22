@@ -1,4 +1,4 @@
-import type { WorkflowEdge, WorkflowNode } from '../types';
+import type { WorkflowEdge, WorkflowNode } from '../types/workflows';
 
 export const NODE_W = 228;
 export const NODE_H = 76;

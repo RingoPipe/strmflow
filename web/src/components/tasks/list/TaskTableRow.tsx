@@ -1,4 +1,4 @@
-import type { SyncTask } from '../../../types';
+import type { SyncTask } from '../../../types/tasks';
 import { tasksApi } from '../../../api/tasks';
 import { refreshTasksDomain } from '../../../stores/appDomainsStore';
 import { notify } from '../../../stores/toastStore';

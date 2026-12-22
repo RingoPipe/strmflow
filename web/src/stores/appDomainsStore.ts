@@ -13,12 +13,11 @@ import type {
   AccountDriveRole,
   AccountHealthSnapshot,
   AccountPool,
-  AppConfig,
-  DriveRecord,
   GoogleAccount,
-  PendingApprovalBatch,
-  SyncTask,
-} from '../types';
+} from '../types/accounts';
+import type { AppConfig } from '../types/config';
+import type { DriveRecord } from '../types/drives';
+import type { PendingApprovalBatch, SyncTask } from '../types/tasks';
 
 export type AppDomainKey = 'overview' | 'config' | 'accounts' | 'drives' | 'tasks' | 'approvals';
 

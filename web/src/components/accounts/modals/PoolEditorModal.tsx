@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { GoogleAccount, PoolScheduleStrategy } from '../../../types';
+import type { GoogleAccount, PoolScheduleStrategy } from '../../../types/accounts';
 import { FieldInput, FieldSelect, FormRow } from '../../ui/FormControls';
 import { Modal } from '../../ui/Modal';
 import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';

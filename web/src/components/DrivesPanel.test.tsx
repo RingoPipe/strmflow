@@ -5,16 +5,14 @@ import { DrivesPanel } from './DrivesPanel';
 import { ConfirmProvider } from './ui/ConfirmDialog';
 import { registerJobPollTrigger, setAppDomainsStateForTest } from '../stores/appDomainsStore';
 import { getToasts } from '../stores/toastStore';
+import type { AccountDriveRole, AccountPool, GoogleAccount } from '../types/accounts';
+import type { ActiveJob } from '../types/common';
 import type {
-  AccountDriveRole,
-  AccountPool,
-  ActiveJob,
   CloudNode,
   DriveDedupeReport,
   DriveDuplicatesSummary,
   DriveRecord,
-  GoogleAccount,
-} from '../types';
+} from '../types/drives';
 import {
   installFetchRouter,
   jsonResponse,

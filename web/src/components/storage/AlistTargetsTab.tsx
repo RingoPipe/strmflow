@@ -1,5 +1,5 @@
 import { Trash2 } from 'lucide-react';
-import type { AlistTarget } from '../../types';
+import type { AlistTarget } from '../../types/config';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { Panel } from '../ui/Layout';
 import { ScrollableTable } from '../ui/ScrollableTable';

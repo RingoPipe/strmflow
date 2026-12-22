@@ -1,4 +1,4 @@
-import type { AccountDriveRole } from '../../types';
+import type { AccountDriveRole } from '../../types/accounts';
 
 export type CanonicalDriveRole =
   | 'manager'

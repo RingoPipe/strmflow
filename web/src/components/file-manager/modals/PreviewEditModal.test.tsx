@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry } from '../../../test/fixtures';
-import type { FmPreviewResp } from '../../../types';
+import type { FmPreviewResp } from '../../../types/filemanager';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { PreviewEditModal } from './PreviewEditModal';
 import { getToasts } from '../../../stores/toastStore';

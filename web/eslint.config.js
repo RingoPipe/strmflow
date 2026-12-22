@@ -607,6 +607,49 @@ const strmflowTokensPlugin = {
   },
 };
 
+const ROOT_TYPES_IMPORT_MESSAGE =
+  "Root 'src/types.ts' barrel was removed. Import directly from 'src/types/<domain>' instead.";
+const UI_PRIMITIVES_IMPORT_MESSAGE =
+  "Root 'UiPrimitives' barrel was removed. Import directly from 'src/components/ui/<primitive>' (or 'src/components/ui/styles') instead.";
+
+function createRestrictedBarrelImportsRule(rootTypesPaths = []) {
+  const paths = rootTypesPaths.map((name) => ({
+    name,
+    message: ROOT_TYPES_IMPORT_MESSAGE,
+  }));
+  return [
+    'error',
+    {
+      ...(paths.length > 0 ? { paths } : {}),
+      patterns: [
+        {
+          regex: '(?:^|/)src/types(?:\\.ts)?$',
+          message: ROOT_TYPES_IMPORT_MESSAGE,
+        },
+        {
+          regex: '(?:^|/)UiPrimitives(?:\\.(?:ts|tsx))?$',
+          message: UI_PRIMITIVES_IMPORT_MESSAGE,
+        },
+      ],
+    },
+  ];
+}
+
+const ROOT_TYPES_DEPTH_OVERRIDES = [0, 1, 2, 3, 4, 5].map((depth) => {
+  const prefix = depth === 0 ? '.' : Array(depth).fill('..').join('/');
+  const glob =
+    depth === 0 ? 'src/*.{ts,tsx}' : `src/${Array(depth).fill('*').join('/')}/*.{ts,tsx}`;
+  return {
+    files: [glob],
+    rules: {
+      'no-restricted-imports': createRestrictedBarrelImportsRule([
+        `${prefix}/types`,
+        `${prefix}/types.ts`,
+      ]),
+    },
+  };
+});
+
 export default tseslint.config(
   { ignores: ['dist', 'node_modules', 'coverage', 'playwright-report', 'test-results'] },
   {
@@ -625,6 +668,7 @@ export default tseslint.config(
       ...reactHooks.configs.recommended.rules,
       'react-hooks/exhaustive-deps': 'error',
       'strmflow-tokens/no-hardcoded-dark-tokens': 'error',
+      'no-restricted-imports': createRestrictedBarrelImportsRule(),
       '@typescript-eslint/no-unused-vars': [
         'error',
         {
@@ -636,6 +680,7 @@ export default tseslint.config(
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
     },
   },
+  ...ROOT_TYPES_DEPTH_OVERRIDES,
   {
     files: ['src/components/**/*.tsx'],
     ignores: ['src/components/**/*.test.tsx'],
@@ -657,6 +702,7 @@ export default tseslint.config(
       },
     },
     rules: {
+      'no-restricted-imports': createRestrictedBarrelImportsRule(),
       '@typescript-eslint/no-unused-vars': [
         'error',
         {

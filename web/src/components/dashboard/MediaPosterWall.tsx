@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, Film, Star } from 'lucide-react';
-import type { DashboardMediaResp, ModuleTabKey } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
+import type { DashboardMediaResp } from '../../types/dashboard';
 import { Skeleton } from '../ui/Status';
 import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
 import { btnSecondaryCls } from '../ui/styles';

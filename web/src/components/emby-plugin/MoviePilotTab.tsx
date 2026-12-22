@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, FlaskConical, Loader2, PlugZap } from 'lucide-react';
-import type { MoviePilotConfig, MpTemplateParseResult } from '../../types';
+import type { MoviePilotConfig, MpTemplateParseResult } from '../../types/config';
 import { FieldInput, FieldTextarea, FormRow, Switch } from '../ui/FormControls';
 import { MetaTag } from '../ui/PrecisionPrimitives';
 import { Panel } from '../ui/Layout';

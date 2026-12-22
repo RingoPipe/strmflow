@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
-import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
+import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types/accounts';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import type { AccountAuditItem } from './auditHelpers';
 import { useInvalidAccountAudit } from './useInvalidAccountAudit';

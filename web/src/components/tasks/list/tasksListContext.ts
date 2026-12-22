@@ -1,12 +1,9 @@
 import { createContext, useContext } from 'react';
-import type {
-  AccountPool,
-  ActiveJob,
-  DriveRecord,
-  GoogleAccount,
-  SyncTask,
-  SyncTriggerMode,
-} from '../../../types';
+import type { AccountPool, GoogleAccount } from '../../../types/accounts';
+import type { ActiveJob } from '../../../types/common';
+import type { SyncTriggerMode } from '../../../types/config';
+import type { DriveRecord } from '../../../types/drives';
+import type { SyncTask } from '../../../types/tasks';
 import type { TaskStatusFilter } from './tasksListTypes';
 
 export interface TasksListContextValue {

@@ -1,4 +1,4 @@
-import type { StrmDefaultsConfig, UpdateConfig } from '../../types';
+import type { StrmDefaultsConfig, UpdateConfig } from '../../types/config';
 
 export type SettingsSection =
   'auth' | 'network' | 'webhook' | 'defaults' | 'logging' | 'update' | 'backup';

@@ -1,4 +1,4 @@
-import type { FmEntry, FmStorageMedium } from '../../types';
+import type { FmEntry, FmStorageMedium } from '../../types/filemanager';
 
 export interface PaneLocation {
   mediumId: string;

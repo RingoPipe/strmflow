@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
-import type { AppConfig } from '../../types';
+import type { AppConfig } from '../../types/config';
 import { installFetchRouter, makeConfig } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { LoggingPolicySection } from './LoggingPolicySection';

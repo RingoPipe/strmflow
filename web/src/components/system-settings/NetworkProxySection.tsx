@@ -1,4 +1,4 @@
-import type { AppConfig } from '../../types';
+import type { AppConfig } from '../../types/config';
 import { FieldInput, FieldTextarea, FormRow, Switch } from '../ui/FormControls';
 import { inputCls } from '../ui/styles';
 

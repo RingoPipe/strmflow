@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ActiveJob } from '../../../types';
+import type { ActiveJob } from '../../../types/common';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
 import { buildCarrierLookupIndex } from '../../../utils/streamCalibration';
 import {

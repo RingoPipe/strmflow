@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DashboardMediaResp, MediaActivityRecord } from '../../types';
+import type { DashboardMediaResp, MediaActivityRecord } from '../../types/dashboard';
 import { makeConfig } from '../../test/fixtures';
 import {
   computeMediaMetrics,

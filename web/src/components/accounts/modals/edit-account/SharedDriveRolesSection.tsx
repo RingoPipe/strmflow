@@ -1,4 +1,5 @@
-import type { AccountDriveRole, DriveRecord, GoogleAccount } from '../../../../types';
+import type { AccountDriveRole, GoogleAccount } from '../../../../types/accounts';
+import type { DriveRecord } from '../../../../types/drives';
 import { DriveRoleBadge } from '../../DriveRoleBadge';
 import { DRIVE_ROLE_TARGET_OPTIONS, getDriveRoleActionLabel } from './editAccountHelpers';
 import type { EditAccountBusyAction, EditingAccountState } from './editAccountTypes';

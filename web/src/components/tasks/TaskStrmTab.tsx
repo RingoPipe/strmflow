@@ -1,4 +1,5 @@
-import type { CloudLinkType, StrmMode, SyncTask } from '../../types';
+import type { CloudLinkType, StrmMode } from '../../types/config';
+import type { SyncTask } from '../../types/tasks';
 import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
 import { inputCls, selectCls } from '../ui/styles';
 import { previewStrmLine } from './taskFormHelpers';

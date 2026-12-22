@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
-import type { FmEntry, FmListResp } from '../../types';
+import type { FmEntry, FmListResp } from '../../types/filemanager';
 import { makeFmEntry } from '../../test/fixtures';
 import type { PaneLocation } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';

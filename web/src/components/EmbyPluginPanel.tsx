@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { Plus, Save } from 'lucide-react';
-import type { AppConfig } from '../types';
+import type { AppConfig } from '../types/config';
 import { saveAppConfig, useAppConfig, useTasks } from '../stores/appDomainsStore';
 import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';

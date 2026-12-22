@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ActiveJob } from '../../types/common';
+import type { AppConfig, CloudStatusRule, SyncTriggerMode } from '../../types/config';
+import type { DriveRecord } from '../../types/drives';
 import type {
-  ActiveJob,
-  AppConfig,
-  CloudStatusRule,
-  DriveRecord,
   DuplicateStrmPolicy,
   SyncExecutionStats,
   SyncTask,
-  SyncTriggerMode,
   TaskFolderMapping,
-} from '../../types';
+} from '../../types/tasks';
 import { tasksApi } from '../../api/tasks';
 import { serializeNormalized } from '../../hooks/useConfigDraft';
 import { focusFirstInvalidControl } from '../../hooks/useFieldErrors';

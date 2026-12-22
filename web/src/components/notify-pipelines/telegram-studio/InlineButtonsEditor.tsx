@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react';
-import type { TelegramInlineButtonTemplate } from '../../../types';
+import type { TelegramInlineButtonTemplate } from '../../../types/config';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { btnPrimaryCls, inputCls } from '../../ui/styles';
 import type { TelegramTemplateEventKey } from '../telegramTemplateHelpers';

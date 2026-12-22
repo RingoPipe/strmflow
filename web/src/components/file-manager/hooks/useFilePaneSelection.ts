@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { FmEntry } from '../../../types';
+import type { FmEntry } from '../../../types/filemanager';
 import type { ContextMenuState } from '../fileManagerTypes';
 
 export function useFilePaneSelection({

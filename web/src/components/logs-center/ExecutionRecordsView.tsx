@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { DashboardMediaResp, SyncExecutionStats } from '../../types';
+import type { DashboardMediaResp } from '../../types/dashboard';
+import type { SyncExecutionStats } from '../../types/tasks';
 import { authApi } from '../../api/auth';
 import { isAbortError } from '../../api/client';
 import { logsApi } from '../../api/logs';
