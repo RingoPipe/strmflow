@@ -16,6 +16,8 @@ import {
 
 describe('api/client helpers', () => {
   afterEach(() => {
+    resetServerBuildTrackerForTest();
+    window.sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -355,6 +357,127 @@ describe('api/client helpers', () => {
       });
       expect(deleteSpy).toHaveBeenCalledWith('cache-a');
       expect(deleteSpy).toHaveBeenCalledWith('cache-b');
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: originalCaches,
+      });
+    }
+  });
+
+  it('ignores blank headers, treats identical builds as no-ops, deduplicates concurrent build changes, and respects legacy sessionStorage guards', async () => {
+    const listener = vi.fn();
+    const unsub = subscribeServerBuildChange(listener);
+
+    const makeBuildResp = (build?: string) =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers:
+          build === undefined
+            ? { 'Content-Type': 'application/json' }
+            : { 'Content-Type': 'application/json', 'x-strmflow-build': build },
+      });
+
+    try {
+      // Seed legacy single-string sessionStorage value before the first request.
+      window.sessionStorage.setItem('strmflow_auto_reloaded_build', 'build-legacy');
+
+      // Missing and whitespace-only headers are ignored without recording a baseline.
+      fetchMock
+        .mockResolvedValueOnce(makeBuildResp())
+        .mockResolvedValueOnce(makeBuildResp('   '))
+        .mockResolvedValueOnce(makeBuildResp('build-v1'))
+        .mockResolvedValueOnce(makeBuildResp('  build-v1  '));
+
+      await req('/api/overview');
+      await req('/api/overview');
+      await req('/api/overview');
+      await req('/api/overview');
+      expect(listener).not.toHaveBeenCalled();
+
+      // Switching to a build already present in legacy sessionStorage must not notify.
+      fetchMock.mockResolvedValueOnce(makeBuildResp('build-legacy'));
+      await req('/api/overview');
+      expect(listener).not.toHaveBeenCalled();
+
+      // Concurrent requests observing the same new build deduplicate to a single notification.
+      fetchMock.mockImplementation(async () => makeBuildResp('build-v2'));
+      const concurrent = await Promise.all([
+        req('/api/overview'),
+        req('/api/tasks'),
+        req('/api/drives'),
+      ]);
+      expect(concurrent).toEqual([{ ok: true }, { ok: true }, { ok: true }]);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith('build-v2');
+
+      const persisted = JSON.parse(
+        window.sessionStorage.getItem('strmflow_auto_reloaded_build') || '[]'
+      ) as string[];
+      expect(persisted).toContain('build-legacy');
+      expect(persisted).toContain('build-v1');
+      expect(persisted).toContain('build-v2');
+
+      // Unsubscribed listener stops receiving subsequent build changes.
+      unsub();
+      fetchMock.mockResolvedValueOnce(makeBuildResp('build-v3'));
+      await req('/api/overview');
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+    }
+  });
+
+  it('reloadForServerBuild still reloads when caches is unavailable, throws synchronously, or rejects', async () => {
+    const originalLocation = window.location;
+    const originalCaches = globalThis.caches;
+    const reloadSpy = vi.fn();
+
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    });
+
+    try {
+      // Cache API missing -> reloads directly.
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: undefined,
+      });
+      reloadForServerBuild();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      // Synchronous caches.keys() throw -> caught and reloads directly.
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: {
+          keys: vi.fn(() => {
+            throw new Error('CacheStorage blocked');
+          }),
+          delete: vi.fn(),
+        },
+      });
+      reloadForServerBuild();
+      expect(reloadSpy).toHaveBeenCalledTimes(2);
+
+      // Asynchronous caches.keys() rejection -> caught and reloads in finally.
+      Object.defineProperty(globalThis, 'caches', {
+        configurable: true,
+        value: {
+          keys: vi.fn(async () => {
+            throw new Error('CacheStorage rejected');
+          }),
+          delete: vi.fn(),
+        },
+      });
+      reloadForServerBuild();
+      await vi.waitFor(() => {
+        expect(reloadSpy).toHaveBeenCalledTimes(3);
+      });
     } finally {
       Object.defineProperty(window, 'location', {
         configurable: true,
