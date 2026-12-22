@@ -665,12 +665,6 @@ pub fn segment_needs_windows_sanitize_fallback(seg: &str) -> bool {
         .is_some_and(is_windows_reserved_device_name)
 }
 
-/// Safely joins a relative path under `base`, rejecting traversal (`..`), current-dir (`.`),
-/// absolute/root/prefix components, NUL bytes, and symlink escapes.
-pub fn join_rel_path(base: &Path, rel: &str) -> Result<PathBuf> {
-    crate::strm::safe_join_under_root(base, rel)
-}
-
 fn is_windows_drive_prefix_str(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
@@ -1832,30 +1826,6 @@ mod tests {
         assert!(root_like_space.has_ancestor_or_self(" / "));
         assert!(root_like_space.has_strict_ancestor(" / /Child"));
         assert!(root_like_space.has_strict_ancestor(r" \ \Child"));
-    }
-
-    #[test]
-    fn test_join_rel_path_valid_and_rejects_traversal() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let base = tmp.path();
-
-        let ok = join_rel_path(base, "Anime/Season 1/poster.jpg").unwrap();
-        assert_eq!(ok, base.join("Anime").join("Season 1").join("poster.jpg"));
-
-        for bad in [
-            "",
-            "/",
-            "../escape",
-            "a/../../escape",
-            "./local",
-            "bad\0name",
-        ] {
-            assert!(
-                join_rel_path(base, bad).is_err(),
-                "expected join_rel_path to reject {:?}",
-                bad
-            );
-        }
     }
 
     #[test]

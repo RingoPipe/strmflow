@@ -3,8 +3,8 @@ use strmflow::gdrive::PoolErrorKind;
 use strmflow::metrics::{
     dec_active_job, dec_sqlite_active_readers, http_status_class, inc_active_job,
     inc_sqlite_active_readers, install_prometheus_recorder, normalize_http_method,
-    pool_error_kind_label, record_background_error, record_background_task_panic,
-    record_gdrive_api_call, record_gdrive_download_size_limit_rejection, record_gdrive_pool_error,
+    record_background_error, record_background_task_panic, record_gdrive_api_call,
+    record_gdrive_download_size_limit_rejection, record_gdrive_pool_error,
     record_gdrive_rate_slot_wait, record_gdrive_retry, record_http_request,
     record_oversized_meta_action, record_oversized_meta_skipped, record_sqlite_reader_wait,
     record_sqlite_writer_wait, record_sync_incremental_overflow, record_sync_run,
@@ -30,30 +30,18 @@ fn test_metrics_label_normalizers() {
     assert_eq!(http_status_class(503), "5xx");
     assert_eq!(http_status_class(999), "other");
 
+    assert_eq!(PoolErrorKind::RateLimited.as_metric_label(), "rate_limited");
+    assert_eq!(PoolErrorKind::DailyQuota.as_metric_label(), "daily_quota");
     assert_eq!(
-        pool_error_kind_label(PoolErrorKind::RateLimited),
-        "rate_limited"
-    );
-    assert_eq!(
-        pool_error_kind_label(PoolErrorKind::DailyQuota),
-        "daily_quota"
-    );
-    assert_eq!(
-        pool_error_kind_label(PoolErrorKind::DownloadQuota),
+        PoolErrorKind::DownloadQuota.as_metric_label(),
         "download_quota"
     );
-    assert_eq!(pool_error_kind_label(PoolErrorKind::AuthDead), "auth_dead");
-    assert_eq!(
-        pool_error_kind_label(PoolErrorKind::DriveDenied),
-        "drive_denied"
-    );
-    assert_eq!(
-        pool_error_kind_label(PoolErrorKind::WriteDenied),
-        "write_denied"
-    );
-    assert_eq!(pool_error_kind_label(PoolErrorKind::NotFound), "not_found");
-    assert_eq!(pool_error_kind_label(PoolErrorKind::Transient), "transient");
-    assert_eq!(pool_error_kind_label(PoolErrorKind::Fatal), "fatal");
+    assert_eq!(PoolErrorKind::AuthDead.as_metric_label(), "auth_dead");
+    assert_eq!(PoolErrorKind::DriveDenied.as_metric_label(), "drive_denied");
+    assert_eq!(PoolErrorKind::WriteDenied.as_metric_label(), "write_denied");
+    assert_eq!(PoolErrorKind::NotFound.as_metric_label(), "not_found");
+    assert_eq!(PoolErrorKind::Transient.as_metric_label(), "transient");
+    assert_eq!(PoolErrorKind::Fatal.as_metric_label(), "fatal");
 }
 
 #[test]
@@ -78,7 +66,7 @@ fn test_metrics_updates_and_prometheus_snapshot_serialization() {
     record_gdrive_api_call("ok", Duration::from_millis(12));
     record_gdrive_rate_slot_wait(Duration::from_millis(3));
     record_gdrive_retry("GET", "rate_limited");
-    record_gdrive_pool_error(PoolErrorKind::RateLimited);
+    record_gdrive_pool_error(PoolErrorKind::RateLimited.as_metric_label());
     record_gdrive_download_size_limit_rejection("content_length");
     record_gdrive_download_size_limit_rejection("stream");
 

@@ -15,9 +15,8 @@ use strmflow::models::{
     SizeMismatchPolicy, StrmMode, SyncExecutionStats, SyncTask, TaskFolderMapping, WebhookFormat,
     WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy, DEFAULT_GOOGLE_TOKEN_URI,
 };
-use strmflow::path_utils::{
-    is_strict_descendant_path, join_rel_path, norm_slash_path, parent_slash_path,
-};
+use strmflow::path_confinement::join_rel_path;
+use strmflow::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
 use strmflow::strm::{
     build_strm_content, encode_url_path_preserving_slashes, file_ext_lower,
     is_bdmv_or_dvd_fragment, is_excluded_by_keywords, parse_ext_set, parse_keywords,

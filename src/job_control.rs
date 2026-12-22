@@ -3,6 +3,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
+/// Waits until `rx` observes `true`. If all senders are dropped without sending `true`,
+/// this pends indefinitely so test harnesses that drop `_shutdown_tx` do not spuriously
+/// trigger shutdown.
+pub async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    if rx.wait_for(|&shutting_down| shutting_down).await.is_err() && !*rx.borrow() {
+        std::future::pending::<()>().await;
+    }
+}
+
 pub struct JobControl {
     cancelled: AtomicBool,
     paused: AtomicBool,

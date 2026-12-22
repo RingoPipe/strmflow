@@ -23,9 +23,8 @@ use strmflow::models::{
     AccountPool, DrivePermissionBrief, DriveRecord, GoogleAccount, GoogleAuthType,
     PoolScheduleStrategy, SaCleanupReq, SaProvisionRevokeReq, SaProvisionRunReq,
 };
-use strmflow::path_utils::{
-    is_strict_descendant_path, join_rel_path, norm_slash_path, parent_slash_path,
-};
+use strmflow::path_confinement::join_rel_path;
+use strmflow::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
 use strmflow::sa_provision::SaProvisionService;
 use tempfile::TempDir;
 

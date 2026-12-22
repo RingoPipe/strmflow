@@ -44,6 +44,18 @@ pub enum UpdateCapability {
     NativeBinary,
 }
 
+impl UpdateCapability {
+    /// Maps this capability to its bounded Prometheus `capability` label value.
+    pub const fn as_metric_label(self) -> &'static str {
+        match self {
+            Self::DockerSocket => "docker_socket",
+            Self::WatchtowerApi => "watchtower_api",
+            Self::DockerManual => "docker_manual",
+            Self::NativeBinary => "native_binary",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateCheckInfo {
     pub channel: String,
@@ -415,10 +427,11 @@ impl UpdateManager {
         match res {
             Ok(ok) => {
                 let outcome = if ok.started { "started" } else { "noop" };
-                crate::metrics::record_updater_apply(ok.capability, outcome, elapsed);
+                let capability_label = ok.capability.as_metric_label();
+                crate::metrics::record_updater_apply(capability_label, outcome, elapsed);
                 tracing::info!(
                     component = "updater",
-                    capability = crate::metrics::updater_capability_label(ok.capability),
+                    capability = capability_label,
                     outcome = outcome,
                     target_version = %ok.target_version,
                     will_restart = ok.will_restart,
@@ -437,10 +450,11 @@ impl UpdateManager {
                 Ok(ok)
             }
             Err(failure) => {
-                crate::metrics::record_updater_apply(failure.capability, failure.outcome, elapsed);
+                let capability_label = failure.capability.as_metric_label();
+                crate::metrics::record_updater_apply(capability_label, failure.outcome, elapsed);
                 tracing::warn!(
                     component = "updater",
-                    capability = crate::metrics::updater_capability_label(failure.capability),
+                    capability = capability_label,
                     outcome = failure.outcome,
                     duration_ms = elapsed.as_millis() as u64,
                     error = %failure.err,
@@ -710,10 +724,11 @@ impl UpdateManager {
         if has_active_jobs && !force_while_busy {
             let capability = self.detect_capability(cfg).await;
             let elapsed = started.elapsed();
-            crate::metrics::record_updater_apply(capability, "rejected", elapsed);
+            let capability_label = capability.as_metric_label();
+            crate::metrics::record_updater_apply(capability_label, "rejected", elapsed);
             tracing::warn!(
                 component = "updater",
-                capability = crate::metrics::updater_capability_label(capability),
+                capability = capability_label,
                 outcome = "rejected",
                 reason = "active_jobs",
                 duration_ms = elapsed.as_millis() as u64,
@@ -724,10 +739,11 @@ impl UpdateManager {
         let Some(guard) = self.try_acquire_apply_guard() else {
             let capability = self.detect_capability(cfg).await;
             let elapsed = started.elapsed();
-            crate::metrics::record_updater_apply(capability, "rejected", elapsed);
+            let capability_label = capability.as_metric_label();
+            crate::metrics::record_updater_apply(capability_label, "rejected", elapsed);
             tracing::warn!(
                 component = "updater",
-                capability = crate::metrics::updater_capability_label(capability),
+                capability = capability_label,
                 outcome = "rejected",
                 reason = "already_applying",
                 duration_ms = elapsed.as_millis() as u64,

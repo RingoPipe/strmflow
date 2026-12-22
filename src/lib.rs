@@ -14,6 +14,7 @@ pub mod metadata_transfer;
 pub mod metrics;
 pub mod models;
 pub mod outbound;
+pub mod path_confinement;
 pub mod path_utils;
 pub mod sa_provision;
 pub mod strm;
@@ -28,3 +29,7 @@ pub fn workflow_internal_event_sink() -> engine::InternalEventSink {
         workflow::dispatch_internal_event(coord, &event_type, drive_id, task_id, payload);
     })
 }
+
+#[cfg(test)]
+#[path = "unit_tests/module_cycles.rs"]
+mod module_cycle_tests;

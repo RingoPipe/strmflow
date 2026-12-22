@@ -621,8 +621,8 @@ async fn wait_for_any_shutdown(
     flush_rx: &mut watch::Receiver<bool>,
 ) {
     tokio::select! {
-        _ = crate::engine::wait_for_shutdown(shutdown_rx) => {}
-        _ = crate::engine::wait_for_shutdown(flush_rx) => {}
+        _ = crate::job_control::wait_for_shutdown(shutdown_rx) => {}
+        _ = crate::job_control::wait_for_shutdown(flush_rx) => {}
     }
 }
 
@@ -987,8 +987,8 @@ fn enqueue_emby_batch_inner(
         let shutdown_triggered = if !sleep_dur.is_zero() {
             tokio::select! {
                 _ = tokio::time::sleep(sleep_dur) => false,
-                _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => true,
-                _ = crate::engine::wait_for_shutdown(&mut flush_rx) => true,
+                _ = crate::job_control::wait_for_shutdown(&mut shutdown_rx) => true,
+                _ = crate::job_control::wait_for_shutdown(&mut flush_rx) => true,
             }
         } else {
             *shutdown_rx.borrow() || *flush_rx.borrow()
