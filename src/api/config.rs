@@ -340,6 +340,7 @@ fn prepare_preserved_config_secrets(
     existing: &AppConfig,
     preserve_oauth_draft: bool,
 ) -> PreparedConfigSecrets {
+    incoming.auth.username = incoming.auth.username.trim().to_string();
     let auth_enabled_transition = !existing.auth.enabled && incoming.auth.enabled;
     let username_changed = incoming.auth.username != existing.auth.username;
     let (password_changed, pending_plaintext_password) = if incoming.auth.password.trim().is_empty()
@@ -655,6 +656,9 @@ fn validate_oauth_redirect_uri_optional(raw: &str) -> Result<(), String> {
 }
 
 pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
+    if cfg.auth.username.trim().is_empty() {
+        return Err("auth.username must not be empty".to_string());
+    }
     validate_gd_webhook_path(&cfg.server.gd_webhook_path)?;
     if !cfg.google.qps_limit.is_finite()
         || cfg.google.qps_limit < 0.1

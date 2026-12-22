@@ -1,4 +1,4 @@
-use super::executor::execute_workflow;
+use super::executor::{execute_workflow, log_background_workflow_error};
 pub use crate::cron_expr::{cron_matches_local, validate_cron_expr};
 use crate::engine::SyncCoordinator;
 use crate::models::WorkflowDefinition;
@@ -81,14 +81,17 @@ pub fn tick_cron_workflows_with_loaded(
             if *rx.borrow() {
                 return;
             }
-            let _ = execute_workflow(
+            if let Err(err) = execute_workflow(
                 &c,
                 &wf,
                 "CronSchedule",
                 due_nodes,
                 json!({ "scheduled_minute": mk }),
             )
-            .await;
+            .await
+            {
+                log_background_workflow_error(&c, &wf.name, "CronSchedule", &err);
+            }
         });
     }
 }
@@ -104,8 +107,20 @@ pub async fn tick_cron_workflows(
     if *shutdown_rx.borrow() {
         return;
     }
-    let Ok(workflows) = coord.db.list_workflows().await else {
-        return;
+    let workflows = match coord.db.list_workflows().await {
+        Ok(workflows) => workflows,
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                "Failed to load workflows for cron dispatch"
+            );
+            coord.emit_log(
+                "ERROR",
+                "Workflow",
+                format!("定时调度加载工作流列表失败：{}", err),
+            );
+            return;
+        }
     };
     tick_cron_workflows_with_loaded(coord, workflows, fired_minutes, shutdown_rx, tasks);
 }

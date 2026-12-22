@@ -66,7 +66,8 @@ describe('AppHeader', () => {
     expect(props.onOpenMobileNav).toHaveBeenCalledTimes(1);
 
     // Light mode shows button to switch to dark mode
-    const themeBtn = screen.getByRole('button', { name: '切换深色主题' });
+    const themeBtn = screen.getByRole('button', { name: /^切深色\s*主题$/ });
+    expect(themeBtn).not.toHaveAttribute('aria-label');
     expect(themeBtn).toHaveTextContent('切深色');
     await user.click(themeBtn);
     expect(props.onToggleDark).toHaveBeenCalledTimes(1);
@@ -113,11 +114,15 @@ describe('AppHeader', () => {
     expect(screen.getByText('5/10')).toBeInTheDocument();
     expect(screen.getByText('3d 4h')).toBeInTheDocument();
 
-    const approvalsBtn = screen.getByRole('button', { name: '待办审批 (4)' });
+    const approvalsBtn = screen.getByRole('button', { name: '待办审批 4' });
+    expect(approvalsBtn).not.toHaveAttribute('aria-label');
+    expect(approvalsBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByText('待办审批')).toHaveClass('sr-only', 'sm:not-sr-only');
     await user.click(approvalsBtn);
     expect(props.onOpenApprovalsModal).toHaveBeenCalledTimes(1);
 
-    const themeBtn = screen.getByRole('button', { name: '切换浅色主题' });
+    const themeBtn = screen.getByRole('button', { name: /^切浅色\s*主题$/ });
+    expect(themeBtn).not.toHaveAttribute('aria-label');
     expect(themeBtn).toHaveTextContent('切浅色');
     await user.click(themeBtn);
     expect(props.onToggleDark).toHaveBeenCalledTimes(1);

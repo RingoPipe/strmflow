@@ -101,7 +101,7 @@ function applyJobsSnapshot(jobs: ActiveJob[]): string[] {
   const sig = jobs
     .map((j) => `${j.id}|${j.state}|${j.phase}|${j.processed}|${j.total ?? ''}`)
     .join(';');
-  if (sig !== prevJobsSig) {
+  if (sig !== prevJobsSig || completedKinds.length > 0) {
     prevJobsSig = sig;
     activeJobsSnapshot = jobs;
     jobsFetchedAtSnapshot = Date.now();
@@ -163,6 +163,10 @@ export function setActiveJobsSnapshot(jobs: ActiveJob[]): string[] {
 
 export function getActiveJobsSessionEpoch(): number {
   return sessionEpoch;
+}
+
+export function isTrackedJobPending(jobId: string): boolean {
+  return Boolean(jobId) && prevActiveJobsMap.has(jobId);
 }
 
 export function getHasActiveJobs(): boolean {

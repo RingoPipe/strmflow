@@ -117,12 +117,15 @@ pub enum SyncTriggerMode {
     RealtimeWebhook,
 }
 
+pub const DEFAULT_MAX_DELETE_COUNT: usize = 200;
+pub const DEFAULT_MAX_DELETE_RATIO: f64 = 0.15;
+
 fn default_max_delete_count() -> usize {
-    200
+    DEFAULT_MAX_DELETE_COUNT
 }
 
 fn default_max_delete_ratio() -> f64 {
-    0.15
+    DEFAULT_MAX_DELETE_RATIO
 }
 
 fn default_threads() -> usize {

@@ -1420,3 +1420,39 @@ fn test_v3_database_upgrades_to_v4_with_task_delete_events_table_and_index() {
         .unwrap();
     assert_eq!(index_exists, 1);
 }
+
+#[test]
+fn test_v4_database_upgrades_to_v5_with_ignored_oversized_meta_table() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("upgrade_v4_to_v5.db");
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS ignored_oversized_meta;
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        assert_eq!(read_user_version(&conn), 4);
+    }
+
+    let upgraded = Database::open(&db_path).unwrap().blocking();
+    {
+        let conn = upgraded.inner.writer.lock();
+        assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+        let table_exists: i64 = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ignored_oversized_meta')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_exists, 1);
+    }
+
+    upgraded
+        .record_ignored_oversized_meta("task-v4", &[("poster.jpg".to_string(), 256 * 1024 * 1024)])
+        .unwrap();
+    let ignored = upgraded.list_ignored_oversized_meta("task-v4").unwrap();
+    assert_eq!(ignored.get("poster.jpg"), Some(&(256 * 1024 * 1024)));
+}

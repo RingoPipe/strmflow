@@ -222,7 +222,7 @@ export function RenameTemplateBuilder({
             const chipAriaLabel =
               tok.kind === 'text'
                 ? `固定分隔符：${tok.value === ' ' ? '空格' : tok.value}`
-                : `变量积木：${fieldMeta?.label ?? tok.value}（${isOptional ? '可选' : '必填'}）`;
+                : undefined;
 
             return (
               <button
@@ -256,7 +256,7 @@ export function RenameTemplateBuilder({
                 onClick={() => setSelectedIdx(isSelected ? null : idx)}
                 aria-pressed={isSelected}
                 aria-label={chipAriaLabel}
-                className={`group inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all cursor-grab active:cursor-grabbing max-lg:min-h-[44px] max-lg:min-w-[44px] ${
+                className={`relative group inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all cursor-grab active:cursor-grabbing max-lg:min-h-[44px] max-lg:min-w-[44px] ${
                   tok.kind === 'text'
                     ? 'border border-slate-300/90 dark:border-zinc-700 bg-slate-100/90 dark:bg-zinc-800/90 font-mono text-slate-700 dark:text-zinc-300'
                     : isOptional
@@ -268,22 +268,32 @@ export function RenameTemplateBuilder({
                     : 'hover:border-border-strong'
                 }`}
               >
-                <GripVertical className="h-3 w-3 opacity-40 group-hover:opacity-80 shrink-0" />
+                <GripVertical
+                  className="h-3 w-3 opacity-40 group-hover:opacity-80 shrink-0"
+                  aria-hidden="true"
+                />
                 {tok.kind === 'text' ? (
                   <span>{visualizeSpaces(tok.value || ' ')}</span>
                 ) : (
                   <span className="inline-flex items-center gap-1">
+                    <span className="sr-only">变量积木：</span>
                     {tok.prefix && (
-                      <span className="font-mono text-[11px] opacity-65">
-                        {visualizeSpaces(tok.prefix)}
-                      </span>
+                      <>
+                        <span className="font-mono text-[11px] opacity-65">
+                          {visualizeSpaces(tok.prefix)}
+                        </span>{' '}
+                      </>
                     )}
                     <span>{fieldMeta?.label ?? tok.value}</span>
                     {tok.suffix && (
-                      <span className="font-mono text-[11px] opacity-65">
-                        {visualizeSpaces(tok.suffix)}
-                      </span>
+                      <>
+                        {' '}
+                        <span className="font-mono text-[11px] opacity-65">
+                          {visualizeSpaces(tok.suffix)}
+                        </span>
+                      </>
                     )}
+                    <span className="sr-only">{isOptional ? '（可选）' : '（必填）'}</span>
                   </span>
                 )}
               </button>

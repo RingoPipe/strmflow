@@ -142,6 +142,30 @@ describe('SystemSettingsPanel', () => {
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
   });
 
+  it('blocks saving when admin username is empty or whitespace and shows an error toast', async () => {
+    const user = userEvent.setup();
+    const { notify, onSaveConfig } = renderSettings();
+
+    const adminInput = screen.getByLabelText('管理员账号');
+    expect(adminInput).toBeRequired();
+
+    await user.clear(adminInput);
+    const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
+
+    expect(onSaveConfig).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('error', '管理员账号不能为空');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+
+    notify.mockClear();
+    await user.type(adminInput, '   ');
+    await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
+
+    expect(onSaveConfig).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('error', '管理员账号不能为空');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+  });
+
   it('guards destructive log cleanup with ConfirmDialog and calls clearFileLogs on confirm', async () => {
     const user = userEvent.setup();
     const calls = installFetchRouter({

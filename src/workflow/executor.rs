@@ -228,20 +228,41 @@ async fn finalize_run_record(
     let wf_id = wf.id.clone();
     let status_for_db = status.clone();
     let summary_for_db = summary.clone();
-    let _ = coord
+    let persist_res = coord
         .db
         .run_blocking_write(move |db| {
-            let _ = db.append_workflow_run(&rec_for_db);
-            if let Ok(Some(mut saved_wf)) = db.get_workflow(&wf_id) {
+            db.append_workflow_run(&rec_for_db)?;
+            if let Some(mut saved_wf) = db.get_workflow(&wf_id)? {
                 saved_wf.last_run_at = Some(Utc::now());
                 saved_wf.last_status = format!("{}: {}", status_for_db, summary_for_db);
-                let _ = db.upsert_workflow(&saved_wf);
+                db.upsert_workflow(&saved_wf)?;
             }
             Ok(())
         })
         .await;
+    let persist_failed = match persist_res {
+        Ok(()) => false,
+        Err(err) => {
+            tracing::error!(
+                workflow_id = %wf.id,
+                workflow_name = %wf.name,
+                run_id = %record.id,
+                error = %err,
+                "Failed to persist workflow run record"
+            );
+            coord.emit_log(
+                "ERROR",
+                "Workflow",
+                format!(
+                    "工作流 '{}' (run_id={}) 执行记录持久化失败：{}",
+                    wf.name, record.id, err
+                ),
+            );
+            true
+        }
+    };
     coord.emit_log(
-        if status == "success" {
+        if status == "success" && !persist_failed {
             "SUCCESS"
         } else {
             "WARN"
@@ -387,15 +408,22 @@ async fn execute_workflow_inner(
     _wf_guard: WorkflowRunGuard,
 ) -> Result<WorkflowRunRecord> {
     validate_workflow_dag(wf)?;
-    let job_guard = coord.begin_job(
+    let Some(job_guard) = coord.try_begin_unique_job(
         "workflow",
         &wf.id,
         &wf.name,
         "工作流执行",
         &format!("触发来源：{}", trigger_source),
-    );
+    ) else {
+        if coord.is_shutting_down() {
+            bail!("服务正在关闭，已拒绝启动工作流 '{}'", wf.name);
+        }
+        bail!("工作流 '{}' 正在运行中，已跳过重复触发", wf.name);
+    };
     let job_id = job_guard.id().to_string();
     let ctrl = job_guard.control();
+    let _shutdown_guard = coord.shutdown_linked_control();
+    _shutdown_guard.control().link_child(&ctrl);
     coord.emit_log(
         "INFO",
         "Workflow",
@@ -594,6 +622,44 @@ fn matches_event_trigger(
         && matches_optional_filter(&node.config, "task_id", task_id)
 }
 
+pub(super) fn is_expected_dispatch_skip(coord: &SyncCoordinator, err: &anyhow::Error) -> bool {
+    let msg = err.to_string();
+    coord.is_shutting_down()
+        || msg.contains("正在运行中，已跳过重复触发")
+        || msg.contains("服务正在关闭")
+}
+
+pub(super) fn log_background_workflow_error(
+    coord: &SyncCoordinator,
+    wf_name: &str,
+    trigger_source: &str,
+    err: &anyhow::Error,
+) {
+    if is_expected_dispatch_skip(coord, err) {
+        tracing::debug!(
+            workflow_name = %wf_name,
+            trigger_source = %trigger_source,
+            error = %err,
+            "Skipping expected background workflow rejection"
+        );
+        return;
+    }
+    tracing::error!(
+        workflow_name = %wf_name,
+        trigger_source = %trigger_source,
+        error = %err,
+        "Background workflow execution failed"
+    );
+    coord.emit_log(
+        "ERROR",
+        "Workflow",
+        format!(
+            "工作流 '{}' ({}) 触发执行失败：{}",
+            wf_name, trigger_source, err
+        ),
+    );
+}
+
 /// Dispatches an internal event to all enabled workflows containing a matching `trigger_event` node.
 /// Runs asynchronously and skips workflows that are already running to avoid recursion loops.
 pub fn dispatch_internal_event(
@@ -613,8 +679,21 @@ pub fn dispatch_internal_event(
         if *shutdown_rx.borrow() {
             return;
         }
-        let Ok(workflows) = coord_bg.db.list_workflows().await else {
-            return;
+        let workflows = match coord_bg.db.list_workflows().await {
+            Ok(workflows) => workflows,
+            Err(err) => {
+                tracing::error!(
+                    event_type = %et,
+                    error = %err,
+                    "Failed to load workflows for internal event dispatch"
+                );
+                coord_bg.emit_log(
+                    "ERROR",
+                    "Workflow",
+                    format!("内部事件 '{}' 加载工作流列表失败：{}", et, err),
+                );
+                return;
+            }
         };
         if *shutdown_rx.borrow() {
             return;
@@ -656,7 +735,11 @@ pub fn dispatch_internal_event(
                 if *rx.borrow() {
                     return;
                 }
-                let _ = execute_workflow(&c, &wf, &trigger_label, matching_nodes, pl).await;
+                if let Err(err) =
+                    execute_workflow(&c, &wf, &trigger_label, matching_nodes, pl).await
+                {
+                    log_background_workflow_error(&c, &wf.name, &trigger_label, &err);
+                }
             });
         }
         while wf_tasks.join_next().await.is_some() {}
