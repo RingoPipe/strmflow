@@ -484,8 +484,10 @@ impl MetadataTransferPipeline {
                     .await
                 } else {
                     let src_path = item.src.clone();
-                    let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&src_path))
-                        .await
+                    let bytes = match tokio::task::spawn_blocking(move || {
+                        std::fs::read(crate::path_utils::to_windows_io_path(&src_path))
+                    })
+                    .await
                     {
                         Ok(Ok(b)) => b,
                         Ok(Err(e)) => return (item.rel_path, Err(e.to_string())),
@@ -1009,7 +1011,7 @@ mod tests {
             .filter(|e| {
                 e.file_name()
                     .to_string_lossy()
-                    .starts_with(".strmflow_meta_")
+                    .starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
             })
             .collect();
         assert!(
