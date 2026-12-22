@@ -1111,4 +1111,219 @@ mod tests {
             );
         }
     }
+
+    fn test_google_account(id: &str) -> GoogleAccount {
+        GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: format!("{}@example.com", id),
+            auth_type: crate::models::GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: Some(200.0),
+            enabled: true,
+            read_only_lock: true,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_download_batch_stream_to_path_fail_fast_failover_and_rate_limit_backoff() {
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Instant;
+
+        let a1_hits = Arc::new(AtomicUsize::new(0));
+        let a2_hits = Arc::new(AtomicUsize::new(0));
+        let throttle_all = Arc::new(AtomicBool::new(false));
+
+        let a1_srv = a1_hits.clone();
+        let a2_srv = a2_hits.clone();
+        let throttle_srv = throttle_all.clone();
+
+        let router = axum::Router::new().route(
+            "/drive/v3/files/:id",
+            get(move |headers: HeaderMap| {
+                let h1 = a1_srv.clone();
+                let h2 = a2_srv.clone();
+                let all_429 = throttle_srv.clone();
+                async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth == "Bearer tok-meta-1" {
+                        h1.fetch_add(1, Ordering::SeqCst);
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                        )
+                            .into_response();
+                    }
+                    h2.fetch_add(1, Ordering::SeqCst);
+                    if all_429.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                        )
+                            .into_response();
+                    }
+                    (StatusCode::OK, b"<nfo>streamed</nfo>".to_vec()).into_response()
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let base_url = format!("http://{}", addr);
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("meta_stream_pool.db")).unwrap();
+        let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+        // Large inner backoff ensures any accidental inner sleep fails timing checks.
+        hub.set_retry_backoff_ms(5_000);
+        hub.set_max_pool_cooldown_wait(Duration::from_millis(50));
+
+        let a1 = test_google_account("meta-a1");
+        let a2 = test_google_account("meta-a2");
+        hub.seed_access_token(&a1.id, "tok-meta-1");
+        hub.seed_access_token(&a2.id, "tok-meta-2");
+        let read_pool = MetaReadPool {
+            accounts: Arc::new(vec![a1.clone(), a2.clone()]),
+            pool_key: "pool_meta_stream".into(),
+            strategy: PoolScheduleStrategy::Failover,
+            cooldown_base_secs: 60,
+        };
+        let pipeline = MetadataTransferPipeline::new(hub.clone(), db);
+
+        // Single throttled account fails over immediately to healthy account with stream_to_path.
+        let dst_ok = tmp.path().join("ok_batch");
+        let ok_items: Vec<MetaDownloadItem> = (0..4)
+            .map(|i| {
+                let rel_path = format!("Show/ep_{}.nfo", i);
+                let dst = dst_ok.join(&rel_path);
+                MetaDownloadItem {
+                    node: sample_node(&format!("f_ok_{}", i), &format!("ep_{}.nfo", i)),
+                    full_cp: format!("/Drive/{}", rel_path),
+                    rel_path,
+                    dst: dst.clone(),
+                    dst_display: dst.to_string_lossy().to_string(),
+                    local_mount_root: String::new(),
+                    use_local_mount: false,
+                    is_overwrite: false,
+                }
+            })
+            .collect();
+
+        let started_ok = Instant::now();
+        let ok_outcome = pipeline
+            .download_batch(
+                ok_items,
+                &read_pool,
+                MetaDownloadOptions {
+                    drive_id: "drv_test".into(),
+                    concurrency: 4,
+                    control: None,
+                    stream_to_path: true,
+                    local_mount_resolver: None,
+                    on_rate_limit_backoff: None,
+                    on_progress: None,
+                },
+            )
+            .await;
+        let elapsed_ok = started_ok.elapsed();
+
+        assert!(!ok_outcome.was_cancelled);
+        assert_eq!(ok_outcome.downloaded, 4);
+        assert!(ok_outcome.errors.is_empty(), "{:?}", ok_outcome.errors);
+        assert!(
+            elapsed_ok < Duration::from_secs(2),
+            "fail-fast failover batch must not sleep for inner backoff (took {:?})",
+            elapsed_ok
+        );
+        let snap_a1 = hub
+            .get_account_health_snapshots(&read_pool.accounts)
+            .into_iter()
+            .find(|s| s.account_id == a1.id)
+            .unwrap();
+        assert_eq!(snap_a1.status, "cooling");
+
+        // When all pooled accounts return 429, batch fails fast and triggers on_rate_limit_backoff.
+        hub.reset_accounts_health(&[a1.id.clone(), a2.id.clone()]);
+        hub.seed_access_token(&a1.id, "tok-meta-1");
+        hub.seed_access_token(&a2.id, "tok-meta-2");
+        throttle_all.store(true, Ordering::SeqCst);
+        let backoff_events: Arc<Mutex<Vec<(usize, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let backoff_cb = Arc::clone(&backoff_events);
+
+        let dst_rl = tmp.path().join("rl_batch");
+        let rl_items: Vec<MetaDownloadItem> = (0..4)
+            .map(|i| {
+                let rel_path = format!("Show/rl_{}.nfo", i);
+                let dst = dst_rl.join(&rel_path);
+                MetaDownloadItem {
+                    node: sample_node(&format!("f_rl_{}", i), &format!("rl_{}.nfo", i)),
+                    full_cp: format!("/Drive/{}", rel_path),
+                    rel_path,
+                    dst: dst.clone(),
+                    dst_display: dst.to_string_lossy().to_string(),
+                    local_mount_root: String::new(),
+                    use_local_mount: false,
+                    is_overwrite: false,
+                }
+            })
+            .collect();
+
+        let started_rl = Instant::now();
+        let rl_outcome = pipeline
+            .download_batch(
+                rl_items,
+                &read_pool,
+                MetaDownloadOptions {
+                    drive_id: "drv_test".into(),
+                    concurrency: 4,
+                    control: None,
+                    stream_to_path: true,
+                    local_mount_resolver: None,
+                    on_rate_limit_backoff: Some(Arc::new(move |prev, next| {
+                        backoff_cb.lock().push((prev, next));
+                    })),
+                    on_progress: None,
+                },
+            )
+            .await;
+        let elapsed_rl = started_rl.elapsed();
+
+        assert!(!rl_outcome.was_cancelled);
+        assert_eq!(rl_outcome.downloaded, 0);
+        assert_eq!(rl_outcome.errors.len(), 4);
+        assert!(
+            elapsed_rl < Duration::from_secs(2),
+            "all-429 stream_to_path batch must fail fast without inner sleep (took {:?})",
+            elapsed_rl
+        );
+        for (_, err_msg) in &rl_outcome.errors {
+            assert_eq!(
+                GoogleDriveHub::classify_error(err_msg),
+                PoolErrorKind::RateLimited,
+                "unexpected error classification: {}",
+                err_msg
+            );
+        }
+        assert_eq!(
+            *backoff_events.lock(),
+            vec![(4, 2)],
+            "on_rate_limit_backoff must fire promptly when all pooled accounts are rate-limited"
+        );
+    }
 }

@@ -12,6 +12,53 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
 pub const MAX_DOWNLOAD_FILE_BYTES: usize = 64 * 1024 * 1024;
 const STREAM_FILE_WRITE_BUF_BYTES: usize = 64 * 1024;
 
+/// Controls inner HTTP retry, backoff sleep, and mid-stream resume limits for
+/// streaming Google Drive downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gdrive) struct StreamDownloadRetryPolicy {
+    pub max_http_attempts: u32,
+    pub sleep_on_retry: bool,
+    pub max_stream_attempts: u32,
+}
+
+impl StreamDownloadRetryPolicy {
+    /// Full single-account retry policy used for direct callers and 1-account pools.
+    pub const fn full() -> Self {
+        Self {
+            max_http_attempts: TRANSFER_MAX_RETRIES,
+            sleep_on_retry: true,
+            max_stream_attempts: TRANSFER_MAX_RETRIES,
+        }
+    }
+
+    /// Fail-fast policy for multi-account pooled streaming calls: stop after 1 HTTP
+    /// attempt on retryable errors with zero inner sleep and cap mid-stream resume
+    /// so inner retries cannot multiply before `execute_pooled` rotates accounts.
+    pub const fn fail_fast() -> Self {
+        Self {
+            max_http_attempts: 1,
+            sleep_on_retry: false,
+            max_stream_attempts: 2,
+        }
+    }
+
+    /// Selects fail-fast when the pool has backup accounts, otherwise preserves full retries.
+    pub const fn for_pool_size(candidate_count: usize) -> Self {
+        if candidate_count > 1 {
+            Self::fail_fast()
+        } else {
+            Self::full()
+        }
+    }
+}
+
+async fn reset_part_writer(writer: &mut BufWriter<tokio::fs::File>) -> Result<()> {
+    writer.flush().await?;
+    writer.get_mut().set_len(0).await?;
+    writer.seek(SeekFrom::Start(0)).await?;
+    Ok(())
+}
+
 fn remove_part_file_with_retry(path: &Path) {
     // On Windows, if a task is aborted while `tokio::fs::File::write_all` is
     // still finishing on the blocking pool, an immediate unlink can hit
@@ -230,8 +277,24 @@ impl GoogleDriveHub {
         file_id: &str,
         range_header: Option<&str>,
     ) -> Result<reqwest::Response> {
+        self.download_file_stream_with_policy(
+            acc,
+            file_id,
+            range_header,
+            StreamDownloadRetryPolicy::full(),
+        )
+        .await
+    }
+
+    pub(in crate::gdrive) async fn download_file_stream_with_policy(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        range_header: Option<&str>,
+        policy: StreamDownloadRetryPolicy,
+    ) -> Result<reqwest::Response> {
         let url = self.drive_v3_url(&format!("/files/{}", file_id));
-        self.download_file_stream_from_url_with_raw_range(acc, &url, file_id, range_header)
+        self.download_file_stream_from_url_with_raw_range(acc, &url, file_id, range_header, policy)
             .await
     }
 
@@ -242,8 +305,14 @@ impl GoogleDriveHub {
         url: &str,
         file_id: &str,
     ) -> Result<reqwest::Response> {
-        self.download_file_stream_from_url_with_raw_range(acc, url, file_id, None)
-            .await
+        self.download_file_stream_from_url_with_raw_range(
+            acc,
+            url,
+            file_id,
+            None,
+            StreamDownloadRetryPolicy::full(),
+        )
+        .await
     }
 
     async fn download_file_stream_from_url_with_range(
@@ -252,11 +321,12 @@ impl GoogleDriveHub {
         url: &str,
         file_id: &str,
         range_start: Option<u64>,
+        policy: StreamDownloadRetryPolicy,
     ) -> Result<reqwest::Response> {
         let raw = range_start
             .filter(|&s| s > 0)
             .map(|s| format!("bytes={}-", s));
-        self.download_file_stream_from_url_with_raw_range(acc, url, file_id, raw.as_deref())
+        self.download_file_stream_from_url_with_raw_range(acc, url, file_id, raw.as_deref(), policy)
             .await
     }
 
@@ -266,10 +336,13 @@ impl GoogleDriveHub {
         url: &str,
         file_id: &str,
         range_header: Option<&str>,
+        policy: StreamDownloadRetryPolicy,
     ) -> Result<reqwest::Response> {
         let client = self.get_transfer_client();
+        let max_attempts = policy.max_http_attempts.max(1);
+        let mut attempt = 0u32;
         let mut refreshed_auth = false;
-        for attempt in 0..TRANSFER_MAX_RETRIES {
+        loop {
             self.acquire_rate_slot_for(acc).await;
             let token = self.get_access_token(acc, false).await?;
             let mut req = client
@@ -287,10 +360,9 @@ impl GoogleDriveHub {
                     }
                     let retry_after = self.parse_retry_after_headers(resp.headers());
                     let txt = resp.text().await.unwrap_or_default();
-                    if status == reqwest::StatusCode::UNAUTHORIZED
-                        && !refreshed_auth
-                        && attempt + 1 < TRANSFER_MAX_RETRIES
-                    {
+                    let can_refresh_auth =
+                        !refreshed_auth && (attempt == 0 || attempt + 1 < max_attempts);
+                    if status == reqwest::StatusCode::UNAUTHORIZED && can_refresh_auth {
                         refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("GET", "401");
                         self.get_access_token(acc, true).await?;
@@ -305,7 +377,7 @@ impl GoogleDriveHub {
                             self.apply_retry_after_cooldown(&acc.id, ra);
                         }
                     }
-                    if is_retryable && attempt + 1 < TRANSFER_MAX_RETRIES {
+                    if is_retryable && attempt + 1 < max_attempts {
                         let reason = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                             "429"
                         } else if status == reqwest::StatusCode::FORBIDDEN {
@@ -314,17 +386,23 @@ impl GoogleDriveHub {
                             "5xx"
                         };
                         crate::metrics::record_gdrive_retry("GET", reason);
-                        let local_dur = self.transfer_backoff_duration(attempt);
-                        let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
-                        tokio::time::sleep(dur).await;
+                        if policy.sleep_on_retry {
+                            let local_dur = self.transfer_backoff_duration(attempt);
+                            let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                            tokio::time::sleep(dur).await;
+                        }
+                        attempt += 1;
                         continue;
                     }
                     bail!("Download file {} failed ({}): {}", file_id, status, txt);
                 }
                 Err(e) => {
-                    if attempt + 1 < TRANSFER_MAX_RETRIES {
+                    if attempt + 1 < max_attempts {
                         crate::metrics::record_gdrive_retry("GET", "network");
-                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        if policy.sleep_on_retry {
+                            tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        }
+                        attempt += 1;
                         continue;
                     }
                     return Err(anyhow::Error::new(e)
@@ -332,7 +410,6 @@ impl GoogleDriveHub {
                 }
             }
         }
-        bail!("Download file {} max retries exceeded", file_id)
     }
 
     pub async fn download_file_to_path(
@@ -341,11 +418,28 @@ impl GoogleDriveHub {
         file_id: &str,
         target: &Path,
     ) -> Result<u64> {
+        self.download_file_to_path_with_policy(
+            acc,
+            file_id,
+            target,
+            StreamDownloadRetryPolicy::full(),
+        )
+        .await
+    }
+
+    pub(in crate::gdrive) async fn download_file_to_path_with_policy(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        target: &Path,
+        policy: StreamDownloadRetryPolicy,
+    ) -> Result<u64> {
         let url = self.drive_v3_url(&format!("/files/{}", file_id));
-        self.download_file_to_path_from_url(acc, &url, file_id, target)
+        self.download_file_to_path_from_url_with_policy(acc, &url, file_id, target, policy)
             .await
     }
 
+    #[cfg(test)]
     pub(in crate::gdrive) async fn download_file_to_path_from_url(
         &self,
         acc: &GoogleAccount,
@@ -353,8 +447,26 @@ impl GoogleDriveHub {
         file_id: &str,
         target: &Path,
     ) -> Result<u64> {
+        self.download_file_to_path_from_url_with_policy(
+            acc,
+            url,
+            file_id,
+            target,
+            StreamDownloadRetryPolicy::full(),
+        )
+        .await
+    }
+
+    pub(in crate::gdrive) async fn download_file_to_path_from_url_with_policy(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+        target: &Path,
+        policy: StreamDownloadRetryPolicy,
+    ) -> Result<u64> {
         let initial_resp = self
-            .download_file_stream_from_url_with_range(acc, url, file_id, None)
+            .download_file_stream_from_url_with_range(acc, url, file_id, None, policy)
             .await?;
         let mut expected_len: Option<u64> = if initial_resp.status() == reqwest::StatusCode::OK {
             initial_resp.content_length()
@@ -380,13 +492,14 @@ impl GoogleDriveHub {
         ));
         let mut guard = PartFileGuard::new(part_path.clone());
 
+        let max_stream_attempts = policy.max_stream_attempts.max(1);
         let write_result: Result<u64> = async {
             let file = tokio::fs::File::create(&part_path).await?;
             let mut writer = BufWriter::with_capacity(STREAM_FILE_WRITE_BUF_BYTES, file);
             let mut total_bytes: u64 = 0;
             let mut current_resp = initial_resp;
 
-            for stream_attempt in 0..TRANSFER_MAX_RETRIES {
+            for stream_attempt in 0..max_stream_attempts {
                 let mut stream = current_resp.bytes_stream();
                 let mut stream_err: Option<anyhow::Error> = None;
 
@@ -420,23 +533,29 @@ impl GoogleDriveHub {
                 }
 
                 if let Some(err) = stream_err {
-                    if stream_attempt + 1 >= TRANSFER_MAX_RETRIES {
+                    if stream_attempt + 1 >= max_stream_attempts {
                         return Err(err);
                     }
                     let _ = writer.flush().await;
                     crate::metrics::record_gdrive_retry("GET", "stream_resume");
-                    tokio::time::sleep(self.transfer_backoff_duration(stream_attempt)).await;
+                    if policy.sleep_on_retry {
+                        tokio::time::sleep(self.transfer_backoff_duration(stream_attempt)).await;
+                    }
 
                     let range_start = (total_bytes > 0).then_some(total_bytes);
                     match self
-                        .download_file_stream_from_url_with_range(acc, url, file_id, range_start)
+                        .download_file_stream_from_url_with_range(
+                            acc,
+                            url,
+                            file_id,
+                            range_start,
+                            policy,
+                        )
                         .await
                     {
                         Ok(next_resp) => {
                             if next_resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-                                writer.flush().await?;
-                                writer.get_mut().set_len(0).await?;
-                                writer.seek(SeekFrom::Start(0)).await?;
+                                reset_part_writer(&mut writer).await?;
                                 total_bytes = 0;
                                 expected_len = next_resp.content_length();
                             }
@@ -447,13 +566,11 @@ impl GoogleDriveHub {
                             if range_start.is_some()
                                 && retry_err.to_string().contains("(416")
                             {
-                                writer.flush().await?;
-                                writer.get_mut().set_len(0).await?;
-                                writer.seek(SeekFrom::Start(0)).await?;
+                                reset_part_writer(&mut writer).await?;
                                 total_bytes = 0;
                                 let fresh_resp = self
                                     .download_file_stream_from_url_with_range(
-                                        acc, url, file_id, None,
+                                        acc, url, file_id, None, policy,
                                     )
                                     .await?;
                                 expected_len = fresh_resp.content_length();
