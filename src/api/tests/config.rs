@@ -2881,3 +2881,65 @@ async fn test_http_put_config_and_restore_validate_and_trim_auth_username() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_put_config_domain_restriction_validation_list_delay_and_legacy_ssl() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.google.list_delay_ms = 320;
+    init_cfg.server.ssl_enabled = true;
+    init_cfg.server.ssl_cert_path = "/legacy/cert.pem".to_string();
+    init_cfg.server.ssl_key_path = "/legacy/key.pem".to_string();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    // SyncCoordinator::new loads google.list_delay_ms into GoogleDriveHub at startup.
+    assert_eq!(state.coord.gdrive.list_delay_ms(), 320);
+
+    // Enabling restrict_to_domain without public_url returns 400 Bad Request.
+    let mut missing_url = init_cfg.clone();
+    missing_url.server.restrict_to_domain = true;
+    missing_url.server.public_url = "   ".to_string();
+    let err = put_config(State(state.clone()), Json(missing_url))
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+    // Invalid public_url with restrict_to_domain enabled also returns 400.
+    let mut invalid_url = init_cfg.clone();
+    invalid_url.server.restrict_to_domain = true;
+    invalid_url.server.public_url = "not-a-url".to_string();
+    let err = put_config(State(state.clone()), Json(invalid_url))
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+    // Valid public_url + updated list_delay_ms succeeds and updates live GoogleDriveHub delay.
+    let mut valid_cfg = init_cfg.clone();
+    valid_cfg.server.restrict_to_domain = true;
+    valid_cfg.server.public_url = "https://panel.example.com".to_string();
+    valid_cfg.google.list_delay_ms = 450;
+    let Json(saved) = put_config(State(state.clone()), Json(valid_cfg))
+        .await
+        .unwrap();
+    assert!(saved.server.restrict_to_domain);
+    assert_eq!(saved.google.list_delay_ms, 450);
+    assert!(saved.server.ssl_enabled);
+    assert_eq!(saved.server.ssl_cert_path, "/legacy/cert.pem");
+    assert_eq!(saved.server.ssl_key_path, "/legacy/key.pem");
+    assert_eq!(state.coord.gdrive.list_delay_ms(), 450);
+
+    // Legacy JSON omitting or containing ssl_* fields deserializes cleanly via #[serde(default)].
+    let mut stripped = serde_json::to_value(&saved).unwrap();
+    let server_obj = stripped["server"].as_object_mut().unwrap();
+    server_obj.remove("ssl_enabled");
+    server_obj.remove("ssl_cert_path");
+    server_obj.remove("ssl_key_path");
+    let parsed: AppConfig = serde_json::from_value(stripped).unwrap();
+    assert!(!parsed.server.ssl_enabled);
+    assert!(parsed.server.ssl_cert_path.is_empty());
+    assert!(parsed.server.ssl_key_path.is_empty());
+
+    state.coord.shutdown_log_writer().await;
+}

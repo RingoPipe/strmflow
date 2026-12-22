@@ -251,7 +251,7 @@ impl GoogleDriveHub {
         let safe_id = pid.replace('\'', "\\'");
         let mut nodes = Vec::new();
         let mut page_token = String::new();
-        for _ in 0..20 {
+        for page_idx in 0..20 {
             let mut q = vec![
                 ("pageSize", "1000".to_string()),
                 ("q", format!("'{}' in parents and trashed = false", safe_id)),
@@ -291,6 +291,9 @@ impl GoogleDriveHub {
                 .to_string();
             if page_token.is_empty() {
                 break;
+            }
+            if page_idx + 1 < 20 {
+                self.sleep_list_delay(None).await;
             }
         }
         nodes.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));

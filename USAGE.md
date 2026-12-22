@@ -257,7 +257,7 @@ services:
     - **敏感凭据脱敏**：配置查询（`GET /api/config`）、工作流查询及 HTTP/运行日志均自动脱敏密码、API/Webhook 密钥、OAuth 凭据、代理账密与敏感自定义请求头；更新配置时留空对应字段将保留已存密钥。
     - **出站 URL 与 SSRF 防护**：所有出站请求默认仅允许 `http`/`https`（代理支持 `socks5`/`socks5h`），拒绝常规 URL 内嵌凭据及云元数据地址（如 `169.254.169.254`、`metadata.google.internal`），并限制最多跟随 5 次重定向；开启 `block_private_outbound`（或 `STRMFLOW_BLOCK_PRIVATE_OUTBOUND=true`）后将进一步阻止私网/回环目标，可通过 `outbound_allowlist` / `STRMFLOW_OUTBOUND_ALLOWLIST` 放行受信任内网主机或 CIDR。
     - **本地路径边界隔离**：文件管理、同步任务、挂载检测（`sign_file`）及日志目录（`logging.log_dir`）均拒绝 `..` 路径穿越与符号链接逃逸，默认拦截受保护系统目录与 `--data-dir`；配置 `--allowed-local-roots` / `STRMFLOW_ALLOWED_LOCAL_ROOTS` 后仅允许访问白名单内路径（默认日志目录 `./logs` 始终允许）。
-    - **HTTPS 与 Host 限制**：StrmFlow 运行时仅绑定纯 HTTP `TcpListener`。界面中的 **「限制域名访问」** 与 **「启用内置 SSL / SSL 证书路径 / SSL 私钥路径」** 为**预留配置项（仅持久化保存，当前运行时未启用 TLS 监听，也未强制校验请求 Host 域名）**。如需 HTTPS 加密或按域名限制访问，请在 StrmFlow 前置 **Nginx / Caddy / Traefik** 反向代理并完成 TLS 终结与 Host 过滤。
+    - **HTTPS 与 Host 限制**：开启 **「限制域名访问」**（`server.restrict_to_domain`）前须先配置有效的 `server.public_url`；启用后服务端中间件会将请求头 `X-Forwarded-Host` / `Host` 与 `server.public_url` 主机名比对，不匹配返回 `HTTP 403`（配置读取异常时 fail-closed 返回 `HTTP 503`），同时放行 `/healthz`、`/readyz` 与 `/metrics` 容器探针端点。StrmFlow 运行时仅绑定纯 HTTP `TcpListener` 且不提供内置 TLS 终结；如需 HTTPS 加密访问，请在 StrmFlow 前置 **Nginx / Caddy / Traefik** 反向代理完成 TLS 终结并透传 `X-Forwarded-Host` 与 `X-Forwarded-Proto`。
 - **网络代理与限流**：配置 HTTP/SOCKS5 代理、Google API QPS 令牌桶速率（推荐 `4.0` QPS）与分页延迟。
 - **Google Push 监听**：配置公网回调域名、防抖聚批窗口秒数与兜底轮询周期。
 - **默认同步规则**：配置新建同步任务默认继承的输出根目录、直链地址、视频/元数据后缀与过滤规则。

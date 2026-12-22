@@ -12,7 +12,7 @@ describe('AuthSecuritySection', () => {
     localStorage.clear();
   });
 
-  it('updates auth fields, masks secrets, regenerates API token, and reveals conditional SSL inputs', async () => {
+  it('updates auth fields, masks secrets, regenerates API token, and omits built-in SSL inputs', async () => {
     const user = userEvent.setup();
     const uuidSpy = vi
       .spyOn(crypto, 'randomUUID')
@@ -29,8 +29,10 @@ describe('AuthSecuritySection', () => {
       const { container } = render(<Harness />);
 
       const switches = screen.getAllByRole('switch');
-      // 0: 登录密码鉴权, 1: 限制域名访问, 2: 启用内置 SSL
+      expect(switches).toHaveLength(2);
+      expect(screen.queryByText('启用内置 SSL')).not.toBeInTheDocument();
       expect(screen.queryByLabelText('SSL 证书路径')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('SSL 私钥路径')).not.toBeInTheDocument();
 
       await user.click(switches[0]);
       await user.click(switches[1]);
@@ -49,11 +51,6 @@ describe('AuthSecuritySection', () => {
       await user.click(screen.getByRole('button', { name: '重新生成' }));
       expect(latest.auth.api_token).toBe('11111111-2222-4333-8444-555555555555');
 
-      // Enable built-in SSL to reveal cert and key fields
-      await user.click(switches[2]);
-      await user.type(screen.getByLabelText('SSL 证书路径'), '/etc/ssl/cert.pem');
-      await user.type(screen.getByLabelText('SSL 私钥路径'), '/etc/ssl/key.pem');
-
       expect(latest.auth).toEqual({
         enabled: true,
         username: 'root_admin',
@@ -62,9 +59,6 @@ describe('AuthSecuritySection', () => {
       });
       expect(latest.server).toMatchObject({
         restrict_to_domain: true,
-        ssl_enabled: true,
-        ssl_cert_path: '/etc/ssl/cert.pem',
-        ssl_key_path: '/etc/ssl/key.pem',
       });
 
       const axeResults = await axe.run(container, {

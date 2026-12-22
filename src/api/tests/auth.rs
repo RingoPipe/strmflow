@@ -2148,8 +2148,9 @@ async fn test_fallback_router_returns_503_on_post_when_config_load_fails() {
         .unwrap();
     assert_eq!(post_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-    // Non-POST request to fallback_router preserves static asset serving (not 503).
+    // Non-exempt GET request also fails closed with 503 when domain restriction middleware cannot load config.
     let get_resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("GET")
@@ -2159,7 +2160,20 @@ async fn test_fallback_router_returns_503_on_post_when_config_load_fails() {
         )
         .await
         .unwrap();
-    assert_ne!(get_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(get_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Exempt probe endpoint /healthz continues to pass even when config load fails.
+    let health_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -2218,4 +2232,129 @@ async fn test_fallback_router_static_asset_404_and_cache_control() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn test_domain_restriction_middleware_enforces_host_and_exempts_probes() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.server.public_url = "https://panel.example.com".to_string();
+    cfg.server.restrict_to_domain = true;
+    cfg.server.metrics_loopback_only = false;
+    db.save_config(&cfg).await.unwrap();
+
+    // Direct IP Host is rejected with 403 on both API and UI fallback routes.
+    for uri in ["/api/auth/status", "/"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header(header::HOST, "192.168.1.50:8686")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "uri={}", uri);
+    }
+
+    // Missing Host header fails closed with 403.
+    let missing_host = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/auth/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_host.status(), StatusCode::FORBIDDEN);
+
+    // Matching Host (case-insensitive, default HTTPS port normalized) succeeds.
+    for host in ["panel.example.com", "PANEL.EXAMPLE.COM:443"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/auth/status")
+                    .header(header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "host={}", host);
+    }
+
+    // Matching X-Forwarded-Host takes precedence over internal Host.
+    let xfh_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/auth/status")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header("x-forwarded-host", "panel.example.com, internal-lb")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(xfh_ok.status(), StatusCode::OK);
+
+    // Mismatched X-Forwarded-Host is rejected even when Host matches.
+    let xfh_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/auth/status")
+                .header(header::HOST, "panel.example.com")
+                .header("x-forwarded-host", "evil.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(xfh_bad.status(), StatusCode::FORBIDDEN);
+
+    // Probe and metrics endpoints remain exempt from domain restriction.
+    for uri in ["/healthz", "/readyz"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "exempt uri={}", uri);
+    }
+    let metrics_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", cfg.auth.api_token),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(metrics_resp.status(), StatusCode::OK);
 }

@@ -319,42 +319,6 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
           />
         </div>
       </FormRow>
-      <FormRow label="启用内置 SSL">
-        <div className="pt-1">
-          <Switch
-            checked={draft.server.ssl_enabled ?? false}
-            onChange={(v) => onChange({ ...draft, server: { ...draft.server, ssl_enabled: v } })}
-          />
-        </div>
-      </FormRow>
-      {draft.server.ssl_enabled && (
-        <>
-          <FormRow label="SSL 证书路径">
-            <FieldInput
-              value={draft.server.ssl_cert_path || ''}
-              onChange={(e) =>
-                onChange({
-                  ...draft,
-                  server: { ...draft.server, ssl_cert_path: e.target.value },
-                })
-              }
-              className={`${inputCls} font-mono text-xs`}
-            />
-          </FormRow>
-          <FormRow label="SSL 私钥路径">
-            <FieldInput
-              value={draft.server.ssl_key_path || ''}
-              onChange={(e) =>
-                onChange({
-                  ...draft,
-                  server: { ...draft.server, ssl_key_path: e.target.value },
-                })
-              }
-              className={`${inputCls} font-mono text-xs`}
-            />
-          </FormRow>
-        </>
-      )}
     </div>
   );
 }

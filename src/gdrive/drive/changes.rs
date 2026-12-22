@@ -62,6 +62,7 @@ impl GoogleDriveHub {
             if page_token.is_empty() {
                 break;
             }
+            self.sleep_list_delay(None).await;
         }
         Ok(out)
     }
@@ -283,6 +284,7 @@ impl GoogleDriveHub {
                         }
                     }
                     page_token = npt.to_string();
+                    self.sleep_list_delay(None).await;
                     continue;
                 }
             }

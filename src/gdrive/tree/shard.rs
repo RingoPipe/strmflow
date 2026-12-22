@@ -425,6 +425,11 @@ impl GoogleDriveHub {
                     return Ok(ShardPullOutcome::Completed(out, Some(sub_shards)));
                 }
             }
+            match self.sleep_list_delay(Some(abort_ctx)).await {
+                Some(AbortReason::UserCancelled) => return Ok(ShardPullOutcome::Cancelled),
+                Some(AbortReason::PeerAborted) => return Ok(ShardPullOutcome::PeerAborted),
+                None => {}
+            }
         }
         Ok(ShardPullOutcome::Completed(out, None))
     }

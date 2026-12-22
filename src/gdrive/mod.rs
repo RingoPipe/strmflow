@@ -92,6 +92,7 @@ struct HubInner {
     outbound_policy: Arc<RwLock<OutboundPolicy>>,
     transport: RwLock<TransportState>,
     qps_limit: AtomicU64,
+    list_delay_ms: AtomicU64,
     calibration_interval: RwLock<Duration>,
     drive_denial_ttl: RwLock<Duration>,
     retry_backoff_override_ms: RwLock<Option<u64>>,
@@ -339,6 +340,7 @@ impl GoogleDriveHub {
                     transfer_client,
                 }),
                 qps_limit: AtomicU64::new(qps_limit.max(0.5).to_bits()),
+                list_delay_ms: AtomicU64::new(0),
                 calibration_interval: RwLock::new(DEFAULT_CALIBRATION_INTERVAL),
                 drive_denial_ttl: RwLock::new(DEFAULT_DRIVE_DENIAL_TTL),
                 retry_backoff_override_ms: RwLock::new(None),
@@ -509,6 +511,33 @@ impl GoogleDriveHub {
             .store(qps_limit.max(0.5).to_bits(), Ordering::Release);
         self.reset_all_account_slots();
         Ok(())
+    }
+
+    pub fn list_delay_ms(&self) -> u64 {
+        self.inner.list_delay_ms.load(Ordering::Acquire)
+    }
+
+    pub fn set_list_delay_ms(&self, delay_ms: u64) {
+        self.inner
+            .list_delay_ms
+            .store(delay_ms.min(60_000), Ordering::Release);
+    }
+
+    pub(in crate::gdrive) async fn sleep_list_delay(
+        &self,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Option<AbortReason> {
+        let delay_ms = self.list_delay_ms();
+        if delay_ms == 0 {
+            return abort_ctx.and_then(|ctx| ctx.check_aborted());
+        }
+        let dur = Duration::from_millis(delay_ms);
+        if let Some(ctx) = abort_ctx {
+            ctx.sleep_interruptible(dur).await
+        } else {
+            tokio::time::sleep(dur).await;
+            None
+        }
     }
 
     fn reset_all_account_slots(&self) {
