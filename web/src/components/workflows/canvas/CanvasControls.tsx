@@ -33,7 +33,7 @@ export const CanvasControls = React.memo(function CanvasControls({
         title="缩小"
         aria-label="缩小画布"
         onClick={() => onZoomBy(-0.1)}
-        className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+        className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
       >
         <ZoomOut className="h-3.5 w-3.5" />
       </button>
@@ -45,7 +45,7 @@ export const CanvasControls = React.memo(function CanvasControls({
         title="放大"
         aria-label="放大画布"
         onClick={() => onZoomBy(0.1)}
-        className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+        className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
       >
         <ZoomIn className="h-3.5 w-3.5" />
       </button>
@@ -55,7 +55,7 @@ export const CanvasControls = React.memo(function CanvasControls({
         title="适配画布视野"
         aria-label="适配画布视野"
         onClick={onFitView}
-        className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+        className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
       >
         <Maximize2 className="h-3.5 w-3.5" />
       </button>
@@ -64,7 +64,7 @@ export const CanvasControls = React.memo(function CanvasControls({
         title="自动排版"
         aria-label="自动排版"
         onClick={onAutoLayout}
-        className="inline-flex items-center gap-1 h-7 min-h-6 px-2 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+        className="inline-flex items-center gap-1 h-7 min-h-6 px-2 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
       >
         <LayoutGrid className="h-3.5 w-3.5" />
         <span>排版</span>
@@ -76,7 +76,7 @@ export const CanvasControls = React.memo(function CanvasControls({
           title="向上平移画布"
           aria-label="向上平移画布"
           onClick={(e) => onPanBy(0, e.shiftKey ? 120 : 40, '向上平移画布')}
-          className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+          className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
         >
           <ChevronUp className="h-3.5 w-3.5" />
         </button>
@@ -85,7 +85,7 @@ export const CanvasControls = React.memo(function CanvasControls({
           title="向下平移画布"
           aria-label="向下平移画布"
           onClick={(e) => onPanBy(0, -(e.shiftKey ? 120 : 40), '向下平移画布')}
-          className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+          className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
         >
           <ChevronDown className="h-3.5 w-3.5" />
         </button>
@@ -94,7 +94,7 @@ export const CanvasControls = React.memo(function CanvasControls({
           title="向左平移画布"
           aria-label="向左平移画布"
           onClick={(e) => onPanBy(e.shiftKey ? 120 : 40, 0, '向左平移画布')}
-          className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+          className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
         >
           <ChevronLeft className="h-3.5 w-3.5" />
         </button>
@@ -103,7 +103,7 @@ export const CanvasControls = React.memo(function CanvasControls({
           title="向右平移画布"
           aria-label="向右平移画布"
           onClick={(e) => onPanBy(-(e.shiftKey ? 120 : 40), 0, '向右平移画布')}
-          className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+          className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
         >
           <ChevronRight className="h-3.5 w-3.5" />
         </button>

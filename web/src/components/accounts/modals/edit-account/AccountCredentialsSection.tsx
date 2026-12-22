@@ -100,7 +100,7 @@ export function AccountCredentialsSection({
         </div>
       </FormRow>
       {editingAcc.auth_type === 'service_account' && (
-        <div className="mt-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 px-3 py-2 text-[11px] text-ink-muted">
+        <div className="mt-2 rounded-md border border-border-default bg-surface-subtle/70 px-3 py-2 text-[11px] text-ink-muted">
           Service Account 通过本地私钥实时签发 JWT，令牌 Scope 直接联动上方「只读保护」开关（开启 ={' '}
           <code>drive.readonly</code>，关闭 = <code>drive</code>），无需网页重新授权。
         </div>

@@ -16,7 +16,7 @@ const DEDUPE_ACTION_TAGS: Record<string, { label: string; cls: string }> = {
 
 export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport }) {
   return (
-    <div className="space-y-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card p-3">
+    <div className="space-y-2.5 rounded-lg border border-border-default bg-surface-card p-3">
       <div className="flex items-center justify-between text-xs">
         <span className="font-semibold text-slate-900 dark:text-zinc-100">
           {report.dry_run ? '演练预览 (Dry-Run) 报告' : '真实执行结果报告'}
@@ -27,26 +27,26 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-        <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
+        <div className="rounded bg-surface-subtle/70 px-2.5 py-1.5">
           <div className="text-[11px] text-ink-muted">合并目录 / 移子项</div>
           <div className="font-mono font-semibold text-ink-info">
             {report.dirs_merged} / {report.children_moved}
           </div>
         </div>
-        <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
+        <div className="rounded bg-surface-subtle/70 px-2.5 py-1.5">
           <div className="text-[11px] text-ink-muted">回收重复目录 / 一致文件</div>
           <div className="font-mono font-semibold text-ink-success">
             {report.duplicate_dirs_trashed} / {report.identical_files_trashed}
           </div>
         </div>
-        <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
+        <div className="rounded bg-surface-subtle/70 px-2.5 py-1.5">
           <div className="text-[11px] text-ink-muted">差异冲突 (回收/改名/跳过)</div>
           <div className="font-mono font-semibold text-ink-danger">
             {report.mismatch_files_trashed} / {report.mismatch_files_renamed} /{' '}
             {report.mismatch_groups_skipped}
           </div>
         </div>
-        <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
+        <div className="rounded bg-surface-subtle/70 px-2.5 py-1.5">
           <div className="text-[11px] text-ink-muted">回收 0B文件 / 空目录</div>
           <div className="font-mono font-semibold text-ink-warning">
             {report.zero_byte_files_trashed} / {report.empty_dirs_trashed}
@@ -60,7 +60,7 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
         </ScrollableRegion>
       )}
 
-      <div className="rounded border border-slate-200 dark:border-zinc-800">
+      <div className="rounded border border-border-default">
         {report.actions.length === 0 ? (
           <div className="py-6 text-center text-xs text-ink-muted">
             当前范围和选项下无需执行任何整合操作
@@ -85,10 +85,7 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
                   cls: 'bg-surface-badge text-ink-badge',
                 };
                 return (
-                  <tr
-                    key={idx}
-                    className="border-b border-slate-100 dark:border-zinc-800 last:border-b-0"
-                  >
+                  <tr key={idx} className="border-b border-border-subtle last:border-b-0">
                     <td className="px-2 py-1.5 whitespace-nowrap">
                       <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${t.cls}`}>
                         {t.label}

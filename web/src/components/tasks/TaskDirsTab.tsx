@@ -137,7 +137,7 @@ export function TaskDirsTab({
         group
       >
         <div className="space-y-2.5">
-          <div className="rounded-md border border-slate-200 dark:border-zinc-800 overflow-hidden">
+          <div className="rounded-md border border-border-default overflow-hidden">
             <ScrollableTable label="监控目录映射列表">
               <thead>
                 <tr>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  btnDangerSolidCls,
   btnGhostCls,
   btnSecondaryCls,
   inputCls,
@@ -170,5 +171,58 @@ describe('Four-theme WCAG 2.2 SC 1.4.11 non-text contrast tokens', () => {
       expect(cls).not.toContain('border-border-default');
       expect(cls).not.toContain('hover:border-border-strong');
     }
+  });
+
+  it.each(themeNames)(
+    'meets WCAG 2.2 AA (>= 4.5:1) contrast for --surface-danger-solid and --surface-danger-solid-hover with white text in %s',
+    (theme) => {
+      const tokens = themes[theme];
+      const white: RgbTuple = [255, 255, 255];
+      const dangerSolid = parseRgbTriplet(
+        tokens['--surface-danger-solid'],
+        '--surface-danger-solid',
+        theme
+      );
+      const dangerSolidHover = parseRgbTriplet(
+        tokens['--surface-danger-solid-hover'],
+        '--surface-danger-solid-hover',
+        theme
+      );
+
+      expect(contrastRatio(white, dangerSolid)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(white, dangerSolidHover)).toBeGreaterThanOrEqual(4.5);
+    }
+  );
+
+  it.each(themeNames)(
+    'meets WCAG 2.2 AA (>= 4.5:1) contrast for semantic tooltip tokens and keeps dark tooltips lighter than --surface-elevated in %s',
+    (theme) => {
+      const tokens = themes[theme];
+      const surfaceTooltip = parseRgbTriplet(
+        tokens['--surface-tooltip'],
+        '--surface-tooltip',
+        theme
+      );
+      const inkTooltip = parseRgbTriplet(tokens['--ink-tooltip'], '--ink-tooltip', theme);
+      expect(contrastRatio(inkTooltip, surfaceTooltip)).toBeGreaterThanOrEqual(4.5);
+      expect(tokens['--border-tooltip']).toBeTruthy();
+
+      if (theme === 'carbon-dark' || theme === 'soft-graphite') {
+        const surfaceElevated = parseRgbTriplet(
+          tokens['--surface-elevated'],
+          '--surface-elevated',
+          theme
+        );
+        expect(relativeLuminance(surfaceTooltip)).toBeGreaterThan(
+          relativeLuminance(surfaceElevated)
+        );
+      }
+    }
+  );
+
+  it('keeps btnDangerSolidCls pure-flat with semantic danger-solid tokens and zero drop shadows', () => {
+    expect(btnDangerSolidCls).toContain('bg-surface-danger-solid');
+    expect(btnDangerSolidCls).toContain('hover:bg-surface-danger-solid-hover');
+    expect(btnDangerSolidCls).not.toMatch(/\bshadow-/);
   });
 });

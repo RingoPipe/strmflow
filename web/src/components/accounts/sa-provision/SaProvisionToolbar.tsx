@@ -63,7 +63,7 @@ export function SaProvisionToolbar({
               expanded={showHostApiLinks}
               controlsId={showCard ? apiLinksPanelId : undefined}
               onClick={onToggleHostApiLinks}
-              className="inline-flex items-center gap-1 h-9 rounded-md px-2.5 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+              className="inline-flex items-center gap-1 h-9 rounded-md px-2.5 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle transition-colors"
             >
               <span>API 检查</span>
               <DisclosureChevron expanded={showHostApiLinks} sizeCls="h-3.5 w-3.5" />

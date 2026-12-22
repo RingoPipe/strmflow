@@ -138,7 +138,7 @@ export function WorkflowInspector({
             {!isTriggerNode(selectedNode.kind) && (
               <FormField
                 label="节点出错时策略"
-                className="pt-2 border-t border-slate-200 dark:border-zinc-800"
+                className="pt-2 border-t border-border-default"
                 labelClassName="block text-[11px] font-medium text-ink-muted mb-1"
               >
                 <FieldSelect
@@ -154,7 +154,7 @@ export function WorkflowInspector({
               </FormField>
             )}
 
-            <div className="pt-3 border-t border-slate-200 dark:border-zinc-800">
+            <div className="pt-3 border-t border-border-default">
               <button
                 type="button"
                 onClick={() => onDeleteNode(selectedNode.id)}

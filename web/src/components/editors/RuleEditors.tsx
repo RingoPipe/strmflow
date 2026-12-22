@@ -162,7 +162,7 @@ export function RegexRulesEditor({
       </button>
 
       {showTester && (
-        <div className="relative rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-surface-canvas/60 p-2.5 space-y-1.5 max-w-2xl">
+        <div className="relative rounded-md border border-border-default bg-slate-50/70 dark:bg-surface-canvas/60 p-2.5 space-y-1.5 max-w-2xl">
           <div className="flex flex-col sm:flex-row gap-1.5">
             <input
               value={samplePath}

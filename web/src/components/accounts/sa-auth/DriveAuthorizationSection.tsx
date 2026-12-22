@@ -113,7 +113,7 @@ export function DriveAuthorizationSection({
                   return (
                     <label
                       key={d.drive_id}
-                      className="flex items-center gap-2 rounded border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs cursor-pointer"
+                      className="flex items-center gap-2 rounded border border-border-default px-2.5 py-1.5 text-xs cursor-pointer"
                     >
                       <input
                         type="checkbox"
@@ -133,7 +133,7 @@ export function DriveAuthorizationSection({
   }
 
   return (
-    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-surface-card">
+    <div className="rounded-lg border border-border-subtle p-3.5 space-y-2 bg-surface-card">
       <FormRow
         label={isDirectSa ? '共享盘管理员账号 (B)' : '共享盘管理员 (B · 选填)'}
         required={isDirectSa}
@@ -194,7 +194,7 @@ export function DriveAuthorizationSection({
                   className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                     driveRole === r.key
                       ? 'border-ink-primary bg-surface-subtle text-ink-primary font-semibold'
-                      : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-600 dark:text-zinc-300'
+                      : 'border-border-default bg-surface-card text-slate-600 dark:text-zinc-300'
                   }`}
                 >
                   {r.label}
@@ -219,7 +219,7 @@ export function DriveAuthorizationSection({
                       className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 cursor-pointer transition-colors ${
                         checked
                           ? 'border-border-strong bg-surface-subtle sf-row-selected'
-                          : 'border-slate-200 dark:border-zinc-800 hover:bg-surface-subtle/50'
+                          : 'border-border-default hover:bg-surface-subtle/50'
                       }`}
                     >
                       <input

@@ -63,7 +63,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
         nodes.push(
           <code
             key={`c-${key++}`}
-            className="rounded bg-slate-200/80 dark:bg-zinc-800 px-1 py-0.5 font-mono text-[11px] text-slate-800 dark:text-zinc-200"
+            className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-[11px] text-slate-800 dark:text-zinc-200"
           >
             {text.slice(pos + 1, end)}
           </code>

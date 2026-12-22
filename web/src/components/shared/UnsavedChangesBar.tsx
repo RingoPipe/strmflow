@@ -39,13 +39,13 @@ export function UnsavedChangesBar({
       <div
         className={`${
           isClosing ? 'pointer-events-none' : 'pointer-events-auto'
-        } w-full rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-surface-elevated/95 backdrop-blur-sm shadow-[0_8px_24px_-4px_rgba(15,23,42,0.10)] dark:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.45)] px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3`}
+        } w-full rounded-xl border border-border-default bg-surface-elevated/95 backdrop-blur-sm shadow-[0_8px_24px_-4px_rgba(15,23,42,0.10)] dark:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.45)] px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3`}
       >
         <div
           role="status"
           aria-live="polite"
           aria-atomic="true"
-          className="flex items-center gap-2.5 text-[13px] font-medium text-slate-700 dark:text-zinc-200 min-w-0"
+          className="flex items-center gap-2.5 text-[13px] font-medium text-ink-primary min-w-0"
         >
           <span
             aria-hidden="true"

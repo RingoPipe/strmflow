@@ -82,10 +82,10 @@ export function Tooltip({ text, label }: { text: string; label?: string }) {
             pinnedByClickRef.current = false;
             setOpen(false);
           }}
-          className="z-[110] w-64 max-w-[calc(100vw-2rem)] rounded-lg bg-slate-900/95 dark:bg-zinc-800/95 border border-slate-700/80 dark:border-zinc-700 px-2.5 py-1.5 text-[11px] font-normal text-slate-100 shadow-popover leading-relaxed data-[state=delayed-open]:animate-popover-in data-[state=instant-open]:animate-popover-in data-[state=closed]:animate-popover-out"
+          className="z-[110] w-64 max-w-[calc(100vw-2rem)] rounded-lg bg-surface-tooltip/95 border border-border-tooltip px-2.5 py-1.5 text-[11px] font-normal text-ink-tooltip shadow-popover leading-relaxed data-[state=delayed-open]:animate-popover-in data-[state=instant-open]:animate-popover-in data-[state=closed]:animate-popover-out"
         >
           {text}
-          <RadixTooltip.Arrow className="fill-slate-900/95 dark:fill-zinc-800/95" />
+          <RadixTooltip.Arrow className="fill-surface-tooltip/95" />
         </RadixTooltip.Content>
       </RadixTooltip.Portal>
     </RadixTooltip.Root>
