@@ -552,6 +552,7 @@ async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<Ser
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::clone(&webhook_tasks),
+        webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),

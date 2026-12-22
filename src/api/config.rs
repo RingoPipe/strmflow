@@ -1031,7 +1031,7 @@ async fn put_config_with_query(
         &cfg.server.outbound_allowlist,
     );
     let restore = query.restore;
-    let (saved_cfg, auth_changed) = st
+    let (saved_cfg, (auth_changed, webhook_change)) = st
         .coord
         .db
         .update_config(move |live| {
@@ -1045,8 +1045,21 @@ async fn put_config_with_query(
                 || cfg.auth.password != live.auth.password
                 || cfg.auth.username != live.auth.username
                 || (!live.auth.enabled && cfg.auth.enabled);
+            let public_url_changed = cfg.server.public_url.trim() != live.server.public_url.trim();
+            let path_changed = cfg.server.gd_webhook_path != live.server.gd_webhook_path;
+            let secret_changed =
+                cfg.server.gd_webhook_secret.trim() != live.server.gd_webhook_secret.trim();
+            let webhook_change = if public_url_changed || path_changed || secret_changed {
+                let prev_path = path_changed.then(|| live.server.gd_webhook_path.clone());
+                let prev_secret = secret_changed
+                    .then(|| live.server.gd_webhook_secret.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                Some((prev_path, prev_secret))
+            } else {
+                None
+            };
             *live = cfg;
-            Ok(auth_changed)
+            Ok((auth_changed, webhook_change))
         })
         .await
         .map_err(internal_err)?;
@@ -1054,6 +1067,17 @@ async fn put_config_with_query(
         .update_logging_config_with_validated(saved_cfg.logging.clone(), validated_log_dir);
     if auth_changed {
         st.auth_sessions.lock().clear();
+    }
+    if let Some((prev_path, prev_secret)) = webhook_change {
+        st.webhook_grace.lock().record_config_change(
+            prev_path,
+            prev_secret,
+            super::WEBHOOK_CONFIG_GRACE_WINDOW,
+        );
+        let coord_bg = st.coord.clone();
+        let _ = st.spawn_background_task(async move {
+            let _ = crate::engine::reconcile_active_watch_channels(&coord_bg).await;
+        });
     }
     st.coord
         .emit_log("INFO", "Config", "系统配置与插件参数已保存生效");

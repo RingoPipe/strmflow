@@ -35,10 +35,11 @@ pub(crate) use locks::StrmDirLockGuard;
 #[allow(unused_imports)]
 pub(crate) use overlay::{ResolvedCloudChange, StagedTreeOverlay};
 pub use watch::{
-    clear_watch_renewal_throttle, prune_watch_renewal_throttles, renew_drive_watch_channel,
-    renew_drive_watch_channel_scheduled, renew_expiring_watch_channels, should_renew_watch_channel,
-    try_renew_drive_watch_channel, try_renew_drive_watch_channel_scheduled, WatchRenewalOutcome,
-    WATCH_RENEW_WINDOW_MS,
+    clear_watch_renewal_throttle, prune_watch_renewal_throttles, reconcile_active_watch_channels,
+    renew_drive_watch_channel, renew_drive_watch_channel_scheduled, renew_expiring_watch_channels,
+    should_renew_watch_channel, try_renew_drive_watch_channel,
+    try_renew_drive_watch_channel_scheduled, WatchReconcileReport, WatchRenewalOutcome,
+    WATCH_RECONCILE_CONCURRENCY, WATCH_RENEW_WINDOW_MS,
 };
 
 use crate::db::Database;

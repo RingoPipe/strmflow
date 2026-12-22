@@ -38,6 +38,7 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
         coord: h.coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: Vec::new(),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -586,6 +587,7 @@ async fn spawn_test_api_server(
         coord: h.coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: Vec::new(),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -1411,6 +1413,333 @@ async fn test_api_watch_stop_and_drive_delete_clear_watch_renewal_throttle() {
         .await
         .unwrap();
     assert_eq!(del_resp.status(), reqwest::StatusCode::OK);
+
+    srv.abort();
+}
+
+async fn spawn_test_api_server_with_grace(
+    h: &TestHarness,
+) -> (
+    String,
+    String,
+    Arc<Mutex<strmflow::api::WebhookGraceState>>,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+) {
+    let cfg = h.db.load_config().unwrap();
+    let api_token = cfg.auth.api_token.clone();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let webhook_grace = Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default()));
+    let api_state = ApiState {
+        coord: h.coord.clone(),
+        webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+        webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::clone(&webhook_grace),
+        oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: Vec::new(),
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+        metrics_handle: strmflow::metrics::install_prometheus_recorder()
+            .expect("install prometheus recorder"),
+        metrics_overrides: strmflow::metrics::MetricsRuntimeOverrides::default(),
+        import_root: h.temp_dir.path().to_path_buf(),
+        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        )),
+        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        )),
+        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::BLOCKING_FS_CONCURRENCY,
+        )),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
+        shutdown_rx,
+    };
+    let app = build_router(api_state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (
+        format!("http://{}", addr),
+        api_token,
+        webhook_grace,
+        shutdown_tx,
+        srv,
+    )
+}
+
+#[tokio::test]
+async fn test_put_config_webhook_change_auto_reregisters_active_watches_with_grace_window_and_expiry(
+) {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.server.public_url = "https://old.example.com".to_string();
+    cfg.server.gd_webhook_path = "/hooks/gd-v1".to_string();
+    cfg.server.gd_webhook_secret = "old_secret_123".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let far_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+    let mut active_drv = h.seed_drive("drv_reconcile_active", "acc1", "tok_1").await;
+    active_drv.watch_channel_id = "old_ch_reconcile".to_string();
+    active_drv.watch_resource_id = "old_res_reconcile".to_string();
+    active_drv.watch_expiration = Some(far_exp_ms);
+    h.db.upsert_drive(&active_drv).await.unwrap();
+
+    let _inactive_drv = h
+        .seed_drive("drv_reconcile_inactive", "acc1", "tok_2")
+        .await;
+
+    let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000 + 3600 * 1000;
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "new_res_reconcile",
+        "expiration": new_exp_ms.to_string()
+    })));
+
+    let db_check = h.db.clone();
+    let persisted_before_stop = Arc::new(AtomicBool::new(false));
+    let persisted_flag = Arc::clone(&persisted_before_stop);
+    h.mock.set_on_stop_hook(move || {
+        let db_check = db_check.clone();
+        let persisted_flag = persisted_flag.clone();
+        async move {
+            if let Ok(Some(d)) = db_check.get_drive("drv_reconcile_active").await {
+                if d.watch_channel_id != "old_ch_reconcile"
+                    && d.watch_resource_id == "new_res_reconcile"
+                {
+                    persisted_flag.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    });
+
+    let (base_url, api_token, webhook_grace, _shutdown_tx, srv) =
+        spawn_test_api_server_with_grace(&h).await;
+    let client = reqwest::Client::new();
+
+    let mut updated_cfg = cfg.clone();
+    updated_cfg.server.public_url = "https://new.example.com".to_string();
+    updated_cfg.server.gd_webhook_path = "/hooks/gd-v2".to_string();
+    updated_cfg.server.gd_webhook_secret = "new_secret_456".to_string();
+
+    let put_resp = client
+        .put(format!("{}/api/config", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .json(&updated_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), reqwest::StatusCode::OK);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if h.mock.count_requests("/drive/v3/channels/stop") >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("background reconciliation should register replacement watch and stop old channel");
+
+    assert!(
+        persisted_before_stop.load(Ordering::SeqCst),
+        "new watch channel must be persisted via CAS before stopping the replaced channel"
+    );
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/changes/watch"),
+        1,
+        "only the active watched drive should be re-registered"
+    );
+
+    let watch_reqs: Vec<_> = h
+        .mock
+        .recorded_requests()
+        .into_iter()
+        .filter(|r| r.path == "/drive/v3/changes/watch")
+        .collect();
+    let watch_body = watch_reqs[0].body.as_ref().expect("watch JSON body");
+    assert_eq!(watch_body["address"], "https://new.example.com/hooks/gd-v2");
+    assert_eq!(watch_body["token"], "new_secret_456");
+
+    let refreshed =
+        h.db.get_drive("drv_reconcile_active")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_ne!(refreshed.watch_channel_id, "old_ch_reconcile");
+    assert_eq!(refreshed.watch_resource_id, "new_res_reconcile");
+
+    let grace_old_path_and_secret = client
+        .post(format!("{}/hooks/gd-v1", base_url))
+        .header("x-goog-channel-id", &refreshed.watch_channel_id)
+        .header("x-goog-channel-token", "old_secret_123")
+        .header("x-goog-resource-state", "sync")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        grace_old_path_and_secret.status(),
+        reqwest::StatusCode::OK,
+        "previous webhook path and secret must succeed during grace window"
+    );
+
+    let new_path_new_secret = client
+        .post(format!("{}/hooks/gd-v2", base_url))
+        .header("x-goog-channel-id", &refreshed.watch_channel_id)
+        .header("x-goog-channel-token", "new_secret_456")
+        .header("x-goog-resource-state", "sync")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(new_path_new_secret.status(), reqwest::StatusCode::OK);
+
+    webhook_grace.lock().prune_expired_at(
+        std::time::Instant::now()
+            + strmflow::api::WEBHOOK_CONFIG_GRACE_WINDOW
+            + Duration::from_secs(1),
+    );
+
+    let expired_path_resp = client
+        .post(format!("{}/hooks/gd-v1", base_url))
+        .header("x-goog-channel-id", &refreshed.watch_channel_id)
+        .header("x-goog-channel-token", "new_secret_456")
+        .header("x-goog-resource-state", "sync")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        expired_path_resp.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "previous custom webhook path must be rejected after grace expiry"
+    );
+
+    let expired_secret_resp = client
+        .post(format!("{}/hooks/gd-v2", base_url))
+        .header("x-goog-channel-id", &refreshed.watch_channel_id)
+        .header("x-goog-channel-token", "old_secret_123")
+        .header("x-goog-resource-state", "sync")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        expired_secret_resp.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "previous webhook secret must be rejected with 403 after grace expiry"
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_put_config_clearing_or_non_https_public_url_stops_active_watches() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.server.public_url = "https://strm.example.com".to_string();
+    cfg.server.gd_webhook_path = "/gd-webhook".to_string();
+    cfg.server.gd_webhook_secret = "watch_sec".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let mut drv = h.seed_drive("drv_stop_on_clear", "acc1", "tok_clear").await;
+    drv.watch_channel_id = "ch_clear_1".to_string();
+    drv.watch_resource_id = "res_clear_1".to_string();
+    drv.watch_expiration = Some(now_ms + 5 * 24 * 3600 * 1000);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    let (base_url, api_token, _shutdown_tx, srv) = spawn_test_api_server(&h).await;
+    let client = reqwest::Client::new();
+
+    // Unrelated config save must not touch watch channels.
+    let mut unrelated = cfg.clone();
+    unrelated.server.debounce_seconds = 12;
+    let resp_unrelated = client
+        .put(format!("{}/api/config", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .json(&unrelated)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_unrelated.status(), reqwest::StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 0);
+    assert_eq!(h.mock.count_requests("/drive/v3/channels/stop"), 0);
+
+    // Clearing public_url stops the active watch channel and clears stored metadata.
+    let mut cleared_cfg = unrelated.clone();
+    cleared_cfg.server.public_url.clear();
+    let resp_clear = client
+        .put(format!("{}/api/config", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .json(&cleared_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_clear.status(), reqwest::StatusCode::OK);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let d = h.db.get_drive("drv_stop_on_clear").await.unwrap().unwrap();
+            if d.watch_channel_id.is_empty()
+                && h.mock.count_requests("/drive/v3/channels/stop") >= 1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("clearing public_url must stop active watch and clear metadata");
+
+    let cleared_drive = h.db.get_drive("drv_stop_on_clear").await.unwrap().unwrap();
+    assert!(cleared_drive.watch_channel_id.is_empty());
+    assert!(cleared_drive.watch_resource_id.is_empty());
+    assert!(cleared_drive.watch_expiration.is_none());
+
+    // Switching public_url to plain HTTP also stops active watches and clears metadata.
+    drv.watch_channel_id = "ch_clear_2".to_string();
+    drv.watch_resource_id = "res_clear_2".to_string();
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    let mut http_cfg = cleared_cfg.clone();
+    http_cfg.server.public_url = "http://insecure.example.com".to_string();
+    let resp_http = client
+        .put(format!("{}/api/config", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .json(&http_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_http.status(), reqwest::StatusCode::OK);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let d = h.db.get_drive("drv_stop_on_clear").await.unwrap().unwrap();
+            if d.watch_channel_id.is_empty()
+                && h.mock.count_requests("/drive/v3/channels/stop") >= 2
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("non-HTTPS public_url must stop active watch and clear metadata");
+
+    let http_drive = h.db.get_drive("drv_stop_on_clear").await.unwrap().unwrap();
+    assert!(http_drive.watch_channel_id.is_empty());
+    assert!(http_drive.watch_resource_id.is_empty());
+    assert!(http_drive.watch_expiration.is_none());
+    assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 0);
 
     srv.abort();
 }

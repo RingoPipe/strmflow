@@ -41,6 +41,127 @@ pub(super) fn public_router() -> Router<ApiState> {
     Router::new().route("/gd-webhook", post(handle_gd_webhook))
 }
 
+pub const WEBHOOK_CONFIG_GRACE_WINDOW: Duration = Duration::from_secs(5 * 60);
+pub const WEBHOOK_AUTH_REJECT_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone)]
+struct WebhookGraceEntry {
+    value: String,
+    expires_at: std::time::Instant,
+}
+
+#[derive(Debug, Default)]
+pub struct WebhookGraceState {
+    previous_secret: Option<WebhookGraceEntry>,
+    previous_path: Option<WebhookGraceEntry>,
+    last_auth_reject_log_at: Option<std::time::Instant>,
+    suppressed_auth_rejects: u64,
+}
+
+impl WebhookGraceState {
+    pub fn record_config_change(
+        &mut self,
+        prev_path: Option<String>,
+        prev_secret: Option<String>,
+        ttl: Duration,
+    ) {
+        self.record_config_change_at(prev_path, prev_secret, std::time::Instant::now(), ttl);
+    }
+
+    pub fn record_config_change_at(
+        &mut self,
+        prev_path: Option<String>,
+        prev_secret: Option<String>,
+        now: std::time::Instant,
+        ttl: Duration,
+    ) {
+        if ttl.is_zero() {
+            return;
+        }
+        let expires_at = now + ttl;
+        if let Some(path) = prev_path.filter(|p| !p.trim().is_empty()) {
+            self.previous_path = Some(WebhookGraceEntry {
+                value: path,
+                expires_at,
+            });
+        }
+        if let Some(secret) = prev_secret {
+            let trimmed = secret.trim();
+            if !trimmed.is_empty() {
+                self.previous_secret = Some(WebhookGraceEntry {
+                    value: trimmed.to_string(),
+                    expires_at,
+                });
+            }
+        }
+    }
+
+    pub fn prune_expired_at(&mut self, now: std::time::Instant) {
+        if self
+            .previous_path
+            .as_ref()
+            .is_some_and(|entry| now >= entry.expires_at)
+        {
+            self.previous_path = None;
+        }
+        if self
+            .previous_secret
+            .as_ref()
+            .is_some_and(|entry| now >= entry.expires_at)
+        {
+            self.previous_secret = None;
+        }
+    }
+
+    pub fn matches_grace_path(&mut self, path: &str) -> bool {
+        self.matches_grace_path_at(path, std::time::Instant::now())
+    }
+
+    pub fn matches_grace_path_at(&mut self, path: &str, now: std::time::Instant) -> bool {
+        self.prune_expired_at(now);
+        self.previous_path
+            .as_ref()
+            .is_some_and(|entry| entry.value == path)
+    }
+
+    pub fn matches_grace_secret(&mut self, token: &str) -> bool {
+        self.matches_grace_secret_at(token, std::time::Instant::now())
+    }
+
+    pub fn matches_grace_secret_at(&mut self, token: &str, now: std::time::Instant) -> bool {
+        self.prune_expired_at(now);
+        if token.trim().is_empty() {
+            return false;
+        }
+        self.previous_secret
+            .as_ref()
+            .is_some_and(|entry| constant_time_eq(token.as_bytes(), entry.value.as_bytes()))
+    }
+
+    pub fn should_log_auth_reject(&mut self) -> Option<u64> {
+        self.should_log_auth_reject_at(std::time::Instant::now(), WEBHOOK_AUTH_REJECT_LOG_INTERVAL)
+    }
+
+    pub fn should_log_auth_reject_at(
+        &mut self,
+        now: std::time::Instant,
+        min_interval: Duration,
+    ) -> Option<u64> {
+        match self.last_auth_reject_log_at {
+            Some(last) if now.saturating_duration_since(last) < min_interval => {
+                self.suppressed_auth_rejects = self.suppressed_auth_rejects.saturating_add(1);
+                None
+            }
+            _ => {
+                let suppressed = self.suppressed_auth_rejects;
+                self.suppressed_auth_rejects = 0;
+                self.last_auth_reject_log_at = Some(now);
+                Some(suppressed)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DriveDebounceState {
     pub first_seen: Instant,
@@ -883,10 +1004,37 @@ pub(super) async fn handle_gd_webhook(
         }
     };
     let expected_secret = cfg.server.gd_webhook_secret.trim();
-    if expected_secret.is_empty()
-        || channel_token.trim().is_empty()
-        || !constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
-    {
+    let token_valid = !expected_secret.is_empty()
+        && !channel_token.trim().is_empty()
+        && (constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
+            || st.webhook_grace.lock().matches_grace_secret(channel_token));
+    if !token_valid {
+        if let Some(suppressed) = st.webhook_grace.lock().should_log_auth_reject() {
+            tracing::warn!(
+                channel_id = %channel_id,
+                resource_state = %resource_state,
+                token_present = !channel_token.trim().is_empty(),
+                suppressed = suppressed,
+                "Rejected Google Drive webhook request due to invalid X-Goog-Channel-Token"
+            );
+            let channel_label = if channel_id.is_empty() {
+                "unknown"
+            } else {
+                &channel_id
+            };
+            let msg = if suppressed > 0 {
+                format!(
+                    "拒绝了无效的 Google Push 回调请求（X-Goog-Channel-Token 校验失败，channel={}，期间已折叠 {} 次同类告警）",
+                    channel_label, suppressed
+                )
+            } else {
+                format!(
+                    "拒绝了无效的 Google Push 回调请求（X-Goog-Channel-Token 校验失败，channel={}）",
+                    channel_label
+                )
+            };
+            st.coord.emit_log("WARN", "GDWebhook", msg);
+        }
         return StatusCode::FORBIDDEN;
     }
 
