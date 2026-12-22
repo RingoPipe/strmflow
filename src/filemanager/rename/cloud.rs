@@ -163,107 +163,65 @@ async fn prepare_cloud_batch_items(
         .await
 }
 
-async fn spawn_cloud_rename_tasks(
-    coord: &SyncCoordinator,
-    write_pool: Arc<CloudWritePool>,
-    prepared: Vec<CloudRenameItem>,
-    streams: usize,
-) -> Result<JoinSet<CloudRenameOutcome>> {
-    let sem = Arc::new(Semaphore::new(streams));
-    let mut join_set = JoinSet::new();
-    let mut shutdown_rx = coord.shutdown_rx();
-    for (id, old_name, clean_new, old_node, old_p) in prepared {
-        if coord.is_shutting_down() {
-            join_set.abort_all();
-            break;
-        }
-        let permit = tokio::select! {
-            biased;
-            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
-                join_set.abort_all();
-                break;
-            }
-            permit = sem.clone().acquire_owned() => permit?,
-        };
-        if coord.is_shutting_down() {
-            drop(permit);
-            join_set.abort_all();
-            break;
-        }
-        let gdrive = coord.gdrive.clone();
-        let pool = Arc::clone(&write_pool);
-        join_set.spawn(async move {
-            let _permit = permit;
-            match gdrive
-                .rename_file_pooled(pool.call_ctx(), &pool.drive_id, &id, &clean_new)
-                .await
-            {
-                Ok(_) => Ok((id, old_name, clean_new, old_node, old_p)),
-                Err(e) => Err(format!("{} -> {}: {}", old_name, clean_new, e)),
-            }
-        });
-    }
-    Ok(join_set)
+struct CloudBatchRenameReconcileGuard {
+    coord: SyncCoordinator,
+    drive_id: String,
+    join_set: JoinSet<CloudRenameOutcome>,
+    succeeded_items: Vec<CloudRenameItem>,
+    armed: bool,
 }
 
-async fn collect_cloud_rename_results(
+impl CloudBatchRenameReconcileGuard {
+    fn new(coord: &SyncCoordinator, drive_id: String) -> Self {
+        Self {
+            coord: coord.clone(),
+            drive_id,
+            join_set: JoinSet::new(),
+            succeeded_items: Vec::new(),
+            armed: true,
+        }
+    }
+
+    fn disarm_and_take_succeeded(&mut self) -> Vec<CloudRenameItem> {
+        self.armed = false;
+        std::mem::take(&mut self.succeeded_items)
+    }
+}
+
+impl Drop for CloudBatchRenameReconcileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            while let Some(res) = self.join_set.try_join_next() {
+                if let Ok(Ok(item)) = res {
+                    self.succeeded_items.push(item);
+                }
+            }
+        }
+        self.join_set.abort_all();
+        if !self.armed || self.succeeded_items.is_empty() || self.coord.is_shutting_down() {
+            return;
+        }
+        let coord = self.coord.clone();
+        let drive_id = self.drive_id.clone();
+        let succeeded_items = std::mem::take(&mut self.succeeded_items);
+        let _ = self.coord.spawn_background_task(async move {
+            let (hints, errs) =
+                reconcile_succeeded_cloud_renames(&coord, &drive_id, succeeded_items).await;
+            for err in errs {
+                coord.emit_log("WARN", "FileManager", err);
+            }
+            notify_rclone_paths(&coord, hints).await;
+        });
+    }
+}
+
+async fn reconcile_succeeded_cloud_renames(
     coord: &SyncCoordinator,
     drive_id: &str,
-    mut join_set: JoinSet<CloudRenameOutcome>,
-    out: &mut FmOpResult,
-) -> Vec<RcloneRefreshHint> {
-    let mut succeeded_items = Vec::new();
-    let mut shutdown_rx = coord.shutdown_rx();
-    loop {
-        if coord.is_shutting_down() {
-            join_set.abort_all();
-            while let Some(res) = join_set.try_join_next() {
-                if let Ok(Ok(item)) = res {
-                    succeeded_items.push(item);
-                }
-            }
-            break;
-        }
-        tokio::select! {
-            biased;
-            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
-                join_set.abort_all();
-                while let Some(res) = join_set.try_join_next() {
-                    if let Ok(Ok(item)) = res {
-                        succeeded_items.push(item);
-                    }
-                }
-                break;
-            }
-            res = join_set.join_next() => {
-                let Some(res) = res else {
-                    break;
-                };
-                match res {
-                    Ok(Ok(item)) => succeeded_items.push(item),
-                    Ok(Err(e)) => {
-                        out.failed += 1;
-                        out.errors.push(e);
-                    }
-                    Err(e) if e.is_cancelled() => {}
-                    Err(e) => {
-                        out.failed += 1;
-                        out.errors.push(format!("重命名任务异常: {}", e));
-                    }
-                }
-            }
-        }
-    }
-    if succeeded_items.is_empty() {
-        return Vec::new();
-    }
-
-    for (_, old_name, clean_new, _, _) in &succeeded_items {
-        out.succeeded += 1;
-        out.messages.push(format!("{} -> {}", old_name, clean_new));
-    }
-
+    succeeded_items: Vec<CloudRenameItem>,
+) -> (Vec<RcloneRefreshHint>, Vec<String>) {
     let mut hints = Vec::new();
+    let mut errors = Vec::new();
     match coord
         .reconcile_drive_after_cloud_mutation(
             drive_id,
@@ -299,15 +257,106 @@ async fn collect_cloud_rename_results(
                     }
                 }
                 Err(e) => {
-                    out.errors.push(format!("更新本地目录树失败: {}", e));
+                    errors.push(format!("更新本地目录树失败: {}", e));
                 }
             }
         }
         Err(e) => {
-            out.errors.push(format!("批量重命名后同步追平失败: {}", e));
+            errors.push(format!("批量重命名后同步追平失败: {}", e));
         }
     }
-    hints
+    (hints, errors)
+}
+
+async fn spawn_cloud_rename_tasks(
+    coord: &SyncCoordinator,
+    write_pool: Arc<CloudWritePool>,
+    prepared: Vec<CloudRenameItem>,
+    streams: usize,
+    guard: &mut CloudBatchRenameReconcileGuard,
+) -> Result<()> {
+    let sem = Arc::new(Semaphore::new(streams));
+    let mut shutdown_rx = coord.shutdown_rx();
+    for (id, old_name, clean_new, old_node, old_p) in prepared {
+        if coord.is_shutting_down() {
+            guard.join_set.abort_all();
+            break;
+        }
+        let permit = tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                guard.join_set.abort_all();
+                break;
+            }
+            permit = sem.clone().acquire_owned() => permit?,
+        };
+        if coord.is_shutting_down() {
+            drop(permit);
+            guard.join_set.abort_all();
+            break;
+        }
+        let gdrive = coord.gdrive.clone();
+        let pool = Arc::clone(&write_pool);
+        guard.join_set.spawn(async move {
+            let _permit = permit;
+            match gdrive
+                .rename_file_pooled(pool.call_ctx(), &pool.drive_id, &id, &clean_new)
+                .await
+            {
+                Ok(_) => Ok((id, old_name, clean_new, old_node, old_p)),
+                Err(e) => Err(format!("{} -> {}: {}", old_name, clean_new, e)),
+            }
+        });
+    }
+    Ok(())
+}
+
+async fn collect_cloud_rename_results(
+    coord: &SyncCoordinator,
+    guard: &mut CloudBatchRenameReconcileGuard,
+    out: &mut FmOpResult,
+) {
+    let mut shutdown_rx = coord.shutdown_rx();
+    loop {
+        if coord.is_shutting_down() {
+            while let Some(res) = guard.join_set.try_join_next() {
+                if let Ok(Ok(item)) = res {
+                    guard.succeeded_items.push(item);
+                }
+            }
+            guard.join_set.abort_all();
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                while let Some(res) = guard.join_set.try_join_next() {
+                    if let Ok(Ok(item)) = res {
+                        guard.succeeded_items.push(item);
+                    }
+                }
+                guard.join_set.abort_all();
+                break;
+            }
+            res = guard.join_set.join_next() => {
+                let Some(res) = res else {
+                    break;
+                };
+                match res {
+                    Ok(Ok(item)) => guard.succeeded_items.push(item),
+                    Ok(Err(e)) => {
+                        out.failed += 1;
+                        out.errors.push(e);
+                    }
+                    Err(e) if e.is_cancelled() => {}
+                    Err(e) => {
+                        out.failed += 1;
+                        out.errors.push(format!("重命名任务异常: {}", e));
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(super) async fn execute_cloud_batch_rename(
@@ -339,8 +388,20 @@ pub(super) async fn execute_cloud_batch_rename(
         .min(active.len().max(1))
         .max(1);
     let prepared = prepare_cloud_batch_items(coord, active, &mut out).await?;
-    let handles = spawn_cloud_rename_tasks(coord, Arc::new(write_pool), prepared, streams).await?;
-    let hints = collect_cloud_rename_results(coord, &drive.drive_id, handles, &mut out).await;
+    let mut guard = CloudBatchRenameReconcileGuard::new(coord, drive.drive_id.clone());
+    spawn_cloud_rename_tasks(coord, Arc::new(write_pool), prepared, streams, &mut guard).await?;
+    collect_cloud_rename_results(coord, &mut guard, &mut out).await;
+    let succeeded_items = guard.disarm_and_take_succeeded();
+    if succeeded_items.is_empty() {
+        return Ok(out);
+    }
+    for (_, old_name, clean_new, _, _) in &succeeded_items {
+        out.succeeded += 1;
+        out.messages.push(format!("{} -> {}", old_name, clean_new));
+    }
+    let (hints, errs) =
+        reconcile_succeeded_cloud_renames(coord, &drive.drive_id, succeeded_items).await;
+    out.errors.extend(errs);
     notify_rclone_paths(coord, hints).await;
     Ok(out)
 }
@@ -881,5 +942,213 @@ mod tests {
 
         srv.abort();
         coord_sd.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_batch_cloud_rename_drop_reconciles_completed_items_in_background() {
+        use std::time::Duration;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("fm_batch_rename_drop_reconcile.db")).unwrap();
+        let acc = GoogleAccount {
+            id: "acc_brc_rec".into(),
+            name: "BrcRecAcc".into(),
+            email: "brc_rec@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: Some(500.0),
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv_brc_rec".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "BrcRecDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 12,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        })
+        .await
+        .unwrap();
+
+        let mut nodes = Vec::new();
+        let mut rows = Vec::new();
+        for i in 0..12usize {
+            let id = format!("brc_rec_{:02}", i);
+            let old_name = format!("Old{:02}.mkv", i);
+            let new_name = format!("New{:02}.mkv", i);
+            nodes.push(CloudNode {
+                id: id.clone(),
+                drive_id: "drv_brc_rec".into(),
+                parent_id: "drv_brc_rec".into(),
+                name: old_name.clone(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            });
+            rows.push(FmBatchRenamePreviewRow {
+                id,
+                old_name,
+                new_name,
+                changed: true,
+                conflict: None,
+            });
+        }
+        db.upsert_nodes_batch(&nodes).await.unwrap();
+        let row_refs: Vec<&FmBatchRenamePreviewRow> = rows.iter().collect();
+
+        let patch_hits = Arc::new(AtomicUsize::new(0));
+        let patch_hits_c = Arc::clone(&patch_hits);
+        let rclone_hits = Arc::new(AtomicUsize::new(0));
+        let rclone_hits_c = Arc::clone(&rclone_hits);
+        let (first_done_tx, mut first_done_rx) = tokio::sync::watch::channel(false);
+        let (blocked_tx, mut blocked_rx) = tokio::sync::watch::channel(0usize);
+        let blocked_count = Arc::new(AtomicUsize::new(0));
+        let blocked_count_c = Arc::clone(&blocked_count);
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+
+        let app = Router::new()
+            .route(
+                "/drive/v3/files/:id",
+                patch(move |Path(id): Path<String>| {
+                    let hits = Arc::clone(&patch_hits_c);
+                    let first_done = first_done_tx.clone();
+                    let blocked_cnt = Arc::clone(&blocked_count_c);
+                    let blocked = blocked_tx.clone();
+                    let mut rel = release_rx.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        if id == "brc_rec_00" {
+                            let _ = first_done.send(true);
+                            return Json(serde_json::json!({ "id": id }));
+                        }
+                        let cur = blocked_cnt.fetch_add(1, Ordering::SeqCst) + 1;
+                        let _ = blocked.send(cur);
+                        let _ = rel.wait_for(|&v| v).await;
+                        Json(serde_json::json!({ "id": id }))
+                    }
+                }),
+            )
+            .route(
+                "/vfs/refresh",
+                post(move || {
+                    let hits = Arc::clone(&rclone_hits_c);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!({ "result": {} }))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut cfg = db.load_config().unwrap();
+        cfg.rclone_targets.push(RcloneTarget {
+            id: "rc_brc_rec".into(),
+            name: "RC".into(),
+            enabled: true,
+            host: base_url.clone(),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            clear_password: false,
+            timeout_seconds: 10,
+            wait_sync: false,
+            regex_mappings: vec![],
+            mappings: vec![],
+        });
+        db.save_config(&cfg).await.unwrap();
+
+        let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+        gdrive.seed_test_access_token(&acc.id, "tok_brc_rec");
+        let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+        {
+            let fut = execute_cloud_batch_rename(
+                &coord,
+                "drv_brc_rec",
+                &row_refs,
+                FmOpResult {
+                    succeeded: 0,
+                    failed: 0,
+                    messages: Vec::new(),
+                    errors: Vec::new(),
+                },
+            );
+            tokio::pin!(fut);
+            tokio::select! {
+                _ = &mut fut => panic!("batch rename should wait on blocked items"),
+                _ = async {
+                    first_done_rx.wait_for(|&done| done).await.unwrap();
+                    blocked_rx.wait_for(|&n| n >= 1).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                } => {}
+            }
+        }
+
+        release_tx.send(true).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let node_name = db.get_node("brc_rec_00").await.unwrap().unwrap().name;
+            if node_name == "New00.mkv" && rclone_hits.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for background reconciliation (name={}, rclone_hits={})",
+                node_name,
+                rclone_hits.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        let hits_after_drop = patch_hits.load(Ordering::SeqCst);
+        assert!(
+            hits_after_drop < rows.len(),
+            "dropping batch rename mid-batch must abort remaining rename calls, got {}/{}",
+            hits_after_drop,
+            rows.len()
+        );
+        assert_eq!(
+            db.get_node("brc_rec_00").await.unwrap().unwrap().name,
+            "New00.mkv"
+        );
+        assert_eq!(
+            db.get_node("brc_rec_11").await.unwrap().unwrap().name,
+            "Old11.mkv"
+        );
+        assert!(rclone_hits.load(Ordering::SeqCst) >= 1);
+
+        srv.abort();
+        coord.shutdown_log_writer().await;
     }
 }
