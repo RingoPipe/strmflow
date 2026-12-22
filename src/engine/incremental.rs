@@ -375,7 +375,7 @@ impl SyncCoordinator {
                     Vec::new()
                 };
                 let proxy_client = self.gdrive.get_client();
-                let (emby_logs, webhook_logs, _notify_logs) = tokio::join!(
+                let (emby_logs, webhook_report, _notify_logs) = tokio::join!(
                     async {
                         if has_enabled_emby {
                             self.dispatcher
@@ -393,7 +393,7 @@ impl SyncCoordinator {
                     async {
                         if has_enabled_webhook {
                             self.dispatcher
-                                .notify_outbound_webhooks_preoptimized(
+                                .notify_outbound_webhooks_preoptimized_report(
                                     &item.cfg.outbound_webhooks,
                                     &item.task_name,
                                     &item.drive_id,
@@ -401,7 +401,7 @@ impl SyncCoordinator {
                                 )
                                 .await
                         } else {
-                            Vec::new()
+                            crate::integrations::DispatchReport::default()
                         }
                     },
                     self.dispatcher.broadcast_sync_notification(
@@ -416,8 +416,9 @@ impl SyncCoordinator {
                 for m in emby_logs {
                     self.emit_log("INFO", "Emby", m);
                 }
-                for m in webhook_logs {
-                    self.emit_log("INFO", "Webhook", m);
+                for (is_failure, m) in webhook_report.into_classified_logs() {
+                    let level = if is_failure { "WARN" } else { "INFO" };
+                    self.emit_log(level, "Webhook", m);
                 }
             }
         }
@@ -2433,12 +2434,13 @@ impl SyncCoordinator {
             Ok::<(), anyhow::Error>(())
         };
         let alist_fut = async {
-            for msg in self
+            let alist_report = self
                 .dispatcher
-                .notify_alist(&cfg.alist_targets, alist_refresh_paths)
-                .await
-            {
-                self.emit_log("INFO", "Alist", msg);
+                .notify_alist_report_with_control(&cfg.alist_targets, alist_refresh_paths, ctrl)
+                .await;
+            for (is_failure, msg) in alist_report.into_classified_logs() {
+                let level = if is_failure { "WARN" } else { "INFO" };
+                self.emit_log(level, "Alist", msg);
             }
         };
         if let Some(c) = ctrl {
