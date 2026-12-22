@@ -826,6 +826,7 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(crate::api::WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: Vec::new(),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),

@@ -68,6 +68,7 @@ impl ApiTestServer {
             coord: harness.coord.clone(),
             webhook_debouncer: Arc::clone(&webhook_debouncer),
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: vec![media_root.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
