@@ -583,7 +583,7 @@ async fn cleanup_invalid_accounts(
         let prune_dangling = req.prune_dangling_refs;
         let target_pid = req.pool_id.trim().to_string();
         let targets_for_db = target_set.clone();
-        let (deleted_acc, pruned, skipped) = st
+        let outcome = st
             .coord
             .db
             .run_blocking_write(move |db| {
@@ -597,12 +597,13 @@ async fn cleanup_invalid_accounts(
             .await
             .map_err(internal_err)?;
 
-        for aid in &deleted_acc {
+        super::drives::stop_cleared_watch_targets(&st.coord, &outcome.cleared_watches).await;
+        for aid in &outcome.deleted_accounts {
             st.coord.gdrive.invalidate_account_cache(aid);
         }
-        deleted_accounts = deleted_acc;
-        dangling_pruned = pruned;
-        skipped_bound = skipped;
+        deleted_accounts = outcome.deleted_accounts;
+        dangling_pruned = outcome.dangling_pruned;
+        skipped_bound = outcome.skipped_bound;
     }
 
     st.coord.emit_log(
@@ -632,11 +633,14 @@ async fn delete_account(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord
+    let cleared_watches = st
+        .coord
         .db
         .delete_account(&id)
         .await
         .map_err(internal_err)?;
+    super::drives::stop_cleared_watch_targets(&st.coord, &cleared_watches).await;
+    st.coord.gdrive.invalidate_account_cache(&id);
     Ok(Json(json!({ "ok": true })))
 }
 

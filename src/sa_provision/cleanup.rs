@@ -1173,7 +1173,33 @@ impl SaProvisionService {
                 .cleanup_delete_accounts_tx(&targets, false, false, "")
                 .await
             {
-                Ok((deleted_ids, _, _)) => {
+                Ok(outcome) => {
+                    for target in &outcome.cleared_watches {
+                        if target.watch.channel_id.is_empty() || target.watch.resource_id.is_empty()
+                        {
+                            continue;
+                        }
+                        if let Some(acc) = target.account.as_ref() {
+                            if let Err(err) = self
+                                .gdrive
+                                .stop_watch_channel(
+                                    acc,
+                                    &target.watch.channel_id,
+                                    &target.watch.resource_id,
+                                )
+                                .await
+                            {
+                                tracing::warn!(
+                                    drive_id = %target.drive_id,
+                                    account_id = %acc.id,
+                                    channel_id = %target.watch.channel_id,
+                                    error = %err,
+                                    "Best-effort remote watch channel teardown failed during SA cleanup"
+                                );
+                            }
+                        }
+                    }
+                    let deleted_ids = outcome.deleted_accounts;
                     let deleted_set: HashSet<&str> =
                         deleted_ids.iter().map(String::as_str).collect();
                     for aid in &deleted_ids {
