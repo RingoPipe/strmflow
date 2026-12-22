@@ -500,6 +500,29 @@ struct ApprovalDeleteContext {
     live_snapshot: Option<ApprovalLiveSnapshot>,
 }
 
+fn is_emby_default_root_approval_batch(batch: &PendingApprovalBatch) -> bool {
+    batch.kind == ApprovalBatchKind::DeleteCircuitBreaker
+        && batch.task_id == super::emby_delete::EMBY_DEFAULT_ROOT_TASK_ID
+        && batch
+            .reason
+            .starts_with(crate::db::EMBY_DELETE_APPROVAL_REASON_PREFIX)
+}
+
+fn resolve_default_strm_output_roots(cfg: &AppConfig) -> Result<Vec<PathBuf>> {
+    let raw = cfg.strm_defaults.default_strm_output_root.trim();
+    if raw.is_empty() {
+        bail!("全局默认 STRM 根目录未配置，已拒绝执行挂起删除批次");
+    }
+    let raw_path = PathBuf::from(raw);
+    let mut roots = vec![raw_path.clone()];
+    if let Ok(canon) = crate::path_utils::canonicalize_clean(&raw_path) {
+        if !crate::path_utils::path_eq(&raw_path, &canon) {
+            roots.push(canon);
+        }
+    }
+    Ok(roots)
+}
+
 fn normalized_strm_root_keys(roots: &[PathBuf]) -> std::collections::BTreeSet<String> {
     roots
         .iter()
@@ -2481,18 +2504,8 @@ impl SyncCoordinator {
                 ("放行拉取超大元数据", "正在准备流式下载...")
             }
             ApprovalBatchKind::DeleteCircuitBreaker => {
-                let task = self.db.get_task(&batch.task_id).await?.ok_or_else(|| {
-                    anyhow!(
-                        "关联同步任务 '{}' 不存在，已拒绝执行挂起删除批次",
-                        batch.task_id
-                    )
-                })?;
-                if Self::collect_task_strm_roots(&task).is_empty() {
-                    bail!(
-                        "关联同步任务 '{}' 未配置有效的 STRM 输出目录，已拒绝执行挂起删除批次",
-                        task.name
-                    );
-                }
+                let cfg = self.db.load_config()?;
+                self.resolve_delete_approval_target(&batch, &cfg).await?;
                 ("放行挂起删除批次", "正在等待目录锁...")
             }
         };
@@ -2595,45 +2608,69 @@ impl SyncCoordinator {
             .await
     }
 
-    async fn reverify_approval_batch_and_task(
+    async fn resolve_delete_approval_target(
         &self,
-        batch_id: &str,
-        locked_root_keys: &std::collections::BTreeSet<String>,
-        expected_drive_id: Option<&str>,
-    ) -> Result<(PendingApprovalBatch, SyncTask, Vec<PathBuf>)> {
-        let batch = self
-            .db
-            .get_pending_approval(batch_id)
-            .await?
-            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
-        let live_task = self.db.get_task(&batch.task_id).await?.ok_or_else(|| {
+        batch: &PendingApprovalBatch,
+        cfg: &AppConfig,
+    ) -> Result<(Option<SyncTask>, Vec<PathBuf>)> {
+        if is_emby_default_root_approval_batch(batch) {
+            let roots = resolve_default_strm_output_roots(cfg)?;
+            return Ok((None, roots));
+        }
+        let task = self.db.get_task(&batch.task_id).await?.ok_or_else(|| {
             anyhow!(
                 "关联同步任务 '{}' 不存在，已拒绝执行挂起删除批次",
                 batch.task_id
             )
         })?;
-        let effective_roots = Self::collect_task_strm_roots(&live_task);
+        let effective_roots = Self::collect_task_strm_roots(&task);
         if effective_roots.is_empty() {
             bail!(
                 "关联同步任务 '{}' 未配置有效的 STRM 输出目录，已拒绝执行挂起删除批次",
-                live_task.name
+                task.name
             );
         }
+        Ok((Some(task), effective_roots))
+    }
+
+    async fn reverify_approval_batch_and_task(
+        &self,
+        batch_id: &str,
+        locked_root_keys: &std::collections::BTreeSet<String>,
+        expected_drive_id: Option<&str>,
+    ) -> Result<(
+        PendingApprovalBatch,
+        Option<SyncTask>,
+        Vec<PathBuf>,
+        AppConfig,
+    )> {
+        let batch = self
+            .db
+            .get_pending_approval(batch_id)
+            .await?
+            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+        let cfg = self.db.load_config()?;
+        let (live_task, effective_roots) =
+            self.resolve_delete_approval_target(&batch, &cfg).await?;
+        let target_label = live_task
+            .as_ref()
+            .map(|t| t.name.as_str())
+            .unwrap_or(batch.task_name.as_str());
         if normalized_strm_root_keys(&effective_roots) != *locked_root_keys {
             bail!(
                 "关联同步任务 '{}' 的 STRM 输出目录在等待锁期间发生变更，已拒绝执行挂起删除批次，请重试",
-                live_task.name
+                target_label
             );
         }
         if let Some(drive_id) = expected_drive_id {
-            if live_task.drive_id != drive_id {
+            if live_task.as_ref().map(|t| t.drive_id.as_str()) != Some(drive_id) {
                 bail!(
                     "关联同步任务 '{}' 的绑定网盘在等待锁期间发生变更，已拒绝执行挂起删除批次，请重试",
-                    live_task.name
+                    target_label
                 );
             }
         }
-        Ok((batch, live_task, effective_roots))
+        Ok((batch, live_task, effective_roots, cfg))
     }
 
     async fn execute_delete_approval_batch_with_job(
@@ -2643,22 +2680,13 @@ impl SyncCoordinator {
         job_guard: ActiveJobGuard,
     ) -> Result<SyncExecutionStats> {
         let batch_id = batch.id.as_str();
-        let initial_task = self.db.get_task(&batch.task_id).await?.ok_or_else(|| {
-            anyhow!(
-                "关联同步任务 '{}' 不存在，已拒绝执行挂起删除批次",
-                batch.task_id
-            )
-        })?;
-        let task_strm_roots = Self::collect_task_strm_roots(&initial_task);
-        if task_strm_roots.is_empty() {
-            bail!(
-                "关联同步任务 '{}' 未配置有效的 STRM 输出目录，已拒绝执行挂起删除批次",
-                initial_task.name
-            );
-        }
-        let locked_root_keys = normalized_strm_root_keys(&task_strm_roots);
         let cfg = self.db.load_config()?;
-        self.ensure_task_mount_healthy(&initial_task, &cfg).await?;
+        let (initial_task, task_strm_roots) =
+            self.resolve_delete_approval_target(&batch, &cfg).await?;
+        let locked_root_keys = normalized_strm_root_keys(&task_strm_roots);
+        if let Some(ref task) = initial_task {
+            self.ensure_task_mount_healthy(task, &cfg).await?;
+        }
 
         let job_id = job_guard.id().to_string();
         let job_ctrl = job_guard.control();
@@ -2675,11 +2703,16 @@ impl SyncCoordinator {
 
         // Re-verify batch and task immediately after acquiring `_fs_guard` so edits while
         // waiting on `strm_dir_locks` cannot run against unlocked roots or a stale drive_id.
-        let (mut batch, mut live_task, mut effective_roots) = self
+        let (mut batch, mut live_task, mut effective_roots, mut live_cfg) = self
             .reverify_approval_batch_and_task(batch_id, &locked_root_keys, None)
             .await?;
-        if live_task.mount_check_group_id != initial_task.mount_check_group_id {
-            self.ensure_task_mount_healthy(&live_task, &cfg).await?;
+        if let Some(ref task) = live_task {
+            let initial_mount_group = initial_task
+                .as_ref()
+                .map(|t| t.mount_check_group_id.as_str());
+            if initial_mount_group != Some(task.mount_check_group_id.as_str()) {
+                self.ensure_task_mount_healthy(task, &live_cfg).await?;
+            }
         }
         let mut is_emby_delete_batch = batch
             .reason
@@ -2687,14 +2720,17 @@ impl SyncCoordinator {
 
         // Briefly acquire `drive_locks` as a write-barrier and snapshot indexed cloud
         // nodes from SQLite without holding `drive_locks` across any disk I/O.
-        let preloaded_cloud_subtrees = if !live_task.drive_id.trim().is_empty() {
-            let locked_drive_id = live_task.drive_id.clone();
+        let locked_drive_id = live_task
+            .as_ref()
+            .map(|t| t.drive_id.trim().to_string())
+            .filter(|d| !d.is_empty());
+        let preloaded_cloud_subtrees = if let Some(locked_drive_id) = locked_drive_id {
             let lock = self.lock_for_drive(&locked_drive_id);
             let _drive_guard = lock_mutex_owned_cancellable(lock, Some(&job_ctrl)).await?;
             if job_ctrl.is_cancelled() {
                 bail!("任务已取消");
             }
-            (batch, live_task, effective_roots) = self
+            (batch, live_task, effective_roots, live_cfg) = self
                 .reverify_approval_batch_and_task(
                     batch_id,
                     &locked_root_keys,
@@ -2706,13 +2742,14 @@ impl SyncCoordinator {
                 .starts_with(crate::db::EMBY_DELETE_APPROVAL_REASON_PREFIX);
             if is_emby_delete_batch {
                 None
-            } else {
-                let task_for_db = live_task.clone();
+            } else if let Some(task_for_db) = live_task.clone() {
                 Some(
                     self.db
                         .run_blocking(move |db| preload_approval_cloud_subtrees(&db, &task_for_db))
                         .await?,
                 )
+            } else {
+                None
             }
         } else {
             None
@@ -2737,31 +2774,55 @@ impl SyncCoordinator {
         let outcome = tokio::task::spawn_blocking(move || -> Result<ApprovalDeleteOutcome> {
             let live_snapshot = if is_emby_delete_batch {
                 None
-            } else {
+            } else if let Some(ref task) = live_task {
                 match preloaded_cloud_subtrees {
-                    Some(subtrees) => Some(build_approval_live_snapshot_from_cloud(
-                        &live_task, subtrees,
-                    )?),
-                    None => Some(build_approval_live_snapshot_from_local(
-                        &live_task,
-                        &job_ctrl_bg,
-                    )?),
+                    Some(subtrees) => {
+                        Some(build_approval_live_snapshot_from_cloud(task, subtrees)?)
+                    }
+                    None => Some(build_approval_live_snapshot_from_local(task, &job_ctrl_bg)?),
                 }
+            } else {
+                bail!(
+                    "挂起删除批次 '{}' 缺少关联同步任务，已拒绝执行",
+                    batch_id_owned
+                );
             };
             if job_ctrl_bg.is_cancelled() {
                 bail!("任务已取消");
             }
+            let (
+                meta_exts,
+                protect_subs,
+                enable_orphan_gc,
+                clean_empty_folders,
+                direct_folder_delete_fastpath,
+            ) = match live_task {
+                Some(ref task) => (
+                    parse_ext_set(&task.meta_exts),
+                    task.protect_subtitles_on_delete,
+                    task.enable_paired_orphan_gc,
+                    task.clean_empty_folders,
+                    task.direct_folder_delete_fastpath,
+                ),
+                None => (
+                    parse_ext_set(&live_cfg.strm_defaults.default_meta_exts),
+                    true,
+                    true,
+                    false,
+                    false,
+                ),
+            };
             execute_approval_deletions_blocking(ApprovalDeleteContext {
                 batch_id: batch_id_owned,
                 effective_roots,
                 delete_folder_paths,
                 delete_strm_paths,
                 delete_meta_paths,
-                meta_exts: parse_ext_set(&live_task.meta_exts),
-                protect_subs: live_task.protect_subtitles_on_delete,
-                enable_orphan_gc: live_task.enable_paired_orphan_gc,
-                clean_empty_folders: live_task.clean_empty_folders,
-                direct_folder_delete_fastpath: live_task.direct_folder_delete_fastpath,
+                meta_exts,
+                protect_subs,
+                enable_orphan_gc,
+                clean_empty_folders,
+                direct_folder_delete_fastpath,
                 live_snapshot,
             })
         })
