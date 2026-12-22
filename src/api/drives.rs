@@ -1959,7 +1959,7 @@ mod import_concurrency_tests {
                         stopped.lock().push((id.to_string(), res_id.to_string()));
                     }
                     if fail.load(Ordering::SeqCst) {
-                        StatusCode::INTERNAL_SERVER_ERROR
+                        StatusCode::BAD_REQUEST
                     } else {
                         StatusCode::NO_CONTENT
                     }
