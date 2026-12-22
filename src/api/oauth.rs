@@ -639,5 +639,6 @@ async fn finish_oauth_exchange(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/oauth.rs"]
 mod tests;
