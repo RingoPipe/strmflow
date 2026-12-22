@@ -501,9 +501,105 @@ impl ApprovalLiveSnapshot {
     }
 }
 
+struct ApprovalMappingRoot {
+    raw_root: PathBuf,
+    canonical_root: Option<PathBuf>,
+    cloud_path: String,
+}
+
+fn build_approval_mapping_roots(task: Option<&SyncTask>) -> Vec<ApprovalMappingRoot> {
+    let Some(task) = task else {
+        return Vec::new();
+    };
+    let base_strm_root = PathBuf::from(&task.strm_output_dir);
+    task.effective_mappings()
+        .into_iter()
+        .filter_map(|mapping| {
+            let raw_root =
+                SyncCoordinator::resolve_mapping_strm_root(&base_strm_root, &mapping.strm_sub_dir);
+            if raw_root.as_os_str().is_empty() {
+                return None;
+            }
+            let canonical_root = crate::path_utils::canonicalize_clean(&raw_root).ok();
+            let cloud_path = crate::path_utils::norm_slash_path(&mapping.cloud_path);
+            Some(ApprovalMappingRoot {
+                raw_root,
+                canonical_root,
+                cloud_path,
+            })
+        })
+        .collect()
+}
+
+fn resolve_approval_cloud_rel_path(
+    local_path: &Path,
+    canonical_path: &Path,
+    mapping_roots: &[ApprovalMappingRoot],
+) -> String {
+    let matched = mapping_roots
+        .iter()
+        .filter(|m| crate::path_utils::path_eq_or_starts_with(local_path, &m.raw_root))
+        .max_by_key(|m| m.raw_root.as_os_str().len())
+        .map(|m| (m, local_path.strip_prefix(&m.raw_root).ok()))
+        .or_else(|| {
+            mapping_roots
+                .iter()
+                .filter_map(|m| {
+                    let canon = m.canonical_root.as_deref()?;
+                    crate::path_utils::path_eq_or_starts_with(canonical_path, canon)
+                        .then_some((m, canon))
+                })
+                .max_by_key(|(_, canon)| canon.as_os_str().len())
+                .map(|(m, canon)| (m, canonical_path.strip_prefix(canon).ok()))
+        });
+    let Some((mapping, Some(rel_os))) = matched else {
+        return String::new();
+    };
+    if mapping.cloud_path.is_empty() {
+        return String::new();
+    }
+    let rel_raw = rel_os.to_string_lossy().replace('\\', "/");
+    let rel = rel_raw.trim_matches('/');
+    if rel.is_empty() {
+        mapping.cloud_path.clone()
+    } else if mapping.cloud_path == "/" {
+        format!("/{}", rel)
+    } else {
+        format!("{}/{}", mapping.cloud_path, rel)
+    }
+}
+
+fn build_approval_protected_roots(
+    task: Option<&SyncTask>,
+    effective_roots: &[PathBuf],
+) -> Vec<String> {
+    let mut protected_roots = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_norm = |raw: &str| {
+        let norm = crate::path_utils::norm_slash_path(raw);
+        if !norm.is_empty() && seen.insert(norm.clone()) {
+            protected_roots.push(norm);
+        }
+    };
+    if let Some(task) = task {
+        let base_strm_root = PathBuf::from(&task.strm_output_dir);
+        for mapping in task.effective_mappings() {
+            let m_strm_root =
+                SyncCoordinator::resolve_mapping_strm_root(&base_strm_root, &mapping.strm_sub_dir);
+            push_norm(&m_strm_root.to_string_lossy());
+            push_norm(&mapping.cloud_path);
+        }
+    }
+    for root in effective_roots {
+        push_norm(&root.to_string_lossy());
+    }
+    protected_roots
+}
+
 struct ApprovalDeleteContext {
     batch_id: String,
     effective_roots: Vec<PathBuf>,
+    mapping_roots: Vec<ApprovalMappingRoot>,
     delete_folder_paths: Vec<String>,
     delete_strm_paths: Vec<String>,
     delete_meta_paths: Vec<String>,
@@ -585,6 +681,7 @@ struct ApprovalDeleteOutcome {
     meta_deleted_or_gc: usize,
     folders_fast_deleted: usize,
     sample_actions: Vec<String>,
+    downstream_events: Vec<DownstreamChangeEvent>,
 }
 
 fn resolve_matching_root<'a>(
@@ -867,6 +964,14 @@ fn execute_approval_folder_deletes(
         if r.used_direct_fastpath {
             outcome.folders_fast_deleted += 1;
         }
+        outcome.downstream_events.push(DownstreamChangeEvent {
+            action: "delete".into(),
+            media_kind: "folder".into(),
+            is_dir: true,
+            cloud_rel_path: resolve_approval_cloud_rel_path(&p, &canonical_p, &ctx.mapping_roots),
+            local_path: p.to_string_lossy().to_string(),
+            file_size: 0,
+        });
         if (r.deleted_strm_count > 0 || r.deleted_meta_count > 0 || r.used_direct_fastpath)
             && outcome.sample_actions.len() < super::MAX_SAMPLE_ACTIONS
         {
@@ -929,6 +1034,14 @@ fn execute_approval_strm_deletes(
             )
         })?;
         outcome.strm_deleted += 1;
+        outcome.downstream_events.push(DownstreamChangeEvent {
+            action: "delete".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: resolve_approval_cloud_rel_path(&sp, &canonical_sp, &ctx.mapping_roots),
+            local_path: sp.to_string_lossy().to_string(),
+            file_size: 0,
+        });
         if outcome.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
             outcome.sample_actions.push(format!(
                 "[-STRM] {}",
@@ -2782,6 +2895,9 @@ impl SyncCoordinator {
             ..Default::default()
         };
 
+        let task_for_downstream = live_task.clone();
+        let mapping_roots = build_approval_mapping_roots(live_task.as_ref());
+        let protected_roots = build_approval_protected_roots(live_task.as_ref(), &effective_roots);
         let batch_id_owned = batch_id.to_string();
         let delete_folder_paths = batch.delete_folder_paths;
         let delete_strm_paths = batch.delete_strm_paths;
@@ -2825,12 +2941,13 @@ impl SyncCoordinator {
                     true,
                     true,
                     false,
-                    false,
+                    true,
                 ),
             };
             execute_approval_deletions_blocking(ApprovalDeleteContext {
                 batch_id: batch_id_owned,
                 effective_roots,
+                mapping_roots,
                 delete_folder_paths,
                 delete_strm_paths,
                 delete_meta_paths,
@@ -2849,11 +2966,22 @@ impl SyncCoordinator {
         stats.meta_deleted_or_gc = outcome.meta_deleted_or_gc;
         stats.folders_fast_deleted = outcome.folders_fast_deleted;
         stats.sample_actions = outcome.sample_actions;
+        let downstream_events = outcome.downstream_events;
         // Only remove the pending approval row once all local deletions succeeded so failed
         // deletes never silently drop the approval batch.
         let _ = self.db.take_pending_approval(batch_id).await?;
         stats.duration_ms = t0.elapsed().as_millis();
         self.db.append_history(&stats).await?;
+        if !downstream_events.is_empty() {
+            if let Some(ref task) = task_for_downstream {
+                self.record_downstream_media_activities(
+                    task,
+                    &downstream_events,
+                    stats.meta_deleted_or_gc,
+                )
+                .await;
+            }
+        }
         let outcome_label = if !stats.errors.is_empty() {
             "error"
         } else {
@@ -2872,6 +3000,40 @@ impl SyncCoordinator {
                 batch.task_name, stats.strm_deleted
             ),
         );
+        // Release `strm_dir_locks` before downstream HTTP dispatch so Emby `time_delay` sleeps
+        // and slow webhooks never block concurrent syncs.
+        drop(_fs_guard);
+        if !downstream_events.is_empty() {
+            match self.db.load_config() {
+                Ok(downstream_cfg) => {
+                    let pending = PendingTaskDownstream {
+                        cfg: downstream_cfg,
+                        task_name: task_for_downstream
+                            .as_ref()
+                            .map(|t| t.name.clone())
+                            .unwrap_or_else(|| batch.task_name.clone()),
+                        drive_id: task_for_downstream
+                            .as_ref()
+                            .map(|t| t.drive_id.clone())
+                            .unwrap_or_default(),
+                        protected_roots,
+                        downstream_events,
+                        broadcast_event: "sync_task".into(),
+                        broadcast_title: "StrmFlow 挂起删除批次已放行".into(),
+                        stats: stats.clone(),
+                        extra_broadcasts: Vec::new(),
+                    };
+                    self.dispatch_pending_downstream(vec![pending]).await;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        batch_id = %batch_id,
+                        error = %e,
+                        "Failed to load AppConfig for approval downstream dispatch"
+                    );
+                }
+            }
+        }
         Ok(stats)
     }
 
