@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'vitest';
+import { makeAccount, makePool } from '../../test/fixtures';
+import {
+  buildAccountMap,
+  buildHealthMap,
+  buildRoleMap,
+  createNewPoolDraft,
+  formatDeletePoolToast,
+  formatProbeRolesToast,
+  formatTestPoolToast,
+  getPoolAuthModalInitialState,
+} from './accountPoolHelpers';
+
+describe('accountPoolHelpers', () => {
+  it('builds lookup maps for accounts, health snapshots, and drive roles', () => {
+    const acc = makeAccount({ id: 'acc-1', name: 'Primary' });
+    expect(buildAccountMap([acc]).get('acc-1')).toBe(acc);
+
+    const health = {
+      account_id: 'acc-1',
+      status: 'healthy' as const,
+      inflight: 0,
+      total_requests: 5,
+      total_errors: 0,
+      avg_latency_ms: 20,
+      consecutive_failures: 0,
+      cooldown_remaining_secs: 0,
+      dead_reason: null,
+      denied_drives: [],
+    };
+    expect(buildHealthMap([health]).get('acc-1')).toBe(health);
+
+    const role = {
+      account_id: 'acc-1',
+      drive_id: 'drv-1',
+      role: 'manager',
+      can_read: true,
+      can_upload: true,
+      can_trash_move: true,
+      error: '',
+      checked_at: '2026-01-01T00:00:00Z',
+    };
+    expect(buildRoleMap([role]).get('acc-1::drv-1')).toBe(role);
+  });
+
+  it('creates a new pool draft containing only enabled accounts', () => {
+    const draft = createNewPoolDraft([
+      makeAccount({ id: 'acc-1', enabled: true }),
+      makeAccount({ id: 'acc-2', enabled: false }),
+      makeAccount({ id: 'acc-3' }),
+    ]);
+    expect(draft).toEqual({
+      name: '',
+      description: '',
+      account_ids: ['acc-1', 'acc-3'],
+      strategy: 'least_inflight',
+      cooldown_base_secs: 15,
+    });
+  });
+
+  it('formats delete, test, and role probe toast messages', () => {
+    expect(formatDeletePoolToast('Pool A', false)).toBe(
+      '已删除号池「Pool A」（池内账号记录已保留）'
+    );
+    expect(formatDeletePoolToast('Pool A', true, 4)).toBe(
+      '已删除号池「Pool A」，已同步删除 4 个本地 SA 记录'
+    );
+    expect(formatDeletePoolToast('Pool A', true)).toBe(
+      '已删除号池「Pool A」，已同步删除 0 个本地 SA 记录'
+    );
+
+    expect(formatTestPoolToast({ ok_count: 3, total: 3 })).toEqual({
+      type: 'success',
+      text: '测活完成：3 / 3 个账号令牌签发正常',
+    });
+    expect(formatTestPoolToast({ ok_count: 2, total: 5 })).toEqual({
+      type: 'error',
+      text: '测活完成：正常 2，异常 3',
+    });
+
+    expect(
+      formatProbeRolesToast({
+        drives_probed: 1,
+        summary_by_drive: [
+          {
+            drive_name: 'Movies',
+            manager: 1,
+            content_manager: 2,
+            viewer: 3,
+            no_access: 0,
+          },
+        ],
+      })
+    ).toBe('权限检测完成（1 盘）：Movies：管理员 1 · 内容管理员 2 · 查看者 3');
+
+    expect(
+      formatProbeRolesToast({
+        drives_probed: 2,
+        summary_by_drive: [
+          {
+            drive_name: 'Movies',
+            manager: 1,
+            content_manager: 0,
+            viewer: 0,
+            no_access: 4,
+          },
+        ],
+      })
+    ).toBe('权限检测完成（2 盘）：Movies：管理员 1 · 内容管理员 0 · 查看者 0 · 无权限 4');
+
+    expect(formatProbeRolesToast({ drives_probed: 0, summary_by_drive: [] })).toBe(
+      '权限检测完成（0 盘）：已检测 0 个网盘'
+    );
+  });
+
+  it('builds auth modal initial state with default and explicit tabs', () => {
+    const pool = makePool({ id: 'pool-1', name: 'Pool 1' });
+    expect(getPoolAuthModalInitialState(pool)).toEqual({ pool, initialTab: 'grant' });
+    expect(getPoolAuthModalInitialState(pool, 'cleanup')).toEqual({
+      pool,
+      initialTab: 'cleanup',
+    });
+  });
+});

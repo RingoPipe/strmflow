@@ -416,4 +416,70 @@ describe('useSaAutoProvision', () => {
     expect(result.current.poolEmailsPreview).toBeNull();
     expect(getToasts()).toHaveLength(0);
   });
+
+  it('clears corresponding field errors when form setters update values', async () => {
+    const { result } = renderHook(() => useSaAutoProvision(makeHookProps()));
+
+    // Trigger projectId and saCount errors
+    act(() => {
+      result.current.setSaCount(0);
+    });
+    await act(async () => {
+      await result.current.handleRun();
+    });
+    expect(result.current.fieldErrors.projectId).toBeTruthy();
+    expect(result.current.fieldErrors.saCount).toBeTruthy();
+
+    act(() => {
+      result.current.setCreateNewProject(true);
+      result.current.setSaCount(20);
+    });
+    expect(result.current.fieldErrors.projectId).toBeUndefined();
+    expect(result.current.fieldErrors.saCount).toBeUndefined();
+
+    // Switch to org_group and trigger orgGroupAccountId + groupEmail errors
+    act(() => {
+      result.current.setAuthMode('org_group');
+      result.current.setOrgGroupAccountId('');
+      result.current.setGroupEmail('');
+    });
+    await act(async () => {
+      await result.current.handleRun();
+    });
+    expect(result.current.fieldErrors.orgGroupAccountId).toBeTruthy();
+    expect(result.current.fieldErrors.groupEmail).toBeTruthy();
+
+    act(() => {
+      result.current.setOrgGroupAccountId('acc-org');
+      result.current.setGroupEmail('pool@example.com');
+    });
+    expect(result.current.fieldErrors.orgGroupAccountId).toBeUndefined();
+    expect(result.current.fieldErrors.groupEmail).toBeUndefined();
+
+    // Switch to direct_sa and clear driveAdminAccountId + selectedDriveIds errors
+    act(() => {
+      result.current.setAuthMode('direct_sa');
+      result.current.setDriveAdminAccountId('');
+      result.current.setSelectedDriveIds([]);
+    });
+    await act(async () => {
+      await result.current.handleRun();
+    });
+    expect(result.current.fieldErrors.driveAdminAccountId).toBeTruthy();
+    expect(result.current.fieldErrors.selectedDriveIds).toBeTruthy();
+
+    act(() => {
+      result.current.setDriveAdminAccountId('acc-drive');
+      result.current.setSelectedDriveIds(['drv-team']);
+    });
+    expect(result.current.fieldErrors.driveAdminAccountId).toBeUndefined();
+    expect(result.current.fieldErrors.selectedDriveIds).toBeUndefined();
+
+    // Switching sourceMode clears all field errors
+    act(() => {
+      result.current.setSourceMode('existing_pool');
+    });
+    expect(result.current.sourceMode).toBe('existing_pool');
+    expect(result.current.fieldErrors).toEqual({});
+  });
 });
