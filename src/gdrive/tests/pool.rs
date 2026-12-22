@@ -705,8 +705,8 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
     ] {
         *state.mode.lock() = StatusCode::FORBIDDEN;
         let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
-        hub.seed_access_token(&viewer.id, "tok_viewer");
-        hub.seed_access_token(&writer.id, "tok_writer");
+        hub.auth().seed_access_token(&viewer.id, "tok_viewer");
+        hub.auth().seed_access_token(&writer.id, "tok_writer");
 
         let ctx = PoolCallCtx {
             candidates: &pool,
@@ -836,7 +836,7 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
         "create_folder",
     ] {
         let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
-        hub.seed_access_token(&viewer.id, "tok_viewer");
+        hub.auth().seed_access_token(&viewer.id, "tok_viewer");
         let single = std::slice::from_ref(&viewer);
         let ctx = PoolCallCtx {
             candidates: single,
@@ -941,7 +941,8 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
     let empty = HashSet::new();
 
     // Server Retry-After deadline must not be shortened by a smaller local cooldown
-    hub.apply_retry_after_cooldown(&a1.id, Duration::from_secs(120));
+    hub.inner
+        .apply_retry_after_cooldown(&a1.id, Duration::from_secs(120));
     let before = hub.account_cooldown_until(&a1.id).unwrap();
     hub.record_pool_error(&a1.id, "drv1", PoolErrorKind::RateLimited, 5, "HTTP 429");
     let after = hub.account_cooldown_until(&a1.id).unwrap();
@@ -1005,8 +1006,10 @@ async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
 
     // When earliest cooldown is within wait budget, execute_pooled waits until expiry then dispatches
     hub.reset_accounts_health(&[a1.id.clone(), a2.id.clone()]);
-    hub.apply_retry_after_cooldown(&a1.id, Duration::from_millis(120));
-    hub.apply_retry_after_cooldown(&a2.id, Duration::from_secs(60));
+    hub.inner
+        .apply_retry_after_cooldown(&a1.id, Duration::from_millis(120));
+    hub.inner
+        .apply_retry_after_cooldown(&a2.id, Duration::from_secs(60));
     let deadline_a1 = hub.account_cooldown_until(&a1.id).unwrap();
     let dispatched_at = Arc::new(Mutex::new(None::<Instant>));
     let dispatched_at_cb = dispatched_at.clone();
@@ -1273,7 +1276,8 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
     let single = vec![acc.clone()];
 
     // AccountCallGuard::mark_success clears an already-expired cooldown_until timestamp
-    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(15));
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_millis(15));
     assert!(hub.account_cooldown_until(&acc.id).is_some());
     tokio::time::sleep(Duration::from_millis(25)).await;
     let guard = hub.begin_account_call(&acc.id);
@@ -1487,7 +1491,8 @@ async fn test_mark_success_does_not_wipe_newer_active_cooldown() {
 
     req_a_started.notified().await;
     let guard_b = hub.begin_account_call(&acc.id);
-    hub.apply_retry_after_cooldown(&acc.id, Duration::from_secs(60));
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_secs(60));
     guard_b.mark_error();
     hub.record_pool_error(
         &acc.id,
@@ -1546,7 +1551,8 @@ async fn test_mark_success_does_not_wipe_newer_active_cooldown() {
 
     // Once a cooldown has actually expired, mark_success cleans up the stale timestamp
     hub.reset_accounts_health(std::slice::from_ref(&acc.id));
-    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(20));
+    hub.inner
+        .apply_retry_after_cooldown(&acc.id, Duration::from_millis(20));
     tokio::time::sleep(Duration::from_millis(35)).await;
     let guard_e = hub.begin_account_call(&acc.id);
     guard_e.mark_success();

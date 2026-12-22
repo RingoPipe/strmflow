@@ -163,7 +163,7 @@ impl GoogleDriveHub {
         let (method_label, url) = if let Some(fid) = existing_file_id {
             (
                 "PATCH",
-                self.api_url(&format!(
+                self.inner.api_url(&format!(
                     "/upload/drive/v3/files/{}?uploadType=multipart&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
                     fid
                 )),
@@ -171,13 +171,13 @@ impl GoogleDriveHub {
         } else {
             (
                 "POST",
-                self.api_url(
+                self.inner.api_url(
                     "/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
                 ),
             )
         };
 
-        let client = self.get_client();
+        let client = self.inner.get_client();
         let is_patch = existing_file_id.is_some();
         let network_prefix = format!("上传元数据文件 {}", file_name);
         let ctx = TransferRetryCtx {
@@ -241,8 +241,9 @@ impl GoogleDriveHub {
         if !old_parent_id.is_empty() && old_parent_id != new_parent_id {
             q.push(("removeParents", old_parent_id.to_string()));
         }
-        let url = self.api_url(&format!("/drive/v3/files/{}", file_id));
-        self.patch_json_with_retry(acc, &url, &q, &json!({}))
+        let url = self.inner.api_url(&format!("/drive/v3/files/{}", file_id));
+        self.inner
+            .patch_json_with_retry(acc, &url, &q, &json!({}))
             .await?;
         Ok(())
     }
@@ -258,8 +259,9 @@ impl GoogleDriveHub {
             ("supportsAllDrives", "true".to_string()),
             ("fields", "id,name".to_string()),
         ];
-        let url = self.api_url(&format!("/drive/v3/files/{}", file_id));
-        self.patch_json_with_retry(acc, &url, &q, &json!({ "name": new_name }))
+        let url = self.inner.api_url(&format!("/drive/v3/files/{}", file_id));
+        self.inner
+            .patch_json_with_retry(acc, &url, &q, &json!({ "name": new_name }))
             .await?;
         Ok(())
     }
@@ -270,8 +272,9 @@ impl GoogleDriveHub {
             ("supportsAllDrives", "true".to_string()),
             ("fields", "id,trashed".to_string()),
         ];
-        let url = self.drive_v3_url(&format!("/files/{}", file_id));
-        self.patch_json_with_retry(acc, &url, &q, &json!({ "trashed": true }))
+        let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
+        self.inner
+            .patch_json_with_retry(acc, &url, &q, &json!({ "trashed": true }))
             .await?;
         Ok(())
     }
@@ -313,8 +316,8 @@ impl GoogleDriveHub {
             if !page_token.is_empty() {
                 q.push(("pageToken", page_token.clone()));
             }
-            let files_url = self.api_url("/drive/v3/files");
-            let val = self.get_json_with_retry(acc, &files_url, &q).await?;
+            let files_url = self.inner.api_url("/drive/v3/files");
+            let val = self.inner.get_json_with_retry(acc, &files_url, &q).await?;
             if let Some(files) = val.get("files").and_then(|v| v.as_array()) {
                 for f in files {
                     if let Some(mut node) = parse_file_json(f, drive_id) {
@@ -334,7 +337,7 @@ impl GoogleDriveHub {
                 break;
             }
             if page_idx + 1 < 20 {
-                self.sleep_list_delay(None).await;
+                self.inner.sleep_list_delay(None).await;
             }
         }
         nodes.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
@@ -366,8 +369,11 @@ impl GoogleDriveHub {
             "mimeType": "application/vnd.google-apps.folder",
             "parents": [pid],
         });
-        let url = self.drive_v3_url("/files");
-        let val = self.post_json_with_retry(acc, &url, &q, &body).await?;
+        let url = self.inner.drive_v3_url("/files");
+        let val = self
+            .inner
+            .post_json_with_retry(acc, &url, &q, &body)
+            .await?;
         let mut node =
             parse_file_json(&val, drive_id).ok_or_else(|| anyhow!("解析新建文件夹节点信息失败"))?;
         if node.parent_id.is_empty() {
@@ -401,8 +407,11 @@ impl GoogleDriveHub {
         if let Some(n) = new_name.filter(|s| !s.trim().is_empty()) {
             body["name"] = json!(n.trim());
         }
-        let url = self.drive_v3_url(&format!("/files/{}/copy", file_id));
-        let val = self.post_json_with_retry(acc, &url, &q, &body).await?;
+        let url = self.inner.drive_v3_url(&format!("/files/{}/copy", file_id));
+        let val = self
+            .inner
+            .post_json_with_retry(acc, &url, &q, &body)
+            .await?;
         let mut node =
             parse_file_json(&val, drive_id).ok_or_else(|| anyhow!("解析复制文件节点信息失败"))?;
         if node.parent_id.is_empty() {
@@ -433,8 +442,8 @@ impl GoogleDriveHub {
         } else {
             q.push(("corpora", "user".to_string()));
         }
-        let files_url = self.api_url("/drive/v3/files");
-        let val = self.get_json_with_retry(acc, &files_url, &q).await?;
+        let files_url = self.inner.api_url("/drive/v3/files");
+        let val = self.inner.get_json_with_retry(acc, &files_url, &q).await?;
         let has = val
             .get("files")
             .and_then(|v| v.as_array())
@@ -452,16 +461,18 @@ impl GoogleDriveHub {
     ) -> AccountDriveRole {
         let now = Utc::now();
         let res = if is_team_drive && drive_id != "root" {
-            let url = self.api_url(&format!("/drive/v3/drives/{}", drive_id));
+            let url = self
+                .inner
+                .api_url(&format!("/drive/v3/drives/{}", drive_id));
             let q = vec![("fields", "id,name,capabilities".to_string())];
-            self.get_json_with_retry(acc, &url, &q).await
+            self.inner.get_json_with_retry(acc, &url, &q).await
         } else {
-            let url = self.api_url(&format!("/drive/v3/files/{}", drive_id));
+            let url = self.inner.api_url(&format!("/drive/v3/files/{}", drive_id));
             let q = vec![
                 ("supportsAllDrives", "true".to_string()),
                 ("fields", "id,name,capabilities".to_string()),
             ];
-            self.get_json_with_retry(acc, &url, &q).await
+            self.inner.get_json_with_retry(acc, &url, &q).await
         };
 
         match res {

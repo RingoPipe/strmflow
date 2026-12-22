@@ -1,5 +1,5 @@
 use super::drive::StreamDownloadRetryPolicy;
-use super::{AccountRuntimeState, GoogleDriveHub, PoolState};
+use super::{AccountRuntimeState, GoogleDriveHub, HubInner, PoolState};
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
@@ -7,6 +7,14 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Zero-cost borrowed client for multi-account pool scheduling, health tracking, and pooled Drive
+/// operations with automatic failover.
+#[derive(Clone, Copy)]
+pub struct GdrivePoolClient<'a> {
+    #[allow(dead_code)]
+    pub(in crate::gdrive) inner: &'a HubInner,
+}
 
 /// RAII guard tracking inflight count & latency for a single account call.
 pub struct AccountCallGuard {
@@ -337,7 +345,7 @@ pub(in crate::gdrive) fn format_all_cooling_error(remaining: Duration) -> anyhow
     )
 }
 
-impl GoogleDriveHub {
+impl HubInner {
     pub(in crate::gdrive) fn apply_retry_after_cooldown(
         &self,
         account_id: &str,
@@ -347,11 +355,13 @@ impl GoogleDriveHub {
             return;
         }
         let deadline = Instant::now() + retry_after;
-        let mut pool = self.inner.pool.lock();
+        let mut pool = self.pool.lock();
         let st = pool.health.entry(account_id.to_string()).or_default();
         extend_cooldown_until(st, deadline);
     }
+}
 
+impl GoogleDriveHub {
     pub(in crate::gdrive) fn is_account_cooling(&self, account_id: &str) -> bool {
         let now = Instant::now();
         self.inner
@@ -383,7 +393,7 @@ impl GoogleDriveHub {
                     let dur = {
                         #[cfg(test)]
                         {
-                            self.test_rate_limit_cooldown().unwrap_or_else(|| {
+                            self.inner.test_rate_limit_cooldown().unwrap_or_else(|| {
                                 let shift = st.consecutive_failures.saturating_sub(1).min(2);
                                 let secs = (base * (1u64 << (shift * 2))).min(300);
                                 Duration::from_secs(secs)
@@ -585,7 +595,7 @@ impl GoogleDriveHub {
                 PoolBeginOutcome::AllCooling { earliest_until } => {
                     let remaining = earliest_until.saturating_duration_since(Instant::now());
                     if cooldown_waits < MAX_POOL_COOLDOWN_WAITS
-                        && remaining <= self.max_pool_cooldown_wait()
+                        && remaining <= self.inner.max_pool_cooldown_wait()
                     {
                         cooldown_waits += 1;
                         if !remaining.is_zero() {
@@ -614,7 +624,7 @@ impl GoogleDriveHub {
                         same_account_retries += 1;
                         tried.clear();
                         if last_error_kind == Some(PoolErrorKind::Transient) {
-                            let backoff = self.compute_backoff_duration(250);
+                            let backoff = self.inner.compute_backoff_duration(250);
                             if !backoff.is_zero() {
                                 tokio::time::sleep(backoff).await;
                             }

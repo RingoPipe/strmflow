@@ -20,6 +20,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Zero-cost borrowed client for full-drive tree pulling and sharded/calibrated tree traversal.
+#[derive(Clone, Copy)]
+pub struct GdriveTreeClient<'a> {
+    #[allow(dead_code)]
+    pub(in crate::gdrive) hub: &'a GoogleDriveHub,
+}
+
 /// Configuration for a sharded pooled full-tree pull.
 #[derive(Clone)]
 pub struct ShardedPullConfig {
@@ -109,8 +116,9 @@ impl GoogleDriveHub {
                 q.push(("pageToken", page_token.clone()));
             }
 
-            let files_url = self.drive_v3_url("/files");
+            let files_url = self.inner.drive_v3_url("/files");
             let val = match self
+                .inner
                 .get_json_with_retry_controlled(
                     acc,
                     &files_url,
@@ -152,6 +160,7 @@ impl GoogleDriveHub {
                 break;
             }
             if self
+                .inner
                 .sleep_list_delay(Some(RequestAbortCtx::from_control(control)))
                 .await
                 .is_some()
@@ -347,7 +356,7 @@ impl GoogleDriveHub {
                 PoolBeginOutcome::Ready(idx, call_guard) => (idx, call_guard),
                 PoolBeginOutcome::AllCooling { earliest_until } => {
                     let remaining = earliest_until.saturating_duration_since(Instant::now());
-                    if cooldown_waits == 0 && remaining <= self.max_pool_cooldown_wait() {
+                    if cooldown_waits == 0 && remaining <= self.inner.max_pool_cooldown_wait() {
                         cooldown_waits += 1;
                         if abort_ctx
                             .sleep_until_interruptible(earliest_until)

@@ -278,8 +278,8 @@ impl GoogleDriveHub {
         } else {
             q.push(("corpora", "user".to_string()));
         }
-        let files_url = self.drive_v3_url("/files");
-        let val = self.get_json_with_retry(acc, &files_url, &q).await?;
+        let files_url = self.inner.drive_v3_url("/files");
+        let val = self.inner.get_json_with_retry(acc, &files_url, &q).await?;
         let ts = val
             .get("files")
             .and_then(|v| v.as_array())
@@ -364,8 +364,9 @@ impl GoogleDriveHub {
                 use_order_by_desc,
                 &page_token,
             );
-            let files_url = self.drive_v3_url("/files");
+            let files_url = self.inner.drive_v3_url("/files");
             let val = match self
+                .inner
                 .get_json_with_retry_controlled(acc, &files_url, &q, Some(exec_ctx.abort_ctx))
                 .await?
             {
@@ -409,7 +410,7 @@ impl GoogleDriveHub {
                     return Ok(ShardPullOutcome::Completed(out, Some(sub_shards)));
                 }
             }
-            match self.sleep_list_delay(Some(exec_ctx.abort_ctx)).await {
+            match self.inner.sleep_list_delay(Some(exec_ctx.abort_ctx)).await {
                 Some(AbortReason::UserCancelled) => return Ok(ShardPullOutcome::Cancelled),
                 Some(AbortReason::PeerAborted) => return Ok(ShardPullOutcome::PeerAborted),
                 None => {}

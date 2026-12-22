@@ -383,6 +383,7 @@ async fn discover_drives(
     let email = st
         .coord
         .gdrive
+        .auth()
         .fetch_account_email(&acc)
         .await
         .map_err(bad_request_err)?;

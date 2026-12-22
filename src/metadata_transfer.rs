@@ -1212,8 +1212,8 @@ mod tests {
 
         let a1 = test_google_account("meta-a1");
         let a2 = test_google_account("meta-a2");
-        hub.seed_access_token(&a1.id, "tok-meta-1");
-        hub.seed_access_token(&a2.id, "tok-meta-2");
+        hub.auth().seed_access_token(&a1.id, "tok-meta-1");
+        hub.auth().seed_access_token(&a2.id, "tok-meta-2");
         let read_pool = MetaReadPool {
             accounts: Arc::new(vec![a1.clone(), a2.clone()]),
             pool_key: "pool_meta_stream".into(),
@@ -1276,8 +1276,8 @@ mod tests {
 
         // When all pooled accounts return 429, batch fails fast and triggers on_rate_limit_backoff.
         hub.reset_accounts_health(&[a1.id.clone(), a2.id.clone()]);
-        hub.seed_access_token(&a1.id, "tok-meta-1");
-        hub.seed_access_token(&a2.id, "tok-meta-2");
+        hub.auth().seed_access_token(&a1.id, "tok-meta-1");
+        hub.auth().seed_access_token(&a2.id, "tok-meta-2");
         throttle_all.store(true, Ordering::SeqCst);
         let backoff_events: Arc<Mutex<Vec<(usize, usize)>>> = Arc::new(Mutex::new(Vec::new()));
         let backoff_cb = Arc::clone(&backoff_events);

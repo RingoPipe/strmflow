@@ -862,7 +862,9 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
     let acc_healthy = make_acc("acc_healthy", true, false);
     for a in [&acc_primary, &acc_disabled, &acc_cooling, &acc_healthy] {
         db.upsert_account(a).await.unwrap();
-        gdrive.seed_access_token(&a.id, &format!("tok_{}", a.id));
+        gdrive
+            .auth()
+            .seed_access_token(&a.id, &format!("tok_{}", a.id));
     }
 
     // Create pool with duplicate IDs, a disabled member, and out-of-range concurrency/cooldown

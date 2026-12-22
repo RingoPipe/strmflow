@@ -96,8 +96,9 @@ pub fn free_google_group_manage_url(email: &str) -> String {
 
 impl GoogleDriveHub {
     pub async fn list_gcp_projects(&self, acc: &GoogleAccount) -> Result<Vec<GcpProjectBrief>> {
-        let url = self.cloud_resource_manager_v1_url("/projects");
+        let url = self.inner.cloud_resource_manager_v1_url("/projects");
         let val = self
+            .inner
             .get_json_with_retry(
                 acc,
                 &url,
@@ -149,8 +150,9 @@ impl GoogleDriveHub {
             "projectId": project_id,
             "name": safe_name,
         });
-        let create_url = self.cloud_resource_manager_v1_url("/projects");
+        let create_url = self.inner.cloud_resource_manager_v1_url("/projects");
         let op = self
+            .inner
             .post_json_with_retry(acc, &create_url, &[], &body)
             .await?;
         if op.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -163,10 +165,11 @@ impl GoogleDriveHub {
             .to_string();
         if !op_name.is_empty() {
             let poll_url = self
+                .inner
                 .cloud_resource_manager_v1_url(&format!("/{}", op_name.trim_start_matches('/')));
             for _ in 0..25 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                let st = self.get_json_with_retry(acc, &poll_url, &[]).await?;
+                let st = self.inner.get_json_with_retry(acc, &poll_url, &[]).await?;
                 if st.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
                     if let Some(err) = st.get("error") {
                         bail!("创建 GCP 项目失败: {}", err);
@@ -184,11 +187,11 @@ impl GoogleDriveHub {
         project_id: &str,
         service_name: &str,
     ) -> Result<bool> {
-        let url = self.service_usage_v1_url(&format!(
+        let url = self.inner.service_usage_v1_url(&format!(
             "/projects/{}/services/{}",
             project_id, service_name
         ));
-        let val = self.get_json_with_retry(acc, &url, &[]).await?;
+        let val = self.inner.get_json_with_retry(acc, &url, &[]).await?;
         Ok(val
             .get("state")
             .and_then(|v| v.as_str())
@@ -202,22 +205,24 @@ impl GoogleDriveHub {
         project_id: &str,
         service_name: &str,
     ) -> Result<()> {
-        let url = self.service_usage_v1_url(&format!(
+        let url = self.inner.service_usage_v1_url(&format!(
             "/projects/{}/services/{}:enable",
             project_id, service_name
         ));
         let op = self
+            .inner
             .post_json_with_retry(acc, &url, &[], &json!({}))
             .await?;
         if op.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Ok(());
         }
         if let Some(op_name) = op.get("name").and_then(|v| v.as_str()) {
-            let poll_url =
-                self.service_usage_v1_url(&format!("/{}", op_name.trim_start_matches('/')));
+            let poll_url = self
+                .inner
+                .service_usage_v1_url(&format!("/{}", op_name.trim_start_matches('/')));
             for _ in 0..20 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                if let Ok(st) = self.get_json_with_retry(acc, &poll_url, &[]).await {
+                if let Ok(st) = self.inner.get_json_with_retry(acc, &poll_url, &[]).await {
                     if st.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
                         if let Some(err) = st.get("error") {
                             bail!("启用 {} 失败: {}", service_name, err);

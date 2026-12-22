@@ -1,5 +1,5 @@
 use super::{
-    AuthBackoffState, CachedSigningKey, CachedToken, GoogleDriveHub, DEFAULT_TOKEN_TTL_SECS,
+    AuthBackoffState, CachedSigningKey, CachedToken, HubInner, DEFAULT_TOKEN_TTL_SECS,
     TOKEN_EXPIRY_SAFETY_MARGIN_SECS,
 };
 use crate::models::GoogleAccount;
@@ -214,7 +214,26 @@ fn token_ttl_from_response(val: &serde_json::Value) -> Duration {
     }
 }
 
-impl GoogleDriveHub {
+/// Borrowed authentication sub-client for OAuth2 / Service Account token management.
+#[derive(Clone, Copy)]
+pub struct GdriveAuthClient<'a> {
+    pub(in crate::gdrive) inner: &'a HubInner,
+}
+
+impl GdriveAuthClient<'_> {
+    /// Pre-seeds a cached OAuth access token for an account so integration tests can exercise
+    /// Drive HTTP serialization, pagination, and retry paths without external OAuth signing.
+    pub fn seed_access_token(&self, account_id: &str, access_token: &str) {
+        self.inner.tokens.write().insert(
+            account_id.to_string(),
+            CachedToken::new(
+                access_token.to_string(),
+                Instant::now(),
+                Duration::from_secs(DEFAULT_TOKEN_TTL_SECS),
+            ),
+        );
+    }
+
     /// Exchanges OAuth2 authorization `code` for `(access_token, refresh_token, granted_scope)`
     pub async fn exchange_oauth_code(
         &self,
@@ -223,8 +242,8 @@ impl GoogleDriveHub {
         redirect_uri: &str,
         code: &str,
     ) -> Result<(String, String, String)> {
-        let client = self.get_client();
-        let token_url = self.oauth_url("/token");
+        let client = self.inner.get_client();
+        let token_url = self.inner.oauth_url("/token");
         let resp = client
             .post(&token_url)
             .form(&[
@@ -377,10 +396,10 @@ impl GoogleDriveHub {
         #[cfg(test)]
         let oauth_token_uri = {
             let override_uri = self.inner.test_overrides.read().token_uri_override.clone();
-            override_uri.unwrap_or_else(|| self.oauth_url("/token"))
+            override_uri.unwrap_or_else(|| self.inner.oauth_url("/token"))
         };
         #[cfg(not(test))]
-        let oauth_token_uri = self.oauth_url("/token");
+        let oauth_token_uri = self.inner.oauth_url("/token");
 
         client
             .post(&oauth_token_uri)
@@ -469,7 +488,7 @@ impl GoogleDriveHub {
 
         self.check_auth_backoff_locked(&acc.id).await?;
 
-        let client = self.get_client();
+        let client = self.inner.get_client();
         let resp = if acc.is_service_account() {
             self.exchange_sa_jwt_token(&client, acc).await?
         } else {
@@ -478,18 +497,19 @@ impl GoogleDriveHub {
 
         let status = resp.status();
         let retry_after = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            self.parse_retry_after_headers(resp.headers())
+            self.inner.parse_retry_after_headers(resp.headers())
         } else {
             None
         };
         let body = resp.text().await?;
         if !status.is_success() {
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                let backoff = retry_after
-                    .filter(|d| !d.is_zero())
-                    .unwrap_or_else(|| self.compute_backoff_duration(DEFAULT_AUTH_429_BACKOFF_MS));
+                let backoff = retry_after.filter(|d| !d.is_zero()).unwrap_or_else(|| {
+                    self.inner
+                        .compute_backoff_duration(DEFAULT_AUTH_429_BACKOFF_MS)
+                });
                 if !backoff.is_zero() {
-                    self.apply_retry_after_cooldown(&acc.id, backoff);
+                    self.inner.apply_retry_after_cooldown(&acc.id, backoff);
                     if let Some(until) = Instant::now().checked_add(backoff) {
                         self.inner.auth_backoffs.write().insert(
                             acc.id.clone(),
@@ -501,7 +521,9 @@ impl GoogleDriveHub {
                     }
                 }
             } else if status.is_server_error() {
-                let backoff = self.compute_backoff_duration(DEFAULT_AUTH_5XX_BACKOFF_MS);
+                let backoff = self
+                    .inner
+                    .compute_backoff_duration(DEFAULT_AUTH_5XX_BACKOFF_MS);
                 if !backoff.is_zero() {
                     if let Some(until) = Instant::now().checked_add(backoff) {
                         self.inner.auth_backoffs.write().insert(
@@ -540,8 +562,9 @@ impl GoogleDriveHub {
     }
 
     pub async fn fetch_account_email(&self, acc: &GoogleAccount) -> Result<String> {
-        let about_url = self.api_url("/drive/v3/about");
+        let about_url = self.inner.api_url("/drive/v3/about");
         match self
+            .inner
             .get_json_with_retry(
                 acc,
                 &about_url,
@@ -566,8 +589,11 @@ impl GoogleDriveHub {
             }
         }
         // Fallback for non-Drive scopes (e.g. gcp_sa_builder / org_group_admin with userinfo.email)
-        let userinfo_url = self.api_url("/oauth2/v2/userinfo");
-        let val = self.get_json_with_retry(acc, &userinfo_url, &[]).await?;
+        let userinfo_url = self.inner.api_url("/oauth2/v2/userinfo");
+        let val = self
+            .inner
+            .get_json_with_retry(acc, &userinfo_url, &[])
+            .await?;
         Ok(val
             .get("email")
             .and_then(|v| v.as_str())

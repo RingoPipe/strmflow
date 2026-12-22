@@ -527,7 +527,7 @@ async fn probe_single_account_audit(
     let started = Instant::now();
     let guard = hub.begin_account_call(&acc.id);
     let is_sa = acc.is_service_account();
-    let (status, reason) = match hub.get_access_token(&acc, true).await {
+    let (status, reason) = match hub.auth().get_access_token(&acc, true).await {
         Ok(_) => {
             guard.mark_success();
             if ctx.has_shared_drives
@@ -801,7 +801,7 @@ pub(in crate::api) async fn import_rclone_conf_service(
                 read_only_lock: input.read_only_lock,
                 created_at: Utc::now(),
             };
-            if let Ok(email) = coord.gdrive.fetch_account_email(&acc).await {
+            if let Ok(email) = coord.gdrive.auth().fetch_account_email(&acc).await {
                 acc.email = email;
             }
             coord
@@ -985,7 +985,7 @@ pub(in crate::api) async fn upsert_account_service(
     };
     coord.gdrive.invalidate_account_cache(&acc.id);
     if !acc.is_service_account() {
-        if let Ok(email) = coord.gdrive.fetch_account_email(&acc).await {
+        if let Ok(email) = coord.gdrive.auth().fetch_account_email(&acc).await {
             acc.email = email;
         }
     }

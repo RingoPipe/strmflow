@@ -99,17 +99,18 @@ async fn test_hub_high_concurrency_stress_with_concurrent_reconfigure() {
                     )
                     .expect("healthy account must be selected");
                 let guard = hub.begin_account_call(&acc.id);
-                let url = hub.drive_v3_url("/files");
+                let url = hub.inner.drive_v3_url("/files");
                 assert!(url.ends_with("/drive/v3/files"));
-                let _oauth = hub.oauth_url("/token");
+                let _oauth = hub.inner.oauth_url("/token");
                 let _client = hub.get_client();
                 let _transfer = hub.get_transfer_client();
                 let tok = hub
+                    .auth()
                     .get_access_token(&acc, false)
                     .await
                     .expect("seeded token must resolve from cache");
                 assert!(tok.starts_with("tok-"));
-                hub.acquire_rate_slot_for(&acc).await;
+                hub.inner.acquire_rate_slot_for(&acc).await;
 
                 if iter % 19 == 0 {
                     // Exercise aborted drop path occasionally
@@ -314,9 +315,9 @@ async fn bench_hub_warm_path_contention() {
                     panic!("benchmark pool selection should succeed");
                 };
                 let acc = &accounts[idx];
-                let _url = hub.drive_v3_url("/files");
+                let _url = hub.inner.drive_v3_url("/files");
                 let _client = hub.get_client();
-                let _tok = hub.get_access_token(acc, false).await.unwrap();
+                let _tok = hub.auth().get_access_token(acc, false).await.unwrap();
                 guard.mark_success();
                 latencies_us.push(t0.elapsed().as_micros() as u64);
             }

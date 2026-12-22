@@ -24,8 +24,8 @@ impl GoogleDriveHub {
             if !pt.is_empty() {
                 q.push(("pageToken", pt.clone()));
             }
-            let url = self.admin_directory_v1_url("/groups");
-            let val = self.get_json_with_retry(acc, &url, &q).await?;
+            let url = self.inner.admin_directory_v1_url("/groups");
+            let val = self.inner.get_json_with_retry(acc, &url, &q).await?;
             if let Some(arr) = val.get("groups").and_then(|v| v.as_array()) {
                 for g in arr {
                     let email = g
@@ -73,7 +73,9 @@ impl GoogleDriveHub {
     ) -> Result<Vec<String>> {
         let ge = group_email.trim();
         let encoded_ge: String = url::form_urlencoded::byte_serialize(ge.as_bytes()).collect();
-        let url = self.admin_directory_v1_url(&format!("/groups/{}/members", encoded_ge));
+        let url = self
+            .inner
+            .admin_directory_v1_url(&format!("/groups/{}/members", encoded_ge));
         let mut out = Vec::new();
         let mut pt = String::new();
         let mut admin_ok = true;
@@ -82,7 +84,7 @@ impl GoogleDriveHub {
             if !pt.is_empty() {
                 q.push(("pageToken", pt.clone()));
             }
-            match self.get_json_with_retry(acc, &url, &q).await {
+            match self.inner.get_json_with_retry(acc, &url, &q).await {
                 Ok(val) => {
                     if let Some(arr) = val.get("members").and_then(|v| v.as_array()) {
                         for m in arr {
@@ -115,14 +117,17 @@ impl GoogleDriveHub {
         }
 
         // Cloud Identity fallback
-        let lookup_url = self.cloud_identity_v1_url("/groups:lookup");
+        let lookup_url = self.inner.cloud_identity_v1_url("/groups:lookup");
         let lookup = self
+            .inner
             .get_json_with_retry(acc, &lookup_url, &[("groupKey.id", ge.to_string())])
             .await?;
         let Some(rname) = lookup.get("name").and_then(|v| v.as_str()) else {
             return Ok(Vec::new());
         };
-        let ci_url = self.cloud_identity_v1_url(&format!("/{}/memberships", rname));
+        let ci_url = self
+            .inner
+            .cloud_identity_v1_url(&format!("/{}/memberships", rname));
         let mut ci_out = Vec::new();
         let mut ci_pt = String::new();
         for _ in 0..20 {
@@ -130,7 +135,7 @@ impl GoogleDriveHub {
             if !ci_pt.is_empty() {
                 q.push(("pageToken", ci_pt.clone()));
             }
-            let val = self.get_json_with_retry(acc, &ci_url, &q).await?;
+            let val = self.inner.get_json_with_retry(acc, &ci_url, &q).await?;
             if let Some(arr) = val.get("memberships").and_then(|v| v.as_array()) {
                 for m in arr {
                     if let Some(em) = m.pointer("/preferredMemberKey/id").and_then(|v| v.as_str()) {
@@ -161,21 +166,25 @@ impl GoogleDriveHub {
         let me = member_email.trim();
         let encoded_ge: String = url::form_urlencoded::byte_serialize(ge.as_bytes()).collect();
         let encoded_me: String = url::form_urlencoded::byte_serialize(me.as_bytes()).collect();
-        let url =
-            self.admin_directory_v1_url(&format!("/groups/{}/members/{}", encoded_ge, encoded_me));
-        match self.delete_generic_with_retry(acc, &url, &[]).await {
+        let url = self
+            .inner
+            .admin_directory_v1_url(&format!("/groups/{}/members/{}", encoded_ge, encoded_me));
+        match self.inner.delete_generic_with_retry(acc, &url, &[]).await {
             Ok(()) => Ok(()),
             Err(e) => {
                 // Fallback to Cloud Identity lookup + delete membership
-                let lookup_url = self.cloud_identity_v1_url("/groups:lookup");
+                let lookup_url = self.inner.cloud_identity_v1_url("/groups:lookup");
                 if let Ok(lookup) = self
+                    .inner
                     .get_json_with_retry(acc, &lookup_url, &[("groupKey.id", ge.to_string())])
                     .await
                 {
                     if let Some(rname) = lookup.get("name").and_then(|v| v.as_str()) {
-                        let mlookup_url =
-                            self.cloud_identity_v1_url(&format!("/{}/memberships:lookup", rname));
+                        let mlookup_url = self
+                            .inner
+                            .cloud_identity_v1_url(&format!("/{}/memberships:lookup", rname));
                         if let Ok(mval) = self
+                            .inner
                             .get_json_with_retry(
                                 acc,
                                 &mlookup_url,
@@ -184,8 +193,12 @@ impl GoogleDriveHub {
                             .await
                         {
                             if let Some(mname) = mval.get("name").and_then(|v| v.as_str()) {
-                                let del_url = self.cloud_identity_v1_url(&format!("/{}", mname));
-                                return self.delete_generic_with_retry(acc, &del_url, &[]).await;
+                                let del_url =
+                                    self.inner.cloud_identity_v1_url(&format!("/{}", mname));
+                                return self
+                                    .inner
+                                    .delete_generic_with_retry(acc, &del_url, &[])
+                                    .await;
                             }
                         }
                     }
@@ -199,18 +212,24 @@ impl GoogleDriveHub {
     pub async fn org_delete_group(&self, acc: &GoogleAccount, group_email: &str) -> Result<()> {
         let ge = group_email.trim();
         let encoded_ge: String = url::form_urlencoded::byte_serialize(ge.as_bytes()).collect();
-        let url = self.admin_directory_v1_url(&format!("/groups/{}", encoded_ge));
-        match self.delete_generic_with_retry(acc, &url, &[]).await {
+        let url = self
+            .inner
+            .admin_directory_v1_url(&format!("/groups/{}", encoded_ge));
+        match self.inner.delete_generic_with_retry(acc, &url, &[]).await {
             Ok(()) => Ok(()),
             Err(e) => {
-                let lookup_url = self.cloud_identity_v1_url("/groups:lookup");
+                let lookup_url = self.inner.cloud_identity_v1_url("/groups:lookup");
                 if let Ok(lookup) = self
+                    .inner
                     .get_json_with_retry(acc, &lookup_url, &[("groupKey.id", ge.to_string())])
                     .await
                 {
                     if let Some(rname) = lookup.get("name").and_then(|v| v.as_str()) {
-                        let del_url = self.cloud_identity_v1_url(&format!("/{}", rname));
-                        return self.delete_generic_with_retry(acc, &del_url, &[]).await;
+                        let del_url = self.inner.cloud_identity_v1_url(&format!("/{}", rname));
+                        return self
+                            .inner
+                            .delete_generic_with_retry(acc, &del_url, &[])
+                            .await;
                     }
                 }
                 Err(e)
@@ -229,12 +248,17 @@ impl GoogleDriveHub {
     ) -> Result<String> {
         let ge = group_email.trim();
         let encoded_ge: String = url::form_urlencoded::byte_serialize(ge.as_bytes()).collect();
-        let admin_get = self.admin_directory_v1_url(&format!("/groups/{}", encoded_ge));
-        match self.get_json_with_retry(acc, &admin_get, &[]).await {
+        let admin_get = self
+            .inner
+            .admin_directory_v1_url(&format!("/groups/{}", encoded_ge));
+        match self.inner.get_json_with_retry(acc, &admin_get, &[]).await {
             Ok(_) => {
                 // Best-effort ensure allowExternalMembers = true via Groups Settings API
-                let settings_url = self.api_url(&format!("/groups/v1/groups/{}", encoded_ge));
+                let settings_url = self
+                    .inner
+                    .api_url(&format!("/groups/v1/groups/{}", encoded_ge));
                 let _ = self
+                    .inner
                     .patch_json_generic_with_retry(
                         acc,
                         &settings_url,
@@ -247,8 +271,8 @@ impl GoogleDriveHub {
             Err(e) => {
                 let msg = e.to_string();
                 if msg.contains("HTTP 404") && create_if_missing {
-                    let create_url = self.admin_directory_v1_url("/groups");
-                    let create_res = self
+                    let create_url = self.inner.admin_directory_v1_url("/groups");
+                    let create_res = self.inner
                         .post_json_with_retry(
                             acc,
                             &create_url,
@@ -262,9 +286,11 @@ impl GoogleDriveHub {
                         .await;
                     if create_res.is_ok() {
                         tokio::time::sleep(Duration::from_millis(1200)).await;
-                        let settings_url =
-                            self.api_url(&format!("/groups/v1/groups/{}", encoded_ge));
+                        let settings_url = self
+                            .inner
+                            .api_url(&format!("/groups/v1/groups/{}", encoded_ge));
                         let _ = self
+                            .inner
                             .patch_json_generic_with_retry(
                                 acc,
                                 &settings_url,
@@ -279,8 +305,8 @@ impl GoogleDriveHub {
         }
 
         // Fallback: Cloud Identity Groups API lookup
-        let lookup_url = self.cloud_identity_v1_url("/groups:lookup");
-        let lookup = self
+        let lookup_url = self.inner.cloud_identity_v1_url("/groups:lookup");
+        let lookup = self.inner
             .get_json_with_retry(acc, &lookup_url, &[("groupKey.id", ge.to_string())])
             .await
             .with_context(|| {
@@ -309,12 +335,14 @@ impl GoogleDriveHub {
 
         // Path A: Cloud Identity Groups API if we have a `groups/...` resource name
         if let Some(res_name) = ci_group_resource.filter(|s| s.starts_with("groups/")) {
-            let url = self.cloud_identity_v1_url(&format!("/{}/memberships", res_name));
+            let url = self
+                .inner
+                .cloud_identity_v1_url(&format!("/{}/memberships", res_name));
             let body = json!({
                 "preferredMemberKey": { "id": me },
                 "roles": [{ "name": "MEMBER" }],
             });
-            match self.post_json_with_retry(acc, &url, &[], &body).await {
+            match self.inner.post_json_with_retry(acc, &url, &[], &body).await {
                 Ok(_) => return Ok(true),
                 Err(e) => {
                     let msg = e.to_string();
@@ -327,7 +355,7 @@ impl GoogleDriveHub {
         }
 
         // Path B: Admin SDK Directory API
-        let url = self.admin_directory_v1_url(&format!(
+        let url = self.inner.admin_directory_v1_url(&format!(
             "/groups/{}/members",
             url::form_urlencoded::byte_serialize(ge.as_bytes()).collect::<String>()
         ));
@@ -335,7 +363,7 @@ impl GoogleDriveHub {
             "email": me,
             "role": "MEMBER",
         });
-        match self.post_json_with_retry(acc, &url, &[], &body).await {
+        match self.inner.post_json_with_retry(acc, &url, &[], &body).await {
             Ok(_) => Ok(true),
             Err(e) => {
                 let msg = e.to_string();
@@ -346,18 +374,25 @@ impl GoogleDriveHub {
                     return Ok(false);
                 }
                 // Fallback to Cloud Identity lookup + add on 403/404 API-not-enabled
-                let lookup_url = self.cloud_identity_v1_url("/groups:lookup");
+                let lookup_url = self.inner.cloud_identity_v1_url("/groups:lookup");
                 if let Ok(lookup) = self
+                    .inner
                     .get_json_with_retry(acc, &lookup_url, &[("groupKey.id", ge.to_string())])
                     .await
                 {
                     if let Some(rname) = lookup.get("name").and_then(|v| v.as_str()) {
-                        let ci_url = self.cloud_identity_v1_url(&format!("/{}/memberships", rname));
+                        let ci_url = self
+                            .inner
+                            .cloud_identity_v1_url(&format!("/{}/memberships", rname));
                         let ci_body = json!({
                             "preferredMemberKey": { "id": me },
                             "roles": [{ "name": "MEMBER" }],
                         });
-                        match self.post_json_with_retry(acc, &ci_url, &[], &ci_body).await {
+                        match self
+                            .inner
+                            .post_json_with_retry(acc, &ci_url, &[], &ci_body)
+                            .await
+                        {
                             Ok(_) => return Ok(true),
                             Err(e2) => {
                                 let m2 = e2.to_string();

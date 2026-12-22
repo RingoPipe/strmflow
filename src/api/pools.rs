@@ -232,7 +232,7 @@ async fn test_pool_accounts(
             let _permit = permit;
             let started = Instant::now();
             let guard = hub.begin_account_call(&acc.id);
-            let value = match hub.get_access_token(&acc, true).await {
+            let value = match hub.auth().get_access_token(&acc, true).await {
                 Ok(_) => {
                     guard.mark_success();
                     json!({

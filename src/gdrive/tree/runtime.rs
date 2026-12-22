@@ -224,7 +224,7 @@ impl ShardedPullRuntime {
                 PoolBeginOutcome::Ready(idx, call_guard) => (idx, call_guard),
                 PoolBeginOutcome::AllCooling { earliest_until } => {
                     let remaining = earliest_until.saturating_duration_since(Instant::now());
-                    if cooldown_waits == 0 && remaining <= self.hub.max_pool_cooldown_wait() {
+                    if cooldown_waits == 0 && remaining <= self.hub.inner.max_pool_cooldown_wait() {
                         cooldown_waits += 1;
                         if let Some(reason) =
                             abort_ctx.sleep_until_interruptible(earliest_until).await
@@ -346,7 +346,7 @@ impl ShardedPullRuntime {
         ) {
             PoolSelectionOutcome::AllCooling { earliest_until } => {
                 let remaining = earliest_until.saturating_duration_since(Instant::now());
-                if remaining > self.hub.max_pool_cooldown_wait() {
+                if remaining > self.hub.inner.max_pool_cooldown_wait() {
                     return None;
                 }
                 if let Some(reason) = abort_ctx.sleep_until_interruptible(earliest_until).await {
@@ -360,6 +360,7 @@ impl ShardedPullRuntime {
             PoolSelectionOutcome::Ready(_) => {
                 let backoff = self
                     .hub
+                    .inner
                     .compute_backoff_duration(500 * (u64::from(shard.retry_count) + 1));
                 if let Some(reason) = abort_ctx.sleep_interruptible(backoff).await {
                     if reason == AbortReason::UserCancelled {

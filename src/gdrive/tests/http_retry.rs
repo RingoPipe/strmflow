@@ -11,6 +11,7 @@ async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
     let mut acc1 = make_acc("rate-acc-1", true);
     acc1.qps_limit = Some(0.2); // 5s interval between slots
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc1, None)
         .await
         .is_ok());
@@ -23,6 +24,7 @@ async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
     });
     let started = Instant::now();
     let res = hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc1, Some(RequestAbortCtx::from_control(Some(&ctrl))))
         .await;
     assert_eq!(res, Err(AbortReason::UserCancelled));
@@ -35,6 +37,7 @@ async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
     let mut acc2 = make_acc("rate-acc-2", true);
     acc2.qps_limit = Some(0.2);
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc2, None)
         .await
         .is_ok());
@@ -50,6 +53,7 @@ async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
     });
     let started2 = Instant::now();
     let res2 = hub
+        .inner
         .acquire_rate_slot_for_controlled(
             &acc2,
             Some(RequestAbortCtx::new(
@@ -75,6 +79,7 @@ async fn test_rate_slot_zero_poisoning_after_concurrent_cancel_and_done_flag() {
     acc_slow.qps_limit = Some(0.2);
     let first_done = Instant::now();
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc_slow, None)
         .await
         .is_ok());
@@ -86,11 +91,12 @@ async fn test_rate_slot_zero_poisoning_after_concurrent_cancel_and_done_flag() {
         let acc = acc_slow.clone();
         let ctrl = ctrl.clone();
         handles.push(tokio::spawn(async move {
-            hub.acquire_rate_slot_for_controlled(
-                &acc,
-                Some(RequestAbortCtx::from_control(Some(&ctrl))),
-            )
-            .await
+            hub.inner
+                .acquire_rate_slot_for_controlled(
+                    &acc,
+                    Some(RequestAbortCtx::from_control(Some(&ctrl))),
+                )
+                .await
         }));
     }
 
@@ -124,6 +130,7 @@ async fn test_rate_slot_zero_poisoning_after_concurrent_cancel_and_done_flag() {
     acc_fast.qps_limit = Some(5.0); // 200ms interval
     let fast_first_done = Instant::now();
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc_fast, None)
         .await
         .is_ok());
@@ -137,11 +144,12 @@ async fn test_rate_slot_zero_poisoning_after_concurrent_cancel_and_done_flag() {
         let df = done_flag.clone();
         let dn = done_notify.clone();
         done_handles.push(tokio::spawn(async move {
-            hub.acquire_rate_slot_for_controlled(
-                &acc,
-                Some(RequestAbortCtx::new(None, Some(&df), Some(&dn))),
-            )
-            .await
+            hub.inner
+                .acquire_rate_slot_for_controlled(
+                    &acc,
+                    Some(RequestAbortCtx::new(None, Some(&df), Some(&dn))),
+                )
+                .await
         }));
     }
 
@@ -168,6 +176,7 @@ async fn test_rate_slot_zero_poisoning_after_concurrent_cancel_and_done_flag() {
 
     let followup_started = Instant::now();
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc_fast, None)
         .await
         .is_ok());
@@ -184,6 +193,7 @@ async fn test_rate_slot_zero_poisoning_after_future_drop() {
     acc.qps_limit = Some(5.0); // 200ms interval
 
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc, None)
         .await
         .is_ok());
@@ -204,7 +214,7 @@ async fn test_rate_slot_zero_poisoning_after_future_drop() {
         drop_handles.push(tokio::spawn(async move {
             let timed = tokio::time::timeout(
                 Duration::from_millis(30),
-                hub.acquire_rate_slot_for_controlled(&acc, None),
+                hub.inner.acquire_rate_slot_for_controlled(&acc, None),
             )
             .await;
             assert!(timed.is_err(), "future should time out and be dropped");
@@ -222,6 +232,7 @@ async fn test_rate_slot_zero_poisoning_after_future_drop() {
 
     let followup_started = Instant::now();
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc, None)
         .await
         .is_ok());
@@ -239,6 +250,7 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
     acc_reconfig.qps_limit = None; // uses hub qps_limit (5s interval at 0.2 QPS)
 
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc_reconfig, None)
         .await
         .is_ok());
@@ -252,6 +264,7 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
 
     let started = Instant::now();
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc_reconfig, None)
         .await
         .is_ok());
@@ -264,6 +277,7 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
     let mut acc_invalidate = make_acc("rate-invalidate-acc", true);
     acc_invalidate.qps_limit = Some(0.2); // 5s interval
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc_invalidate, None)
         .await
         .is_ok());
@@ -278,6 +292,7 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
     );
     let started_inv = Instant::now();
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc_invalidate, None)
         .await
         .is_ok());
@@ -290,6 +305,7 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
     let mut acc_reset = make_acc("rate-health-reset-acc", true);
     acc_reset.qps_limit = Some(0.2); // 5s interval
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc_reset, None)
         .await
         .is_ok());
@@ -301,6 +317,7 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
     );
     let started_reset = Instant::now();
     assert!(hub
+        .inner
         .acquire_rate_slot_for_controlled(&acc_reset, None)
         .await
         .is_ok());
@@ -336,6 +353,7 @@ async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
     });
     let started = Instant::now();
     let outcome = hub
+        .inner
         .get_json_with_retry_controlled(
             &acc,
             &url,
@@ -365,6 +383,7 @@ async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
     });
     let started2 = Instant::now();
     let outcome2 = hub
+        .inner
         .get_json_with_retry_controlled(
             &acc,
             &url,
@@ -525,7 +544,11 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
 
     // Seed stale token and verify GET refreshes on 401
     hub.seed_test_access_token(&acc.id, "stale_tok");
-    let get_val = hub.get_json_with_retry(&acc, &url, &[]).await.unwrap();
+    let get_val = hub
+        .inner
+        .get_json_with_retry(&acc, &url, &[])
+        .await
+        .unwrap();
     assert_eq!(get_val["ok"], true);
     assert_eq!(get_val["auth"], "Bearer fresh_tok_1");
 
@@ -535,6 +558,7 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
         match op {
             "patch" => {
                 let v = hub
+                    .inner
                     .patch_json_with_retry(&acc, &url, &[], &json!({"name": "x"}))
                     .await
                     .unwrap();
@@ -542,6 +566,7 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
             }
             "post" => {
                 let v = hub
+                    .inner
                     .post_json_with_retry(&acc, &url, &[], &json!({"name": "x"}))
                     .await
                     .unwrap();
@@ -549,13 +574,15 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
             }
             "patch_generic" => {
                 let v = hub
+                    .inner
                     .patch_json_generic_with_retry(&acc, &url, &[], &json!({"role": "reader"}))
                     .await
                     .unwrap();
                 assert_eq!(v["patched"], true);
             }
             "delete" => {
-                hub.delete_generic_with_retry(&acc, &url, &[])
+                hub.inner
+                    .delete_generic_with_retry(&acc, &url, &[])
                     .await
                     .unwrap();
             }
@@ -567,6 +594,7 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
 
     // Persistent 401 must stop refreshing at attempt == 2 (3 total requests: attempts 0, 1, 2)
     let err = hub
+        .inner
         .get_json_with_retry(&acc, &format!("{}/api/always-401", base_url), &[])
         .await
         .expect_err("persistent 401 should fail with hard error");
@@ -624,6 +652,7 @@ async fn test_http_retry_429_and_5xx_recovery() {
     hub.seed_test_access_token(&acc.id, "tok");
 
     let v429 = hub
+        .inner
         .get_json_with_retry(&acc, &format!("{}/rl", base_url), &[])
         .await
         .unwrap();
@@ -631,6 +660,7 @@ async fn test_http_retry_429_and_5xx_recovery() {
     assert_eq!(rl_hits.load(Ordering::SeqCst), 2);
 
     let v503 = hub
+        .inner
         .get_json_with_retry(&acc, &format!("{}/503", base_url), &[])
         .await
         .unwrap();
@@ -667,6 +697,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
     // 1. patch_json_with_retry unconditionally rejects read_only_lock accounts
     let patch_err = hub
+        .inner
         .patch_json_with_retry(
             &ro_acc,
             &format!("{}/empty-patch", base_url),
@@ -680,6 +711,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
     // 2. post_json_with_retry blocks Google Drive URLs when read_only_lock is true
     let drive_post_err = hub
+        .inner
         .post_json_with_retry(
             &ro_acc,
             "https://www.googleapis.com/drive/v3/files",
@@ -692,6 +724,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
     // Non-Drive POST is allowed even with read_only_lock, and non-empty plain-text 200 fails strictly.
     let non_json_err = hub
+        .inner
         .post_json_with_retry(
             &ro_acc,
             &format!("{}/non-json-post", base_url),
@@ -709,6 +742,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
     // Genuinely empty HTTP 200 body on POST still falls back to {}.
     let empty_post_val = hub
+        .inner
         .post_json_with_retry(
             &ro_acc,
             &format!("{}/empty-200-post", base_url),
@@ -724,6 +758,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
     rw_acc.qps_limit = Some(100.0);
     hub.seed_test_access_token(&rw_acc.id, "tok");
     let empty_patch_val = hub
+        .inner
         .patch_json_with_retry(
             &rw_acc,
             &format!("{}/empty-patch", base_url),
@@ -735,12 +770,14 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
     assert_eq!(empty_patch_val, json!({}));
 
     // 5. 404 Not Found on DELETE is treated as idempotent success
-    hub.delete_generic_with_retry(&rw_acc, &format!("{}/not-found", base_url), &[])
+    hub.inner
+        .delete_generic_with_retry(&rw_acc, &format!("{}/not-found", base_url), &[])
         .await
         .expect("404 DELETE should succeed idempotently");
 
     // Generic PATCH and DELETE block Google Drive permission URLs when read_only_lock is true
     let drive_patch_err = hub
+        .inner
         .patch_json_generic_with_retry(
             &ro_acc,
             "https://www.googleapis.com/drive/v3/files/drv1/permissions/perm1",
@@ -753,6 +790,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
     assert!(!drive_patch_err.to_string().contains("read_only_lock"));
 
     let drive_delete_err = hub
+        .inner
         .delete_generic_with_retry(
             &ro_acc,
             "https://www.googleapis.com/drive/v3/files/drv1/permissions/perm1",
@@ -765,6 +803,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
     // Generic PATCH and DELETE still allow non-Drive endpoints (e.g. Org Groups / GCP IAM) when read_only_lock is true
     let ro_non_drive_patch = hub
+        .inner
         .patch_json_generic_with_retry(
             &ro_acc,
             &format!("{}/empty-patch", base_url),
@@ -775,7 +814,8 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
         .expect("read_only_lock must not block non-Drive generic PATCH");
     assert_eq!(ro_non_drive_patch, json!({}));
 
-    hub.delete_generic_with_retry(&ro_acc, &format!("{}/not-found", base_url), &[])
+    hub.inner
+        .delete_generic_with_retry(&ro_acc, &format!("{}/not-found", base_url), &[])
         .await
         .expect("read_only_lock must not block non-Drive generic DELETE");
 
@@ -784,6 +824,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
     custom_hub.seed_test_access_token(&ro_acc.id, "tok");
     let custom_drive_url = format!("{}/drive/v3/files/drv1/permissions/perm1", base_url);
     let custom_patch_err = custom_hub
+        .inner
         .patch_json_generic_with_retry(
             &ro_acc,
             &custom_drive_url,
@@ -796,6 +837,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
     assert!(!custom_patch_err.to_string().contains("read_only_lock"));
 
     let custom_delete_err = custom_hub
+        .inner
         .delete_generic_with_retry(&ro_acc, &custom_drive_url, &[])
         .await
         .expect_err("read_only_lock must block custom base Drive generic DELETE");
@@ -915,6 +957,7 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
 
     // 1. GET 429 exhaustion after 7 attempts
     let err_429 = hub
+        .inner
         .get_json_with_retry(&acc, &format!("{}/always-429", base_url), &[])
         .await
         .expect_err("persistent 429 must exhaust retries");
@@ -923,6 +966,7 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
 
     // 2. GET 503 exhaustion after 7 attempts
     let err_503 = hub
+        .inner
         .get_json_with_retry(&acc, &format!("{}/always-503", base_url), &[])
         .await
         .expect_err("persistent 503 must exhaust retries");
@@ -931,6 +975,7 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
 
     // 3. DELETE 502 exhaustion after 6 attempts (generic retry cap preserved)
     let err_del = hub
+        .inner
         .delete_generic_with_retry(&acc, &format!("{}/always-503", base_url), &[])
         .await
         .expect_err("persistent DELETE 502 must exhaust retries");
@@ -941,6 +986,7 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
 
     // 4. patch_json_with_retry now uses unified format_google_api_hard_error
     let err_patch = hub
+        .inner
         .patch_json_with_retry(
             &acc,
             &format!("{}/patch-hard-err", base_url),
@@ -962,11 +1008,11 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
 fn test_injectable_base_urls_default_and_override() {
     let default_hub = GoogleDriveHub::new("", 10.0).unwrap();
     assert_eq!(
-        default_hub.api_url("/drive/v3/changes"),
+        default_hub.inner.api_url("/drive/v3/changes"),
         "https://www.googleapis.com/drive/v3/changes"
     );
     assert_eq!(
-        default_hub.oauth_url("/token"),
+        default_hub.inner.oauth_url("/token"),
         "https://oauth2.googleapis.com/token"
     );
 
@@ -978,22 +1024,22 @@ fn test_injectable_base_urls_default_and_override() {
     )
     .unwrap();
     assert_eq!(
-        custom_hub.api_url("/drive/v3/files"),
+        custom_hub.inner.api_url("/drive/v3/files"),
         "http://127.0.0.1:9999/drive/v3/files"
     );
     assert_eq!(
-        custom_hub.oauth_url("/token"),
+        custom_hub.inner.oauth_url("/token"),
         "http://127.0.0.1:8888/token"
     );
 
     // Empty overrides fall back to production defaults.
     let fallback_hub = GoogleDriveHub::new_with_base_urls("", 10.0, "  ", "").unwrap();
     assert_eq!(
-        fallback_hub.api_url("/drive/v3/changes"),
+        fallback_hub.inner.api_url("/drive/v3/changes"),
         "https://www.googleapis.com/drive/v3/changes"
     );
     assert_eq!(
-        fallback_hub.oauth_url("/token"),
+        fallback_hub.inner.oauth_url("/token"),
         "https://oauth2.googleapis.com/token"
     );
 }
@@ -1210,6 +1256,7 @@ async fn test_http_retry_429_honors_retry_after_and_updates_cooldown() {
     hub.seed_test_access_token(&acc.id, "tok");
 
     let val = hub
+        .inner
         .get_json_with_retry(&acc, &format!("{}/rl-header", base_url), &[])
         .await
         .expect("429 with Retry-After should recover on second attempt");
@@ -1283,6 +1330,7 @@ async fn test_fetch_account_email_blocks_userinfo_fallback_on_429() {
     hub.seed_test_access_token(&acc.id, "tok");
 
     let err = hub
+        .auth()
         .fetch_account_email(&acc)
         .await
         .expect_err("429 on /drive/v3/about must propagate without calling userinfo");
@@ -1300,6 +1348,7 @@ async fn test_fetch_account_email_blocks_userinfo_fallback_on_429() {
     // Non-rate-limit scope failure still falls back to /oauth2/v2/userinfo
     mode_429.store(false, Ordering::SeqCst);
     let email = hub
+        .auth()
         .fetch_account_email(&acc)
         .await
         .expect("non-429 scope error should fall back to userinfo");
@@ -1383,6 +1432,7 @@ async fn test_strict_json_ok_retries_mid_body_disconnect_and_truncated_json() {
     hub.seed_test_access_token(&acc.id, "tok");
 
     let val = hub
+        .inner
         .get_json_with_retry(&acc, &format!("http://{}/recover", addr), &[])
         .await
         .expect("StrictJsonOk should recover after mid-body disconnect and truncated JSON");
@@ -1391,6 +1441,7 @@ async fn test_strict_json_ok_retries_mid_body_disconnect_and_truncated_json() {
 
     hits.store(0, Ordering::SeqCst);
     let eof_err = hub
+        .inner
         .get_json_with_retry(&acc, &format!("http://{}/always-truncated", addr), &[])
         .await
         .expect_err("persistent truncated JSON should exhaust retries");
@@ -1402,6 +1453,7 @@ async fn test_strict_json_ok_retries_mid_body_disconnect_and_truncated_json() {
 
     hits.store(0, Ordering::SeqCst);
     let syntax_err = hub
+        .inner
         .get_json_with_retry(&acc, &format!("http://{}/malformed", addr), &[])
         .await
         .expect_err("non-EOF malformed JSON should fail immediately");
@@ -1452,6 +1504,7 @@ async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
     hub.seed_test_access_token(&acc.id, "tok");
 
     let err = hub
+        .inner
         .get_json_with_retry(&acc, &format!("http://{}/oversize", addr), &[])
         .await
         .expect_err("oversized Content-Length must be rejected");
@@ -1479,6 +1532,7 @@ async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
     });
     let started = Instant::now();
     let outcome = hub
+        .inner
         .get_json_with_retry_controlled(
             &acc,
             &format!("http://{}/stall-body", addr),
@@ -1544,6 +1598,7 @@ async fn test_lenient_json_success_rejects_body_faults_without_retrying_writes()
     hub.seed_test_access_token(&acc.id, "tok");
 
     let post_err = hub
+        .inner
         .post_json_with_retry(
             &acc,
             &format!("http://{}/disconnect", addr),
@@ -1560,6 +1615,7 @@ async fn test_lenient_json_success_rejects_body_faults_without_retrying_writes()
     assert!(post_err.to_string().contains("body read"));
 
     let patch_err = hub
+        .inner
         .patch_json_with_retry(
             &acc,
             &format!("http://{}/truncated", addr),
@@ -1624,10 +1680,12 @@ async fn test_empty_or_not_found_success_drains_bounded_body_for_keep_alive() {
     acc.qps_limit = Some(500.0);
     hub.seed_test_access_token(&acc.id, "tok");
 
-    hub.delete_generic_with_retry(&acc, &format!("http://{}/item-404", addr), &[])
+    hub.inner
+        .delete_generic_with_retry(&acc, &format!("http://{}/item-404", addr), &[])
         .await
         .expect("404 DELETE should drain body and succeed");
-    hub.delete_generic_with_retry(&acc, &format!("http://{}/item-200", addr), &[])
+    hub.inner
+        .delete_generic_with_retry(&acc, &format!("http://{}/item-200", addr), &[])
         .await
         .expect("200 DELETE should drain body and succeed");
 
@@ -1681,6 +1739,7 @@ async fn test_http_retry_401_propagates_oauth_refresh_failure_without_stale_retr
     hub.seed_test_access_token(&acc.id, "stale_tok");
 
     let err = hub
+        .inner
         .get_json_with_retry(&acc, &format!("{}/api/resource", base_url), &[])
         .await
         .expect_err("failing OAuth refresh on 401 must propagate immediately");
@@ -1747,6 +1806,7 @@ async fn test_http_retry_401_token_refresh_error_classification_preserves_transi
         hub.seed_test_access_token(&acc.id, "stale_tok");
 
         let err = hub
+            .inner
             .get_json_with_retry(&acc, &format!("{}/api/resource", base_url), &[])
             .await
             .expect_err("failed token refresh after 401 must return error");

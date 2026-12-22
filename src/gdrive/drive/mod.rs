@@ -19,10 +19,18 @@ pub(in crate::gdrive) use upload::ResumableUploadRequest;
 #[allow(unused_imports)]
 pub use upload::RESUMABLE_UPLOAD_CHUNK_SIZE;
 
-use super::{GoogleDriveHub, PoolErrorKind};
+use super::{GoogleDriveHub, HubInner, PoolErrorKind};
 use crate::models::GoogleAccount;
 use anyhow::{bail, Result};
 use std::future::Future;
+
+/// Zero-cost borrowed client for single-account Google Drive file, change, watch, download, and
+/// resumable upload APIs.
+#[derive(Clone, Copy)]
+pub struct GdriveDriveClient<'a> {
+    #[allow(dead_code)]
+    pub(in crate::gdrive) inner: &'a HubInner,
+}
 
 const TRANSFER_MAX_RETRIES: u32 = 4;
 
@@ -59,7 +67,7 @@ impl GoogleDriveHub {
     fn transfer_backoff_duration(&self, attempt: u32) -> std::time::Duration {
         let jitter = rand::Rng::gen_range(&mut rand::thread_rng(), 150..650);
         let default_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-        self.compute_backoff_duration(default_ms)
+        self.inner.compute_backoff_duration(default_ms)
     }
 
     /// Shared retry loop for single-shot transfer operations (`download_file_bytes` and
@@ -82,8 +90,8 @@ impl GoogleDriveHub {
         let mut refreshed_auth = false;
 
         for attempt in 0..TRANSFER_MAX_RETRIES {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, false).await?;
+            self.inner.acquire_rate_slot_for(acc).await;
+            let token = self.inner.auth().get_access_token(acc, false).await?;
 
             let resp = match send_attempt(token).await {
                 Ok(r) => r,
@@ -115,7 +123,7 @@ impl GoogleDriveHub {
                 }
             }
 
-            let retry_after = self.parse_retry_after_headers(resp.headers());
+            let retry_after = self.inner.parse_retry_after_headers(resp.headers());
             let txt = resp.text().await.unwrap_or_default();
             if status == reqwest::StatusCode::UNAUTHORIZED
                 && !refreshed_auth
@@ -123,7 +131,7 @@ impl GoogleDriveHub {
             {
                 refreshed_auth = true;
                 crate::metrics::record_gdrive_retry(ctx.method_label, "401");
-                match self.get_access_token(acc, true).await {
+                match self.inner.auth().get_access_token(acc, true).await {
                     Ok(_) => continue,
                     Err(refresh_err) => {
                         tracing::warn!(
@@ -151,7 +159,7 @@ impl GoogleDriveHub {
                     || status == reqwest::StatusCode::FORBIDDEN)
             {
                 if let Some(ra) = retry_after {
-                    self.apply_retry_after_cooldown(&acc.id, ra);
+                    self.inner.apply_retry_after_cooldown(&acc.id, ra);
                 }
             }
             if is_retryable && attempt + 1 < TRANSFER_MAX_RETRIES {

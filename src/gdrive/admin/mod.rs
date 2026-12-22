@@ -8,9 +8,18 @@ pub use gcp::{
     is_user_managed_sa_email, sanitize_gcp_project_display_name,
 };
 
+use super::HubInner;
 use crate::models::DrivePermissionBrief;
 use anyhow::{bail, Result};
 use std::collections::HashSet;
+
+/// Zero-cost borrowed client for GCP IAM, Cloud Resource Manager, Org Group, and Shared Drive
+/// permission administration APIs.
+#[derive(Clone, Copy)]
+pub struct GdriveAdminClient<'a> {
+    #[allow(dead_code)]
+    pub(in crate::gdrive) inner: &'a HubInner,
+}
 
 /// Sanitizes an arbitrary SA prefix into a valid GCP account_id prefix (`[a-z][a-z0-9-]*`, max 22 chars).
 pub fn sanitize_sa_prefix(prefix: &str) -> String {

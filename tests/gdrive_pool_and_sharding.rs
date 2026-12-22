@@ -163,7 +163,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
         let bar_c = barrier.clone();
         handles.push(tokio::spawn(async move {
             bar_c.wait().await;
-            hub_c.get_access_token(&acc_c, false).await
+            hub_c.auth().get_access_token(&acc_c, false).await
         }));
     }
 
@@ -189,7 +189,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
     );
 
     // 2. Warm cache serves immediately without hitting /token.
-    let cached = hub.get_access_token(&acc, false).await.unwrap();
+    let cached = hub.auth().get_access_token(&acc, false).await.unwrap();
     assert_eq!(cached, "oauth_tok_1");
     assert_eq!(state.token_calls.load(Ordering::SeqCst), 1);
 
@@ -206,7 +206,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
         let bar_c = barrier2.clone();
         force_handles.push(tokio::spawn(async move {
             bar_c.wait().await;
-            hub_c.get_access_token(&acc_c, true).await
+            hub_c.auth().get_access_token(&acc_c, true).await
         }));
     }
 
@@ -233,12 +233,13 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
 
     // 4. invalidate_account_cache evicts token so next non-forced call refreshes.
     hub.invalidate_account_cache(&acc.id);
-    let after_inv = hub.get_access_token(&acc, false).await.unwrap();
+    let after_inv = hub.auth().get_access_token(&acc, false).await.unwrap();
     assert_eq!(after_inv, "oauth_tok_3");
     assert_eq!(state.token_calls.load(Ordering::SeqCst), 3);
 
     // 5. exchange_oauth_code happy path and error handling against local /token.
     let (access, refresh, scope) = hub
+        .auth()
         .exchange_oauth_code("cid", "csec", "http://localhost/cb", "auth_code_1")
         .await
         .expect("exchange_oauth_code should succeed");
@@ -251,6 +252,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
         json!({ "error": "invalid_grant", "error_description": "Code expired" }),
     ));
     let err = hub
+        .auth()
         .exchange_oauth_code("cid", "csec", "http://localhost/cb", "expired_code")
         .await
         .unwrap_err();
@@ -351,13 +353,19 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
     sa_untrusted.sa_token_uri = "http://127.0.0.1:9/token".to_string();
 
     // Seeded token is returned directly from cache without touching token_uri.
-    hub.seed_access_token(&sa_untrusted.id, "seeded_sa_tok");
-    let tok = hub.get_access_token(&sa_untrusted, false).await.unwrap();
+    hub.auth()
+        .seed_access_token(&sa_untrusted.id, "seeded_sa_tok");
+    let tok = hub
+        .auth()
+        .get_access_token(&sa_untrusted, false)
+        .await
+        .unwrap();
     assert_eq!(tok, "seeded_sa_tok");
 
     // After invalidation, SA refresh validates token_uri and fails locally without network I/O.
     hub.invalidate_account_cache(&sa_untrusted.id);
     let err = hub
+        .auth()
         .get_access_token(&sa_untrusted, false)
         .await
         .unwrap_err();
@@ -681,9 +689,9 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
     let acc3 = make_oauth_account("acc3", true);
     let pool = [acc1, acc2, acc3];
 
-    hub.seed_access_token("acc1", "tok_acc1");
-    hub.seed_access_token("acc2", "tok_acc2");
-    hub.seed_access_token("acc3", "tok_acc3");
+    hub.auth().seed_access_token("acc1", "tok_acc1");
+    hub.auth().seed_access_token("acc2", "tok_acc2");
+    hub.auth().seed_access_token("acc3", "tok_acc3");
 
     // Scenario A: 429 on acc1 triggers cooldown and rotates to acc2.
     {
@@ -758,8 +766,8 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
 
     // Scenario C: reset_accounts_health restores acc1 (cooling) and acc2 (dead) to healthy.
     hub.reset_accounts_health(&["acc1".to_string(), "acc2".to_string()]);
-    hub.seed_access_token("acc1", "tok_acc1");
-    hub.seed_access_token("acc2", "tok_acc2");
+    hub.auth().seed_access_token("acc1", "tok_acc1");
+    hub.auth().seed_access_token("acc2", "tok_acc2");
     let snaps_reset = hub.get_account_health_snapshots(&pool);
     for id in ["acc1", "acc2"] {
         let s = snaps_reset.iter().find(|s| s.account_id == id).unwrap();
@@ -834,9 +842,9 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
 
     // Scenario E: DownloadQuota confirmed by 2 accounts bails early without touching acc3.
     hub.reset_accounts_health(&["acc1".to_string(), "acc2".to_string(), "acc3".to_string()]);
-    hub.seed_access_token("acc1", "tok_acc1");
-    hub.seed_access_token("acc2", "tok_acc2");
-    hub.seed_access_token("acc3", "tok_acc3");
+    hub.auth().seed_access_token("acc1", "tok_acc1");
+    hub.auth().seed_access_token("acc2", "tok_acc2");
+    hub.auth().seed_access_token("acc3", "tok_acc3");
     mock_state.calls.lock().clear();
     {
         let mut resp = mock_state.responses.lock();
@@ -1536,8 +1544,8 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
     let acc1 = make_oauth_account("acc1", true);
     let acc2 = make_oauth_account("acc2", true);
-    hub.seed_access_token("acc1", "tok_acc1");
-    hub.seed_access_token("acc2", "tok_acc2");
+    hub.auth().seed_access_token("acc1", "tok_acc1");
+    hub.auth().seed_access_token("acc2", "tok_acc2");
 
     let progress_calls = Arc::new(AtomicUsize::new(0));
     let progress_clone = progress_calls.clone();
@@ -1693,7 +1701,7 @@ async fn test_job_control_pause_resume_and_sharded_pull_cancellation_propagation
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
     let acc = make_oauth_account("acc_cancel", true);
-    hub.seed_access_token("acc_cancel", "tok_cancel");
+    hub.auth().seed_access_token("acc_cancel", "tok_cancel");
 
     let pull_parent = Arc::new(JobControl::new());
     let pull_child = Arc::new(JobControl::new());
@@ -1764,7 +1772,7 @@ async fn test_sharded_incomplete_search_unordered_retry_and_hard_fail() {
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &retry_url, &retry_url).unwrap();
     let acc = make_oauth_account("acc_inc_retry", true);
-    hub.seed_access_token(&acc.id, "tok_inc_retry");
+    hub.auth().seed_access_token(&acc.id, "tok_inc_retry");
 
     let res = hub
         .pull_full_drive_tree_pooled(
@@ -1818,7 +1826,9 @@ async fn test_sharded_incomplete_search_unordered_retry_and_hard_fail() {
 
     let fail_hub = GoogleDriveHub::new_with_base_urls("", 500.0, &fail_url, &fail_url).unwrap();
     let fail_acc = make_oauth_account("acc_inc_fail", true);
-    fail_hub.seed_access_token(&fail_acc.id, "tok_inc_fail");
+    fail_hub
+        .auth()
+        .seed_access_token(&fail_acc.id, "tok_inc_fail");
 
     let err = fail_hub
         .pull_full_drive_tree_pooled(
@@ -1898,7 +1908,9 @@ async fn test_sharded_dynamic_bisection_and_non_monotonic_suppression() {
 
     let split_hub = GoogleDriveHub::new_with_base_urls("", 500.0, &split_url, &split_url).unwrap();
     let acc_split = make_oauth_account("acc_split", true);
-    split_hub.seed_access_token(&acc_split.id, "tok_split");
+    split_hub
+        .auth()
+        .seed_access_token(&acc_split.id, "tok_split");
 
     let split_res = split_hub
         .pull_full_drive_tree_pooled(
@@ -1955,7 +1967,7 @@ async fn test_sharded_dynamic_bisection_and_non_monotonic_suppression() {
 
     let nm_hub = GoogleDriveHub::new_with_base_urls("", 500.0, &nm_url, &nm_url).unwrap();
     let acc_nm = make_oauth_account("acc_non_mono", true);
-    nm_hub.seed_access_token(&acc_nm.id, "tok_non_mono");
+    nm_hub.auth().seed_access_token(&acc_nm.id, "tok_non_mono");
 
     let nm_res = nm_hub
         .pull_full_drive_tree_pooled(
@@ -2030,7 +2042,7 @@ async fn test_shared_drive_live_calibration_scale_up_plateau_lock_and_scale_down
 
     let mut acc = make_oauth_account("acc_cal_plateau", true);
     acc.qps_limit = None;
-    hub.seed_access_token(&acc.id, "tok_cal_plateau");
+    hub.auth().seed_access_token(&acc.id, "tok_cal_plateau");
 
     let logs = Arc::new(Mutex::new(Vec::<String>::new()));
     let logs_cb = logs.clone();
@@ -2129,8 +2141,8 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
     let mut acc2 = make_oauth_account("acc_cal_rl_2", true);
     acc1.qps_limit = Some(500.0);
     acc2.qps_limit = Some(500.0);
-    hub.seed_access_token(&acc1.id, "tok_cal_rl_1");
-    hub.seed_access_token(&acc2.id, "tok_cal_rl_2");
+    hub.auth().seed_access_token(&acc1.id, "tok_cal_rl_1");
+    hub.auth().seed_access_token(&acc2.id, "tok_cal_rl_2");
 
     let logs = Arc::new(Mutex::new(Vec::<String>::new()));
     let logs_cb = logs.clone();
@@ -2253,8 +2265,8 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
     let hub1 = GoogleDriveHub::new_with_base_urls("", 500.0, &failover_url, &failover_url).unwrap();
     let p1 = make_oauth_account("probe_acc1", true);
     let p2 = make_oauth_account("probe_acc2", true);
-    hub1.seed_access_token(&p1.id, "tok_p1");
-    hub1.seed_access_token(&p2.id, "tok_p2");
+    hub1.auth().seed_access_token(&p1.id, "tok_p1");
+    hub1.auth().seed_access_token(&p2.id, "tok_p2");
 
     let res1 = hub1
         .pull_full_drive_tree_pooled(
@@ -2323,9 +2335,10 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
     let primary_acc = make_oauth_account("probe_primary", true);
     let pool_a = make_oauth_account("probe_pool_a", true);
     let pool_b = make_oauth_account("probe_pool_b", true);
-    hub2.seed_access_token(&primary_acc.id, "tok_primary");
-    hub2.seed_access_token(&pool_a.id, "tok_pool_a");
-    hub2.seed_access_token(&pool_b.id, "tok_pool_b");
+    hub2.auth()
+        .seed_access_token(&primary_acc.id, "tok_primary");
+    hub2.auth().seed_access_token(&pool_a.id, "tok_pool_a");
+    hub2.auth().seed_access_token(&pool_b.id, "tok_pool_b");
 
     let res2 = hub2
         .pull_full_drive_tree_pooled(
@@ -2393,9 +2406,10 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
     let t_primary = make_oauth_account("term_primary", true);
     let t1 = make_oauth_account("term_acc1", true);
     let t2 = make_oauth_account("term_acc2", true);
-    hub3.seed_access_token(&t_primary.id, "tok_term_primary");
-    hub3.seed_access_token(&t1.id, "tok_term_1");
-    hub3.seed_access_token(&t2.id, "tok_term_2");
+    hub3.auth()
+        .seed_access_token(&t_primary.id, "tok_term_primary");
+    hub3.auth().seed_access_token(&t1.id, "tok_term_1");
+    hub3.auth().seed_access_token(&t2.id, "tok_term_2");
 
     let term_err = hub3
         .pull_full_drive_tree_pooled(
@@ -2459,7 +2473,7 @@ async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
     let acc = make_oauth_account("acc_ctrl", true);
-    hub.seed_access_token(&acc.id, "tok_ctrl");
+    hub.auth().seed_access_token(&acc.id, "tok_ctrl");
 
     // Mid-pagination HTTP 400 after page one translates to the expired-cursor error message.
     state
@@ -2612,8 +2626,8 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
     let writer = make_oauth_account("acc_writer", false);
     let pool = [viewer.clone(), writer.clone()];
     let empty = HashSet::new();
-    hub.seed_access_token(&viewer.id, "tok_viewer");
-    hub.seed_access_token(&writer.id, "tok_writer");
+    hub.auth().seed_access_token(&viewer.id, "tok_viewer");
+    hub.auth().seed_access_token(&writer.id, "tok_writer");
 
     // Write 403 fails over to writer, blocks viewer for writes on d1, and keeps viewer eligible for reads.
     let ctx = PoolCallCtx {

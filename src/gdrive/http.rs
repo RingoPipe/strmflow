@@ -1,4 +1,4 @@
-use super::{AbortReason, ControlledJsonOutcome, GoogleDriveHub, RequestAbortCtx};
+use super::{AbortReason, ControlledJsonOutcome, HubInner, RequestAbortCtx};
 use crate::models::GoogleAccount;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -225,9 +225,9 @@ pub(in crate::gdrive) struct UnrestrictedPostOptions<'a> {
     pub abort_ctx: Option<RequestAbortCtx<'a>>,
 }
 
-impl GoogleDriveHub {
+impl HubInner {
     fn effective_rate_interval(&self, acc: &GoogleAccount) -> Duration {
-        let default_qps = f64::from_bits(self.inner.qps_limit.load(Ordering::Acquire));
+        let default_qps = f64::from_bits(self.qps_limit.load(Ordering::Acquire));
         let qps = acc.qps_limit.unwrap_or(default_qps).clamp(0.2, 500.0);
         Duration::from_secs_f64(1.0 / qps)
     }
@@ -248,7 +248,7 @@ impl GoogleDriveHub {
         }
         let wait_started = Instant::now();
         let pacer = {
-            let mut slots = self.inner.account_slots.lock();
+            let mut slots = self.account_slots.lock();
             slots
                 .entry(acc.id.clone())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(Instant::now())))
@@ -300,7 +300,7 @@ impl GoogleDriveHub {
     }
 
     pub(in crate::gdrive) fn compute_backoff_duration(&self, default_ms: u64) -> Duration {
-        if let Some(override_ms) = *self.inner.retry_backoff_override_ms.read() {
+        if let Some(override_ms) = *self.retry_backoff_override_ms.read() {
             return Duration::from_millis(override_ms);
         }
         Duration::from_millis(default_ms)
@@ -355,7 +355,7 @@ impl GoogleDriveHub {
             {
                 return Ok(ControlledJsonOutcome::Aborted(reason));
             }
-            let token = self.get_access_token(acc, false).await?;
+            let token = self.auth().get_access_token(acc, false).await?;
 
             let mut req_builder = client
                 .request(spec.method.clone(), spec.url)
@@ -579,7 +579,7 @@ impl GoogleDriveHub {
                         && attempt + 1 < max_attempts
                     {
                         crate::metrics::record_gdrive_retry(method_label, "401");
-                        if let Err(refresh_err) = self.get_access_token(acc, true).await {
+                        if let Err(refresh_err) = self.auth().get_access_token(acc, true).await {
                             tracing::warn!(
                                 account_id = %acc.id,
                                 method = method_label,

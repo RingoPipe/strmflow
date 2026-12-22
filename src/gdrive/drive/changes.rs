@@ -154,8 +154,8 @@ impl GoogleDriveHub {
             if !page_token.is_empty() {
                 q.push(("pageToken", page_token.clone()));
             }
-            let drives_url = self.api_url("/drive/v3/drives");
-            let val = self.get_json_with_retry(acc, &drives_url, &q).await?;
+            let drives_url = self.inner.api_url("/drive/v3/drives");
+            let val = self.inner.get_json_with_retry(acc, &drives_url, &q).await?;
             if let Some(arr) = val.get("drives").and_then(|v| v.as_array()) {
                 for item in arr {
                     if let (Some(id), Some(name)) = (
@@ -177,7 +177,7 @@ impl GoogleDriveHub {
             if page_token.is_empty() {
                 break;
             }
-            self.sleep_list_delay(None).await;
+            self.inner.sleep_list_delay(None).await;
         }
         Ok(out)
     }
@@ -192,8 +192,11 @@ impl GoogleDriveHub {
         if is_team_drive && drive_id != "root" {
             q.push(("driveId", drive_id.to_string()));
         }
-        let start_token_url = self.drive_v3_url("/changes/startPageToken");
-        let val = self.get_json_with_retry(acc, &start_token_url, &q).await?;
+        let start_token_url = self.inner.drive_v3_url("/changes/startPageToken");
+        let val = self
+            .inner
+            .get_json_with_retry(acc, &start_token_url, &q)
+            .await?;
         val.get("startPageToken")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
@@ -212,7 +215,7 @@ impl GoogleDriveHub {
         if file_id.trim().is_empty() || file_id == drive_id {
             return Ok(None);
         }
-        let url = self.api_url(&format!(
+        let url = self.inner.api_url(&format!(
             "/drive/v3/files/{}",
             percent_encoding::utf8_percent_encode(file_id, percent_encoding::NON_ALPHANUMERIC)
         ));
@@ -224,7 +227,7 @@ impl GoogleDriveHub {
                     .to_string(),
             ),
         ];
-        match self.get_json_with_retry(acc, &url, &q).await {
+        match self.inner.get_json_with_retry(acc, &url, &q).await {
             Ok(val) => {
                 if val
                     .get("trashed")
@@ -307,8 +310,11 @@ impl GoogleDriveHub {
                 q.push(("restrictToMyDrive", "true".to_string()));
             }
 
-            let changes_url = self.drive_v3_url("/changes");
-            let val = self.get_json_with_retry(acc, &changes_url, &q).await?;
+            let changes_url = self.inner.drive_v3_url("/changes");
+            let val = self
+                .inner
+                .get_json_with_retry(acc, &changes_url, &q)
+                .await?;
             pages += 1;
             if let Some(arr) = val.get("changes").and_then(|v| v.as_array()) {
                 for ch in arr {
@@ -358,7 +364,7 @@ impl GoogleDriveHub {
                         }
                     }
                     page_token = npt.to_string();
-                    self.sleep_list_delay(None).await;
+                    self.inner.sleep_list_delay(None).await;
                     continue;
                 }
             }
@@ -382,7 +388,7 @@ impl GoogleDriveHub {
             q.push(("driveId", req.drive_id.to_string()));
         }
 
-        let watch_url = self.api_url("/drive/v3/changes/watch");
+        let watch_url = self.inner.api_url("/drive/v3/changes/watch");
         let mut channel_id = String::new();
         let mut exp_ms = 0i64;
         let mut build_body = || {
@@ -397,6 +403,7 @@ impl GoogleDriveHub {
             })
         };
         let val = self
+            .inner
             .post_json_unrestricted_with_retry(
                 acc,
                 &watch_url,
@@ -491,15 +498,16 @@ impl GoogleDriveHub {
             q.push(("driveId", drive_id.to_string()));
         }
 
-        let watch_url = self.api_url("/drive/v3/changes/watch");
+        let watch_url = self.inner.api_url("/drive/v3/changes/watch");
         let mut attempt = 0u8;
         loop {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, attempt > 0).await?;
+            self.inner.acquire_rate_slot_for(acc).await;
+            let token = self.inner.auth().get_access_token(acc, attempt > 0).await?;
             let channel_id = uuid::Uuid::new_v4().to_string();
             let exp_ms = (chrono::Utc::now().timestamp() + 6 * 86400 + 12 * 3600) * 1000;
 
             let resp = self
+                .inner
                 .get_client()
                 .post(&watch_url)
                 .bearer_auth(&token)
@@ -526,7 +534,7 @@ impl GoogleDriveHub {
                 || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
                 || status == reqwest::StatusCode::FORBIDDEN
             {
-                self.parse_retry_after_headers(resp.headers())
+                self.inner.parse_retry_after_headers(resp.headers())
             } else {
                 None
             };
@@ -544,7 +552,7 @@ impl GoogleDriveHub {
                     };
                 if is_rate_limit {
                     if let Some(ra) = retry_after {
-                        self.apply_retry_after_cooldown(&acc.id, ra);
+                        self.inner.apply_retry_after_cooldown(&acc.id, ra);
                     }
                 }
                 tracing::warn!(
@@ -580,26 +588,27 @@ impl GoogleDriveHub {
         if channel_id.is_empty() || resource_id.is_empty() {
             return Ok(());
         }
-        let stop_url = self.api_url("/drive/v3/channels/stop");
+        let stop_url = self.inner.api_url("/drive/v3/channels/stop");
         let body = json!({
             "id": channel_id,
             "resourceId": resource_id,
         });
-        self.post_json_unrestricted_with_retry(
-            acc,
-            &stop_url,
-            &[],
-            crate::gdrive::http::RetryJsonBody::Static(&body),
-            crate::gdrive::http::UnrestrictedPostOptions {
-                max_attempts,
-                retry_transient,
-                max_retry_delay,
-                response_mode: RetryResponseMode::EmptyOrNotFoundSuccess,
-                exhaust_label: "Google Drive Watch Stop",
-                abort_ctx: None,
-            },
-        )
-        .await?;
+        self.inner
+            .post_json_unrestricted_with_retry(
+                acc,
+                &stop_url,
+                &[],
+                crate::gdrive::http::RetryJsonBody::Static(&body),
+                crate::gdrive::http::UnrestrictedPostOptions {
+                    max_attempts,
+                    retry_transient,
+                    max_retry_delay,
+                    response_mode: RetryResponseMode::EmptyOrNotFoundSuccess,
+                    exhaust_label: "Google Drive Watch Stop",
+                    abort_ctx: None,
+                },
+            )
+            .await?;
         Ok(())
     }
 
