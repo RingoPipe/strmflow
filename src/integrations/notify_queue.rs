@@ -2191,7 +2191,11 @@ mod tests {
     #[tokio::test]
     async fn test_finalize_flushed_emby_batch_preserves_multiversion_suppression_and_extra_pathless_payloads(
     ) {
-        use axum::{extract::Query, routing::get, Json};
+        use axum::{
+            extract::{Path, Query},
+            routing::get,
+            Json,
+        };
         use std::collections::HashMap;
 
         // Verify merge_emby_cards never copies incoming specs into cleared suppressed fields.
@@ -2214,54 +2218,97 @@ mod tests {
 
         let items_calls = Arc::new(AtomicUsize::new(0));
         let batch_ids_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let ancestors_ids_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let virtual_folders_calls = Arc::new(AtomicUsize::new(0));
+        let mp_recognize_calls = Arc::new(AtomicUsize::new(0));
         let items_calls_srv = Arc::clone(&items_calls);
         let batch_ids_srv = Arc::clone(&batch_ids_seen);
+        let ancestors_ids_srv = Arc::clone(&ancestors_ids_seen);
+        let virtual_folders_srv = Arc::clone(&virtual_folders_calls);
+        let mp_recognize_srv = Arc::clone(&mp_recognize_calls);
 
-        let app = Router::new().route(
-            "/emby/Items",
-            get(move |Query(q): Query<HashMap<String, String>>| {
-                let items_calls = Arc::clone(&items_calls_srv);
-                let batch_ids_seen = Arc::clone(&batch_ids_srv);
-                async move {
-                    items_calls.fetch_add(1, Ordering::SeqCst);
-                    let ids = q.get("Ids").cloned().unwrap_or_default();
-                    batch_ids_seen.lock().push(ids.clone());
-                    let mut items = Vec::new();
-                    if ids.contains("ep-mv-flush") {
-                        items.push(serde_json::json!({
-                            "Id": "ep-mv-flush",
-                            "Type": "Episode",
-                            "MediaSources": [
-                                { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm" },
-                                { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.NC-Raws.strm" }
-                            ]
-                        }));
+        let app = Router::new()
+            .route(
+                "/emby/Items",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let items_calls = Arc::clone(&items_calls_srv);
+                    let batch_ids_seen = Arc::clone(&batch_ids_srv);
+                    async move {
+                        items_calls.fetch_add(1, Ordering::SeqCst);
+                        let ids = q.get("Ids").cloned().unwrap_or_default();
+                        batch_ids_seen.lock().push(ids.clone());
+                        let mut items = Vec::new();
+                        if ids.contains("ep-mv-flush") {
+                            items.push(serde_json::json!({
+                                "Id": "ep-mv-flush",
+                                "Type": "Episode",
+                                "MediaSources": [
+                                    { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm" },
+                                    { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.NC-Raws.strm" }
+                                ]
+                            }));
+                        }
+                        if ids.contains("ep-pathless-1") {
+                            items.push(serde_json::json!({
+                                "Id": "ep-pathless-1",
+                                "Type": "Episode",
+                                "Path": "/mnt/anime/Show/Season 1/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm"
+                            }));
+                        }
+                        if ids.contains("ep-pathless-2") {
+                            items.push(serde_json::json!({
+                                "Id": "ep-pathless-2",
+                                "Type": "Episode",
+                                "Path": "/mnt/anime/Show/Season 1/Show S01E02 1080p.WEB-DL.HEVC.LoliHouse.strm"
+                            }));
+                        }
+                        if ids.contains("ep-pathless-3") {
+                            items.push(serde_json::json!({
+                                "Id": "ep-pathless-3",
+                                "Type": "Episode",
+                                "Path": "/mnt/anime/Show/Season 1/Show S01E03 1080p.WEB-DL.HEVC.NC-Raws.strm"
+                            }));
+                        }
+                        Json(serde_json::json!({ "Items": items }))
                     }
-                    if ids.contains("ep-pathless-1") {
-                        items.push(serde_json::json!({
-                            "Id": "ep-pathless-1",
-                            "Type": "Episode",
-                            "Path": "/mnt/anime/Show/Season 1/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm"
-                        }));
+                }),
+            )
+            .route(
+                "/emby/Items/:id/Ancestors",
+                get(move |Path(id): Path<String>| {
+                    let ancestors_ids_seen = Arc::clone(&ancestors_ids_srv);
+                    async move {
+                        ancestors_ids_seen.lock().push(id);
+                        Json(serde_json::json!([{
+                            "Type": "CollectionFolder",
+                            "Name": "Anime"
+                        }]))
                     }
-                    if ids.contains("ep-pathless-2") {
-                        items.push(serde_json::json!({
-                            "Id": "ep-pathless-2",
-                            "Type": "Episode",
-                            "Path": "/mnt/anime/Show/Season 1/Show S01E02 1080p.WEB-DL.HEVC.LoliHouse.strm"
-                        }));
+                }),
+            )
+            .route(
+                "/emby/Library/VirtualFolders",
+                get(move || {
+                    let virtual_folders_calls = Arc::clone(&virtual_folders_srv);
+                    async move {
+                        virtual_folders_calls.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!([]))
                     }
-                    if ids.contains("ep-pathless-3") {
-                        items.push(serde_json::json!({
-                            "Id": "ep-pathless-3",
-                            "Type": "Episode",
-                            "Path": "/mnt/anime/Show/Season 1/Show S01E03 1080p.WEB-DL.HEVC.NC-Raws.strm"
-                        }));
+                }),
+            )
+            .route(
+                "/api/v1/media/recognize",
+                get(move || {
+                    let mp_recognize_calls = Arc::clone(&mp_recognize_srv);
+                    async move {
+                        mp_recognize_calls.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!({
+                            "meta_info": {},
+                            "media_info": {}
+                        }))
                     }
-                    Json(serde_json::json!({ "Items": items }))
-                }
-            }),
-        );
+                }),
+            );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2273,6 +2320,14 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.telegram.emby_aggregate_window_secs = 2;
         cfg.telegram.emby_poster_style = "none".into();
+        cfg.moviepilot = crate::models::MoviePilotConfig {
+            enabled: true,
+            host: format!("http://{}", addr),
+            api_key: "mp-key".into(),
+            enable_recognize_fallback: true,
+            timeout_seconds: 5,
+            ..Default::default()
+        };
         cfg.emby_servers = vec![crate::models::EmbyServerConfig {
             id: "srv-flush-test".into(),
             name: "MockEmby".into(),
@@ -2397,6 +2452,9 @@ mod tests {
         };
         items_calls.store(0, Ordering::SeqCst);
         batch_ids_seen.lock().clear();
+        ancestors_ids_seen.lock().clear();
+        virtual_folders_calls.store(0, Ordering::SeqCst);
+        mp_recognize_calls.store(0, Ordering::SeqCst);
         enqueue_deferred_emby_media_with_debounce(&disp, mk_pathless_input(1, "ep-pathless-1"));
         enqueue_deferred_emby_media_with_debounce(&disp, mk_pathless_input(2, "ep-pathless-2"));
         enqueue_deferred_emby_media_with_debounce(&disp, mk_pathless_input(3, "ep-pathless-3"));
@@ -2438,6 +2496,24 @@ mod tests {
                 .any(|ids| ids == "ep-pathless-2,ep-pathless-3"),
             "expected extra IDs to be queried in a single batched Ids parameter, got: {:?}",
             batch_ids_seen.lock()
+        );
+        let ancestor_ids = ancestors_ids_seen.lock().clone();
+        assert!(
+            ancestor_ids.len() <= 1
+                && !ancestor_ids
+                    .iter()
+                    .any(|id| id == "ep-pathless-2" || id == "ep-pathless-3"),
+            "extra pathless episodes must not trigger /emby/Items/:id/Ancestors fanout, got: {:?}",
+            ancestor_ids
+        );
+        assert!(
+            virtual_folders_calls.load(Ordering::SeqCst) <= 1,
+            "extra pathless episodes must not trigger /emby/Library/VirtualFolders fanout"
+        );
+        assert!(
+            mp_recognize_calls.load(Ordering::SeqCst) <= 1,
+            "extra pathless episodes must not trigger MoviePilot recognize fanout, got: {}",
+            mp_recognize_calls.load(Ordering::SeqCst)
         );
         assert_eq!(out_pathless.episode_label, "S01 E01-E03");
         assert_eq!(out_pathless.resolution, "1080p");
