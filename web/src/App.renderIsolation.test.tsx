@@ -302,7 +302,7 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
     expect(renderCounts.filePanes.right).toBe(baselineRight);
 
     // 3. Unrelated App state change (dark mode toggle) -> zero re-renders of FileManagerPanel or panes
-    await user.click(screen.getByRole('button', { name: /切换深色主题|切换浅色主题/ }));
+    await user.click(screen.getByRole('button', { name: /切深色\s*主题|切浅色\s*主题/ }));
     expect(renderCounts.fileManager).toBe(baselinePanel);
     expect(renderCounts.filePanes.left).toBe(baselineLeft);
     expect(renderCounts.filePanes.right).toBe(baselineRight);

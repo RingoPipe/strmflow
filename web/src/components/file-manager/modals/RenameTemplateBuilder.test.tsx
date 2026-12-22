@@ -98,7 +98,11 @@ describe('RenameTemplateBuilder', () => {
     ) as FmRenameTemplateToken[];
     expect(afterTextEdit.some((t) => t.kind === 'text' && t.value === ' _ ')).toBe(true);
 
-    const yearChip = screen.getByRole('button', { name: '变量积木：年份（可选）' });
+    const yearChip = screen.getByRole('button', {
+      name: /^变量积木：\s*␣\(\s*年份\s*\)\s*（可选）$/,
+    });
+    expect(yearChip).not.toHaveAttribute('aria-label');
+    expect(yearChip.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     await user.click(yearChip);
     const prefixInput = screen.getByLabelText('积木前缀连接符');
     const suffixInput = screen.getByLabelText('积木后缀连接符');
@@ -115,7 +119,9 @@ describe('RenameTemplateBuilder', () => {
     expect(editedYear).toMatchObject({ prefix: ' [', suffix: ']', optional: false });
 
     // Deselect chip by clicking again
-    await user.click(screen.getByRole('button', { name: '变量积木：年份（必填）' }));
+    await user.click(
+      screen.getByRole('button', { name: /^变量积木：\s*␣\[\s*年份\s*\]\s*（必填）$/ })
+    );
     expect(screen.queryByLabelText('积木前缀连接符')).not.toBeInTheDocument();
   });
 
@@ -131,7 +137,9 @@ describe('RenameTemplateBuilder', () => {
       />
     );
 
-    const yearChip = screen.getByRole('button', { name: '变量积木：年份（可选）' });
+    const yearChip = screen.getByRole('button', {
+      name: /^变量积木：\s*␣\(\s*年份\s*\)\s*（可选）$/,
+    });
     await user.click(yearChip);
 
     const moveLeftBtn = screen.getByRole('button', { name: '向左移动积木' });
@@ -148,22 +156,28 @@ describe('RenameTemplateBuilder', () => {
       screen.getByTestId('tokens-json').textContent ?? '[]'
     ) as FmRenameTemplateToken[];
     expect(afterLeft.map((t) => t.value)).toEqual(['year', 'title', 'ext']);
-    expect(screen.getByRole('button', { name: '变量积木：年份（可选）' })).toHaveFocus();
+    expect(
+      screen.getByRole('button', { name: /^变量积木：\s*␣\(\s*年份\s*\)\s*（可选）$/ })
+    ).toHaveFocus();
 
     await user.click(screen.getByRole('button', { name: '向右移动积木' }));
     const afterRight = JSON.parse(
       screen.getByTestId('tokens-json').textContent ?? '[]'
     ) as FmRenameTemplateToken[];
     expect(afterRight.map((t) => t.value)).toEqual(['title', 'year', 'ext']);
-    expect(screen.getByRole('button', { name: '变量积木：年份（可选）' })).toHaveFocus();
+    expect(
+      screen.getByRole('button', { name: /^变量积木：\s*␣\(\s*年份\s*\)\s*（可选）$/ })
+    ).toHaveFocus();
 
     await user.click(screen.getByRole('button', { name: '删除积木' }));
-    expect(screen.getByRole('button', { name: '变量积木：文件扩展名（必填）' })).toHaveFocus();
+    expect(
+      screen.getByRole('button', { name: /^变量积木：\s*文件扩展名\s*（必填）$/ })
+    ).toHaveFocus();
 
     // Delete remaining chips until empty and verify focus returns to trigger
-    await user.click(screen.getByRole('button', { name: '变量积木：标题（必填）' }));
+    await user.click(screen.getByRole('button', { name: /^变量积木：\s*标题\s*（必填）$/ }));
     await user.click(screen.getByRole('button', { name: '删除积木' }));
-    await user.click(screen.getByRole('button', { name: '变量积木：文件扩展名（必填）' }));
+    await user.click(screen.getByRole('button', { name: /^变量积木：\s*文件扩展名\s*（必填）$/ }));
     await user.click(screen.getByRole('button', { name: '删除积木' }));
     expect(screen.getByRole('button', { name: /插入变量/ })).toHaveFocus();
   });
@@ -179,8 +193,8 @@ describe('RenameTemplateBuilder', () => {
       />
     );
 
-    const titleChip = screen.getByRole('button', { name: '变量积木：标题（必填）' });
-    const extChip = screen.getByRole('button', { name: '变量积木：文件扩展名（必填）' });
+    const titleChip = screen.getByRole('button', { name: /^变量积木：\s*标题\s*（必填）$/ });
+    const extChip = screen.getByRole('button', { name: /^变量积木：\s*文件扩展名\s*（必填）$/ });
 
     const setData = vi.fn();
     const getData = vi.fn(() => '0');
@@ -208,7 +222,9 @@ describe('RenameTemplateBuilder', () => {
       />
     );
 
-    const yearChip = screen.getByRole('button', { name: '变量积木：年份（可选）' });
+    const yearChip = screen.getByRole('button', {
+      name: /^变量积木：\s*␣\(\s*年份\s*\)\s*（可选）$/,
+    });
     for (const payload of ['99', '-1', '   ', 'not-a-number', '1.5']) {
       fireEvent.drop(yearChip, {
         dataTransfer: { getData: () => payload },
@@ -219,9 +235,11 @@ describe('RenameTemplateBuilder', () => {
       screen.getByTestId('tokens-json').textContent ?? '[]'
     ) as FmRenameTemplateToken[];
     expect(afterDrops.map((t) => t.value)).toEqual(['title', 'year', 'ext']);
-    expect(screen.getByRole('button', { name: '变量积木：标题（必填）' })).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: '变量积木：文件扩展名（必填）' })
+      screen.getByRole('button', { name: /^变量积木：\s*标题\s*（必填）$/ })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /^变量积木：\s*文件扩展名\s*（必填）$/ })
     ).toBeInTheDocument();
   });
 
@@ -239,6 +257,31 @@ describe('RenameTemplateBuilder', () => {
     fireEvent.change(screen.getByLabelText('集数偏移'), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText('补零位数'), { target: { value: '4' } });
     expect(screen.getByTestId('ep-meta').textContent).toBe('3:4');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('includes visible S and E prefixes in field chip accessible names without aria-label overrides', async () => {
+    const { container } = render(
+      <BuilderHarness
+        initialTokens={[
+          { kind: 'field', value: 'title', prefix: '', suffix: '', optional: false },
+          { kind: 'field', value: 'season', prefix: 'S', suffix: '', optional: true },
+          { kind: 'field', value: 'episode', prefix: 'E', suffix: '', optional: true },
+        ]}
+      />
+    );
+
+    const seasonChip = screen.getByRole('button', { name: /^变量积木：\s*S\s+季号\s*（可选）$/ });
+    const episodeChip = screen.getByRole('button', { name: /^变量积木：\s*E\s+集数\s*（可选）$/ });
+
+    for (const chip of [seasonChip, episodeChip]) {
+      expect(chip).not.toHaveAttribute('aria-label');
+      expect(chip.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    }
 
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
