@@ -369,4 +369,105 @@ describe('FilePaneRow', () => {
     await user.click(globalPathTrigger);
     expect(mobileHandlers.onOpenEntry).not.toHaveBeenCalled();
   });
+
+  it('wires optional download button, directory drag-and-drop events, and mobile row controls', async () => {
+    const user = userEvent.setup();
+    const dirEntry = makeFmEntry({
+      id: 'dir-1',
+      name: 'Shows',
+      path: '/data/Shows',
+      is_dir: true,
+      media_kind: 'dir',
+      size: 0,
+      modified_time: 1700000000,
+    });
+    const onDownloadEntry = vi.fn();
+    const handlers = { ...makeHandlers(), onDownloadEntry };
+
+    const { unmount } = renderRow({ idx: 2, entry: dirEntry, handlers });
+
+    const downloadBtn = screen.getByRole('button', { name: '打包下载文件夹 Shows' });
+    await user.click(downloadBtn);
+    expect(onDownloadEntry).toHaveBeenCalledWith(dirEntry);
+
+    const row = screen.getByRole('row');
+    fireEvent.dragStart(row);
+    expect(handlers.onRowDragStart).toHaveBeenCalledWith(expect.anything(), 2, dirEntry);
+
+    fireEvent.dragOver(row);
+    expect(handlers.onDragOverTarget).toHaveBeenCalledWith(
+      expect.anything(),
+      'dir:dir-1',
+      '/data/Shows',
+      'dir-1'
+    );
+
+    fireEvent.dragLeave(row, { relatedTarget: document.body });
+    expect(handlers.onClearDropHighlight).toHaveBeenCalledWith('dir:dir-1');
+
+    fireEvent.drop(row);
+    expect(handlers.onDropOnTarget).toHaveBeenCalledWith(expect.anything(), '/data/Shows', 'dir-1');
+
+    fireEvent.dragEnd(row);
+    expect(handlers.onRowDragEnd).toHaveBeenCalled();
+
+    unmount();
+
+    const mobileHandlers = makeHandlers();
+    const { rerender: rerenderMobile } = render(
+      <FilePaneMobileRow
+        idx={4}
+        entry={dirEntry}
+        checked={false}
+        isMenuOpen={false}
+        viewFlags={{
+          compact: false,
+          readOnly: false,
+          isGdrive: false,
+          busyAction: false,
+          showGlobalPath: false,
+        }}
+        handlers={mobileHandlers}
+      />
+    );
+
+    await user.click(screen.getByRole('checkbox', { name: '选择 Shows' }));
+    expect(mobileHandlers.onRowSelect).toHaveBeenCalledWith(
+      4,
+      dirEntry,
+      { ctrlKey: false, metaKey: false, shiftKey: false },
+      true
+    );
+
+    await user.click(screen.getByRole('button', { name: /Shows 文件夹/ }));
+    expect(mobileHandlers.onOpenEntry).toHaveBeenCalledWith(dirEntry);
+
+    const mobileMoreBtn = screen.getByRole('button', { name: '更多操作 Shows' });
+    await user.click(mobileMoreBtn);
+    expect(mobileHandlers.onOpenRowContextMenuFromElement).toHaveBeenCalledWith(
+      mobileMoreBtn,
+      4,
+      dirEntry
+    );
+
+    rerenderMobile(
+      <FilePaneMobileRow
+        idx={4}
+        entry={dirEntry}
+        checked={true}
+        isMenuOpen={true}
+        viewFlags={{
+          compact: false,
+          readOnly: false,
+          isGdrive: false,
+          busyAction: false,
+          showGlobalPath: false,
+        }}
+        handlers={mobileHandlers}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: '更多操作 Shows' }));
+    expect(mobileHandlers.onCloseContextMenu).toHaveBeenCalledWith(true);
+  });
 });
