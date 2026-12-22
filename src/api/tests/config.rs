@@ -3208,7 +3208,7 @@ async fn test_commit_sequence_guard_prevents_stale_runtime_policy_overwrite() {
     newer_logging.log_level = "debug".to_string();
     assert!(state.coord.apply_committed_runtime_policies(
         2,
-        newer_gdrive,
+        Some(newer_gdrive),
         700,
         true,
         &["10.2.0.0/16".to_string()],
@@ -3225,7 +3225,7 @@ async fn test_commit_sequence_guard_prevents_stale_runtime_policy_overwrite() {
     stale_logging.log_level = "warn".to_string();
     assert!(!state.coord.apply_committed_runtime_policies(
         1,
-        stale_gdrive,
+        Some(stale_gdrive),
         100,
         false,
         &[],
@@ -3264,7 +3264,7 @@ async fn test_commit_sequence_guard_prevents_stale_runtime_policy_overwrite() {
     mid_logging.log_level = "info".to_string();
     assert!(state.coord.apply_committed_runtime_policies(
         3,
-        mid_gdrive,
+        Some(mid_gdrive),
         333,
         false,
         &[],
@@ -3277,6 +3277,256 @@ async fn test_commit_sequence_guard_prevents_stale_runtime_policy_overwrite() {
         state.coord.effective_log_level_info(),
         ("warn".to_string(), "warn".to_string(), false)
     );
+
+    // Passing None skips gdrive reconfiguration while still updating list_delay, dispatcher, and logging.
+    let mut none_gdrive_logging = init_cfg.logging.clone();
+    none_gdrive_logging.log_level = "error".to_string();
+    assert!(state.coord.apply_committed_runtime_policies(
+        5,
+        None,
+        444,
+        true,
+        &["10.3.0.0/16".to_string()],
+        none_gdrive_logging,
+        Err("disabled".to_string()),
+    ));
+    assert_eq!(state.coord.gdrive.current_qps_limit(), 15.0);
+    assert_eq!(
+        state.coord.gdrive.current_outbound_policy(),
+        crate::outbound::OutboundPolicy::from_config_and_env(false, &[])
+    );
+    assert_eq!(state.coord.gdrive.list_delay_ms(), 444);
+    assert_eq!(
+        state.coord.dispatcher.current_outbound_policy(),
+        crate::outbound::OutboundPolicy::from_config_and_env(true, &["10.3.0.0/16".to_string()])
+    );
+    assert_eq!(
+        state.coord.effective_log_level_info(),
+        ("error".to_string(), "error".to_string(), false)
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_concurrent_merge_invalid_state_returns_400_without_persisting_or_arming_grace(
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_tmp = tempfile::tempdir().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_merge_invalid");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    init_cfg.strm_defaults.default_strm_output_root.clear();
+    init_cfg.server.public_url = "https://panel.example.com".to_string();
+    init_cfg.server.restrict_to_domain = false;
+    init_cfg.server.gd_webhook_path = "/gd-hook-init".to_string();
+    init_cfg.server.gd_webhook_secret = "secret-init".to_string();
+    init_cfg.server.block_private_outbound = false;
+    init_cfg.google.proxy_url.clear();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    // Request A enables restrict_to_domain and changes gd_webhook_path against the snapshot with public_url set.
+    let mut req_a = redact_config(init_cfg.clone());
+    req_a.server.restrict_to_domain = true;
+    req_a.server.gd_webhook_path = "/gd-hook-a".to_string();
+    req_a.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+
+    let state_a = state.clone();
+    let handle_a = tokio::spawn(async move { put_config(State(state_a), Json(req_a)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!handle_a.is_finished());
+
+    // Request B clears public_url while restrict_to_domain is still false (valid on its own).
+    let mut req_b = redact_config(init_cfg.clone());
+    req_b.server.public_url.clear();
+    let _ = put_config(State(state.clone()), Json(req_b)).await.unwrap();
+    // Clear webhook grace recorded by Request B so we can assert Request A does not arm grace on rejection.
+    *state.webhook_grace.lock() = WebhookGraceState::default();
+
+    drop(held_permits);
+    let err = handle_a.await.unwrap().unwrap_err();
+    assert_eq!(
+        err.0,
+        StatusCode::BAD_REQUEST,
+        "invalid merged config must return HTTP 400 instead of 500"
+    );
+
+    let persisted = state.coord.db.reload_config().await.unwrap();
+    assert!(!persisted.server.restrict_to_domain);
+    assert!(persisted.server.public_url.is_empty());
+    assert_eq!(persisted.server.gd_webhook_path, "/gd-hook-init");
+    assert!(
+        !state
+            .webhook_grace
+            .lock()
+            .matches_grace_path("/gd-hook-init"),
+        "rejected merged config must not arm webhook_grace"
+    );
+
+    // Concurrent merge of block_private_outbound=true + private proxy_url must also return HTTP 400.
+    let held_permits_2 = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+    let base_after_b = state.coord.db.load_config().unwrap();
+    let mut req_proxy = redact_config(base_after_b.clone());
+    req_proxy.google.proxy_url = "http://127.0.0.1:7890".to_string();
+    req_proxy.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+
+    let state_proxy = state.clone();
+    let handle_proxy =
+        tokio::spawn(async move { put_config(State(state_proxy), Json(req_proxy)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!handle_proxy.is_finished());
+
+    let mut req_strict = redact_config(base_after_b);
+    req_strict.server.block_private_outbound = true;
+    let _ = put_config(State(state.clone()), Json(req_strict))
+        .await
+        .unwrap();
+
+    drop(held_permits_2);
+    let proxy_err = handle_proxy.await.unwrap().unwrap_err();
+    assert_eq!(
+        proxy_err.0,
+        StatusCode::BAD_REQUEST,
+        "merged private proxy under strict outbound policy must return HTTP 400"
+    );
+    let persisted_2 = state.coord.db.reload_config().await.unwrap();
+    assert!(persisted_2.server.block_private_outbound);
+    assert!(persisted_2.google.proxy_url.is_empty());
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_origin_change_preserves_explicitly_resubmitted_secrets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    init_cfg.strm_defaults.default_strm_output_root.clear();
+    init_cfg.telegram.api_base_url = "https://tg-a.example.com".to_string();
+    init_cfg.telegram.bot_token = "tg-secret-same".to_string();
+    init_cfg.wechat.proxy_url = "https://wc-a.example.com".to_string();
+    init_cfg.wechat.appsecret = "wc-appsecret-same".to_string();
+    init_cfg.wechat.bot_webhook_key = "wc-botkey-same".to_string();
+    init_cfg.moviepilot.host = "https://mp-a.example.com".to_string();
+    init_cfg.moviepilot.api_key = "mp-key-same".to_string();
+    init_cfg.update.watchtower_url = "https://wt-a.example.com".to_string();
+    init_cfg.update.watchtower_token = "wt-token-same".to_string();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    // Changing origin while explicitly re-submitting the same secret must preserve all five secrets.
+    let mut resubmit = init_cfg.clone();
+    resubmit.telegram.api_base_url = "https://tg-b.example.com".to_string();
+    resubmit.wechat.proxy_url = "https://wc-b.example.com".to_string();
+    resubmit.moviepilot.host = "https://mp-b.example.com".to_string();
+    resubmit.update.watchtower_url = "https://wt-b.example.com".to_string();
+
+    let _ = put_config(State(state.clone()), Json(resubmit))
+        .await
+        .unwrap();
+    let persisted = state.coord.db.reload_config().await.unwrap();
+    assert_eq!(persisted.telegram.api_base_url, "https://tg-b.example.com");
+    assert_eq!(persisted.telegram.bot_token, "tg-secret-same");
+    assert_eq!(persisted.wechat.proxy_url, "https://wc-b.example.com");
+    assert_eq!(persisted.wechat.appsecret, "wc-appsecret-same");
+    assert_eq!(persisted.wechat.bot_webhook_key, "wc-botkey-same");
+    assert_eq!(persisted.moviepilot.host, "https://mp-b.example.com");
+    assert_eq!(persisted.moviepilot.api_key, "mp-key-same");
+    assert_eq!(persisted.update.watchtower_url, "https://wt-b.example.com");
+    assert_eq!(persisted.update.watchtower_token, "wt-token-same");
+
+    // Changing origin with redacted (blank) secrets must still clear them.
+    let mut blank_origin_change = redact_config(persisted);
+    blank_origin_change.telegram.api_base_url = "https://tg-c.example.com".to_string();
+    blank_origin_change.wechat.proxy_url = "https://wc-c.example.com".to_string();
+    blank_origin_change.moviepilot.host = "https://mp-c.example.com".to_string();
+    blank_origin_change.update.watchtower_url = "https://wt-c.example.com".to_string();
+
+    let _ = put_config(State(state.clone()), Json(blank_origin_change))
+        .await
+        .unwrap();
+    let cleared = state.coord.db.reload_config().await.unwrap();
+    assert!(cleared.telegram.bot_token.is_empty());
+    assert!(cleared.wechat.appsecret.is_empty());
+    assert!(cleared.wechat.bot_webhook_key.is_empty());
+    assert!(cleared.moviepilot.api_key.is_empty());
+    assert!(cleared.update.watchtower_token.is_empty());
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_post_commit_diverged_log_dir_revalidates_off_worker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_tmp = tempfile::tempdir().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_post_log");
+    let log_dir_b = strm_tmp.path().join("logs_b");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&log_dir_b).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    init_cfg.strm_defaults.default_strm_output_root.clear();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    let mut req_a = redact_config(init_cfg.clone());
+    req_a.server.debounce_seconds = 33;
+    req_a.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+    let state_a = state.clone();
+    let handle_a = tokio::spawn(async move { put_config(State(state_a), Json(req_a)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!handle_a.is_finished());
+
+    // Update logging.log_dir directly via DB to simulate a concurrent commit completing before Request A.
+    let log_dir_b_str = log_dir_b.to_string_lossy().to_string();
+    let log_dir_for_db = log_dir_b_str.clone();
+    state
+        .coord
+        .db
+        .update_config(move |live| {
+            live.logging.log_dir = log_dir_for_db;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    drop(held_permits);
+    let Json(saved_a) = handle_a.await.unwrap().unwrap();
+    assert_eq!(saved_a.server.debounce_seconds, 33);
+    assert_eq!(saved_a.logging.log_dir, log_dir_b_str);
+    assert_eq!(state.coord.logging_config().log_dir, log_dir_b_str);
 
     state.coord.shutdown_log_writer().await;
 }

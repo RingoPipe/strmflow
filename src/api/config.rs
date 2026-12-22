@@ -1193,13 +1193,13 @@ fn merge_config_diff(
     if tg_base_changed {
         live.telegram.api_base_url = prep_telegram.api_base_url;
     }
+    let tg_origin_changed = tg_base_changed
+        && !telegram_origin_matches(&live.telegram.api_base_url, &prev_live_tg_base);
     if !raw_incoming.telegram.bot_token.trim().is_empty()
-        && prep_telegram.bot_token != existing.telegram.bot_token
+        && (prep_telegram.bot_token != existing.telegram.bot_token || tg_origin_changed)
     {
         live.telegram.bot_token = raw_incoming.telegram.bot_token;
-    } else if tg_base_changed
-        && !telegram_origin_matches(&live.telegram.api_base_url, &prev_live_tg_base)
-    {
+    } else if tg_origin_changed {
         live.telegram.bot_token.clear();
     }
     merge_field(
@@ -1315,14 +1315,14 @@ fn merge_config_diff(
     let wc_origin_changed =
         wc_proxy_changed && !wechat_origin_matches(&live.wechat.proxy_url, &prev_live_wc_proxy);
     if !raw_incoming.wechat.appsecret.trim().is_empty()
-        && prep_wechat.appsecret != existing.wechat.appsecret
+        && (prep_wechat.appsecret != existing.wechat.appsecret || wc_origin_changed)
     {
         live.wechat.appsecret = raw_incoming.wechat.appsecret;
     } else if wc_origin_changed {
         live.wechat.appsecret.clear();
     }
     if !raw_incoming.wechat.bot_webhook_key.trim().is_empty()
-        && prep_wechat.bot_webhook_key != existing.wechat.bot_webhook_key
+        && (prep_wechat.bot_webhook_key != existing.wechat.bot_webhook_key || wc_origin_changed)
     {
         live.wechat.bot_webhook_key = raw_incoming.wechat.bot_webhook_key;
     } else if wc_origin_changed {
@@ -1461,13 +1461,15 @@ fn merge_config_diff(
     if mp_host_changed {
         live.moviepilot.host = prep_moviepilot.host;
     }
+    let mp_origin_changed =
+        mp_host_changed && !target_origin_matches(&live.moviepilot.host, &prev_live_mp_host);
     if raw_incoming.moviepilot.clear_api_key {
         live.moviepilot.api_key.clear();
     } else if !raw_incoming.moviepilot.api_key.trim().is_empty()
-        && prep_moviepilot.api_key != existing.moviepilot.api_key
+        && (prep_moviepilot.api_key != existing.moviepilot.api_key || mp_origin_changed)
     {
         live.moviepilot.api_key = raw_incoming.moviepilot.api_key;
-    } else if mp_host_changed && !target_origin_matches(&live.moviepilot.host, &prev_live_mp_host) {
+    } else if mp_origin_changed {
         live.moviepilot.api_key.clear();
     }
     live.moviepilot.clear_api_key = false;
@@ -1603,15 +1605,15 @@ fn merge_config_diff(
     if wt_url_changed {
         live.update.watchtower_url = prep_update.watchtower_url;
     }
+    let wt_origin_changed =
+        wt_url_changed && !target_origin_matches(&live.update.watchtower_url, &prev_live_wt_url);
     if raw_incoming.update.clear_watchtower_token {
         live.update.watchtower_token.clear();
     } else if !raw_incoming.update.watchtower_token.trim().is_empty()
-        && prep_update.watchtower_token != existing.update.watchtower_token
+        && (prep_update.watchtower_token != existing.update.watchtower_token || wt_origin_changed)
     {
         live.update.watchtower_token = raw_incoming.update.watchtower_token;
-    } else if wt_url_changed
-        && !target_origin_matches(&live.update.watchtower_url, &prev_live_wt_url)
-    {
+    } else if wt_origin_changed {
         live.update.watchtower_token.clear();
     }
     live.update.clear_watchtower_token = false;
@@ -1805,27 +1807,23 @@ async fn put_config_with_query(
     let restore = query.restore;
     let coord_for_db = st.coord.clone();
     let webhook_grace = std::sync::Arc::clone(&st.webhook_grace);
-    let (saved_cfg, (auth_changed, commit_seq, webhook_changed)) = st
+    let (saved_cfg, commit_outcome) = st
         .coord
         .db
-        .update_config(move |live| {
+        .update_config_if_changed(move |live| {
             let prev_public_url = live.server.public_url.trim().to_string();
             let prev_webhook_path = live.server.gd_webhook_path.clone();
             let prev_webhook_secret = live.server.gd_webhook_secret.trim().to_string();
-            let auth_changed = if !restore {
-                let auth_changed =
-                    merge_config_diff(live, cfg, &existing, raw_incoming, hashed_new_password);
-                let merged_policy = crate::outbound::OutboundPolicy::from_config_and_env(
-                    live.server.block_private_outbound,
-                    &live.server.outbound_allowlist,
+            let (candidate, auth_changed) = if !restore {
+                let mut candidate = live.clone();
+                let auth_changed = merge_config_diff(
+                    &mut candidate,
+                    cfg,
+                    &existing,
+                    raw_incoming,
+                    hashed_new_password,
                 );
-                let trimmed_proxy = live.google.proxy_url.trim();
-                if !trimmed_proxy.is_empty() {
-                    merged_policy
-                        .validate_proxy_url(trimmed_proxy)
-                        .map_err(|e| anyhow::anyhow!("google.proxy_url: {}", e))?;
-                }
-                auth_changed
+                (candidate, auth_changed)
             } else {
                 let mut restored =
                     prepare_preserved_config_secrets(raw_incoming, live, false).config;
@@ -1839,9 +1837,12 @@ async fn put_config_with_query(
                     || restored.auth.password != live.auth.password
                     || restored.auth.username != live.auth.username
                     || (!live.auth.enabled && restored.auth.enabled);
-                *live = restored;
-                auth_changed
+                (restored, auth_changed)
             };
+            if let Err(msg) = validate_app_config(&candidate) {
+                return Ok((false, Err(msg)));
+            }
+            *live = candidate;
             let public_url_changed = live.server.public_url.trim() != prev_public_url;
             let path_changed = live.server.gd_webhook_path != prev_webhook_path;
             let secret_changed = live.server.gd_webhook_secret.trim() != prev_webhook_secret;
@@ -1858,33 +1859,53 @@ async fn put_config_with_query(
                 );
             }
             let commit_seq = coord_for_db.next_config_commit_seq();
-            Ok((auth_changed, commit_seq, webhook_changed))
+            Ok((true, Ok((auth_changed, commit_seq, webhook_changed))))
         })
         .await
         .map_err(internal_err)?;
+    let (auth_changed, commit_seq, webhook_changed) =
+        commit_outcome.map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
 
     let final_gdrive = if saved_cfg.google.proxy_url.trim() == prepared_proxy_url
         && saved_cfg.google.qps_limit.to_bits() == prepared_qps_bits
         && saved_cfg.server.block_private_outbound == prepared_block_private
         && saved_cfg.server.outbound_allowlist == prepared_allowlist
     {
-        prepared_gdrive
+        Some(prepared_gdrive)
     } else {
-        st.coord
-            .gdrive
-            .prepare_reconfigure(
-                &saved_cfg.google.proxy_url,
-                saved_cfg.google.qps_limit,
-                saved_cfg.server.block_private_outbound,
-                &saved_cfg.server.outbound_allowlist,
-            )
-            .unwrap_or(prepared_gdrive)
+        match st.coord.gdrive.prepare_reconfigure(
+            &saved_cfg.google.proxy_url,
+            saved_cfg.google.qps_limit,
+            saved_cfg.server.block_private_outbound,
+            &saved_cfg.server.outbound_allowlist,
+        ) {
+            Ok(prepared) => Some(prepared),
+            Err(err) => {
+                tracing::error!(
+                    commit_seq,
+                    error = %err,
+                    "Failed to prepare GoogleDriveHub reconfiguration for committed config; skipping gdrive reconfigure to avoid applying stale policy"
+                );
+                None
+            }
+        }
     };
     let final_validated_log_dir = if saved_cfg.logging.log_dir.trim() == validated_for_log_dir {
         validated_log_dir
-    } else {
+    } else if saved_cfg.logging.log_dir.trim().is_empty() {
         filemanager::validate_log_dir(&st.coord, &saved_cfg.logging.log_dir)
             .map_err(|e| e.to_string())
+    } else {
+        let coord_for_log = st.coord.clone();
+        let saved_log_dir = saved_cfg.logging.log_dir.clone();
+        filemanager::run_blocking_fs(
+            &st.coord,
+            filemanager::BlockingFsTier::Interactive,
+            "校验日志目录",
+            move || filemanager::validate_log_dir(&coord_for_log, &saved_log_dir),
+        )
+        .await
+        .map_err(|e| e.to_string())
     };
     st.coord.apply_committed_runtime_policies(
         commit_seq,

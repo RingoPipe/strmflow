@@ -222,7 +222,7 @@ impl SyncCoordinator {
     pub fn apply_committed_runtime_policies(
         &self,
         commit_seq: u64,
-        prepared_gdrive: crate::gdrive::PreparedGDriveReconfigure,
+        prepared_gdrive: Option<crate::gdrive::PreparedGDriveReconfigure>,
         list_delay_ms: u64,
         block_private_outbound: bool,
         outbound_allowlist: &[String],
@@ -233,7 +233,9 @@ impl SyncCoordinator {
         if commit_seq <= state.last_full_seq {
             return false;
         }
-        self.gdrive.apply_reconfigured(prepared_gdrive);
+        if let Some(prepared) = prepared_gdrive {
+            self.gdrive.apply_reconfigured(prepared);
+        }
         self.gdrive.set_list_delay_ms(list_delay_ms);
         self.dispatcher
             .update_outbound_policy(block_private_outbound, outbound_allowlist);
