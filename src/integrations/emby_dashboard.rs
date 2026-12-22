@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::emby::{EmbyClient, EmbyLibraryBrief, MAX_CONCURRENT_EMBY_SERVERS};
 use super::http::{
-    normalize_base_url, send_measured_deferred, validate_target_url, IntegrationOutcome,
-    IntegrationTarget,
+    classify_reqwest_error, drain_and_discard, normalize_base_url, send_measured_deferred,
+    validate_target_url, IntegrationOutcome, IntegrationTarget, MAX_DRAIN_BYTES,
 };
 use super::IntegrationDispatcher;
 
@@ -18,6 +18,8 @@ const MAX_POSTER_CACHE_ENTRIES: usize = 256;
 const MAX_POSTER_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const POSTER_CACHE_TTL: Duration = Duration::from_secs(1800);
 const DASHBOARD_SNAPSHOT_TTL: Duration = Duration::from_secs(20);
+const DASHBOARD_SNAPSHOT_STALE_FALLBACK_TTL: Duration = Duration::from_secs(300);
+const MAX_SNAPSHOT_FETCH_LOCKS: usize = 32;
 pub(super) const MAX_CONCURRENT_REMOTE_COVER_FETCHES: usize = 6;
 
 type TitlePosterEntry = (String, (String, Option<String>));
@@ -26,6 +28,11 @@ type ServerSnapshot = (
     Vec<EmbyPosterItem>,
     Vec<TitlePosterEntry>,
 );
+
+struct SingleServerSnapshot {
+    snapshot: ServerSnapshot,
+    complete: bool,
+}
 
 pub(super) type DashboardSnapshotValue = (
     Vec<EmbyLibrarySummary>,
@@ -38,18 +45,62 @@ pub(super) struct DashboardSnapshotCache {
     key: String,
     cached_at: Option<Instant>,
     value: Option<DashboardSnapshotValue>,
+    fetch_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    #[cfg(test)]
+    fresh_ttl_override: Option<Duration>,
+    #[cfg(test)]
+    stale_ttl_override: Option<Duration>,
 }
 
 impl DashboardSnapshotCache {
+    fn fresh_ttl(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(ttl) = self.fresh_ttl_override {
+            return ttl;
+        }
+        DASHBOARD_SNAPSHOT_TTL
+    }
+
+    fn stale_ttl(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(ttl) = self.stale_ttl_override {
+            return ttl;
+        }
+        DASHBOARD_SNAPSHOT_STALE_FALLBACK_TTL
+    }
+
     pub(super) fn get_fresh(&self, key: &str) -> Option<DashboardSnapshotValue> {
         if self.key != key {
             return None;
         }
         let cached_at = self.cached_at?;
-        if cached_at.elapsed() <= DASHBOARD_SNAPSHOT_TTL {
+        if cached_at.elapsed() <= self.fresh_ttl() {
             return self.value.clone();
         }
         None
+    }
+
+    pub(super) fn get_stale(&self, key: &str) -> Option<DashboardSnapshotValue> {
+        if self.key != key {
+            return None;
+        }
+        let cached_at = self.cached_at?;
+        if cached_at.elapsed() <= self.stale_ttl() {
+            return self.value.clone();
+        }
+        None
+    }
+
+    pub(super) fn get_fetch_lock(&mut self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        if self.fetch_locks.len() >= MAX_SNAPSHOT_FETCH_LOCKS {
+            self.fetch_locks
+                .retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
+        Arc::clone(
+            self.fetch_locks
+                .entry(key.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     pub(super) fn put(&mut self, key: String, value: DashboardSnapshotValue) {
@@ -62,6 +113,19 @@ impl DashboardSnapshotCache {
         self.key.clear();
         self.cached_at = None;
         self.value = None;
+        self.fetch_locks
+            .retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_ttls_for_test(&mut self, fresh_ttl: Duration, stale_ttl: Duration) {
+        self.fresh_ttl_override = Some(fresh_ttl);
+        self.stale_ttl_override = Some(stale_ttl);
+    }
+
+    #[cfg(test)]
+    pub(super) fn rewind_cached_at_for_test(&mut self, elapsed: Duration) {
+        self.cached_at = Instant::now().checked_sub(elapsed);
     }
 }
 
@@ -198,11 +262,10 @@ async fn fetch_system_info(client: &EmbyClient<'_>) -> Option<serde_json::Value>
         .await
 }
 
-async fn fetch_item_counts(client: &EmbyClient<'_>) -> serde_json::Value {
+async fn fetch_item_counts(client: &EmbyClient<'_>) -> Option<serde_json::Value> {
     client
         .get_json_opt("/emby/Items/Counts", &[], Duration::from_secs(6))
         .await
-        .unwrap_or(serde_json::Value::Null)
 }
 
 async fn fetch_virtual_folders(client: &EmbyClient<'_>) -> Option<Vec<serde_json::Value>> {
@@ -348,7 +411,7 @@ async fn fetch_single_server_snapshot(
     dispatcher: &IntegrationDispatcher,
     srv: EmbyServerConfig,
     limit_per_server: usize,
-) -> Option<ServerSnapshot> {
+) -> Option<SingleServerSnapshot> {
     let client = EmbyClient::from_server(dispatcher, &srv);
     let web_base = if !srv.public_host.trim().is_empty() {
         normalize_base_url(&srv.public_host)
@@ -357,13 +420,15 @@ async fn fetch_single_server_snapshot(
     };
     client.validated_url("/emby/System/Info").ok()?;
 
-    let (info_v, counts, vfolders_v, items_v) = tokio::join!(
+    let (info_v, counts_v, vfolders_v, items_v) = tokio::join!(
         fetch_system_info(&client),
         fetch_item_counts(&client),
         fetch_virtual_folders(&client),
         fetch_latest_poster_items(&client),
     );
     let info = info_v?;
+    let complete = counts_v.is_some() && vfolders_v.is_some() && items_v.is_some();
+    let counts = counts_v.unwrap_or(serde_json::Value::Null);
     let emby_uid = info
         .get("Id")
         .and_then(|v| v.as_str())
@@ -419,7 +484,10 @@ async fn fetch_single_server_snapshot(
         server_wall.truncate(limit_per_server);
     }
 
-    Some((summary, server_wall, server_title_posters))
+    Some(SingleServerSnapshot {
+        snapshot: (summary, server_wall, server_title_posters),
+        complete,
+    })
 }
 
 fn build_snapshot_cache_key(servers: &[EmbyServerConfig], limit_per_server: usize) -> String {
@@ -468,14 +536,85 @@ pub(super) async fn fetch_emby_dashboard_snapshot_cached(
             return hit;
         }
     }
-    let fresh = fetch_emby_dashboard_snapshot(dispatcher, servers, limit_per_server).await;
-    if !fresh.0.is_empty() {
+
+    let flight_lock = dispatcher
+        .dashboard_snapshot_cache
+        .lock()
+        .get_fetch_lock(&cache_key);
+    let _flight_guard = flight_lock.lock().await;
+
+    if !force_refresh {
+        if let Some(hit) = dispatcher
+            .dashboard_snapshot_cache
+            .lock()
+            .get_fresh(&cache_key)
+        {
+            return hit;
+        }
+    }
+
+    let (fresh, complete) =
+        fetch_emby_dashboard_snapshot_with_status(dispatcher, servers, limit_per_server).await;
+    if complete && !fresh.0.is_empty() {
         dispatcher
             .dashboard_snapshot_cache
             .lock()
             .put(cache_key, fresh.clone());
+        return fresh;
     }
+
+    if !complete {
+        if let Some(stale) = dispatcher
+            .dashboard_snapshot_cache
+            .lock()
+            .get_stale(&cache_key)
+        {
+            tracing::warn!(
+                "Emby dashboard snapshot fetch was incomplete; serving stale cached snapshot"
+            );
+            return stale;
+        }
+    }
+
     fresh
+}
+
+async fn fetch_emby_dashboard_snapshot_with_status(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    limit_per_server: usize,
+) -> (DashboardSnapshotValue, bool) {
+    let enabled_servers: Vec<EmbyServerConfig> = servers
+        .iter()
+        .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        .cloned()
+        .collect();
+    let expected_servers = enabled_servers.len();
+
+    let per_server_results: Vec<Option<SingleServerSnapshot>> = stream::iter(enabled_servers)
+        .map(|srv| fetch_single_server_snapshot(dispatcher, srv, limit_per_server))
+        .buffered(MAX_CONCURRENT_EMBY_SERVERS)
+        .collect()
+        .await;
+
+    let mut summaries = Vec::new();
+    let mut latest_items = Vec::new();
+    let mut title_poster_map: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut complete_servers = 0usize;
+    for result in per_server_results.into_iter().flatten() {
+        if result.complete {
+            complete_servers += 1;
+        }
+        let (summary, server_wall, server_title_posters) = result.snapshot;
+        summaries.push(summary);
+        latest_items.extend(server_wall);
+        for (k, v) in server_title_posters {
+            title_poster_map.entry(k).or_insert(v);
+        }
+    }
+    latest_items = dedup_poster_wall_items(latest_items);
+    let complete = expected_servers > 0 && complete_servers == expected_servers;
+    ((summaries, latest_items, title_poster_map), complete)
 }
 
 pub(super) async fn fetch_emby_dashboard_snapshot(
@@ -487,30 +626,9 @@ pub(super) async fn fetch_emby_dashboard_snapshot(
     Vec<EmbyPosterItem>,
     HashMap<String, (String, Option<String>)>,
 ) {
-    let enabled_servers: Vec<EmbyServerConfig> = servers
-        .iter()
-        .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        .cloned()
-        .collect();
-
-    let per_server_results: Vec<Option<ServerSnapshot>> = stream::iter(enabled_servers)
-        .map(|srv| fetch_single_server_snapshot(dispatcher, srv, limit_per_server))
-        .buffered(MAX_CONCURRENT_EMBY_SERVERS)
-        .collect()
-        .await;
-
-    let mut summaries = Vec::new();
-    let mut latest_items = Vec::new();
-    let mut title_poster_map: HashMap<String, (String, Option<String>)> = HashMap::new();
-    for (summary, server_wall, server_title_posters) in per_server_results.into_iter().flatten() {
-        summaries.push(summary);
-        latest_items.extend(server_wall);
-        for (k, v) in server_title_posters {
-            title_poster_map.entry(k).or_insert(v);
-        }
-    }
-    latest_items = dedup_poster_wall_items(latest_items);
-    (summaries, latest_items, title_poster_map)
+    fetch_emby_dashboard_snapshot_with_status(dispatcher, servers, limit_per_server)
+        .await
+        .0
 }
 
 pub(super) fn validate_poster_content_type(raw: Option<&str>) -> Result<&'static str> {
@@ -624,7 +742,9 @@ pub(super) async fn proxy_emby_image_variant(
         .get(&path, &query, Some(Duration::from_secs(10)))
         .await?;
     if !resp.status().is_success() {
-        bail!("Emby {} 拉取失败 HTTP {}", clean_variant, resp.status());
+        let status = resp.status();
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        bail!("Emby {} 拉取失败 HTTP {}", clean_variant, status);
     }
     let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
     let first_ctype = ctype_headers.next();
@@ -684,12 +804,14 @@ pub(super) async fn fetch_cached_image_url_unlocked(
             anyhow::anyhow!("远端图片请求失败: {}", sanitized)
         })?;
     if !resp.status().is_success() {
+        let status = resp.status();
         tracing::warn!(
             target = target.as_str(),
-            status = resp.status().as_u16(),
+            status = status.as_u16(),
             "Remote image request returned non-success status"
         );
-        bail!("远端图片 HTTP {}", resp.status());
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        bail!("远端图片 HTTP {}", status);
     }
     let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
     let first_ctype = ctype_headers.next();
@@ -764,7 +886,7 @@ pub(super) async fn fetch_cached_image_url_unlocked(
             Ok(None) => break,
             Err(e) => {
                 if let Some(m) = pending_metric.take() {
-                    m.record(IntegrationOutcome::AppError);
+                    m.record(classify_reqwest_error(&e));
                 }
                 let sanitized = e.without_url();
                 tracing::warn!(
@@ -883,7 +1005,9 @@ async fn proxy_emby_poster_with_options(
         .get(&path, &query, Some(Duration::from_secs(10)))
         .await?;
     if !resp.status().is_success() {
-        bail!("Emby 海报拉取失败 HTTP {}", resp.status());
+        let status = resp.status();
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        bail!("Emby 海报拉取失败 HTTP {}", status);
     }
 
     let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
@@ -916,6 +1040,9 @@ async fn proxy_emby_poster_with_options(
             );
         }
         bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        bail!("Emby 海报返回空图片");
     }
     dispatcher
         .poster_cache
