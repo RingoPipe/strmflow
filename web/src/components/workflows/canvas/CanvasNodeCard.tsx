@@ -218,8 +218,8 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             aria-hidden="true"
             className={`h-4 w-4 rounded-full border-2 border-surface-card flex items-center justify-center transition-transform ${
               (activeWire && activeWire.sourceId !== node.id) || isPendingTarget
-                ? 'bg-emerald-500 scale-125 ring-4 ring-emerald-500/25'
-                : 'bg-ink-faint group-hover:bg-emerald-500'
+                ? 'bg-indicator-good scale-125 ring-4 ring-indicator-good/25'
+                : 'bg-ink-faint group-hover:bg-indicator-good'
             }`}
           />
         </button>

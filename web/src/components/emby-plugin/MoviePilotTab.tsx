@@ -177,7 +177,7 @@ export function MoviePilotTab({
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="inline-flex items-center gap-1.5 font-medium text-ink-success">
                       <span
-                        className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                        className="h-1.5 w-1.5 rounded-full bg-indicator-good"
                         aria-hidden="true"
                       />
                       {MATCHED_BY_LABEL[parseResult.matched_by] ?? parseResult.matched_by}

@@ -96,10 +96,55 @@ describe('PrecisionPrimitives', () => {
       expect.stringContaining('bg-indicator-bad'),
     ]);
 
+    const statusDots = Array.from(container.querySelectorAll('span.h-1\\.5.w-1\\.5.rounded-full'));
+    expect(statusDots.map((el) => el.className)).toEqual([
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+      expect.stringContaining('bg-indicator-bad'),
+      expect.stringContaining('bg-indicator-neutral'),
+    ]);
+
+    const matrix = screen.getByTestId('delivery-dot-matrix');
+    expect(matrix).toHaveAttribute('role', 'img');
+    expect(matrix).toHaveAttribute('aria-label', '投递状态：正常 1，异常 1，空闲 1');
+    const matrixItems = Array.from(matrix.children);
+    expect(matrixItems[0]).toHaveAttribute('data-state', 'ok');
+    expect(matrixItems[0].className).toContain('rounded-full');
+    expect(matrixItems[0].className).toContain('bg-indicator-good');
+    expect(matrixItems[1]).toHaveAttribute('data-state', 'fail');
+    expect(matrixItems[1].className).toContain('rotate-45');
+    expect(matrixItems[1].className).toContain('bg-indicator-bad');
+    expect(matrixItems[2]).toHaveAttribute('data-state', 'idle');
+    expect(matrixItems[2].className).toContain('border-indicator-neutral');
+
+    const pulseStrip = screen.getByTestId('activity-pulse-strip');
+    expect(pulseStrip).toHaveAttribute('role', 'img');
+    expect(pulseStrip).toHaveAttribute('aria-label', '活动节拍：共 3 个时段，活跃 2，异常 1');
+    const emptyBucket = pulseStrip.querySelector('[data-bucket-state="empty"]') as HTMLElement;
+    const errorBucket = pulseStrip.querySelector('[data-bucket-state="error"]') as HTMLElement;
+    expect(emptyBucket.querySelector('.bg-indicator-neutral')).not.toBeNull();
+    expect(errorBucket.querySelector('.bg-indicator-bad')).not.toBeNull();
+    expect(errorBucket.querySelector('[data-error-cue="true"]')).not.toBeNull();
+
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('generates default accessible summary labels for DeliveryDotMatrix and ActivityPulseStrip when label is omitted', () => {
+    render(
+      <div>
+        <DeliveryDotMatrix states={['ok', 'ok', 'fail', 'idle']} />
+        <ActivityPulseStrip buckets={[{ count: 0 }, { count: 2 }, { count: 4, hasError: true }]} />
+      </div>
+    );
+
+    const matrix = screen.getByRole('img', { name: '投递状态：正常 2，异常 1，空闲 1' });
+    expect(matrix).toBeInTheDocument();
+
+    const strip = screen.getByRole('img', { name: '同步活动节拍：共 3 个时段，活跃 2，异常 1' });
+    expect(strip).toBeInTheDocument();
   });
 
   it('applies column-aware responsive divider classes for columns={2}, columns={3}, and columns={4}', () => {

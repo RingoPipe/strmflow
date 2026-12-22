@@ -267,7 +267,7 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
         />
         <MetricStripCell
           label="通道与端点就绪矩阵"
-          value={<DeliveryDotMatrix states={channelHealthStates} />}
+          value={<DeliveryDotMatrix states={channelHealthStates} label="通道与端点就绪状态" />}
           sub={`共 ${activeChannels + enabledWebhooks} 个活跃目标`}
         />
       </MetricStrip>
