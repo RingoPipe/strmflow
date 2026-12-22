@@ -1,6 +1,7 @@
 use super::{map_cloud_node_row, UPSERT_GD_NODE_SQL};
 use crate::db::{BlockingReadDb, BlockingWriteDb, Database, SQLITE_IN_CHUNK_SIZE};
 use crate::models::CloudNode;
+use crate::path_utils::{sanitize_windows_local_segment, segment_needs_windows_sanitize_fallback};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -17,8 +18,48 @@ const FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL: &str = "SELECT id FROM gd_nodes
        AND is_dir = 1 AND trashed = 0
      LIMIT 1";
 
+const FIND_FOLDER_CHILDREN_BY_PARENT_SQL: &str = "SELECT id, name FROM gd_nodes
+     WHERE drive_id = ?1 AND parent_id = ?2
+       AND is_dir = 1 AND trashed = 0";
+
 fn segment_needs_sanitize_fallback(seg: &str) -> bool {
-    seg == "_" || seg.contains(['\u{FF0F}', '\u{FF3C}', '\u{FF0E}'])
+    segment_needs_sanitize_fallback_with_mode(seg, cfg!(windows))
+}
+
+fn segment_needs_sanitize_fallback_with_mode(seg: &str, windows_fallback: bool) -> bool {
+    seg == "_"
+        || seg.contains(['\u{FF0F}', '\u{FF3C}', '\u{FF0E}'])
+        || (windows_fallback && segment_needs_windows_sanitize_fallback(seg))
+}
+
+fn node_name_matches_segment(node_name: &str, seg: &str, windows_fallback: bool) -> bool {
+    if node_name == seg {
+        return true;
+    }
+    let drive_sanitized = Database::sanitize_drive_segment(node_name);
+    if drive_sanitized == seg {
+        return true;
+    }
+    windows_fallback && sanitize_windows_local_segment(&drive_sanitized) == seg
+}
+
+fn find_folder_child_with_windows_fallback(
+    conn: &Connection,
+    drive_id: &str,
+    parent_id: &str,
+    seg: &str,
+) -> Result<Option<String>> {
+    let mut stmt = conn.prepare_cached(FIND_FOLDER_CHILDREN_BY_PARENT_SQL)?;
+    let rows = stmt.query_map(params![drive_id, parent_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (id, name) = row?;
+        if node_name_matches_segment(&name, seg, true) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 fn query_matching_children_for_parents(
@@ -52,7 +93,7 @@ fn query_matching_children_for_parents(
                 stmt.query_map(rusqlite::params_from_iter(params_iter), map_cloud_node_row)?;
             for r in rows {
                 let node = r?;
-                if Database::sanitize_drive_segment(&node.name) == seg {
+                if node_name_matches_segment(&node.name, seg, cfg!(windows)) {
                     matched.push(node);
                 }
             }
@@ -495,6 +536,15 @@ impl BlockingReadDb {
         drive_id: &str,
         cloud_path: &str,
     ) -> Result<Option<String>> {
+        self.find_folder_id_by_path_with_mode(drive_id, cloud_path, cfg!(windows))
+    }
+
+    pub(crate) fn find_folder_id_by_path_with_mode(
+        &self,
+        drive_id: &str,
+        cloud_path: &str,
+        windows_fallback: bool,
+    ) -> Result<Option<String>> {
         let trimmed = cloud_path.trim().trim_matches('/');
         if trimmed.is_empty() {
             return Ok(Some(drive_id.to_string()));
@@ -505,19 +555,37 @@ impl BlockingReadDb {
             return Ok(None);
         };
         let mut idx = 0;
-        if !segments.is_empty() && segments[0] == root_node.name {
+        if !segments.is_empty()
+            && node_name_matches_segment(&root_node.name, segments[0], windows_fallback)
+        {
             idx = 1;
         }
         let mut cur_id = drive_id.to_string();
         for seg in &segments[idx..] {
-            let sql = if seg.contains('\u{FF0F}') {
-                FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL
+            let next: Option<String> = if windows_fallback {
+                let exact: Option<String> = conn
+                    .query_row(
+                        FIND_FOLDER_CHILD_EXACT_SQL,
+                        params![drive_id, cur_id, seg],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if exact.is_some() {
+                    exact
+                } else if segment_needs_sanitize_fallback_with_mode(seg, true) {
+                    find_folder_child_with_windows_fallback(&conn, drive_id, &cur_id, seg)?
+                } else {
+                    None
+                }
             } else {
-                FIND_FOLDER_CHILD_EXACT_SQL
+                let sql = if seg.contains('\u{FF0F}') {
+                    FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL
+                } else {
+                    FIND_FOLDER_CHILD_EXACT_SQL
+                };
+                conn.query_row(sql, params![drive_id, cur_id, seg], |r| r.get(0))
+                    .optional()?
             };
-            let next: Option<String> = conn
-                .query_row(sql, params![drive_id, cur_id, seg], |r| r.get(0))
-                .optional()?;
             match next {
                 Some(nid) => cur_id = nid,
                 None => return Ok(None),
@@ -530,6 +598,15 @@ impl BlockingReadDb {
         &self,
         drive_id: &str,
         cloud_paths: &[String],
+    ) -> Result<HashMap<String, Option<String>>> {
+        self.find_folder_ids_by_paths_with_mode(drive_id, cloud_paths, cfg!(windows))
+    }
+
+    pub(crate) fn find_folder_ids_by_paths_with_mode(
+        &self,
+        drive_id: &str,
+        cloud_paths: &[String],
+        windows_fallback: bool,
     ) -> Result<HashMap<String, Option<String>>> {
         let mut out: HashMap<String, Option<String>> = HashMap::with_capacity(cloud_paths.len());
         if cloud_paths.is_empty() {
@@ -569,7 +646,10 @@ impl BlockingReadDb {
             }
             let trimmed = cloud_path.trim().trim_matches('/');
             let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-            let idx = usize::from(!segments.is_empty() && segments[0] == root_node.name);
+            let idx = usize::from(
+                !segments.is_empty()
+                    && node_name_matches_segment(&root_node.name, segments[0], windows_fallback),
+            );
             let mut cur_id = drive_id.to_string();
             let mut found = true;
             for seg in &segments[idx..] {
@@ -577,7 +657,18 @@ impl BlockingReadDb {
                 let next = if let Some(cached) = child_cache.get(&key) {
                     cached.clone()
                 } else {
-                    let queried: Option<String> = if seg.contains('\u{FF0F}') {
+                    let queried: Option<String> = if windows_fallback {
+                        let exact: Option<String> = exact_stmt
+                            .query_row(params![drive_id, cur_id, seg], |r| r.get(0))
+                            .optional()?;
+                        if exact.is_some() {
+                            exact
+                        } else if segment_needs_sanitize_fallback_with_mode(seg, true) {
+                            find_folder_child_with_windows_fallback(&conn, drive_id, &cur_id, seg)?
+                        } else {
+                            None
+                        }
+                    } else if seg.contains('\u{FF0F}') {
                         let stmt = match fallback_stmt.as_mut() {
                             Some(s) => s,
                             None => fallback_stmt

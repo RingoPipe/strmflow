@@ -3288,4 +3288,53 @@ mod tests {
         assert_eq!(unix_res.stale_strms.len(), 3);
         assert_eq!(unix_res.local_only_metas.len(), 2);
     }
+
+    #[test]
+    fn test_scan_orphan_files_blocking_windows_sanitized_trailing_entries_zero_churn() {
+        use crate::path_utils::PathLookupMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("win_library");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut validator = ScopedRootValidator::new(&root).unwrap();
+        let strm_rel = "Mission: Impossible/Mr./Title /CON.mkv";
+        let meta_rel = "Mission: Impossible/Mr./Title /NUL.nfo";
+        let expected_strm = validator
+            .target_strm_path_with_mode(strm_rel, true)
+            .unwrap();
+        let expected_meta = validator.safe_join_with_mode(meta_rel, true).unwrap();
+
+        std::fs::create_dir_all(expected_strm.parent().unwrap()).unwrap();
+        std::fs::write(
+            &expected_strm,
+            b"http://example.com/d/Mission%3A%20Impossible/Mr./Title%20/CON.mkv",
+        )
+        .unwrap();
+        std::fs::write(&expected_meta, b"<movie/>").unwrap();
+
+        let mut expected_strms = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        expected_strms.insert(&expected_strm);
+        let mut expected_metas = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        expected_metas.insert(&expected_meta);
+
+        let roots = vec![(root.clone(), "/Drive/Library".to_string())];
+        let meta_exts: HashSet<String> = [".nfo".to_string()].into_iter().collect();
+        let ctrl = JobControl::new();
+
+        // Repeated orphan scans against Windows-sanitized disk entries report zero stale removals.
+        for _ in 0..2 {
+            let (res, cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+                &roots,
+                &expected_strms,
+                &expected_metas,
+                &meta_exts,
+                &ctrl,
+            );
+            assert!(!cancelled);
+            assert_eq!(res.expected_strm_count, 1);
+            assert!(res.stale_strms.is_empty());
+            assert!(res.local_only_metas.is_empty());
+        }
+    }
 }

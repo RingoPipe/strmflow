@@ -394,6 +394,110 @@ impl<P: AsRef<Path>> Extend<P> for PathLookupSet {
     }
 }
 
+/// Returns `true` if `seg` is a Windows reserved DOS device name
+/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`), case-insensitively,
+/// either bare or followed by an extension (e.g. `CON`, `NUL.txt`, `lpt1.mkv`).
+pub fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or("").trim_end_matches(' ');
+    if stem.is_empty() || stem.len() > 4 {
+        return false;
+    }
+    let bytes = stem.as_bytes();
+    match bytes.len() {
+        3 => {
+            stem.eq_ignore_ascii_case("CON")
+                || stem.eq_ignore_ascii_case("PRN")
+                || stem.eq_ignore_ascii_case("AUX")
+                || stem.eq_ignore_ascii_case("NUL")
+        }
+        4 => {
+            (b'1'..=b'9').contains(&bytes[3])
+                && (stem[..3].eq_ignore_ascii_case("COM") || stem[..3].eq_ignore_ascii_case("LPT"))
+        }
+        _ => false,
+    }
+}
+
+/// Sanitizes a single path segment for Windows NTFS local filesystems:
+/// - Maps NTFS-illegal characters (`:*?"<>|`) to Rclone-compatible full-width Unicode equivalents
+/// - Replaces trailing `.` with `\u{FF0E}` and trailing `' '` with `\u{2420}` so Win32 never strips them
+/// - Neutralizes Windows reserved DOS device names by prefixing `_`
+pub fn sanitize_windows_local_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for ch in seg.chars() {
+        match ch {
+            ':' => out.push('\u{FF1A}'),
+            '*' => out.push('\u{FF0A}'),
+            '?' => out.push('\u{FF1F}'),
+            '"' => out.push('\u{FF02}'),
+            '<' => out.push('\u{FF1C}'),
+            '>' => out.push('\u{FF1E}'),
+            '|' => out.push('\u{FF5C}'),
+            c => out.push(c),
+        }
+    }
+
+    let trimmed_len = out.trim_end_matches(['.', ' ']).len();
+    if trimmed_len < out.len() {
+        let trailing: String = out[trimmed_len..]
+            .chars()
+            .map(|c| if c == '.' { '\u{FF0E}' } else { '\u{2420}' })
+            .collect();
+        out.truncate(trimmed_len);
+        out.push_str(&trailing);
+    }
+
+    if is_windows_reserved_device_name(&out) {
+        out.insert(0, '_');
+    }
+
+    out
+}
+
+/// Applies platform-specific local filesystem segment sanitization.
+/// On Windows, transforms NTFS-illegal characters, trailing dots/spaces, and reserved DOS device names.
+/// On Linux and macOS, returns `seg` unchanged.
+pub fn sanitize_local_segment(seg: &str) -> Cow<'_, str> {
+    #[cfg(windows)]
+    {
+        let sanitized = sanitize_windows_local_segment(seg);
+        if sanitized == seg {
+            Cow::Borrowed(seg)
+        } else {
+            Cow::Owned(sanitized)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Cow::Borrowed(seg)
+    }
+}
+
+/// Sanitizes each slash-separated segment of a relative path for Windows NTFS local filesystems.
+pub fn sanitize_windows_local_rel_path(rel: &str) -> String {
+    rel.split(['/', '\\'])
+        .map(|seg| {
+            if seg.is_empty() {
+                String::new()
+            } else {
+                sanitize_windows_local_segment(seg)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Returns `true` if `seg` could be the output of Windows local-segment sanitization
+/// and therefore needs fallback matching against unsanitized Drive node names.
+pub fn segment_needs_windows_sanitize_fallback(seg: &str) -> bool {
+    seg.contains([
+        '\u{FF1A}', '\u{FF0A}', '\u{FF1F}', '\u{FF02}', '\u{FF1C}', '\u{FF1E}', '\u{FF5C}',
+        '\u{FF0E}', '\u{2420}',
+    ]) || seg
+        .strip_prefix('_')
+        .is_some_and(is_windows_reserved_device_name)
+}
+
 /// Safely joins a relative path under `base`, rejecting traversal (`..`), current-dir (`.`),
 /// absolute/root/prefix components, NUL bytes, and symlink escapes.
 pub fn join_rel_path(base: &Path, rel: &str) -> Result<PathBuf> {
@@ -1367,5 +1471,92 @@ mod tests {
         assert_eq!(default_key_a, default_key_b);
         #[cfg(not(any(windows, target_os = "macos")))]
         assert_ne!(default_key_a, default_key_b);
+    }
+
+    #[test]
+    fn test_sanitize_windows_local_segment_ntfs_chars_trailing_and_dos_names() {
+        assert_eq!(
+            sanitize_windows_local_segment(r#"A:B*C?D"E<F>G|H"#),
+            "A\u{FF1A}B\u{FF0A}C\u{FF1F}D\u{FF02}E\u{FF1C}F\u{FF1E}G\u{FF5C}H"
+        );
+        assert_eq!(
+            sanitize_windows_local_segment("A: Movie"),
+            "A\u{FF1A} Movie"
+        );
+        assert_eq!(
+            sanitize_windows_local_segment("Mission: Impossible"),
+            "Mission\u{FF1A} Impossible"
+        );
+        assert_eq!(sanitize_windows_local_segment("Who?"), "Who\u{FF1F}");
+        assert_eq!(sanitize_windows_local_segment("Mr."), "Mr\u{FF0E}");
+        assert_eq!(
+            sanitize_windows_local_segment("Mr..."),
+            "Mr\u{FF0E}\u{FF0E}\u{FF0E}"
+        );
+        assert_eq!(sanitize_windows_local_segment("Title "), "Title\u{2420}");
+        assert_eq!(
+            sanitize_windows_local_segment("Title. "),
+            "Title\u{FF0E}\u{2420}"
+        );
+        assert_eq!(
+            sanitize_windows_local_segment("Title ."),
+            "Title\u{2420}\u{FF0E}"
+        );
+
+        let reserved_bases = [
+            "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+            "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        ];
+        for base in reserved_bases {
+            assert!(is_windows_reserved_device_name(base));
+            assert_eq!(sanitize_windows_local_segment(base), format!("_{}", base));
+
+            let lower_ext = format!("{}.mkv", base.to_ascii_lowercase());
+            assert!(is_windows_reserved_device_name(&lower_ext));
+            assert_eq!(
+                sanitize_windows_local_segment(&lower_ext),
+                format!("_{}", lower_ext)
+            );
+        }
+        assert_eq!(sanitize_windows_local_segment("NUL.txt"), "_NUL.txt");
+        assert_eq!(sanitize_windows_local_segment("lpt1.mkv"), "_lpt1.mkv");
+        assert_eq!(sanitize_windows_local_segment("CON .mkv"), "_CON .mkv");
+        assert_eq!(sanitize_windows_local_segment("COM0"), "COM0");
+        assert_eq!(sanitize_windows_local_segment("COM10"), "COM10");
+        assert_eq!(sanitize_windows_local_segment("CONSOLE"), "CONSOLE");
+
+        // Idempotency: sanitizing an already-sanitized segment yields the exact same output.
+        for sample in [
+            "A: Movie",
+            "Mission: Impossible?",
+            "Mr.",
+            "Title ",
+            "CON",
+            "NUL.txt",
+            "lpt1.mkv",
+        ] {
+            let once = sanitize_windows_local_segment(sample);
+            let twice = sanitize_windows_local_segment(&once);
+            assert_eq!(once, twice, "must be idempotent for '{}'", sample);
+            assert!(
+                segment_needs_windows_sanitize_fallback(&once),
+                "fallback detector must flag '{}'",
+                once
+            );
+        }
+        assert!(!segment_needs_windows_sanitize_fallback("NormalFolder"));
+        assert!(!segment_needs_windows_sanitize_fallback("_NormalFolder"));
+
+        // Platform-dispatched helper leaves Unix/macOS segments unchanged.
+        #[cfg(not(windows))]
+        {
+            assert_eq!(sanitize_local_segment("A: Movie"), "A: Movie");
+            assert_eq!(sanitize_local_segment("CON.mkv"), "CON.mkv");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(sanitize_local_segment("A: Movie"), "A\u{FF1A} Movie");
+            assert_eq!(sanitize_local_segment("CON.mkv"), "_CON.mkv");
+        }
     }
 }

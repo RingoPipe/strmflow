@@ -1818,3 +1818,48 @@ async fn test_backfill_missing_ancestors_does_not_skip_parent_after_hop_budget_e
         resolved[1]
     );
 }
+
+#[test]
+fn test_overlay_find_folder_id_by_path_windows_sanitized_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("overlay_win_lookup.db")).unwrap();
+    let bdb = db.blocking();
+    let make_dir = |id: &str, parent_id: &str, name: &str| CloudNode {
+        id: id.into(),
+        drive_id: "drv1".into(),
+        parent_id: parent_id.into(),
+        name: name.into(),
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 0,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    bdb.upsert_nodes_batch(&[
+        make_dir("drv1", "", "gd"),
+        make_dir("dir_db", "drv1", "Mission: Impossible"),
+        make_dir("dir_dot", "dir_db", "Mr."),
+    ])
+    .unwrap();
+
+    let mut overlay = StagedTreeOverlay::default();
+    overlay.upsert(make_dir("dir_ov", "dir_dot", "CON"));
+
+    let win_path = "/gd/Mission\u{FF1A} Impossible/Mr\u{FF0E}/_CON";
+    assert_eq!(
+        overlay
+            .find_folder_id_by_path_with_mode(&bdb, "drv1", win_path, true)
+            .unwrap()
+            .as_deref(),
+        Some("dir_ov")
+    );
+    assert_eq!(
+        overlay
+            .find_folder_id_by_path_with_mode(&bdb, "drv1", win_path, false)
+            .unwrap(),
+        None
+    );
+}
