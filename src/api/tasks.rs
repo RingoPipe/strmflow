@@ -33,9 +33,65 @@ async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
 
 fn normalize_task_mount_paths(task: &mut SyncTask) {
     task.local_mount_root = task.local_mount_root.trim().to_string();
+    task.mount_check_group_id = task.mount_check_group_id.trim().to_string();
     for mapping in &mut task.folder_mappings {
         mapping.local_mount_path = mapping.local_mount_path.trim().to_string();
     }
+}
+
+fn validate_task_mount_check_group_against_rules(
+    mount_checks: &[CloudStatusRule],
+    task: &SyncTask,
+) -> Result<(), String> {
+    let group_id = task.mount_check_group_id.trim();
+    if group_id.is_empty() {
+        return Ok(());
+    }
+    let exists = mount_checks.iter().any(|rule| rule.id.trim() == group_id);
+    if !exists {
+        return Err(format!(
+            "掉盘检测规则 '{}' 不存在或已被删除，请重新选择有效的检测组或改为不启用",
+            group_id
+        ));
+    }
+    Ok(())
+}
+
+fn validate_task_mount_check_group(
+    st: &ApiState,
+    task: &SyncTask,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if task.mount_check_group_id.trim().is_empty() {
+        return Ok(());
+    }
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    validate_task_mount_check_group_against_rules(&cfg.mount_checks, task).map_err(bad_request_err)
+}
+
+async fn upsert_task_checked(
+    st: &ApiState,
+    task: &SyncTask,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let task_for_db = task.clone();
+    let check_outcome = st
+        .coord
+        .db
+        .run_blocking_write(move |db| -> anyhow::Result<Result<(), String>> {
+            if !task_for_db.mount_check_group_id.trim().is_empty() {
+                let live_cfg = db.load_config()?;
+                if let Err(msg) = validate_task_mount_check_group_against_rules(
+                    &live_cfg.mount_checks,
+                    &task_for_db,
+                ) {
+                    return Ok(Err(msg));
+                }
+            }
+            db.upsert_task(&task_for_db)?;
+            Ok(Ok(()))
+        })
+        .await
+        .map_err(internal_err)?;
+    check_outcome.map_err(bad_request_err)
 }
 
 async fn validate_task_local_roots(
@@ -119,11 +175,12 @@ async fn create_task(
 ) -> ApiResult<SyncTask> {
     normalize_task_mount_paths(&mut task);
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
+    validate_task_mount_check_group(&st, &task)?;
     validate_task_local_roots(&st, &task).await?;
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
     }
-    st.coord.db.upsert_task(&task).await.map_err(internal_err)?;
+    upsert_task_checked(&st, &task).await?;
     st.coord
         .emit_log("SUCCESS", "Task", format!("已保存同步任务 '{}'", task.name));
     Ok(Json(task))
@@ -136,9 +193,10 @@ async fn update_task(
 ) -> ApiResult<SyncTask> {
     normalize_task_mount_paths(&mut task);
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
+    validate_task_mount_check_group(&st, &task)?;
     validate_task_local_roots(&st, &task).await?;
     task.id = id;
-    st.coord.db.upsert_task(&task).await.map_err(internal_err)?;
+    upsert_task_checked(&st, &task).await?;
     st.coord
         .emit_log("INFO", "Task", format!("已更新同步任务 '{}'", task.name));
     Ok(Json(task))

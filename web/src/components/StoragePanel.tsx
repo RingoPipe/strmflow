@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { Plus, RefreshCw, Save } from 'lucide-react';
-import type { AppConfig } from '../types';
+import type { AppConfig, SyncTask } from '../types';
 import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import {
@@ -22,14 +22,16 @@ import { useStoragePanel } from './storage/useStoragePanel';
 
 export function StoragePanel({
   config,
+  tasks = [],
   onSaveConfig,
   notify,
 }: {
   config: AppConfig;
+  tasks?: SyncTask[];
   onSaveConfig: (next: AppConfig) => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
-  const ctrl = useStoragePanel({ config, onSaveConfig, notify });
+  const ctrl = useStoragePanel({ config, tasks, onSaveConfig, notify });
   const tabsPrefix = useId();
   const tabLabels: Record<string, string> = {
     rclone: 'Rclone 实例',

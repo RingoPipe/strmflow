@@ -1165,3 +1165,277 @@ async fn test_http_async_approval_start_duplicate_and_background_completion() {
     assert!(db.get_pending_approval(&batch.id).await.unwrap().is_none());
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_http_task_mount_check_group_id_validation() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+    let strm_tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_mount_task");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut cfg = db.load_config().unwrap();
+    cfg.mount_checks = vec![CloudStatusRule {
+        id: "mc-valid-1".into(),
+        name: "主挂载检测".into(),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: String::new(),
+    }];
+    db.save_config(&cfg).await.unwrap();
+
+    let mut invalid_task = sample_valid_sync_task(&strm_dir);
+    invalid_task.id = "task-mc-1".into();
+    invalid_task.mount_check_group_id = "mc-nonexistent".into();
+    let invalid_body = serde_json::to_string(&invalid_task).unwrap();
+
+    // POST /api/tasks rejects unknown mount_check_group_id with 400.
+    let create_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(invalid_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_bad.status(), StatusCode::BAD_REQUEST);
+    let create_bad_json = read_json_body(create_bad).await;
+    assert!(create_bad_json["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("mc-nonexistent"));
+
+    // PUT /api/tasks/:id rejects unknown mount_check_group_id with 400.
+    let update_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/tasks/task-mc-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(invalid_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(update_bad.status(), StatusCode::BAD_REQUEST);
+    let update_bad_json = read_json_body(update_bad).await;
+    assert!(update_bad_json["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("mc-nonexistent"));
+
+    // Existing mount_check_group_id succeeds on POST /api/tasks.
+    let mut valid_task = sample_valid_sync_task(&strm_dir);
+    valid_task.id = "task-mc-1".into();
+    valid_task.mount_check_group_id = " mc-valid-1 ".into();
+    let create_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&valid_task).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_ok.status(), StatusCode::OK);
+    let created_json = read_json_body(create_ok).await;
+    assert_eq!(created_json["mount_check_group_id"], "mc-valid-1");
+
+    // Empty mount_check_group_id succeeds on PUT /api/tasks/:id (unbinding).
+    valid_task.mount_check_group_id.clear();
+    let update_ok = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/tasks/task-mc-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&valid_task).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(update_ok.status(), StatusCode::OK);
+    let updated_json = read_json_body(update_ok).await;
+    assert_eq!(updated_json["mount_check_group_id"], "");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_task_create_and_update_recheck_mount_check_group_after_blocking_fs() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let work_tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = work_tmp.path().join("strm_mount_race");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.mount_checks = vec![CloudStatusRule {
+        id: "mc-race".into(),
+        name: "并发检测组".into(),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: String::new(),
+    }];
+    let token = cfg.auth.api_token.clone();
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let coord = state.coord.clone();
+    let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+    state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+    let app = crate::api::build_router(state);
+
+    // Pause POST /api/tasks in blocking FS validation while mc-race is deleted from config.
+    let held_create = bounded_sem.clone().acquire_owned().await.unwrap();
+    let mut create_task_req = sample_valid_sync_task(&strm_dir);
+    create_task_req.id = "task-race-create".into();
+    create_task_req.mount_check_group_id = "mc-race".into();
+    let create_body = serde_json::to_string(&create_task_req).unwrap();
+
+    let app_create = app.clone();
+    let token_create = token.clone();
+    let mut create_handle = tokio::spawn(async move {
+        app_create
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_create))
+                    .body(Body::from(create_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut create_handle)
+            .await
+            .is_err(),
+        "create_task must pause on blocking_fs_semaphore"
+    );
+
+    coord
+        .db
+        .update_config(|live| {
+            live.mount_checks.clear();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    drop(held_create);
+    let create_resp = tokio::time::timeout(Duration::from_secs(2), create_handle)
+        .await
+        .expect("create_task must complete once permit is released")
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::BAD_REQUEST);
+    let create_err = read_json_body(create_resp).await;
+    assert!(create_err["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("mc-race"));
+    assert!(
+        coord
+            .db
+            .get_task("task-race-create")
+            .await
+            .unwrap()
+            .is_none(),
+        "task referencing concurrently deleted rule must not be persisted on create"
+    );
+
+    // Restore mc-race, seed an unbound task, then pause PUT /api/tasks/:id while mc-race is deleted.
+    coord
+        .db
+        .update_config(|live| {
+            live.mount_checks = vec![CloudStatusRule {
+                id: "mc-race".into(),
+                name: "并发检测组".into(),
+                enabled: true,
+                sign_file: String::new(),
+                sign_file_url: String::new(),
+            }];
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut existing_task = sample_valid_sync_task(&strm_dir);
+    existing_task.id = "task-race-update".into();
+    existing_task.mount_check_group_id.clear();
+    coord.db.upsert_task(&existing_task).await.unwrap();
+
+    let held_update = bounded_sem.clone().acquire_owned().await.unwrap();
+    let mut update_task_req = existing_task.clone();
+    update_task_req.mount_check_group_id = "mc-race".into();
+    let update_body = serde_json::to_string(&update_task_req).unwrap();
+
+    let mut update_handle = tokio::spawn(async move {
+        app.oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/tasks/task-race-update")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(update_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut update_handle)
+            .await
+            .is_err(),
+        "update_task must pause on blocking_fs_semaphore"
+    );
+
+    coord
+        .db
+        .update_config(|live| {
+            live.mount_checks.clear();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    drop(held_update);
+    let update_resp = tokio::time::timeout(Duration::from_secs(2), update_handle)
+        .await
+        .expect("update_task must complete once permit is released")
+        .unwrap();
+    assert_eq!(update_resp.status(), StatusCode::BAD_REQUEST);
+    let update_err = read_json_body(update_resp).await;
+    assert!(update_err["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("mc-race"));
+    let persisted = coord
+        .db
+        .get_task("task-race-update")
+        .await
+        .unwrap()
+        .expect("existing task must remain present");
+    assert_eq!(
+        persisted.mount_check_group_id, "",
+        "existing task must not be updated to reference concurrently deleted rule"
+    );
+
+    coord.shutdown_log_writer().await;
+}

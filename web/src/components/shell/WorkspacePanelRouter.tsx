@@ -353,7 +353,12 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
           )}
           {activeTab === 'records' && <ExecutionRecordsView notify={notify} />}
           {activeTab === 'storage' && (
-            <StoragePanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
+            <StoragePanel
+              config={config}
+              tasks={tasks}
+              onSaveConfig={onSaveConfig}
+              notify={notify}
+            />
           )}
           {activeTab === 'emby' && (
             <EmbyPluginPanel
