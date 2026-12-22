@@ -392,4 +392,31 @@ describe('AccountsListTab', () => {
     expect(screen.getByText('异常 / 受限凭证')).toBeInTheDocument();
     expect(screen.getByText('冷却 0 · 受限 2 · 失效 0')).toBeInTheDocument();
   });
+
+  it('announces filtered account counts when typing in AccountsListTab without losing focus', async () => {
+    const user = userEvent.setup();
+    const oauth = makeAccount({ id: 'oauth-1', name: 'Primary OAuth', email: 'owner@example.com' });
+    const sa = makeAccount({
+      id: 'sa-1',
+      name: 'sf-sa-01',
+      email: 'sf-sa-01@proj.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+    });
+
+    render(<AccountsListTabHarness accounts={[oauth, sa]} />);
+
+    const input = screen.getByLabelText('搜索备注、邮箱或 GCP 项目');
+    const filterBar = input.parentElement?.parentElement;
+    expect(filterBar).not.toBeNull();
+    const liveRegion = filterBar!.querySelector('[role="status"]');
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion).toHaveTextContent('');
+
+    await user.type(input, 'Primary');
+
+    await waitFor(() => {
+      expect(liveRegion).toHaveTextContent('当前显示 1 个授权账号');
+    });
+    expect(document.activeElement).toBe(input);
+  });
 });

@@ -111,6 +111,7 @@ export { IconButton } from './ui/IconButton';
 export type { IconButtonProps } from './ui/IconButton';
 
 export {
+  LiveStatus,
   StatusDot,
   Skeleton,
   SkeletonTableRows,
@@ -119,6 +120,7 @@ export {
   SkeletonTextBlock,
 } from './ui/Status';
 export type {
+  LiveStatusProps,
   SkeletonTableRowsProps,
   SkeletonListRowsProps,
   SkeletonKpiCardProps,

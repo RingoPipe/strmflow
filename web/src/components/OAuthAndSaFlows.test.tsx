@@ -423,7 +423,13 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
     });
 
     // Run SA provisioning
-    await user.click(screen.getByRole('button', { name: /签发.*SA/ }));
+    const liveStatus = screen.getByRole('status');
+    expect(liveStatus).toHaveAttribute('aria-live', 'polite');
+    expect(liveStatus).toHaveAttribute('aria-atomic', 'true');
+    expect(liveStatus).toHaveTextContent('');
+
+    const runBtn = screen.getByRole('button', { name: /签发.*SA/ });
+    await user.click(runBtn);
     await waitFor(() => {
       const runCall = calls.find((c) => c.url === '/api/sa-provision/run');
       expect(runCall?.body).toMatchObject({
@@ -437,5 +443,10 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
     });
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith('success', '全自动 SA 签发/授权流程执行完成');
+    expect(screen.getByRole('status')).toBe(liveStatus);
+    expect(liveStatus).toHaveTextContent('执行回执已完成');
+    expect(liveStatus).toHaveTextContent('新签发 SA 5 个');
+    expect(liveStatus).toHaveTextContent('目标 SA 共 1 个');
+    expect(document.activeElement).not.toBe(liveStatus);
   });
 });

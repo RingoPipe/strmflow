@@ -1,13 +1,107 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import axe from 'axe-core';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  LiveStatus,
   SkeletonKpiCard,
   SkeletonListRows,
   SkeletonTableRows,
   SkeletonTextBlock,
   StatusDot,
 } from './Status';
+
+describe('LiveStatus', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('pre-mounts a polite status region with mount suppression and visuallyHidden support', async () => {
+    const { container, rerender } = render(
+      <LiveStatus visuallyHidden message="当前显示 5 条记录" />
+    );
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status).toHaveAttribute('aria-atomic', 'true');
+    expect(status).toHaveClass('sr-only');
+    expect(status).toHaveTextContent('');
+
+    rerender(<LiveStatus visuallyHidden message="当前显示 2 条记录" />);
+    expect(screen.getByRole('status')).toBe(status);
+    expect(status).toHaveTextContent('当前显示 2 条记录');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('suppresses announcements while ready is false and captures the first ready baseline silently', () => {
+    const { rerender } = render(<LiveStatus ready={false} message="" />);
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('');
+
+    rerender(<LiveStatus ready={true} message="当前显示 10 条记录" />);
+    expect(status).toHaveTextContent('');
+
+    rerender(<LiveStatus ready={true} message="当前显示 3 条记录" />);
+    expect(status).toHaveTextContent('当前显示 3 条记录');
+  });
+
+  it('debounces rapid message updates and cancels pending timers when reverting to baseline', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<LiveStatus debounceMs={250} message="当前显示 10 条记录" />);
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('');
+
+    rerender(<LiveStatus debounceMs={250} message="当前显示 4 条记录" />);
+    rerender(<LiveStatus debounceMs={250} message="暂无匹配记录" />);
+
+    act(() => {
+      vi.advanceTimersByTime(249);
+    });
+    expect(status).toHaveTextContent('');
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(status).toHaveTextContent('暂无匹配记录');
+
+    rerender(<LiveStatus debounceMs={250} message="当前显示 1 条记录" />);
+    rerender(<LiveStatus debounceMs={250} message="暂无匹配记录" />);
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(status).toHaveTextContent('暂无匹配记录');
+  });
+
+  it('supports role=log with aria-atomic=false for sequential container output', async () => {
+    const { container, rerender } = render(
+      <LiveStatus role="log">
+        <div>第一条日志</div>
+      </LiveStatus>
+    );
+
+    const logRegion = screen.getByRole('log');
+    expect(logRegion).toHaveAttribute('aria-live', 'polite');
+    expect(logRegion).toHaveAttribute('aria-atomic', 'false');
+    expect(logRegion).toHaveTextContent('第一条日志');
+
+    rerender(
+      <LiveStatus role="log">
+        <div>第一条日志</div>
+        <div>第二条日志</div>
+      </LiveStatus>
+    );
+    expect(screen.getByRole('log')).toBe(logRegion);
+    expect(logRegion).toHaveTextContent('第二条日志');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+});
 
 describe('StatusDot', () => {
   it('renders distinct non-color icons for active and inactive states and optional statusText', async () => {

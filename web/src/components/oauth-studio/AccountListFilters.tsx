@@ -1,10 +1,17 @@
 import { Search, X } from 'lucide-react';
 import type { AccountPool } from '../../types';
-import { FilterSelect, ToggleButton, ToggleButtonGroup, inputCls } from '../UiPrimitives';
+import {
+  FilterSelect,
+  LiveStatus,
+  ToggleButton,
+  ToggleButtonGroup,
+  inputCls,
+} from '../UiPrimitives';
 import type { AccountTypeFilter } from './types';
 
 interface AccountListFiltersProps {
   totalAccountsCount: number;
+  filteredCount?: number;
   oauthAccountsCount: number;
   saAccountsCount: number;
   pools: AccountPool[];
@@ -18,6 +25,7 @@ interface AccountListFiltersProps {
 
 export function AccountListFilters({
   totalAccountsCount,
+  filteredCount,
   oauthAccountsCount,
   saAccountsCount,
   pools,
@@ -28,8 +36,18 @@ export function AccountListFilters({
   onPoolFilterChange,
   onSearchChange,
 }: AccountListFiltersProps) {
+  const statusMessage =
+    filteredCount === undefined
+      ? ''
+      : filteredCount === 0
+        ? totalAccountsCount === 0
+          ? '暂无授权账号'
+          : '没有符合当前筛选条件的账号'
+        : `当前显示 ${filteredCount} 个授权账号`;
+
   return (
-    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
+    <div className="relative flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
+      <LiveStatus visuallyHidden debounceMs={250} message={statusMessage} />
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
         <ToggleButtonGroup
           ariaLabel="按账号类型筛选"
