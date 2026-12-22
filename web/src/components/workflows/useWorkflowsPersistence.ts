@@ -3,6 +3,7 @@ import type { WorkflowDefinition, WorkflowNodeRun, WorkflowRunRecord } from '../
 import { isAbortError } from '../../api/client';
 import { workflowsApi } from '../../api/workflows';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { getActiveJobsSessionEpoch } from '../../stores/activeJobsStore';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
 import { useConfirm } from '../UiPrimitives';
@@ -59,10 +60,15 @@ export function useWorkflowsPersistence({
   const runsAbortRef = useRef<AbortController | null>(null);
   const workflowsAbortRef = useRef<AbortController | null>(null);
   const runPollAbortRef = useRef<AbortController | null>(null);
+  const runRefreshAbortRef = useRef<AbortController | null>(null);
   const pendingRunTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jobPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runPollTokenRef = useRef(0);
   const mountedRef = useRef(true);
+  const isSessionActive = useCallback(
+    (sessionEpoch: number) => mountedRef.current && getActiveJobsSessionEpoch() === sessionEpoch,
+    []
+  );
 
   const clearJobPollTimer = useCallback(() => {
     if (jobPollTimerRef.current !== null) {
@@ -84,6 +90,7 @@ export function useWorkflowsPersistence({
 
   const startRunPolling = useCallback(
     (wfId: string, wfName: string, runId: string) => {
+      const sessionEpoch = getActiveJobsSessionEpoch();
       const pollToken = ++runPollTokenRef.current;
       if (pendingRunTimerRef.current !== null) {
         clearTimeout(pendingRunTimerRef.current);
@@ -95,7 +102,7 @@ export function useWorkflowsPersistence({
       const scheduleAttempt = (attempt: number) => {
         if (
           attempt >= ASYNC_RUN_POLL_DELAYS_MS.length ||
-          !mountedRef.current ||
+          !isSessionActive(sessionEpoch) ||
           pollToken !== runPollTokenRef.current ||
           activeIdRef.current !== wfId
         ) {
@@ -109,7 +116,7 @@ export function useWorkflowsPersistence({
 
       const pollAttempt = async (attempt: number) => {
         if (
-          !mountedRef.current ||
+          !isSessionActive(sessionEpoch) ||
           pollToken !== runPollTokenRef.current ||
           activeIdRef.current !== wfId
         ) {
@@ -120,7 +127,7 @@ export function useWorkflowsPersistence({
         try {
           const list = await workflowsApi.listWorkflowRuns(wfId, { signal: ctrl.signal });
           if (
-            !mountedRef.current ||
+            !isSessionActive(sessionEpoch) ||
             pollToken !== runPollTokenRef.current ||
             runPollAbortRef.current !== ctrl ||
             activeIdRef.current !== wfId
@@ -143,14 +150,14 @@ export function useWorkflowsPersistence({
             try {
               const updatedWorkflows = await workflowsApi.listWorkflows({ signal: ctrl.signal });
               if (
-                mountedRef.current &&
+                isSessionActive(sessionEpoch) &&
                 pollToken === runPollTokenRef.current &&
                 runPollAbortRef.current === ctrl
               ) {
                 setWorkflows(updatedWorkflows);
               }
             } catch (refreshErr: unknown) {
-              if (!isAbortError(refreshErr)) {
+              if (!isAbortError(refreshErr) && isSessionActive(sessionEpoch)) {
                 notify('error', getErrorMessage(refreshErr));
               }
             }
@@ -160,7 +167,7 @@ export function useWorkflowsPersistence({
         } catch (e: unknown) {
           if (isAbortError(e)) return;
           if (
-            mountedRef.current &&
+            isSessionActive(sessionEpoch) &&
             pollToken === runPollTokenRef.current &&
             runPollAbortRef.current === ctrl &&
             activeIdRef.current === wfId
@@ -172,7 +179,7 @@ export function useWorkflowsPersistence({
 
       scheduleAttempt(0);
     },
-    [notify, onShowRuns, onTriggerJobPoll]
+    [isSessionActive, notify, onShowRuns, onTriggerJobPoll]
   );
 
   useUnsavedChangesGuard(dirty, {
@@ -256,6 +263,7 @@ export function useWorkflowsPersistence({
       cancelRunPolling();
       runsAbortRef.current?.abort();
       workflowsAbortRef.current?.abort();
+      runRefreshAbortRef.current?.abort();
     };
   }, [cancelRunPolling]);
 
@@ -273,6 +281,7 @@ export function useWorkflowsPersistence({
   }, [activeRun]);
 
   const selectWorkflow = async (wf: WorkflowDefinition) => {
+    const sessionEpoch = getActiveJobsSessionEpoch();
     if (
       dirty &&
       !(await confirmDialog({
@@ -283,6 +292,7 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
+    if (!isSessionActive(sessionEpoch)) return;
     cancelRunPolling();
     activeIdRef.current = wf.id;
     setActiveId(wf.id);
@@ -294,6 +304,7 @@ export function useWorkflowsPersistence({
   };
 
   const createNewWorkflow = async (template?: Partial<WorkflowDefinition>) => {
+    const sessionEpoch = getActiveJobsSessionEpoch();
     if (
       dirty &&
       !(await confirmDialog({
@@ -304,6 +315,7 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
+    if (!isSessionActive(sessionEpoch)) return;
     cancelRunPolling();
     const payload = template || buildBlankWorkflowPayload(workflows.length);
     try {
@@ -316,6 +328,7 @@ export function useWorkflowsPersistence({
         edges: [],
         ...payload,
       });
+      if (!isSessionActive(sessionEpoch)) return;
       onWorkflowCreated();
       onResetSelection();
       if (created.webhook_token) {
@@ -329,50 +342,59 @@ export function useWorkflowsPersistence({
       }
       await loadWorkflows(created.id);
     } catch (e: unknown) {
+      if (!isSessionActive(sessionEpoch)) return;
       notify('error', getErrorMessage(e));
     }
   };
 
   const saveDraft = async (): Promise<boolean> => {
     if (!draft) return false;
+    const sessionEpoch = getActiveJobsSessionEpoch();
     setSaving(true);
     try {
       const saved = await workflowsApi.updateWorkflow(draft.id, draft);
+      if (!isSessionActive(sessionEpoch)) return false;
       markSaved(saved);
       setWorkflows((prev) => prev.map((w) => (w.id === saved.id ? saved : w)));
       notify('success', '工作流已保存');
       return true;
     } catch (e: unknown) {
+      if (!isSessionActive(sessionEpoch)) return false;
       notify('error', getErrorMessage(e));
       return false;
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const runCurrentWorkflow = async () => {
     if (!draft) return;
+    const sessionEpoch = getActiveJobsSessionEpoch();
     const targetId = draft.id;
     const targetName = draft.name;
     if (dirty) {
       const ok = await saveDraft();
-      if (!ok) return;
+      if (!ok || !isSessionActive(sessionEpoch)) return;
     }
     clearJobPollTimer();
     setRunning(true);
     jobPollTimerRef.current = setTimeout(() => {
       jobPollTimerRef.current = null;
+      if (!isSessionActive(sessionEpoch)) return;
       onTriggerJobPoll();
     }, 250);
     try {
       const rec = await workflowsApi.runWorkflow(targetId);
+      if (!isSessionActive(sessionEpoch)) return;
       if (rec.status === 'running') {
         notify(
           'info',
           `工作流「${targetName}」已在后台启动，关闭页面也不会中断，可在运行日志和执行历史查看进度`
         );
         onTriggerJobPoll();
-        if (mountedRef.current && activeIdRef.current === targetId) {
+        if (isSessionActive(sessionEpoch) && activeIdRef.current === targetId) {
           startRunPolling(targetId, targetName, rec.id);
         }
       } else {
@@ -383,27 +405,43 @@ export function useWorkflowsPersistence({
         if (activeIdRef.current === targetId) {
           cancelRunPolling();
           await loadRuns(targetId);
+          if (!isSessionActive(sessionEpoch)) return;
           if (activeIdRef.current === targetId) {
             setActiveRunId(rec.id);
             onShowRuns();
           }
         }
-        const list = await workflowsApi.listWorkflows();
+        runRefreshAbortRef.current?.abort();
+        const refreshCtrl = new AbortController();
+        runRefreshAbortRef.current = refreshCtrl;
+        const list = await workflowsApi.listWorkflows({ signal: refreshCtrl.signal });
+        if (
+          !isSessionActive(sessionEpoch) ||
+          runRefreshAbortRef.current !== refreshCtrl ||
+          refreshCtrl.signal.aborted
+        ) {
+          return;
+        }
         setWorkflows(list);
       }
     } catch (e: unknown) {
+      if (isAbortError(e) || !isSessionActive(sessionEpoch)) return;
       notify('error', getErrorMessage(e));
     } finally {
       clearJobPollTimer();
       if (mountedRef.current) {
         setRunning(false);
       }
-      onTriggerJobPoll();
+      if (isSessionActive(sessionEpoch)) {
+        onTriggerJobPoll();
+      }
     }
   };
 
   const rotateWebhookToken = async () => {
     if (!draft) return;
+    const sessionEpoch = getActiveJobsSessionEpoch();
+    const targetId = draft.id;
     if (
       !(await confirmDialog({
         title: '重置 Webhook 密钥',
@@ -413,22 +451,29 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
+    if (!isSessionActive(sessionEpoch)) return;
     setRotatingToken(true);
     try {
-      const updated = await workflowsApi.rotateWorkflowToken(draft.id);
+      const updated = await workflowsApi.rotateWorkflowToken(targetId);
+      if (!isSessionActive(sessionEpoch)) return;
       if (updated.webhook_token) {
-        setRevealedTokens((prev) => ({ ...prev, [draft.id]: updated.webhook_token }));
+        setRevealedTokens((prev) => ({ ...prev, [targetId]: updated.webhook_token }));
       }
       notify('success', '已重置 Webhook 密钥，新密钥仅展示一次，请立即复制保存');
     } catch (e: unknown) {
+      if (!isSessionActive(sessionEpoch)) return;
       notify('error', getErrorMessage(e));
     } finally {
-      setRotatingToken(false);
+      if (mountedRef.current) {
+        setRotatingToken(false);
+      }
     }
   };
 
   const deleteCurrentWorkflow = async () => {
     if (!draft) return;
+    const sessionEpoch = getActiveJobsSessionEpoch();
+    const targetId = draft.id;
     if (
       !(await confirmDialog({
         title: '删除工作流',
@@ -438,12 +483,21 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
+    if (!isSessionActive(sessionEpoch)) return;
     cancelRunPolling();
-    await runMutation(async () => {
-      await workflowsApi.deleteWorkflow(draft.id);
-      notify('info', '已删除工作流');
-      await loadWorkflows();
-    }, notify);
+    await runMutation(
+      async () => {
+        await workflowsApi.deleteWorkflow(targetId);
+        if (!isSessionActive(sessionEpoch)) return;
+        notify('info', '已删除工作流');
+        await loadWorkflows();
+      },
+      (type, msg) => {
+        if (isSessionActive(sessionEpoch)) {
+          notify(type, msg);
+        }
+      }
+    );
   };
 
   return {

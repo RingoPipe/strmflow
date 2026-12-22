@@ -109,6 +109,8 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
   );
   const { activeJobs, jobsFetchedAt } = useActiveJobsState();
   const mountedRef = useRef(true);
+  const isActiveSession = (sessionEpoch: number) =>
+    mountedRef.current && getActiveJobsSessionEpoch() === sessionEpoch;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -213,18 +215,35 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                 type="button"
                 disabled={Boolean(approvalBusyId) || hasAnyRunningApproval}
                 onClick={async () => {
+                  const sessionEpoch = getActiveJobsSessionEpoch();
+                  let rejectedCount = 0;
                   setApprovalBusyId('__all__');
                   try {
                     for (const b of approvals) {
+                      if (!isActiveSession(sessionEpoch)) {
+                        return;
+                      }
                       await tasksApi.rejectBatch(b.id);
+                      rejectedCount += 1;
+                    }
+                    if (!isActiveSession(sessionEpoch)) {
+                      return;
                     }
                     notify('info', `已忽略全部 ${approvals.length} 条待办批次`);
                     onClose();
                     await onRefreshApprovals();
                   } catch (e: unknown) {
+                    if (!isActiveSession(sessionEpoch)) {
+                      return;
+                    }
                     notify('error', getErrorMessage(e));
+                    if (rejectedCount > 0) {
+                      await onRefreshApprovals();
+                    }
                   } finally {
-                    setApprovalBusyId('');
+                    if (mountedRef.current) {
+                      setApprovalBusyId('');
+                    }
                   }
                 }}
                 className={btnDangerCls}
@@ -295,12 +314,15 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                           setApprovalBusyId(b.id);
                           try {
                             const rep = await tasksApi.startApproveBatch(b.id, selectedKeys);
-                            if (
-                              !mountedRef.current ||
-                              getActiveJobsSessionEpoch() !== sessionEpoch
-                            ) {
+                            if (!isActiveSession(sessionEpoch)) {
                               return;
                             }
+                            setSelectedByBatch((prev) => {
+                              if (!(b.id in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[b.id];
+                              return next;
+                            });
                             if (rep.started && rep.job_id) {
                               trackStartedJob({
                                 id: rep.job_id,
@@ -317,10 +339,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                             );
                             onTriggerJobPoll?.();
                           } catch (e: unknown) {
-                            if (
-                              !mountedRef.current ||
-                              getActiveJobsSessionEpoch() !== sessionEpoch
-                            ) {
+                            if (!isActiveSession(sessionEpoch)) {
                               return;
                             }
                             notify('error', getErrorMessage(e));
@@ -342,15 +361,24 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         type="button"
                         disabled={batchLocked}
                         onClick={async () => {
+                          const sessionEpoch = getActiveJobsSessionEpoch();
                           setApprovalBusyId(b.id);
                           try {
                             await tasksApi.rejectBatch(b.id);
+                            if (!isActiveSession(sessionEpoch)) {
+                              return;
+                            }
                             notify('info', '已全部忽略（后续不再对这些文件重复提醒）');
                             await onRefreshApprovals();
                           } catch (e: unknown) {
+                            if (!isActiveSession(sessionEpoch)) {
+                              return;
+                            }
                             notify('error', getErrorMessage(e));
                           } finally {
-                            setApprovalBusyId('');
+                            if (mountedRef.current) {
+                              setApprovalBusyId('');
+                            }
                           }
                         }}
                         className={btnSecondaryCls}
@@ -361,15 +389,24 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         type="button"
                         disabled={batchLocked}
                         onClick={async () => {
+                          const sessionEpoch = getActiveJobsSessionEpoch();
                           setApprovalBusyId(b.id);
                           try {
                             await tasksApi.rejectBatch(b.id, { mute: true });
+                            if (!isActiveSession(sessionEpoch)) {
+                              return;
+                            }
                             notify('info', `已忽略并关闭任务「${b.task_name}」的超大元数据提醒`);
                             await onRefreshApprovals();
                           } catch (e: unknown) {
+                            if (!isActiveSession(sessionEpoch)) {
+                              return;
+                            }
                             notify('error', getErrorMessage(e));
                           } finally {
-                            setApprovalBusyId('');
+                            if (mountedRef.current) {
+                              setApprovalBusyId('');
+                            }
                           }
                         }}
                         className={btnDangerCls}
@@ -496,9 +533,13 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       type="button"
                       disabled={batchLocked}
                       onClick={async () => {
+                        const sessionEpoch = getActiveJobsSessionEpoch();
                         setApprovalBusyId(b.id);
                         try {
                           const rep = await tasksApi.approveBatch(b.id);
+                          if (!isActiveSession(sessionEpoch)) {
+                            return;
+                          }
                           const metaDeleted = rep.meta_deleted_or_gc ?? 0;
                           notify(
                             'success',
@@ -508,9 +549,14 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                           );
                           await onRefreshApprovals();
                         } catch (e: unknown) {
+                          if (!isActiveSession(sessionEpoch)) {
+                            return;
+                          }
                           notify('error', getErrorMessage(e));
                         } finally {
-                          setApprovalBusyId('');
+                          if (mountedRef.current) {
+                            setApprovalBusyId('');
+                          }
                         }
                       }}
                       className={btnPrimaryCls}
@@ -525,15 +571,24 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       type="button"
                       disabled={batchLocked}
                       onClick={async () => {
+                        const sessionEpoch = getActiveJobsSessionEpoch();
                         setApprovalBusyId(b.id);
                         try {
                           await tasksApi.rejectBatch(b.id);
+                          if (!isActiveSession(sessionEpoch)) {
+                            return;
+                          }
                           notify('info', '已忽略该批次');
                           await onRefreshApprovals();
                         } catch (e: unknown) {
+                          if (!isActiveSession(sessionEpoch)) {
+                            return;
+                          }
                           notify('error', getErrorMessage(e));
                         } finally {
-                          setApprovalBusyId('');
+                          if (mountedRef.current) {
+                            setApprovalBusyId('');
+                          }
                         }
                       }}
                       className={btnDangerCls}
