@@ -224,7 +224,10 @@ impl SaProvisionService {
             {
                 Ok(true) => {
                     report.group_members_added += 1;
-                    gentle_throttle_sleep(550, 200).await;
+                    if gentle_throttle_sleep(550, 200, Some(ctx.ctrl)).await {
+                        report.cancelled = true;
+                        break;
+                    }
                 }
                 Ok(false) => {
                     report.group_members_skipped += 1;
@@ -282,11 +285,17 @@ impl SaProvisionService {
                     "group",
                     ge,
                     norm_role,
+                    Some(ctx.ctrl),
                     report,
                 )
                 .await
             {
-                Ok(()) => granted_any = true,
+                Ok(()) => {
+                    granted_any = true;
+                    if report.cancelled {
+                        break;
+                    }
+                }
                 Err(e) => {
                     let msg = format!(
                         "授权{}到网盘「{}」失败: {}",
@@ -473,6 +482,7 @@ impl SaProvisionService {
                     email,
                     norm_role,
                     existing,
+                    Some(ctx.ctrl),
                     &mut drv_created,
                     &mut drv_updated,
                     &mut drv_skipped,
@@ -481,6 +491,9 @@ impl SaProvisionService {
                 .await
             {
                 granted_any = true;
+            }
+            if report.cancelled {
+                break;
             }
         }
 
@@ -503,6 +516,7 @@ impl SaProvisionService {
         email: &str,
         norm_role: &str,
         existing: Option<&DrivePermissionBrief>,
+        control: Option<&crate::job_control::JobControl>,
         drv_created: &mut usize,
         drv_updated: &mut usize,
         drv_skipped: &mut usize,
@@ -532,7 +546,9 @@ impl SaProvisionService {
                     false
                 }
             };
-            gentle_throttle_sleep(950, 250).await;
+            if gentle_throttle_sleep(950, 250, control).await {
+                report.cancelled = true;
+            }
             return ok;
         }
 
@@ -554,7 +570,9 @@ impl SaProvisionService {
                 false
             }
         };
-        gentle_throttle_sleep(1050, 300).await;
+        if gentle_throttle_sleep(1050, 300, control).await {
+            report.cancelled = true;
+        }
         ok
     }
 }

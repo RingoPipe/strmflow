@@ -113,6 +113,7 @@ async fn test_resumable_offset_query_401_refreshes_token_and_recovers() {
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 8,
+                control: None,
             },
         )
         .await
@@ -218,6 +219,7 @@ async fn test_resumable_offset_query_403_rate_limit_honors_retry_after_and_coold
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -340,6 +342,7 @@ async fn test_resumable_final_chunk_body_disconnect_and_truncated_json_reconcile
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -359,6 +362,7 @@ async fn test_resumable_final_chunk_body_disconnect_and_truncated_json_reconcile
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -445,6 +449,7 @@ async fn test_resumable_empty_file_body_disconnect_and_truncated_json_retries() 
                 file_name: "empty.txt",
                 source_path: &empty_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -532,6 +537,7 @@ async fn test_resumable_truncated_completion_json_exhaustion_classifies_transien
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -558,6 +564,7 @@ async fn test_resumable_truncated_completion_json_exhaustion_classifies_transien
                 file_name: "empty.txt",
                 source_path: &empty_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await

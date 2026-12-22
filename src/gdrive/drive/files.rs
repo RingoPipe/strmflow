@@ -1,10 +1,22 @@
-use super::super::{GoogleDriveHub, PoolErrorKind};
+use super::super::http::{read_bounded_bytes, BoundedBodyError, MAX_GDRIVE_JSON_RESPONSE_BYTES};
+use super::super::{ControlledTokenOutcome, GoogleDriveHub, PoolErrorKind, RequestAbortCtx};
 use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
+use crate::job_control::JobControl;
 use crate::models::{AccountDriveRole, CloudNode, GoogleAccount};
 use anyhow::{anyhow, bail, Result};
 use axum::body::Bytes;
 use chrono::{DateTime, Utc};
 use serde_json::json;
+
+#[derive(Clone, Copy)]
+pub struct MetadataUploadSpec<'a> {
+    pub drive_id: &'a str,
+    pub parent_id: &'a str,
+    pub existing_file_id: Option<&'a str>,
+    pub file_name: &'a str,
+    pub content: &'a [u8],
+    pub control: Option<&'a JobControl>,
+}
 
 impl GoogleDriveHub {
     /// Uploads or overwrites a metadata file on Google Drive.
@@ -18,25 +30,45 @@ impl GoogleDriveHub {
         file_name: &str,
         content: &[u8],
     ) -> Result<CloudNode> {
+        self.upload_metadata_file_controlled(
+            acc,
+            MetadataUploadSpec {
+                drive_id,
+                parent_id,
+                existing_file_id,
+                file_name,
+                content,
+                control: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn upload_metadata_file_controlled(
+        &self,
+        acc: &GoogleAccount,
+        spec: MetadataUploadSpec<'_>,
+    ) -> Result<CloudNode> {
         if acc.read_only_lock {
             bail!(
                 "账号 '{}' 已开启只读保护，禁止上传元数据至 Google Drive。请先在账号管理中关闭只读保护或换绑读写账号。",
                 acc.name
             );
         }
-        let mime = mime_guess::from_path(file_name)
+        let abort_ctx = spec.control.map(|c| RequestAbortCtx::from_control(Some(c)));
+        let mime = mime_guess::from_path(spec.file_name)
             .first_or_octet_stream()
             .essence_str()
             .to_string();
 
         let boundary = format!("strmflow_boundary_{}", uuid::Uuid::new_v4().simple());
-        let meta_json = if existing_file_id.is_some() {
-            json!({ "name": file_name })
+        let meta_json = if spec.existing_file_id.is_some() {
+            json!({ "name": spec.file_name })
         } else {
-            json!({ "name": file_name, "parents": [parent_id] })
+            json!({ "name": spec.file_name, "parents": [spec.parent_id] })
         };
 
-        let mut raw_body = Vec::with_capacity(content.len() + 512);
+        let mut raw_body = Vec::with_capacity(spec.content.len() + 512);
         raw_body.extend_from_slice(
             format!(
                 "--{b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{b}\r\nContent-Type: {mime}\r\n\r\n",
@@ -46,12 +78,12 @@ impl GoogleDriveHub {
             )
             .as_bytes(),
         );
-        raw_body.extend_from_slice(content);
+        raw_body.extend_from_slice(spec.content);
         raw_body.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
         let body = Bytes::from(raw_body);
 
         let content_type = format!("multipart/related; boundary={}", boundary);
-        let (method_label, url) = if let Some(fid) = existing_file_id {
+        let (method_label, url) = if let Some(fid) = spec.existing_file_id {
             (
                 "PATCH",
                 self.api_url(&format!(
@@ -71,50 +103,96 @@ impl GoogleDriveHub {
         let client = self.get_client();
         let mut refreshed_auth = false;
         for attempt in 0..TRANSFER_MAX_RETRIES {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, false).await?;
-            let req = if existing_file_id.is_some() {
+            if abort_ctx.and_then(|ctx| ctx.check_aborted()).is_some() {
+                bail!("任务已取消");
+            }
+            if self
+                .acquire_rate_slot_for_controlled(acc, abort_ctx)
+                .await
+                .is_err()
+            {
+                bail!("任务已取消");
+            }
+            let token = match self
+                .get_access_token_controlled(acc, false, abort_ctx)
+                .await?
+            {
+                ControlledTokenOutcome::Token(tok) => tok,
+                ControlledTokenOutcome::Aborted(_) => bail!("任务已取消"),
+            };
+            let req = if spec.existing_file_id.is_some() {
                 client.patch(&url)
             } else {
                 client.post(&url)
             };
 
-            let resp = match req
+            let req_fut = req
                 .bearer_auth(&token)
                 .header("Content-Type", &content_type)
                 .body(body.clone())
-                .send()
-                .await
-            {
+                .send();
+            let send_res = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    _ = ctx.wait_aborted() => bail!("任务已取消"),
+                    r = req_fut => r,
+                }
+            } else {
+                req_fut.await
+            };
+            let resp = match send_res {
                 Ok(r) => r,
                 Err(e) => {
                     if attempt + 1 < TRANSFER_MAX_RETRIES {
                         crate::metrics::record_gdrive_retry(method_label, "network");
-                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        if self
+                            .sleep_retry_backoff(self.transfer_backoff_duration(attempt), abort_ctx)
+                            .await
+                            .is_some()
+                        {
+                            bail!("任务已取消");
+                        }
                         continue;
                     }
                     return Err(anyhow::Error::new(e)
-                        .context(format!("上传元数据文件 {} network error", file_name)));
+                        .context(format!("上传元数据文件 {} network error", spec.file_name)));
                 }
             };
 
             let status = resp.status();
             let retry_after = self.parse_retry_after_headers(resp.headers());
-            let txt = match resp.text().await {
-                Ok(t) => t,
-                Err(e) => {
+            let bytes = match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, abort_ctx)
+                .await
+            {
+                Ok(b) => b,
+                Err(BoundedBodyError::Aborted(_)) => bail!("任务已取消"),
+                Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                    bail!(
+                        "上传元数据文件 {} 响应异常: {}",
+                        spec.file_name,
+                        BoundedBodyError::format_too_large(max_bytes, actual)
+                    );
+                }
+                Err(BoundedBodyError::Transport(e)) => {
                     if attempt + 1 < TRANSFER_MAX_RETRIES {
                         crate::metrics::record_gdrive_retry(method_label, "network");
-                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        if self
+                            .sleep_retry_backoff(self.transfer_backoff_duration(attempt), abort_ctx)
+                            .await
+                            .is_some()
+                        {
+                            bail!("任务已取消");
+                        }
                         continue;
                     }
                     return Err(anyhow::Error::new(e)
-                        .context(format!("上传元数据文件 {} network error", file_name)));
+                        .context(format!("上传元数据文件 {} network error", spec.file_name)));
                 }
             };
+            let txt = String::from_utf8_lossy(&bytes);
             if status.is_success() {
-                let val: serde_json::Value = serde_json::from_str(&txt)?;
-                return Self::parse_file_json(&val, drive_id)
+                let val: serde_json::Value = serde_json::from_slice(&bytes)?;
+                return Self::parse_file_json(&val, spec.drive_id)
                     .ok_or_else(|| anyhow!("解析已上传的元数据节点信息失败"));
             }
             if status == reqwest::StatusCode::UNAUTHORIZED
@@ -123,13 +201,14 @@ impl GoogleDriveHub {
             {
                 refreshed_auth = true;
                 crate::metrics::record_gdrive_retry(method_label, "401");
-                match self.get_access_token(acc, true).await {
-                    Ok(_) => continue,
+                match self.get_access_token_controlled(acc, true, abort_ctx).await {
+                    Ok(ControlledTokenOutcome::Token(_)) => continue,
+                    Ok(ControlledTokenOutcome::Aborted(_)) => bail!("任务已取消"),
                     Err(refresh_err) => {
                         tracing::warn!(
                             account_id = %acc.id,
-                            drive_id = %drive_id,
-                            file_name = %file_name,
+                            drive_id = %spec.drive_id,
+                            file_name = %spec.file_name,
                             error = %refresh_err,
                             "Token refresh failed after HTTP 401 during upload_metadata_file"
                         );
@@ -164,12 +243,14 @@ impl GoogleDriveHub {
                 crate::metrics::record_gdrive_retry(method_label, reason);
                 let local_dur = self.transfer_backoff_duration(attempt);
                 let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
-                tokio::time::sleep(dur).await;
+                if self.sleep_retry_backoff(dur, abort_ctx).await.is_some() {
+                    bail!("任务已取消");
+                }
                 continue;
             }
             tracing::warn!(
-                drive_id = %drive_id,
-                file_name = %file_name,
+                drive_id = %spec.drive_id,
+                file_name = %spec.file_name,
                 status = status.as_u16(),
                 body_snippet = %crate::outbound::truncate_body_for_log(&txt, 512),
                 "Google Drive metadata upload returned non-success status"
@@ -181,7 +262,10 @@ impl GoogleDriveHub {
                 None => bail!("上传元数据文件失败 (HTTP {})", status.as_u16()),
             }
         }
-        bail!("上传元数据文件失败 ({}): max retries exceeded", file_name)
+        bail!(
+            "上传元数据文件失败 ({}): max retries exceeded",
+            spec.file_name
+        )
     }
 
     /// Moves a Drive item from `old_parent_id` into `new_parent_id` (guarded by `read_only_lock`).

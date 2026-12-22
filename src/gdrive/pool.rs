@@ -1,5 +1,8 @@
-use super::drive::StreamDownloadRetryPolicy;
+use super::drive::{
+    MetadataUploadSpec, ResumableUploadSpec, StreamDownloadOptions, StreamDownloadRetryPolicy,
+};
 use super::{AccountRuntimeState, GoogleDriveHub, PoolState};
+use crate::job_control::JobControl;
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
@@ -122,6 +125,7 @@ pub(in crate::gdrive) struct PooledCallOptions<'a> {
     pub record_drive_denied: bool,
     pub empty_pool_msg: &'a str,
     pub download_quota_file_id: Option<&'a str>,
+    pub control: Option<&'a JobControl>,
 }
 
 impl GoogleDriveHub {
@@ -556,6 +560,9 @@ impl GoogleDriveHub {
         let mut last_err = anyhow!("{}", opts.empty_pool_msg);
 
         while attempts < max_attempts {
+            if opts.control.is_some_and(JobControl::is_cancelled) {
+                return Err(anyhow!("任务已取消"));
+            }
             let (idx, guard) = match self.select_and_begin_from_pool(
                 opts.pool_key,
                 opts.strategy,
@@ -572,10 +579,18 @@ impl GoogleDriveHub {
                     {
                         cooldown_waits += 1;
                         if !remaining.is_zero() {
-                            tokio::time::sleep_until(tokio::time::Instant::from_std(
-                                earliest_until,
-                            ))
-                            .await;
+                            let sleep_fut = tokio::time::sleep_until(
+                                tokio::time::Instant::from_std(earliest_until),
+                            );
+                            if let Some(ctrl) = opts.control {
+                                tokio::select! {
+                                    biased;
+                                    _ = ctrl.cancelled() => return Err(anyhow!("任务已取消")),
+                                    _ = sleep_fut => {}
+                                }
+                            } else {
+                                sleep_fut.await;
+                            }
                         }
                         continue;
                     }
@@ -599,7 +614,15 @@ impl GoogleDriveHub {
                         if last_error_kind == Some(PoolErrorKind::Transient) {
                             let backoff = self.compute_backoff_duration(250);
                             if !backoff.is_zero() {
-                                tokio::time::sleep(backoff).await;
+                                if let Some(ctrl) = opts.control {
+                                    tokio::select! {
+                                        biased;
+                                        _ = ctrl.cancelled() => return Err(anyhow!("任务已取消")),
+                                        _ = tokio::time::sleep(backoff) => {}
+                                    }
+                                } else {
+                                    tokio::time::sleep(backoff).await;
+                                }
                             }
                         }
                         continue;
@@ -633,6 +656,10 @@ impl GoogleDriveHub {
                     return Ok(val);
                 }
                 Err(e) => {
+                    if opts.control.is_some_and(JobControl::is_cancelled) {
+                        drop(guard);
+                        return Err(e);
+                    }
                     let msg = format!("{:#}", e);
                     let kind = Self::classify_error_for_op(&msg, opts.require_writable);
                     last_error_kind = Some(kind);
@@ -710,20 +737,45 @@ impl GoogleDriveHub {
         drive_id: &str,
         file_id: &str,
     ) -> Result<Vec<u8>> {
-        self.execute_pooled(
-            candidates,
-            PooledCallOptions {
+        self.download_file_bytes_pooled_controlled(
+            PoolCallCtx {
+                candidates,
                 pool_key,
                 strategy,
                 cooldown_base_secs,
+            },
+            drive_id,
+            file_id,
+            None,
+        )
+        .await
+    }
+
+    pub async fn download_file_bytes_pooled_controlled(
+        &self,
+        ctx: PoolCallCtx<'_>,
+        drive_id: &str,
+        file_id: &str,
+        control: Option<&JobControl>,
+    ) -> Result<Vec<u8>> {
+        self.execute_pooled(
+            ctx.candidates,
+            PooledCallOptions {
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: false,
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
+                control,
             },
-            |acc| async move { self.download_file_bytes(&acc, file_id).await },
+            |acc| async move {
+                self.download_file_bytes_controlled(&acc, file_id, control)
+                    .await
+            },
         )
         .await
     }
@@ -739,23 +791,56 @@ impl GoogleDriveHub {
         file_id: &str,
         target: &Path,
     ) -> Result<u64> {
-        let policy = StreamDownloadRetryPolicy::for_pool_size(candidates.len());
-        self.execute_pooled(
-            candidates,
-            PooledCallOptions {
+        self.download_file_to_path_pooled_controlled(
+            PoolCallCtx {
+                candidates,
                 pool_key,
                 strategy,
                 cooldown_base_secs,
+            },
+            drive_id,
+            file_id,
+            target,
+            None,
+        )
+        .await
+    }
+
+    pub async fn download_file_to_path_pooled_controlled(
+        &self,
+        ctx: PoolCallCtx<'_>,
+        drive_id: &str,
+        file_id: &str,
+        target: &Path,
+        control: Option<&JobControl>,
+    ) -> Result<u64> {
+        let policy = StreamDownloadRetryPolicy::for_pool_size(ctx.candidates.len());
+        self.execute_pooled(
+            ctx.candidates,
+            PooledCallOptions {
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: false,
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
+                control,
             },
             |acc| async move {
-                self.download_file_to_path_with_policy(&acc, file_id, target, policy)
-                    .await
+                self.download_file_to_path_with_options(
+                    &acc,
+                    file_id,
+                    target,
+                    StreamDownloadOptions {
+                        range_header: None,
+                        policy,
+                        control,
+                    },
+                )
+                .await
             },
         )
         .await
@@ -806,6 +891,7 @@ impl GoogleDriveHub {
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
+                control: None,
             },
             |acc| async move {
                 self.download_file_stream_with_policy(&acc, file_id, range_header, policy)
@@ -834,6 +920,7 @@ impl GoogleDriveHub {
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.list_live_folder_children(&acc, drive_id, is_team_drive, folder_id)
@@ -862,6 +949,7 @@ impl GoogleDriveHub {
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.has_any_live_child(&acc, drive_id, is_team_drive, folder_id)
@@ -892,6 +980,7 @@ impl GoogleDriveHub {
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行回收操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move { self.trash_file(&acc, file_id).await },
         )
@@ -917,6 +1006,7 @@ impl GoogleDriveHub {
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行改名操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move { self.rename_file(&acc, file_id, new_name).await },
         )
@@ -943,6 +1033,7 @@ impl GoogleDriveHub {
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行移动操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.move_file_parent(&acc, file_id, old_parent_id, new_parent_id)
@@ -965,30 +1056,45 @@ impl GoogleDriveHub {
         file_name: &str,
         bytes: &[u8],
     ) -> Result<CloudNode> {
-        self.execute_pooled(
-            candidates,
-            PooledCallOptions {
+        self.upload_metadata_file_pooled_controlled(
+            PoolCallCtx {
+                candidates,
                 pool_key,
                 strategy,
                 cooldown_base_secs,
+            },
+            MetadataUploadSpec {
                 drive_id,
+                parent_id,
+                existing_file_id,
+                file_name,
+                content: bytes,
+                control: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn upload_metadata_file_pooled_controlled(
+        &self,
+        ctx: PoolCallCtx<'_>,
+        spec: MetadataUploadSpec<'_>,
+    ) -> Result<CloudNode> {
+        self.execute_pooled(
+            ctx.candidates,
+            PooledCallOptions {
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
+                drive_id: spec.drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行元数据上传",
                 download_quota_file_id: None,
+                control: spec.control,
             },
-            |acc| async move {
-                self.upload_metadata_file(
-                    &acc,
-                    drive_id,
-                    parent_id,
-                    existing_file_id,
-                    file_name,
-                    bytes,
-                )
-                .await
-            },
+            |acc| async move { self.upload_metadata_file_controlled(&acc, spec).await },
         )
         .await
     }
@@ -1006,30 +1112,45 @@ impl GoogleDriveHub {
         file_name: &str,
         source_path: &Path,
     ) -> Result<CloudNode> {
-        self.execute_pooled(
-            candidates,
-            PooledCallOptions {
+        self.upload_file_resumable_pooled_controlled(
+            PoolCallCtx {
+                candidates,
                 pool_key,
                 strategy,
                 cooldown_base_secs,
+            },
+            ResumableUploadSpec {
                 drive_id,
+                parent_id,
+                existing_file_id,
+                file_name,
+                source_path,
+                control: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn upload_file_resumable_pooled_controlled(
+        &self,
+        ctx: PoolCallCtx<'_>,
+        spec: ResumableUploadSpec<'_>,
+    ) -> Result<CloudNode> {
+        self.execute_pooled(
+            ctx.candidates,
+            PooledCallOptions {
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
+                drive_id: spec.drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行文件上传",
                 download_quota_file_id: None,
+                control: spec.control,
             },
-            |acc| async move {
-                self.upload_file_resumable(
-                    &acc,
-                    drive_id,
-                    parent_id,
-                    existing_file_id,
-                    file_name,
-                    source_path,
-                )
-                .await
-            },
+            |acc| async move { self.upload_file_resumable_controlled(&acc, spec).await },
         )
         .await
     }
@@ -1057,6 +1178,7 @@ impl GoogleDriveHub {
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行目录创建操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move { self.create_folder(&acc, drive_id, parent_id, name).await },
         )
@@ -1089,6 +1211,7 @@ impl GoogleDriveHub {
                 record_drive_denied: false,
                 empty_pool_msg: "无可用可写账号执行文件复制操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.copy_file(&acc, drive_id, file_id, dst_parent_id, new_name)

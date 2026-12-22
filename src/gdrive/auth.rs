@@ -1,4 +1,7 @@
-use super::{CachedSigningKey, CachedToken, GoogleDriveHub};
+use super::http::{read_bounded_bytes, BoundedBodyError, MAX_GDRIVE_JSON_RESPONSE_BYTES};
+use super::{
+    CachedSigningKey, CachedToken, ControlledTokenOutcome, GoogleDriveHub, RequestAbortCtx,
+};
 use crate::models::GoogleAccount;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -387,17 +390,53 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         force_refresh: bool,
     ) -> Result<String> {
+        match self
+            .get_access_token_controlled(acc, force_refresh, None)
+            .await?
+        {
+            ControlledTokenOutcome::Token(token) => Ok(token),
+            ControlledTokenOutcome::Aborted(_) => bail!("OAuth2 令牌刷新已取消"),
+        }
+    }
+
+    pub(in crate::gdrive) async fn get_access_token_controlled(
+        &self,
+        acc: &GoogleAccount,
+        force_refresh: bool,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledTokenOutcome> {
+        if let Some(ctx) = abort_ctx {
+            if let Some(reason) = ctx.check_aborted() {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+        }
         let prev_obtained_at = {
             let tokens = self.inner.tokens.read();
             if !force_refresh {
                 if let Some(tok) = tokens.get(&acc.id) {
                     if tok.obtained_at.elapsed() < Duration::from_secs(2400) {
-                        return Ok(tok.access_token.clone());
+                        return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
                     }
                 }
             }
             tokens.get(&acc.id).map(|t| t.obtained_at)
         };
+        Box::pin(self.refresh_access_token_controlled(
+            acc,
+            force_refresh,
+            prev_obtained_at,
+            abort_ctx,
+        ))
+        .await
+    }
+
+    async fn refresh_access_token_controlled(
+        &self,
+        acc: &GoogleAccount,
+        force_refresh: bool,
+        prev_obtained_at: Option<Instant>,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledTokenOutcome> {
         let before_lock = Instant::now();
         let lock = {
             let mut locks = self.inner.token_locks.lock();
@@ -407,7 +446,20 @@ impl GoogleDriveHub {
                 .clone()
         };
 
-        let _refresh_guard = lock.lock().await;
+        let _refresh_guard = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+            tokio::select! {
+                biased;
+                reason = ctx.wait_aborted() => return Ok(ControlledTokenOutcome::Aborted(reason)),
+                guard = lock.lock() => guard,
+            }
+        } else {
+            lock.lock().await
+        };
+        if let Some(ctx) = abort_ctx {
+            if let Some(reason) = ctx.check_aborted() {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+        }
         {
             let tokens = self.inner.tokens.read();
             if let Some(tok) = tokens.get(&acc.id) {
@@ -419,20 +471,54 @@ impl GoogleDriveHub {
                     true
                 };
                 if fresh && refreshed_by_peer {
-                    return Ok(tok.access_token.clone());
+                    return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
                 }
             }
         }
 
         let client = self.get_client();
         let resp = if acc.is_service_account() {
-            self.exchange_sa_jwt_token(&client, acc).await?
+            let req_fut = self.exchange_sa_jwt_token(&client, acc);
+            if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    reason = ctx.wait_aborted() => return Ok(ControlledTokenOutcome::Aborted(reason)),
+                    res = req_fut => res?,
+                }
+            } else {
+                req_fut.await?
+            }
         } else {
-            self.refresh_oauth_token(&client, acc).await?
+            let req_fut = self.refresh_oauth_token(&client, acc);
+            if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    reason = ctx.wait_aborted() => return Ok(ControlledTokenOutcome::Aborted(reason)),
+                    res = req_fut => res?,
+                }
+            } else {
+                req_fut.await?
+            }
         };
 
         let status = resp.status();
-        let body = resp.text().await?;
+        let bytes = match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, abort_ctx).await
+        {
+            Ok(b) => b,
+            Err(BoundedBodyError::Aborted(reason)) => {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+            Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                bail!(
+                    "OAuth2 令牌响应异常: {}",
+                    BoundedBodyError::format_too_large(max_bytes, actual)
+                );
+            }
+            Err(BoundedBodyError::Transport(e)) => {
+                return Err(anyhow::Error::new(e).context("读取 OAuth2 令牌响应失败"));
+            }
+        };
+        let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
             tracing::warn!(
                 account_id = %acc.id,
@@ -442,7 +528,7 @@ impl GoogleDriveHub {
             );
             bail!("OAuth2 令牌刷新失败 (HTTP {})", status.as_u16());
         }
-        let val: serde_json::Value = serde_json::from_str(&body)?;
+        let val: serde_json::Value = serde_json::from_slice(&bytes)?;
         let token = val
             .get("access_token")
             .and_then(|v| v.as_str())
@@ -456,7 +542,7 @@ impl GoogleDriveHub {
                 obtained_at: Instant::now(),
             },
         );
-        Ok(token)
+        Ok(ControlledTokenOutcome::Token(token))
     }
 
     pub async fn fetch_account_email(&self, acc: &GoogleAccount) -> Result<String> {

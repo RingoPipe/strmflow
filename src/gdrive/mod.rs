@@ -16,7 +16,9 @@ pub use calibration::{
     recommended_tree_stream_cap, RampDecision, RampUpCalibrator,
 };
 #[allow(unused_imports)]
-pub use drive::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
+pub use drive::{
+    DriveChangeEntry, MetadataUploadSpec, ResumableUploadSpec, SharedDriveBrief, WatchRegistration,
+};
 #[allow(unused_imports)]
 pub use pool::{AccountCallGuard, PoolCallCtx, PoolErrorKind, DEFAULT_DRIVE_DENIAL_TTL};
 #[allow(unused_imports)]
@@ -260,6 +262,11 @@ impl<'a> RequestAbortCtx<'a> {
 
 enum ControlledJsonOutcome {
     Value(serde_json::Value),
+    Aborted(AbortReason),
+}
+
+pub(in crate::gdrive) enum ControlledTokenOutcome {
+    Token(String),
     Aborted(AbortReason),
 }
 

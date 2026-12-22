@@ -4,13 +4,14 @@ mod files;
 mod upload;
 
 pub use changes::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
-pub(in crate::gdrive) use download::StreamDownloadRetryPolicy;
 #[cfg(test)]
 pub(in crate::gdrive) use download::MAX_DOWNLOAD_FILE_BYTES;
+pub(in crate::gdrive) use download::{StreamDownloadOptions, StreamDownloadRetryPolicy};
+pub use files::MetadataUploadSpec;
 #[cfg(test)]
 pub(in crate::gdrive) use upload::ResumableUploadRequest;
 #[allow(unused_imports)]
-pub use upload::RESUMABLE_UPLOAD_CHUNK_SIZE;
+pub use upload::{ResumableUploadSpec, RESUMABLE_UPLOAD_CHUNK_SIZE};
 
 use super::GoogleDriveHub;
 

@@ -323,3 +323,190 @@ async fn test_oauth_refresh_without_test_token_uri_override_does_not_deadlock() 
         .expect("OAuth token refresh against injected oauth_base_url should succeed");
     assert_eq!(token, "oauth-base-token");
 }
+
+#[tokio::test]
+async fn test_get_access_token_controlled_aborts_waiting_lock_and_stalled_response() {
+    use axum::routing::post;
+    use axum::Router;
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let entered_srv = Arc::clone(&entered);
+    let release_srv = Arc::clone(&release);
+
+    let token_app = Router::new().route(
+        "/token",
+        post(move || {
+            let entered = Arc::clone(&entered_srv);
+            let release = Arc::clone(&release_srv);
+            async move {
+                entered.notify_waiters();
+                release.notified().await;
+                axum::Json(serde_json::json!({
+                    "access_token": "delayed-token",
+                    "expires_in": 3600
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, token_app).await;
+    });
+
+    let hub =
+        GoogleDriveHub::new_with_base_urls("", 50.0, "", &format!("http://{}", addr)).unwrap();
+    let mut acc = make_acc("oauth-cancel-lock", true);
+    acc.client_id = "cid".to_string();
+    acc.client_secret = "csec".to_string();
+    acc.refresh_token = "rtok".to_string();
+
+    let ctrl1 = Arc::new(crate::job_control::JobControl::new());
+    let ctrl2 = Arc::new(crate::job_control::JobControl::new());
+    let hub1 = hub.clone();
+    let acc1 = acc.clone();
+    let ctrl1_t = Arc::clone(&ctrl1);
+    let h1 = tokio::spawn(async move {
+        let abort_ctx = RequestAbortCtx::from_control(Some(ctrl1_t.as_ref()));
+        hub1.get_access_token_controlled(&acc1, true, Some(abort_ctx))
+            .await
+    });
+
+    entered.notified().await;
+
+    // Second caller blocks on the per-account token lock and aborts promptly on cancel.
+    let hub2 = hub.clone();
+    let acc2 = acc.clone();
+    let ctrl2_t = Arc::clone(&ctrl2);
+    let started2 = Instant::now();
+    let h2 = tokio::spawn(async move {
+        let abort_ctx = RequestAbortCtx::from_control(Some(ctrl2_t.as_ref()));
+        hub2.get_access_token_controlled(&acc2, true, Some(abort_ctx))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    ctrl2.cancel();
+    let res2 = tokio::time::timeout(Duration::from_secs(2), h2)
+        .await
+        .expect("lock waiter must abort promptly")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(res2, ControlledTokenOutcome::Aborted(_)));
+    assert!(started2.elapsed() < Duration::from_secs(2));
+
+    // First caller stalled on HTTP token response also aborts promptly on cancel.
+    let started1 = Instant::now();
+    ctrl1.cancel();
+    let res1 = tokio::time::timeout(Duration::from_secs(2), h1)
+        .await
+        .expect("in-flight token refresh must abort promptly")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(res1, ControlledTokenOutcome::Aborted(_)));
+    assert!(started1.elapsed() < Duration::from_secs(2));
+
+    release.notify_waiters();
+}
+
+#[tokio::test]
+async fn test_controlled_patch_post_delete_abort_during_retry_backoff() {
+    use axum::http::StatusCode;
+    use axum::routing::{delete, patch, post};
+    use axum::Router;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hit_notify = Arc::new(tokio::sync::Notify::new());
+    let h_patch = Arc::clone(&hits);
+    let n_patch = Arc::clone(&hit_notify);
+    let h_post = Arc::clone(&hits);
+    let n_post = Arc::clone(&hit_notify);
+    let h_del = Arc::clone(&hits);
+    let n_del = Arc::clone(&hit_notify);
+    let app = Router::new()
+        .route(
+            "/patch",
+            patch(move || {
+                h_patch.fetch_add(1, Ordering::SeqCst);
+                n_patch.notify_waiters();
+                async { (StatusCode::SERVICE_UNAVAILABLE, "unavailable") }
+            }),
+        )
+        .route(
+            "/post",
+            post(move || {
+                h_post.fetch_add(1, Ordering::SeqCst);
+                n_post.notify_waiters();
+                async { (StatusCode::SERVICE_UNAVAILABLE, "unavailable") }
+            }),
+        )
+        .route(
+            "/del",
+            delete(move || {
+                h_del.fetch_add(1, Ordering::SeqCst);
+                n_del.notify_waiters();
+                async { (StatusCode::SERVICE_UNAVAILABLE, "unavailable") }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{}", addr);
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base, &base).unwrap();
+    hub.set_retry_backoff_ms(10_000);
+
+    for (label, path) in [("patch", "/patch"), ("post", "/post"), ("del", "/del")] {
+        let mut acc = make_acc(&format!("ctrl-{}", label), true);
+        acc.read_only_lock = false;
+        hub.seed_access_token(&acc.id, &format!("tok-{}", label));
+
+        let ctrl = Arc::new(crate::job_control::JobControl::new());
+        let ctrl_c = Arc::clone(&ctrl);
+        let notify_c = Arc::clone(&hit_notify);
+        tokio::spawn(async move {
+            notify_c.notified().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            ctrl_c.cancel();
+        });
+        let started = Instant::now();
+        let url = format!("{}{}", base, path);
+        let body = serde_json::json!({"ok": true});
+        let abort_ctx = RequestAbortCtx::from_control(Some(ctrl.as_ref()));
+        let outcome = match label {
+            "patch" => hub
+                .patch_json_with_retry_controlled(&acc, &url, &[], &body, Some(abort_ctx))
+                .await
+                .expect("cancelled patch returns ControlledJsonOutcome::Aborted"),
+            "post" => hub
+                .post_json_with_retry_controlled(&acc, &url, &[], &body, Some(abort_ctx))
+                .await
+                .expect("cancelled post returns ControlledJsonOutcome::Aborted"),
+            _ => hub
+                .delete_generic_with_retry_controlled(&acc, &url, &[], Some(abort_ctx))
+                .await
+                .expect("cancelled delete returns ControlledJsonOutcome::Aborted"),
+        };
+        assert!(
+            matches!(
+                outcome,
+                ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
+            ),
+            "{} must return Aborted(UserCancelled) on cancel",
+            label
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{} must abort retry backoff promptly (elapsed {:?})",
+            label,
+            started.elapsed()
+        );
+    }
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        3,
+        "each verb should execute only its first attempt before backoff cancel"
+    );
+}

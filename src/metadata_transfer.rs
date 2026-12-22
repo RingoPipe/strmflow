@@ -1,5 +1,7 @@
 use crate::db::Database;
-use crate::gdrive::{GoogleDriveHub, PoolErrorKind};
+use crate::gdrive::{
+    GoogleDriveHub, MetadataUploadSpec, PoolCallCtx, PoolErrorKind, ResumableUploadSpec,
+};
 use crate::job_control::JobControl;
 use crate::models::{CloudNode, DownstreamChangeEvent, GoogleAccount, PoolScheduleStrategy};
 use crate::path_utils::join_rel_path;
@@ -312,34 +314,35 @@ impl MetadataTransferPipeline {
                         .await
                         .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
                     } else if stream_to_path {
-                        let dl_fut = hub.download_file_to_path_pooled(
-                            &accts,
-                            &pkey,
-                            read_strat,
-                            read_cd,
+                        let pool_ctx = PoolCallCtx {
+                            candidates: &accts,
+                            pool_key: &pkey,
+                            strategy: read_strat,
+                            cooldown_base_secs: read_cd,
+                        };
+                        hub.download_file_to_path_pooled_controlled(
+                            pool_ctx,
                             &did,
                             &item.node.id,
                             &item.dst,
-                        );
-                        tokio::select! {
-                            biased;
-                            _ = ctrl.cancelled() => return Err(anyhow!("任务已取消")),
-                            r = dl_fut => { r?; }
-                        }
+                            Some(ctrl.as_ref()),
+                        )
+                        .await?;
                     } else {
-                        let dl_fut = hub.download_file_bytes_pooled(
-                            &accts,
-                            &pkey,
-                            read_strat,
-                            read_cd,
-                            &did,
-                            &item.node.id,
-                        );
-                        let bytes = tokio::select! {
-                            biased;
-                            _ = ctrl.cancelled() => return Err(anyhow!("任务已取消")),
-                            r = dl_fut => r?,
+                        let pool_ctx = PoolCallCtx {
+                            candidates: &accts,
+                            pool_key: &pkey,
+                            strategy: read_strat,
+                            cooldown_base_secs: read_cd,
                         };
+                        let bytes = hub
+                            .download_file_bytes_pooled_controlled(
+                                pool_ctx,
+                                &did,
+                                &item.node.id,
+                                Some(ctrl.as_ref()),
+                            )
+                            .await?;
                         if ctrl.is_cancelled() {
                             return Err(anyhow!("任务已取消"));
                         }
@@ -447,39 +450,71 @@ impl MetadataTransferPipeline {
 
         let eff_conc = opts.concurrency.max(1).min(items.len());
         let sem = Arc::new(Semaphore::new(eff_conc));
+        let default_ctrl = opts.control.is_none().then(JobControl::new);
+        let effective_ctrl: &JobControl = opts
+            .control
+            .as_deref()
+            .unwrap_or_else(|| default_ctrl.as_ref().unwrap());
+        let batch_ctrl = Arc::new(JobControl::new());
+        if let Some(ref parent) = opts.control {
+            parent.link_child(&batch_ctrl);
+        }
         let w_accts = write_pool.accounts.clone();
         let w_strat = write_pool.strategy;
         let w_cd = write_pool.cooldown_base_secs;
-        let mut handles = Vec::with_capacity(items.len());
+        let mut join_set = tokio::task::JoinSet::new();
+        // Declare cancel_guard after join_set so dropping upload_batch cancels
+        // batch_ctrl before JoinSet aborts spawned tasks.
+        let mut cancel_guard = CancelOnDrop::new(Arc::clone(&batch_ctrl));
 
         for item in items {
-            let Ok(permit) = sem.clone().acquire_owned().await else {
+            if effective_ctrl.wait_if_paused_or_cancelled().await {
+                was_cancelled = true;
                 break;
-            };
-            if let Some(ref ctrl) = opts.control {
-                if ctrl.wait_if_paused_or_cancelled().await {
+            }
+            let permit = tokio::select! {
+                biased;
+                _ = effective_ctrl.cancelled() => {
                     was_cancelled = true;
-                    drop(permit);
                     break;
                 }
+                res = sem.clone().acquire_owned() => match res {
+                    Ok(permit) => permit,
+                    Err(_) => break,
+                },
+            };
+            if effective_ctrl.wait_if_paused_or_cancelled().await {
+                was_cancelled = true;
+                drop(permit);
+                break;
             }
             let hub = self.gdrive.clone();
             let accts = w_accts.clone();
             let pkey = write_pool.pool_key.clone();
             let use_resumable = opts.use_resumable;
-            handles.push(tokio::spawn(async move {
+            let ctrl = Arc::clone(&batch_ctrl);
+            join_set.spawn(async move {
                 let _permit = permit;
+                if ctrl.is_cancelled() {
+                    return None;
+                }
+                let pool_ctx = PoolCallCtx {
+                    candidates: &accts,
+                    pool_key: &pkey,
+                    strategy: w_strat,
+                    cooldown_base_secs: w_cd,
+                };
                 let upload_res = if use_resumable {
-                    hub.upload_file_resumable_pooled(
-                        &accts,
-                        &pkey,
-                        w_strat,
-                        w_cd,
-                        &item.drive_id,
-                        &item.parent_id,
-                        item.existing_file_id.as_deref(),
-                        &item.file_name,
-                        &item.src,
+                    hub.upload_file_resumable_pooled_controlled(
+                        pool_ctx,
+                        ResumableUploadSpec {
+                            drive_id: &item.drive_id,
+                            parent_id: &item.parent_id,
+                            existing_file_id: item.existing_file_id.as_deref(),
+                            file_name: &item.file_name,
+                            source_path: &item.src,
+                            control: Some(ctrl.as_ref()),
+                        },
                     )
                     .await
                 } else {
@@ -490,39 +525,88 @@ impl MetadataTransferPipeline {
                     .await
                     {
                         Ok(Ok(b)) => b,
-                        Ok(Err(e)) => return (item.rel_path, Err(e.to_string())),
+                        Ok(Err(e)) => {
+                            if ctrl.is_cancelled() {
+                                return None;
+                            }
+                            return Some((item.rel_path, Err(e.to_string())));
+                        }
                         Err(e) => {
-                            return (item.rel_path, Err(format!("读取元数据文件任务异常: {}", e)));
+                            if ctrl.is_cancelled() {
+                                return None;
+                            }
+                            return Some((
+                                item.rel_path,
+                                Err(format!("读取元数据文件任务异常: {}", e)),
+                            ));
                         }
                     };
-                    hub.upload_metadata_file_pooled(
-                        &accts,
-                        &pkey,
-                        w_strat,
-                        w_cd,
-                        &item.drive_id,
-                        &item.parent_id,
-                        item.existing_file_id.as_deref(),
-                        &item.file_name,
-                        &bytes,
+                    if ctrl.is_cancelled() {
+                        return None;
+                    }
+                    hub.upload_metadata_file_pooled_controlled(
+                        pool_ctx,
+                        MetadataUploadSpec {
+                            drive_id: &item.drive_id,
+                            parent_id: &item.parent_id,
+                            existing_file_id: item.existing_file_id.as_deref(),
+                            file_name: &item.file_name,
+                            content: &bytes,
+                            control: Some(ctrl.as_ref()),
+                        },
                     )
                     .await
                 };
 
-                match upload_res {
-                    Ok(up_node) => (item.rel_path, Ok(up_node)),
-                    Err(e) => (item.rel_path, Err(e.to_string())),
+                if ctrl.is_cancelled() && upload_res.is_err() {
+                    return None;
                 }
-            }));
+                match upload_res {
+                    Ok(up_node) => Some((item.rel_path, Ok(up_node))),
+                    Err(e) => Some((item.rel_path, Err(e.to_string()))),
+                }
+            });
         }
 
-        for h in handles {
-            if let Ok((rel_path, res)) = h.await {
-                match res {
+        if was_cancelled {
+            batch_ctrl.cancel();
+            join_set.abort_all();
+        }
+
+        while !join_set.is_empty() {
+            let join_res = if was_cancelled {
+                join_set.join_next().await
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = effective_ctrl.cancelled() => {
+                        was_cancelled = true;
+                        batch_ctrl.cancel();
+                        join_set.abort_all();
+                        continue;
+                    }
+                    res = join_set.join_next() => res,
+                }
+            };
+            let Some(join_res) = join_res else {
+                break;
+            };
+            match join_res {
+                Ok(Some((rel_path, res))) => match res {
                     Ok(node) => uploaded_items.push((rel_path, node)),
                     Err(err) => errors.push((rel_path, err)),
+                },
+                Ok(None) => {}
+                Err(join_err) if join_err.is_cancelled() => {}
+                Err(join_err) => {
+                    crate::metrics::record_join_error("metadata_upload", join_err, None);
                 }
             }
+        }
+        cancel_guard.disarm();
+
+        if effective_ctrl.is_cancelled() {
+            was_cancelled = true;
         }
 
         if opts.upsert_node_immediately && !uploaded_items.is_empty() {
@@ -1331,5 +1415,98 @@ mod tests {
             vec![(4, 2)],
             "on_rate_limit_backoff must fire promptly when all pooled accounts are rate-limited"
         );
+    }
+
+    #[tokio::test]
+    async fn test_upload_batch_cancellation_aborts_inflight_tasks_promptly() {
+        use axum::http::StatusCode;
+        use axum::routing::post;
+        use axum::Router;
+        use std::time::Instant;
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_srv = Arc::clone(&entered);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let router = Router::new().route(
+            "/upload/drive/v3/files",
+            post(move || {
+                let entered = Arc::clone(&entered_srv);
+                let hits = Arc::clone(&hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    entered.notify_waiters();
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    (StatusCode::OK, r#"{"id":"late"}"#)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let base_url = format!("http://{}", addr);
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("meta_upload_cancel.db")).unwrap();
+        let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+        let mut acc = test_google_account("meta-up-cancel");
+        acc.read_only_lock = false;
+        hub.seed_access_token(&acc.id, "tok-up-cancel");
+
+        let mut items = Vec::new();
+        for i in 0..4 {
+            let src = tmp.path().join(format!("item_{}.nfo", i));
+            std::fs::write(&src, b"<nfo>payload</nfo>").unwrap();
+            items.push(MetaUploadItem {
+                drive_id: "drv_test".into(),
+                parent_id: "p1".into(),
+                existing_file_id: None,
+                file_name: format!("item_{}.nfo", i),
+                rel_path: format!("Show/item_{}.nfo", i),
+                src,
+            });
+        }
+        let write_pool = MetaWritePool {
+            accounts: Arc::new(vec![acc]),
+            pool_key: "pool_up_cancel".into(),
+            strategy: PoolScheduleStrategy::Failover,
+            cooldown_base_secs: 60,
+        };
+        let pipeline = MetadataTransferPipeline::new(hub, db);
+        let ctrl = Arc::new(JobControl::new());
+        let ctrl_c = Arc::clone(&ctrl);
+        let entered_c = Arc::clone(&entered);
+        tokio::spawn(async move {
+            entered_c.notified().await;
+            ctrl_c.cancel();
+        });
+
+        let started = Instant::now();
+        let outcome = pipeline
+            .upload_batch(
+                items,
+                &write_pool,
+                MetaUploadOptions {
+                    concurrency: 2,
+                    use_resumable: false,
+                    upsert_node_immediately: false,
+                    control: Some(ctrl),
+                },
+            )
+            .await;
+
+        assert!(
+            outcome.was_cancelled,
+            "upload_batch must mark was_cancelled"
+        );
+        assert!(outcome.uploaded_items.is_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "upload_batch must abort in-flight uploads promptly (elapsed {:?})",
+            started.elapsed()
+        );
+        assert!(hits.load(Ordering::SeqCst) >= 1);
     }
 }

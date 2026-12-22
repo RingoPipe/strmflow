@@ -1,4 +1,6 @@
-use super::{AbortReason, ControlledJsonOutcome, GoogleDriveHub, RequestAbortCtx};
+use super::{
+    AbortReason, ControlledJsonOutcome, ControlledTokenOutcome, GoogleDriveHub, RequestAbortCtx,
+};
 use crate::models::GoogleAccount;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -302,7 +304,7 @@ impl GoogleDriveHub {
         retry_after.map_or(local_backoff, |ra| local_backoff.max(ra))
     }
 
-    async fn sleep_retry_backoff(
+    pub(in crate::gdrive) async fn sleep_retry_backoff(
         &self,
         dur: Duration,
         abort_ctx: Option<RequestAbortCtx<'_>>,
@@ -326,6 +328,14 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         spec: RetryRequestSpec<'_>,
     ) -> Result<ControlledJsonOutcome> {
+        Box::pin(self.execute_json_request_with_retry_inner(acc, spec)).await
+    }
+
+    async fn execute_json_request_with_retry_inner(
+        &self,
+        acc: &GoogleAccount,
+        spec: RetryRequestSpec<'_>,
+    ) -> Result<ControlledJsonOutcome> {
         let client = self.get_client();
         let max_attempts = spec.max_attempts.max(1);
         let method_label = crate::metrics::normalize_http_method(spec.method.as_str());
@@ -343,7 +353,15 @@ impl GoogleDriveHub {
             {
                 return Ok(ControlledJsonOutcome::Aborted(reason));
             }
-            let token = self.get_access_token(acc, false).await?;
+            let token = match self
+                .get_access_token_controlled(acc, false, spec.abort_ctx)
+                .await?
+            {
+                ControlledTokenOutcome::Token(tok) => tok,
+                ControlledTokenOutcome::Aborted(reason) => {
+                    return Ok(ControlledJsonOutcome::Aborted(reason));
+                }
+            };
 
             let mut req_builder = client
                 .request(spec.method.clone(), spec.url)
@@ -519,19 +537,28 @@ impl GoogleDriveHub {
                     };
                     if status == StatusCode::UNAUTHORIZED && attempt < 2 {
                         crate::metrics::record_gdrive_retry(method_label, "401");
-                        if let Err(refresh_err) = self.get_access_token(acc, true).await {
-                            tracing::warn!(
-                                account_id = %acc.id,
-                                method = method_label,
-                                url = %spec.url,
-                                error = %refresh_err,
-                                "Token refresh failed after HTTP 401 during {}",
-                                spec.exhaust_label
-                            );
-                            return Err(refresh_err.context(format!(
-                                "{} OAuth token refresh failed for {}",
-                                spec.exhaust_label, spec.url
-                            )));
+                        match self
+                            .get_access_token_controlled(acc, true, spec.abort_ctx)
+                            .await
+                        {
+                            Ok(ControlledTokenOutcome::Token(_)) => {}
+                            Ok(ControlledTokenOutcome::Aborted(reason)) => {
+                                return Ok(ControlledJsonOutcome::Aborted(reason));
+                            }
+                            Err(refresh_err) => {
+                                tracing::warn!(
+                                    account_id = %acc.id,
+                                    method = method_label,
+                                    url = %spec.url,
+                                    error = %refresh_err,
+                                    "Token refresh failed after HTTP 401 during {}",
+                                    spec.exhaust_label
+                                );
+                                return Err(refresh_err.context(format!(
+                                    "{} OAuth token refresh failed for {}",
+                                    spec.exhaust_label, spec.url
+                                )));
+                            }
                         }
                         continue;
                     }
@@ -665,26 +692,8 @@ impl GoogleDriveHub {
         query: &[(&str, String)],
         body: &serde_json::Value,
     ) -> Result<serde_json::Value> {
-        if acc.read_only_lock {
-            bail!(
-                "账号 '{}' 已开启只读保护，禁止向 Google Drive 写入或移动文件。请先在账号管理中关闭只读保护或换绑读写账号。",
-                acc.name
-            );
-        }
         match self
-            .execute_json_request_with_retry(
-                acc,
-                RetryRequestSpec {
-                    method: Method::PATCH,
-                    url,
-                    query,
-                    json_body: Some(body),
-                    max_attempts: 7,
-                    response_mode: RetryResponseMode::LenientJsonSuccess,
-                    exhaust_label: "Google Drive PATCH",
-                    abort_ctx: None,
-                },
-            )
+            .patch_json_with_retry_controlled(acc, url, query, body, None)
             .await?
         {
             ControlledJsonOutcome::Value(v) => Ok(v),
@@ -692,6 +701,36 @@ impl GoogleDriveHub {
                 bail!("Google Drive PATCH request aborted for {}", url)
             }
         }
+    }
+
+    pub(in crate::gdrive) async fn patch_json_with_retry_controlled(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        body: &serde_json::Value,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledJsonOutcome> {
+        if acc.read_only_lock {
+            bail!(
+                "账号 '{}' 已开启只读保护，禁止向 Google Drive 写入或移动文件。请先在账号管理中关闭只读保护或换绑读写账号。",
+                acc.name
+            );
+        }
+        self.execute_json_request_with_retry(
+            acc,
+            RetryRequestSpec {
+                method: Method::PATCH,
+                url,
+                query,
+                json_body: Some(body),
+                max_attempts: 7,
+                response_mode: RetryResponseMode::LenientJsonSuccess,
+                exhaust_label: "Google Drive PATCH",
+                abort_ctx,
+            },
+        )
+        .await
     }
 
     fn ensure_drive_write_allowed(&self, acc: &GoogleAccount, url: &str) -> Result<()> {
@@ -713,21 +752,8 @@ impl GoogleDriveHub {
         query: &[(&str, String)],
         body: &serde_json::Value,
     ) -> Result<serde_json::Value> {
-        self.ensure_drive_write_allowed(acc, url)?;
         match self
-            .execute_json_request_with_retry(
-                acc,
-                RetryRequestSpec {
-                    method: Method::POST,
-                    url,
-                    query,
-                    json_body: Some(body),
-                    max_attempts: 7,
-                    response_mode: RetryResponseMode::LenientJsonSuccess,
-                    exhaust_label: "Google API POST",
-                    abort_ctx: None,
-                },
-            )
+            .post_json_with_retry_controlled(acc, url, query, body, None)
             .await?
         {
             ControlledJsonOutcome::Value(v) => Ok(v),
@@ -737,6 +763,31 @@ impl GoogleDriveHub {
         }
     }
 
+    pub(in crate::gdrive) async fn post_json_with_retry_controlled(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        body: &serde_json::Value,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledJsonOutcome> {
+        self.ensure_drive_write_allowed(acc, url)?;
+        self.execute_json_request_with_retry(
+            acc,
+            RetryRequestSpec {
+                method: Method::POST,
+                url,
+                query,
+                json_body: Some(body),
+                max_attempts: 7,
+                response_mode: RetryResponseMode::LenientJsonSuccess,
+                exhaust_label: "Google API POST",
+                abort_ctx,
+            },
+        )
+        .await
+    }
+
     pub(in crate::gdrive) async fn patch_json_generic_with_retry(
         &self,
         acc: &GoogleAccount,
@@ -744,21 +795,8 @@ impl GoogleDriveHub {
         query: &[(&str, String)],
         body: &serde_json::Value,
     ) -> Result<serde_json::Value> {
-        self.ensure_drive_write_allowed(acc, url)?;
         match self
-            .execute_json_request_with_retry(
-                acc,
-                RetryRequestSpec {
-                    method: Method::PATCH,
-                    url,
-                    query,
-                    json_body: Some(body),
-                    max_attempts: 6,
-                    response_mode: RetryResponseMode::LenientJsonSuccess,
-                    exhaust_label: "Google API PATCH",
-                    abort_ctx: None,
-                },
-            )
+            .patch_json_generic_with_retry_controlled(acc, url, query, body, None)
             .await?
         {
             ControlledJsonOutcome::Value(v) => Ok(v),
@@ -768,27 +806,39 @@ impl GoogleDriveHub {
         }
     }
 
+    pub(in crate::gdrive) async fn patch_json_generic_with_retry_controlled(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        body: &serde_json::Value,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledJsonOutcome> {
+        self.ensure_drive_write_allowed(acc, url)?;
+        self.execute_json_request_with_retry(
+            acc,
+            RetryRequestSpec {
+                method: Method::PATCH,
+                url,
+                query,
+                json_body: Some(body),
+                max_attempts: 6,
+                response_mode: RetryResponseMode::LenientJsonSuccess,
+                exhaust_label: "Google API PATCH",
+                abort_ctx,
+            },
+        )
+        .await
+    }
+
     pub(in crate::gdrive) async fn delete_generic_with_retry(
         &self,
         acc: &GoogleAccount,
         url: &str,
         query: &[(&str, String)],
     ) -> Result<()> {
-        self.ensure_drive_write_allowed(acc, url)?;
         match self
-            .execute_json_request_with_retry(
-                acc,
-                RetryRequestSpec {
-                    method: Method::DELETE,
-                    url,
-                    query,
-                    json_body: None,
-                    max_attempts: 6,
-                    response_mode: RetryResponseMode::EmptyOrNotFoundSuccess,
-                    exhaust_label: "Google API DELETE",
-                    abort_ctx: None,
-                },
-            )
+            .delete_generic_with_retry_controlled(acc, url, query, None)
             .await?
         {
             ControlledJsonOutcome::Value(_) => Ok(()),
@@ -796,6 +846,30 @@ impl GoogleDriveHub {
                 bail!("Google API DELETE request aborted for {}", url)
             }
         }
+    }
+
+    pub(in crate::gdrive) async fn delete_generic_with_retry_controlled(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledJsonOutcome> {
+        self.ensure_drive_write_allowed(acc, url)?;
+        self.execute_json_request_with_retry(
+            acc,
+            RetryRequestSpec {
+                method: Method::DELETE,
+                url,
+                query,
+                json_body: None,
+                max_attempts: 6,
+                response_mode: RetryResponseMode::EmptyOrNotFoundSuccess,
+                exhaust_label: "Google API DELETE",
+                abort_ctx,
+            },
+        )
+        .await
     }
 
     pub(in crate::gdrive) fn extract_google_api_error_summary(err_text: &str) -> Option<String> {
