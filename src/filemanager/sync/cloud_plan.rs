@@ -47,22 +47,27 @@ struct SyncFilterSets {
     min_bytes: i64,
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SyncCandidate {
+    node: CloudNode,
+    full_cp: String,
+    rel: String,
+}
+
 fn process_strm_candidate(
     input: &SyncPlanInput,
     validator: &mut ScopedRootValidator,
     min_bytes: i64,
-    node: CloudNode,
-    full_cp: String,
-    rel: &str,
-    out: &mut FmSyncSelectedResp,
-    events: &mut Vec<DownstreamChangeEvent>,
+    candidate: SyncCandidate,
+    plan_out: &mut SyncPlanOutput,
 ) {
+    let SyncCandidate { node, full_cp, rel } = candidate;
+    let out = &mut plan_out.out;
+    let events = &mut plan_out.events;
     if node.size > 0 && node.size < min_bytes {
         out.skipped += 1;
         return;
     }
-    let sp = match validator.target_strm_path(rel) {
+    let sp = match validator.target_strm_path(&rel) {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(
@@ -76,7 +81,7 @@ fn process_strm_candidate(
         }
     };
     let sp_display = path_to_display_slash(&sp);
-    let link = build_strm_content(&input.base_task, &full_cp, rel);
+    let link = build_strm_content(&input.base_task, &full_cp, &rel);
     match write_strm_if_changed(
         &sp,
         &link,
@@ -142,17 +147,15 @@ pub(super) fn check_local_meta_same_content(dst: &Path, node: &CloudNode) -> boo
     dst.metadata().map(|m| m.len() as i64).unwrap_or(-1) == node.size
 }
 
-#[allow(clippy::too_many_arguments)]
 fn process_meta_candidate(
     input: &SyncPlanInput,
     validator: &mut ScopedRootValidator,
     upload_exts: &HashSet<String>,
     ext: &str,
-    node: CloudNode,
-    full_cp: String,
-    rel: String,
+    candidate: SyncCandidate,
     plan_out: &mut SyncPlanOutput,
 ) {
+    let SyncCandidate { node, full_cp, rel } = candidate;
     let out = &mut plan_out.out;
     let pending_dls = &mut plan_out.pending_dls;
     let pending_ups = &mut plan_out.pending_ups;
@@ -317,11 +320,8 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
                         &plan_ref,
                         &mut validator,
                         filters.min_bytes,
-                        node,
-                        full_cp,
-                        &rel,
-                        &mut plan_out.out,
-                        &mut plan_out.events,
+                        SyncCandidate { node, full_cp, rel },
+                        &mut plan_out,
                     );
                 } else if filters.meta_exts.contains(&ext) {
                     process_meta_candidate(
@@ -329,9 +329,7 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
                         &mut validator,
                         &filters.upload_exts,
                         &ext,
-                        node,
-                        full_cp,
-                        rel,
+                        SyncCandidate { node, full_cp, rel },
                         &mut plan_out,
                     );
                 }

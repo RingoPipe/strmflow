@@ -1,27 +1,34 @@
-use super::{CleanupFailureTracker, CleanupJobCtx};
+use super::{CleanupJobCtx, CleanupRunOutput, CleanupTargets};
 use crate::models::{
-    DrivePermissionBrief, DriveRecord, GoogleAccount, SaCleanupReport, SaCleanupReq,
-    SaProvisionStepLog, SaRevokeItem,
+    DrivePermissionBrief, DriveRecord, GoogleAccount, SaCleanupReq, SaProvisionStepLog,
+    SaRevokeItem,
 };
 use crate::sa_provision::helpers::gentle_throttle_sleep;
 use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 
+#[derive(Clone, Copy)]
+struct DriveRevokeCtx<'a> {
+    admin_acc: &'a GoogleAccount,
+    ge_trimmed: &'a str,
+    is_individual_sa_mode: bool,
+    dry_run: bool,
+}
+
 impl SaProvisionService {
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn cleanup_stage_1_revoke_drives(
         &self,
         req: &SaCleanupReq,
-        ge_trimmed: &str,
-        is_individual_sa_mode: bool,
-        target_sa_accounts: &[GoogleAccount],
-        target_sa_emails_lower: &HashSet<String>,
+        targets: &CleanupTargets<'_>,
         ctx: &CleanupJobCtx<'_>,
-        failure_tracker: &mut CleanupFailureTracker,
-        report: &mut SaCleanupReport,
+        out: &mut CleanupRunOutput<'_>,
     ) -> Result<()> {
-        let errors_before = report.errors.len();
+        let ge_trimmed = targets.ge_trimmed;
+        let is_individual_sa_mode = targets.is_individual_sa_mode;
+        let target_sa_accounts = targets.accounts;
+        let target_sa_emails_lower = targets.emails_lower;
+        let errors_before = out.report.errors.len();
         let admin_acc = self
             .db
             .get_account(req.drive_admin_account_id.trim())
@@ -58,9 +65,15 @@ impl SaProvisionService {
             })
             .collect();
 
+        let rev_ctx = DriveRevokeCtx {
+            admin_acc: &admin_acc,
+            ge_trimmed,
+            is_individual_sa_mode,
+            dry_run: req.dry_run,
+        };
         for (d_idx, drv) in target_drives.iter().enumerate() {
             if ctx.is_cancelled().await {
-                report.cancelled = true;
+                out.report.cancelled = true;
                 break;
             }
             ctx.update_progress(
@@ -69,41 +82,31 @@ impl SaProvisionService {
                 d_idx,
                 Some(target_drives.len()),
             );
-            self.cleanup_revoke_single_drive(
-                &admin_acc,
-                drv,
-                &drive_targets,
-                ge_trimmed,
-                is_individual_sa_mode,
-                req.dry_run,
-                ctx,
-                failure_tracker,
-                report,
-            )
-            .await;
+            self.cleanup_revoke_single_drive(drv, &drive_targets, &rev_ctx, ctx, out)
+                .await;
         }
 
-        let stage_ok = report.errors.len() == errors_before;
-        report.steps.push(SaProvisionStepLog {
+        let stage_ok = out.report.errors.len() == errors_before;
+        out.report.steps.push(SaProvisionStepLog {
             stage: "drive_revoke".into(),
             ok: stage_ok,
             message: if req.dry_run {
                 format!(
                     "共享盘权限预览：共匹配 {} 条待收回权限",
-                    report.drive_matched
+                    out.report.drive_matched
                 )
             } else {
                 format!(
                     "共享盘权限收回完成：已移除 {} / {} 条权限",
-                    report.drive_revoked, report.drive_matched
+                    out.report.drive_revoked, out.report.drive_matched
                 )
             },
         });
 
         // Refresh drive role cache only if we are keeping the local SAs
         if !req.dry_run
-            && !report.cancelled
-            && report.drive_revoked > 0
+            && !out.report.cancelled
+            && out.report.drive_revoked > 0
             && !req.delete_local_sas
             && !target_sa_accounts.is_empty()
         {
@@ -114,35 +117,30 @@ impl SaProvisionService {
             )
             .await?;
             if ctx.ctrl.is_some_and(|c| c.is_cancelled()) {
-                report.cancelled = true;
+                out.report.cancelled = true;
             }
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn cleanup_revoke_single_drive(
         &self,
-        admin_acc: &GoogleAccount,
         drv: &DriveRecord,
         drive_targets: &HashSet<String>,
-        ge_trimmed: &str,
-        is_individual_sa_mode: bool,
-        dry_run: bool,
+        rev_ctx: &DriveRevokeCtx<'_>,
         ctx: &CleanupJobCtx<'_>,
-        failure_tracker: &mut CleanupFailureTracker,
-        report: &mut SaCleanupReport,
+        out: &mut CleanupRunOutput<'_>,
     ) {
         let perms = match self
             .gdrive
             .admin()
-            .list_drive_permissions(admin_acc, &drv.drive_id)
+            .list_drive_permissions(rev_ctx.admin_acc, &drv.drive_id)
             .await
         {
             Ok(p) => p,
             Err(e) => {
-                failure_tracker.block_all_accounts();
-                report
+                out.failure_tracker.block_all_accounts();
+                out.report
                     .errors
                     .push(format!("获取网盘「{}」成员列表失败: {}", drv.drive_name, e));
                 return;
@@ -151,17 +149,7 @@ impl SaProvisionService {
         let matched = crate::gdrive::match_permissions_for_revoke(&perms, drive_targets);
         for perm in matched {
             if !self
-                .cleanup_revoke_single_permission(
-                    admin_acc,
-                    drv,
-                    perm,
-                    ge_trimmed,
-                    is_individual_sa_mode,
-                    dry_run,
-                    ctx,
-                    failure_tracker,
-                    report,
-                )
+                .cleanup_revoke_single_permission(drv, perm, rev_ctx, ctx, out)
                 .await
             {
                 break;
@@ -169,22 +157,23 @@ impl SaProvisionService {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn cleanup_revoke_single_permission(
         &self,
-        admin_acc: &GoogleAccount,
         drv: &DriveRecord,
         perm: DrivePermissionBrief,
-        ge_trimmed: &str,
-        is_individual_sa_mode: bool,
-        dry_run: bool,
+        rev_ctx: &DriveRevokeCtx<'_>,
         ctx: &CleanupJobCtx<'_>,
-        failure_tracker: &mut CleanupFailureTracker,
-        report: &mut SaCleanupReport,
+        out: &mut CleanupRunOutput<'_>,
     ) -> bool {
-        report.drive_matched += 1;
+        let DriveRevokeCtx {
+            admin_acc,
+            ge_trimmed,
+            is_individual_sa_mode,
+            dry_run,
+        } = *rev_ctx;
+        out.report.drive_matched += 1;
         if dry_run {
-            report.drive_items.push(SaRevokeItem {
+            out.report.drive_items.push(SaRevokeItem {
                 drive_id: drv.drive_id.clone(),
                 drive_name: drv.drive_name.clone(),
                 permission_id: perm.id,
@@ -197,7 +186,7 @@ impl SaProvisionService {
             return true;
         }
         if ctx.is_cancelled().await {
-            report.cancelled = true;
+            out.report.cancelled = true;
             return false;
         }
         match self
@@ -207,8 +196,8 @@ impl SaProvisionService {
             .await
         {
             Ok(()) => {
-                report.drive_revoked += 1;
-                report.drive_items.push(SaRevokeItem {
+                out.report.drive_revoked += 1;
+                out.report.drive_items.push(SaRevokeItem {
                     drive_id: drv.drive_id.clone(),
                     drive_name: drv.drive_name.clone(),
                     permission_id: perm.id,
@@ -225,16 +214,16 @@ impl SaProvisionService {
                     && (perm.perm_type.eq_ignore_ascii_case("group")
                         || perm.email_address.trim().eq_ignore_ascii_case(ge_trimmed));
                 if is_shared_group {
-                    failure_tracker.block_all_accounts();
+                    out.failure_tracker.block_all_accounts();
                 } else {
-                    failure_tracker.block_email(&perm.email_address);
+                    out.failure_tracker.block_email(&perm.email_address);
                 }
                 let emsg = e.to_string();
-                report.errors.push(format!(
+                out.report.errors.push(format!(
                     "从「{}」收回 {} 失败: {}",
                     drv.drive_name, perm.email_address, emsg
                 ));
-                report.drive_items.push(SaRevokeItem {
+                out.report.drive_items.push(SaRevokeItem {
                     drive_id: drv.drive_id.clone(),
                     drive_name: drv.drive_name.clone(),
                     permission_id: perm.id,
@@ -247,7 +236,7 @@ impl SaProvisionService {
             }
         }
         if gentle_throttle_sleep(450, 150, ctx.ctrl.map(std::sync::Arc::as_ref)).await {
-            report.cancelled = true;
+            out.report.cancelled = true;
             return false;
         }
         true

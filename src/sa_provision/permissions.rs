@@ -10,6 +10,14 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
+pub(crate) struct DriveEntityGrant<'a> {
+    pub(crate) drive_id: &'a str,
+    pub(crate) drive_name: &'a str,
+    pub(crate) perm_type: &'a str,
+    pub(crate) email: &'a str,
+    pub(crate) target_role: &'a str,
+}
+
 async fn acquire_probe_permit_cancellable(
     sem: &Arc<Semaphore>,
     control: Option<&JobControl>,
@@ -155,18 +163,20 @@ impl SaProvisionService {
         item
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn grant_or_update_drive_entity(
         &self,
         admin_acc: &GoogleAccount,
-        drive_id: &str,
-        drive_name: &str,
-        perm_type: &str,
-        email: &str,
-        target_role: &str,
+        grant: DriveEntityGrant<'_>,
         control: Option<&JobControl>,
         report: &mut SaProvisionRunReport,
     ) -> Result<()> {
+        let DriveEntityGrant {
+            drive_id,
+            drive_name,
+            perm_type,
+            email,
+            target_role,
+        } = grant;
         let perms = self
             .gdrive
             .admin()

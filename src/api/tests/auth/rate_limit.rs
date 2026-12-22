@@ -10,17 +10,17 @@ use tokio::time::Instant;
 
 #[test]
 fn test_login_rate_limiter_per_ip_backoff_and_reset() {
-    let mut limiter = LoginRateLimiter::with_limits(
-        Duration::from_secs(300),
-        3,
-        15,
-        120,
-        Duration::from_secs(60),
-        50,
-        30,
-        16,
-        Duration::from_secs(60),
-    );
+    let mut limiter = LoginRateLimiter::with_limits(LoginRateLimits {
+        per_ip_window: Duration::from_secs(300),
+        per_ip_max_failures: 3,
+        base_lockout_secs: 15,
+        max_lockout_secs: 120,
+        global_window: Duration::from_secs(60),
+        global_max_failures: 50,
+        global_lockout_secs: 30,
+        max_entries: 16,
+        prune_interval: Duration::from_secs(60),
+    });
     let base = Instant::now();
     let ip_a = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
     let ip_b = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 11));
@@ -61,17 +61,17 @@ fn test_login_rate_limiter_per_ip_backoff_and_reset() {
 
 #[test]
 fn test_login_rate_limiter_global_limit_and_memory_bounds() {
-    let mut limiter = LoginRateLimiter::with_limits(
-        Duration::from_secs(30),
-        5,
-        15,
-        120,
-        Duration::from_secs(60),
-        4,
-        25,
-        3,
-        Duration::from_secs(10),
-    );
+    let mut limiter = LoginRateLimiter::with_limits(LoginRateLimits {
+        per_ip_window: Duration::from_secs(30),
+        per_ip_max_failures: 5,
+        base_lockout_secs: 15,
+        max_lockout_secs: 120,
+        global_window: Duration::from_secs(60),
+        global_max_failures: 4,
+        global_lockout_secs: 25,
+        max_entries: 3,
+        prune_interval: Duration::from_secs(10),
+    });
     let base = Instant::now();
 
     // Distributed failures across 6 distinct IPs must respect max_entries = 3 and trigger global lockout at 4.

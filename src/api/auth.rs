@@ -88,47 +88,55 @@ pub struct LoginRateLimiter {
     prune_interval: Duration,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LoginRateLimits {
+    per_ip_window: Duration,
+    per_ip_max_failures: usize,
+    base_lockout_secs: u64,
+    max_lockout_secs: u64,
+    global_window: Duration,
+    global_max_failures: usize,
+    global_lockout_secs: u64,
+    max_entries: usize,
+    prune_interval: Duration,
+}
+
+impl Default for LoginRateLimits {
+    fn default() -> Self {
+        Self {
+            per_ip_window: LOGIN_PER_IP_WINDOW,
+            per_ip_max_failures: LOGIN_PER_IP_MAX_FAILURES,
+            base_lockout_secs: LOGIN_BASE_LOCKOUT_SECS,
+            max_lockout_secs: LOGIN_MAX_LOCKOUT_SECS,
+            global_window: LOGIN_GLOBAL_WINDOW,
+            global_max_failures: LOGIN_GLOBAL_MAX_FAILURES,
+            global_lockout_secs: LOGIN_GLOBAL_LOCKOUT_SECS,
+            max_entries: LOGIN_MAX_TRACKED_IPS,
+            prune_interval: LOGIN_PRUNE_INTERVAL,
+        }
+    }
+}
+
 impl LoginRateLimiter {
     pub fn new() -> Self {
-        Self::with_limits(
-            LOGIN_PER_IP_WINDOW,
-            LOGIN_PER_IP_MAX_FAILURES,
-            LOGIN_BASE_LOCKOUT_SECS,
-            LOGIN_MAX_LOCKOUT_SECS,
-            LOGIN_GLOBAL_WINDOW,
-            LOGIN_GLOBAL_MAX_FAILURES,
-            LOGIN_GLOBAL_LOCKOUT_SECS,
-            LOGIN_MAX_TRACKED_IPS,
-            LOGIN_PRUNE_INTERVAL,
-        )
+        Self::with_limits(LoginRateLimits::default())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn with_limits(
-        per_ip_window: Duration,
-        per_ip_max_failures: usize,
-        base_lockout_secs: u64,
-        max_lockout_secs: u64,
-        global_window: Duration,
-        global_max_failures: usize,
-        global_lockout_secs: u64,
-        max_entries: usize,
-        prune_interval: Duration,
-    ) -> Self {
+    fn with_limits(limits: LoginRateLimits) -> Self {
         Self {
             per_ip: HashMap::new(),
             global_failures: VecDeque::new(),
             global_locked_until: None,
             last_pruned: Instant::now(),
-            per_ip_window,
-            per_ip_max_failures,
-            base_lockout_secs,
-            max_lockout_secs,
-            global_window,
-            global_max_failures,
-            global_lockout_secs,
-            max_entries: max_entries.max(1),
-            prune_interval,
+            per_ip_window: limits.per_ip_window,
+            per_ip_max_failures: limits.per_ip_max_failures,
+            base_lockout_secs: limits.base_lockout_secs,
+            max_lockout_secs: limits.max_lockout_secs,
+            global_window: limits.global_window,
+            global_max_failures: limits.global_max_failures,
+            global_lockout_secs: limits.global_lockout_secs,
+            max_entries: limits.max_entries.max(1),
+            prune_interval: limits.prune_interval,
         }
     }
 
