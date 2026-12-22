@@ -1,260 +1,25 @@
-use super::super::emby::{apply_specs_to_card, specs_from_card, SpecsConsensus};
-use super::super::notifications::EmbyMediaNotifyCard;
-use super::super::IntegrationDispatcher;
-use super::emby_merge::{
-    apply_uploaded_image_fallback, build_unenriched_emby_batch_card, clear_fields_empty_in,
-    emby_aggregate_key, format_episode_set, merge_emby_cards, payload_item_id,
-    resolve_emby_local_roots,
+use super::super::super::emby::{apply_specs_to_card, specs_from_card, SpecsConsensus};
+use super::super::super::notifications::EmbyMediaNotifyCard;
+use super::super::super::{
+    extract_emby_webhook_server_hints, resolve_emby_aggregate_server_key, IntegrationDispatcher,
 };
-use super::runtime::{
+use super::super::emby_merge::{
+    apply_uploaded_image_fallback, emby_aggregate_key, format_episode_set, merge_emby_cards,
+    payload_item_id,
+};
+use super::super::runtime::{
     DeferredEmbyBatchInput, QueuedNotifyJob, AGGREGATOR_MAX_WAIT, MAX_EXTRA_ENRICHMENT_IDS,
 };
-use super::worker::enqueue_notify_job;
+use super::super::worker::enqueue_notify_job;
+use super::{
+    finalize_flushed_emby_batch, DeferredEmbyEnrichment, EmbyAggregateKey, InFlightEmbyBatchGuard,
+    PendingEmbyBatch,
+};
 use crate::models::AppConfig;
 use reqwest::Client;
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::watch;
-
-pub(super) struct DeferredEmbyEnrichment {
-    pub(super) payload: serde_json::Value,
-    pub(super) uploaded_image: Option<(Vec<u8>, &'static str)>,
-    pub(super) db: Option<crate::db::Database>,
-    pub(super) blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
-    pub(super) local_cover_timeout: Option<Duration>,
-    pub(super) server_id_hint: Option<String>,
-    pub(super) extra_item_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct EmbyAggregateKey {
-    pub(super) server_key: String,
-    pub(super) series_key: String,
-    pub(super) season_number: u32,
-}
-
-pub(super) struct PendingEmbyBatch {
-    pub(super) cfg: AppConfig,
-    pub(super) proxy_client: Client,
-    pub(super) card: EmbyMediaNotifyCard,
-    pub(super) specs_consensus: SpecsConsensus,
-    pub(super) episodes: BTreeSet<u32>,
-    pub(super) first_seen: Instant,
-    pub(super) deadline: Instant,
-    pub(super) generation: u64,
-    pub(super) enrichment: Option<DeferredEmbyEnrichment>,
-}
-
-pub(super) struct InFlightEmbyBatchGuard {
-    series_key: String,
-    season_number: u32,
-    episode_count: usize,
-    armed: bool,
-}
-
-impl InFlightEmbyBatchGuard {
-    pub(super) fn new(key: &EmbyAggregateKey, batch: &PendingEmbyBatch) -> Self {
-        Self {
-            series_key: key.series_key.clone(),
-            season_number: key.season_number,
-            episode_count: batch.episodes.len(),
-            armed: true,
-        }
-    }
-
-    pub(super) fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for InFlightEmbyBatchGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            crate::metrics::record_notify_dropped("shutdown_timeout");
-            tracing::warn!(
-                series_key = %self.series_key,
-                season_number = self.season_number,
-                episode_count = self.episode_count,
-                "Aborted in-flight Emby notification batch before enqueueing"
-            );
-        }
-    }
-}
-
-pub(super) fn flush_pending_emby_batches(dispatcher: &IntegrationDispatcher) {
-    let pending_batches: Vec<(EmbyAggregateKey, PendingEmbyBatch)> = {
-        let mut map = dispatcher.notify_runtime.emby_batches.lock();
-        map.drain().collect()
-    };
-    for (key, mut batch) in pending_batches {
-        apply_uploaded_image_fallback(
-            &mut batch.card,
-            batch.enrichment.and_then(|e| e.uploaded_image),
-        );
-        if !batch.episodes.is_empty() {
-            batch.card.episode_label = format_episode_set(key.season_number, &batch.episodes);
-            batch.card.episode_numbers = batch.episodes.into_iter().collect();
-        }
-        apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
-        if batch.specs_consensus.has_any_conflict() {
-            batch.card.suppress_path_spec_fallback = true;
-        }
-        enqueue_notify_job(
-            dispatcher,
-            QueuedNotifyJob::EmbyMedia {
-                cfg: batch.cfg,
-                proxy_client: batch.proxy_client,
-                card: Box::new(batch.card),
-            },
-        );
-    }
-}
-
-async fn wait_for_any_shutdown(
-    shutdown_rx: &mut watch::Receiver<bool>,
-    flush_rx: &mut watch::Receiver<bool>,
-) {
-    tokio::select! {
-        _ = crate::job_control::wait_for_shutdown(shutdown_rx) => {}
-        _ = crate::job_control::wait_for_shutdown(flush_rx) => {}
-    }
-}
-
-pub(super) async fn finalize_flushed_emby_batch(
-    disp: &IntegrationDispatcher,
-    key: &EmbyAggregateKey,
-    mut batch: PendingEmbyBatch,
-    shutdown_triggered: bool,
-    shutdown_rx: &mut watch::Receiver<bool>,
-    flush_rx: &mut watch::Receiver<bool>,
-) -> (AppConfig, Client, EmbyMediaNotifyCard) {
-    let mut final_card = if let Some(ctx) = batch.enrichment.take() {
-        'enrich: {
-            if shutdown_triggered
-                || disp.notify_runtime.is_shutting_down()
-                || *shutdown_rx.borrow()
-                || *flush_rx.borrow()
-            {
-                break 'enrich build_unenriched_emby_batch_card(
-                    batch.card,
-                    &batch.specs_consensus,
-                    ctx.uploaded_image,
-                );
-            }
-            let permit = tokio::select! {
-                biased;
-                _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
-                res = disp.notify_runtime.enrichment_semaphore.acquire() => Some(res.ok()),
-            };
-            let Some(_permit) = permit else {
-                break 'enrich build_unenriched_emby_batch_card(
-                    batch.card,
-                    &batch.specs_consensus,
-                    ctx.uploaded_image,
-                );
-            };
-            let local_roots = tokio::select! {
-                biased;
-                _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
-                roots = resolve_emby_local_roots(ctx.db.as_ref(), &batch.cfg) => Some(roots),
-            };
-            let Some(local_roots) = local_roots else {
-                break 'enrich build_unenriched_emby_batch_card(
-                    batch.card,
-                    &batch.specs_consensus,
-                    ctx.uploaded_image,
-                );
-            };
-            let cover_opts = super::super::EmbyCoverFetchOptions {
-                poster_style: &batch.cfg.telegram.emby_poster_style,
-                tmdb_api_key: &batch.cfg.telegram.tmdb_api_key,
-                local_roots: &local_roots,
-                moviepilot: Some(&batch.cfg.moviepilot),
-                blocking_fs_semaphore: ctx.blocking_fs_semaphore,
-                local_cover_timeout: ctx.local_cover_timeout,
-            };
-            let http_cli = if batch.cfg.telegram.use_google_proxy {
-                batch.proxy_client.clone()
-            } else {
-                disp.lan_client.clone()
-            };
-            let fallback_image = ctx.uploaded_image.clone();
-            let enriched = tokio::select! {
-                biased;
-                _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
-                card = disp.enrich_emby_media_card_with_options(
-                    &batch.cfg.emby_servers,
-                    &ctx.payload,
-                    ctx.uploaded_image,
-                    Some(&http_cli),
-                    Some(&cover_opts),
-                    ctx.server_id_hint.as_deref(),
-                ) => Some(card),
-            };
-            let Some(mut enriched) = enriched else {
-                break 'enrich build_unenriched_emby_batch_card(
-                    batch.card,
-                    &batch.specs_consensus,
-                    fallback_image,
-                );
-            };
-            let mut suppressed_spec_refs: Vec<crate::models::ParsedMediaSpecs> = Vec::new();
-            let primary_specs = specs_from_card(&enriched);
-            if enriched.suppress_path_spec_fallback {
-                suppressed_spec_refs.push(primary_specs.clone());
-            }
-            batch.specs_consensus.fold(&primary_specs);
-
-            if !ctx.extra_item_ids.is_empty() {
-                let extra_specs = tokio::select! {
-                    biased;
-                    _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
-                    specs = super::super::emby::fetch_emby_batch_item_specs(
-                        disp,
-                        &batch.cfg.emby_servers,
-                        &ctx.payload,
-                        ctx.server_id_hint.as_deref(),
-                        &ctx.extra_item_ids,
-                        Some(&batch.cfg.moviepilot),
-                    ) => Some(specs),
-                };
-                if let Some(extra_specs) = extra_specs {
-                    for specs in &extra_specs {
-                        batch.specs_consensus.fold(specs);
-                    }
-                }
-            }
-
-            let had_enriched_suppression = !suppressed_spec_refs.is_empty();
-            merge_emby_cards(&mut enriched, &batch.card);
-            let mut resolved = batch.specs_consensus.resolved_specs();
-            for suppressed_ref in &suppressed_spec_refs {
-                clear_fields_empty_in(&mut resolved, suppressed_ref);
-            }
-            apply_specs_to_card(&mut enriched, resolved);
-            if batch.specs_consensus.has_any_conflict()
-                || had_enriched_suppression
-                || batch.card.suppress_path_spec_fallback
-            {
-                enriched.suppress_path_spec_fallback = true;
-            }
-            if enriched.year.is_none() && batch.card.year.is_some() {
-                enriched.year = batch.card.year;
-            }
-            enriched
-        }
-    } else {
-        build_unenriched_emby_batch_card(batch.card, &batch.specs_consensus, None)
-    };
-
-    if !batch.episodes.is_empty() {
-        final_card.episode_label = format_episode_set(key.season_number, &batch.episodes);
-        final_card.episode_numbers = batch.episodes.into_iter().collect();
-    }
-    (batch.cfg, batch.proxy_client, final_card)
-}
 
 pub(crate) fn enqueue_emby_media_with_debounce(
     dispatcher: &IntegrationDispatcher,
@@ -270,12 +35,8 @@ pub(crate) fn enqueue_deferred_emby_media_with_debounce(
     dispatcher: &IntegrationDispatcher,
     input: DeferredEmbyBatchInput,
 ) {
-    let hints = super::super::extract_emby_webhook_server_hints(
-        &input.payload,
-        input.server_id_hint.as_deref(),
-    );
-    let server_key =
-        super::super::resolve_emby_aggregate_server_key(&input.cfg.emby_servers, hints);
+    let hints = extract_emby_webhook_server_hints(&input.payload, input.server_id_hint.as_deref());
+    let server_key = resolve_emby_aggregate_server_key(&input.cfg.emby_servers, hints);
     let enrichment = DeferredEmbyEnrichment {
         payload: input.payload,
         uploaded_image: input.uploaded_image,
