@@ -29,7 +29,7 @@ services:
       - STRMFLOW_LOG_FORMAT=text
       # （可选）首次初始化数据库时指定管理员 admin 初始密码；留空则自动生成随机密码并打印一次
       # - STRMFLOW_ADMIN_PASSWORD=change-me
-      # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info；支持 trace / debug / info / warn / error / quiet）
+      # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info；支持 off / error / warn / quiet / info / debug / trace 及模块级 EnvFilter 语法，如 strmflow=debug 或 info,strmflow::engine=debug）
       # - STRMFLOW_LOG_LEVEL=info
       # （可选）Prometheus /metrics 端点运行时覆盖配置（未设置时跟随系统配置）
       # - STRMFLOW_METRICS_ENABLED=true

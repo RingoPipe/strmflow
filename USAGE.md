@@ -2,7 +2,7 @@
 
 `StrmFlow` 是一款用于 **Google Drive 目录树变更监控** 与 **STRM / 元数据同步** 的单体工具软件。采用 `Rust + SQLite + Web 管理面板` 编译为独立单文件二进制，无需外部运行时依赖。
 
-> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.1.0`）作为权威版本号来源；Web 侧边栏徽章（`web/src/components/shell/AppNavigation.tsx`）当前显示 `v0.2.0` 仅作前端标识。
+> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.3.3`，与 `web/package.json` 保持同步）作为权威版本号来源；Web 侧边栏版本徽章（`web/src/components/shell/AppNavigation.tsx`）会通过 `GET /api/system/update/status` 动态获取当前运行版本与可用更新状态（请求未就绪时回退显示 `0.3.3`）。
 
 ---
 
@@ -25,10 +25,12 @@
 
 ## 二、 部署方式
 
-### 方式 1：单文件二进制直接运行（Windows / Linux）
+### 方式 1：单文件二进制直接运行（Linux / Windows / macOS）
+
+官方预编译发布归档覆盖 5 个平台：`linux-amd64`、`linux-arm64`、`windows-amd64`、`macos-arm64`、`macos-amd64`（均附带 `SHA256SUMS.txt` 校验文件）：
 
 ```bash
-# Linux
+# Linux / macOS
 chmod +x ./strmflow
 ./strmflow --listen 0.0.0.0:8686 --data-dir ./data --log-level info
 
@@ -42,7 +44,7 @@ chmod +x ./strmflow
 | :--- | :--- | :--- | :--- |
 | `--listen` | `STRMFLOW_LISTEN` | `127.0.0.1:8686`（Docker 镜像默认 `0.0.0.0:8686`） | Web 面板、REST API 与 Webhook 监听地址（纯 HTTP） |
 | `--data-dir` | `STRMFLOW_DATA_DIR` | `./data` | SQLite 数据库 (`strmflow.db`) 存储目录 |
-| `--log-level` | `STRMFLOW_LOG_LEVEL` | *(留空，跟随 SQLite 配置，兜底 `info`)* | 控制台日志级别（`trace` / `debug` / `info` / `warn` / `error` / `quiet`）；优先级：`RUST_LOG` > `STRMFLOW_LOG_LEVEL` / `--log-level` > SQLite `LoggingConfig.log_level` > `info` |
+| `--log-level` | `STRMFLOW_LOG_LEVEL` | *(留空，跟随 SQLite 配置，兜底 `info`)* | 控制台日志级别（支持 `off` / `error` / `warn` / `quiet` / `info` / `debug` / `trace` 及模块级 `EnvFilter` 指令，如 `strmflow=debug`、`info,strmflow::engine=debug`）；优先级：`RUST_LOG` > `STRMFLOW_LOG_LEVEL` / `--log-level` > SQLite `LoggingConfig.log_level` > `info` |
 | `--log-format` | `STRMFLOW_LOG_FORMAT` | `text` | 控制台日志输出格式（`text` 人类可读 / `json` 结构化 JSON） |
 | `--healthcheck` | *(无)* | `false` | 探测本地 `/readyz` 就绪端点，健康退出 `0`，否则退出 `1`（供 Docker `HEALTHCHECK` 使用） |
 | `--metrics-enabled` | `STRMFLOW_METRICS_ENABLED` | `true`（未设置时跟随配置） | 是否启用 Prometheus `GET /metrics` 指标采集端点 |
@@ -63,7 +65,7 @@ chmod +x ./strmflow
 
 ### 方式 2：Docker Compose 部署
 
-> 镜像构建阶段（`Dockerfile`）使用 `corepack enable` + `pnpm install --frozen-lockfile` 与 `web/pnpm-lock.yaml` 构建前端静态资源，与本地 `build.sh` / `build.ps1` 保持一致。
+> 官方镜像提供 `:latest`、`:0.3.3`、`:0.3`（稳定版）与 `:dev`（测试预览版）标签；镜像构建阶段（`Dockerfile`）使用 `corepack enable` + `pnpm install --frozen-lockfile` 与 `web/pnpm-lock.yaml` 构建前端静态资源，与本地 `build.sh` / `build.ps1` 保持一致。
 
 ```yaml
 services:
@@ -136,6 +138,7 @@ services:
 1. **Google OAuth 在线授权**：
    - 在 Google Cloud Console 启用 `Google Drive API`，创建 **Web 应用** 类型的 OAuth 客户端，将面板显示的 `Redirect URI`（如 `http://127.0.0.1:8686/api/oauth/callback`）加入「已获授权的重定向 URI」。
    - 选择授权范围：日常监控与下载元数据选 **`drive.readonly`（只读安全锁）** 即可；仅在需要将本地刮削元数据反向上传回网盘时选择 `drive`。
+   - **全局默认回调地址（`server.oauth_redirect_uri`）**：可在「系统 ➔ 系统设置 ➔ 公网域名与 Webhook」中配置全局默认 `server.oauth_redirect_uri`；新建 OAuth 账号或对已有账号原位重新授权时会自动继承该地址，也支持单次覆盖，同时后端会动态接管已配置的同域名回调路径完成自动回跳。
    - **远程 NAS 换取技巧**：若服务部署在无浏览器的远程 Linux 服务器，点击「打开 Google 授权页」同意授权后，浏览器跳转到 `127.0.0.1` 提示无法访问属正常现象，直接复制浏览器地址栏完整 URL（含 `?code=...`）粘贴到「步骤 2」点击「换取 Token」即可完成绑定。
 2. **导入 `rclone.conf`**：粘贴已有 Rclone 配置文件内容，自动批量提取账号凭证与 `team_drive` 共享盘。
 3. **手动录入 Token**：直接填入已有的 `Client ID`、`Client Secret` 与 `Refresh Token`。
@@ -175,7 +178,8 @@ services:
 统一管理多种存储介质（本地媒体根目录、挂载目录与已接入的 Google Drive），支持双栏/多选、右键菜单与快捷键操作：
 - **存储介质与本地根目录**：在左侧介质栏查看已接入网盘，并可按需新增或移除本地目录根路径（如 `/Media`），用于直接管理本地 STRM 与媒体资产。
 - **浏览、搜索与预览编辑**：支持目录浏览、关键词搜索、新建文件夹、复制、移动、删除（Google Drive 为移入回收站），以及在线预览与编辑 `.strm`、`.nfo`、字幕等文本文件。
-- **批量重命名**：选中多个文件/目录后，在右键菜单选择 **「智能批量重命名...」**，配置替换/正则/编号规则后先实时查看 **重命名预览**，确认无误再批量执行。
+- **积木模板批量重命名**：选中多个文件/目录后，在右键菜单选择 **「智能批量重命名...」**，既可配置替换/正则/编号规则，也可使用可视化 **「积木模板」** 编辑器（内置 4 套快捷预设、必填实线块、空值自动省略连接符的虚线可选块、拖拽/按钮调序及自动提取字段手动覆盖），并通过全宽双行字符级差异预览与「仅看变更」过滤核对无误后再批量执行。
+- **流式下载与多格式打包（含 `Range 206` 断点续传）**：支持单文件直下（`GET /api/fm/download`）以及多选/目录流式打包下载（`POST /api/fm/download-archive/prepare` + `GET /api/fm/download-archive/:token`），提供 4 种归档格式：`ZIP 无压缩归档`（自动启用 ZIP64 突破 4 GiB 限制并输出精确大小）、`TAR 原始归档`（支持 HTTP `Range 206` 多线程分片与断点续传）、`ZIP 标准压缩` 与 `TAR.GZ`。
 - **网盘 ↔ 本地 STRM 对照**：在工具栏点击 **「对照 STRM」** 或右键选择 **「对照本地 STRM」**，指定对应的本地 STRM 目录，自动比对并列出 **缺失 STRM** 与 **本地多余孤儿 STRM**，支持直接 **补生成缺失 STRM** 或 **清理孤儿 STRM**。
 - **本地目录整理**：在本地目录中点击 **「目录整理」**（或右键 **「本地目录整理」**），采用「先预演 · 再清理」模式扫描并清理本地孤儿文件与空目录。
 - **快捷同步与刷新**：可直接对选定云端目录发起快速 STRM/元数据同步（支持预演），并直接触发下游 Rclone/Emby 刷新。
@@ -242,6 +246,7 @@ services:
   - **Webhook 回调与同步删除**：将回调 URL 配置到 Emby Webhooks 中，可实现新媒体入库消息转发，以及在 Emby 客户端删除影片时反向清理本地对应的 `.strm`。
 - **消息与 Webhook**：
   - **Telegram / 企业微信 / 自定义推送**：推送增量目录树汇总、全量任务统计、异常告警与 Emby 入库消息。
+    - **Telegram Rich Message 工作台与 16:9 封面管线**：支持 Bot API 10.1+ Rich HTML 富卡片（双列紧凑表、折叠 `<details>`、`language-diff` 变更块、`tg-time` 与内联封面图）、自定义模板库（新建/保存/复制/删除/切换）、全事件底部按钮可视化编辑器（含 Bot API 9.4 按钮配色与变量插值）、桌面与手机 360px 双端实时预览以及标准 HTML 一键转译 Rich HTML；Emby 封面支持在「横版背景图 (16:9)」与「竖版海报 (2:3)」间切换，按「本地 STRM 根目录邻近图 → 可选 TMDB API → Emby `Backdrop/Thumb/Primary` → Webhook 附件」四级降级获取。
   - **下游业务 Webhook**：面向外部自动化工具分发标准化事件，支持：
     1. `native_json`：批量 JSON 数组，附带 `X-StrmFlow-Signature: sha256=...` HMAC 签名；
     2. `clouddrive2_compat`：兼容 CloudDrive2 0.9.8 `file_notify` 报文结构；
@@ -261,8 +266,10 @@ services:
 - **网络代理与限流**：配置 HTTP/SOCKS5 代理、Google API QPS 令牌桶速率（推荐 `4.0` QPS）与分页延迟。
 - **Google Push 监听**：配置公网回调域名、防抖聚批窗口秒数与兜底轮询周期。
 - **默认同步规则**：配置新建同步任务默认继承的输出根目录、直链地址、视频/元数据后缀与过滤规则。
-- **日志文件策略**：设置日志级别、按天落盘目录与单文件上限，并支持后台定时过期日志清理与点击 **「立即清理日志文件」** 手动删除历史日志。
+- **日志文件策略与运行期热调级**：设置日志级别、按天落盘目录与单文件上限，并支持后台定时过期日志清理与点击 **「立即清理日志文件」** 手动删除历史日志。
+  - **运行期日志级别控制**：通过 `GET /api/logs/level` 与 `PUT /api/logs/level`（或在「系统 ➔ 运行日志」工具栏点击一键 Debug 开关）可在不重启进程的情况下动态切换全局级别（`off` / `error` / `warn` / `quiet` / `info` / `debug` / `trace`）或模块级 `EnvFilter` 指令（如 `info,strmflow::engine=debug`）。
   - **定时日志清理说明**：后台定时日志清理调度器默认启用，默认配置为 `cleanup_enabled: true`、`retention_days: 7`、`cleanup_cron: "0 3 * * *"`（按本地时区依据 5 段 Cron 表达式每日凌晨 03:00 自动清理超过保留天数的历史日志文件）；也可随时使用面板中的 **「立即清理日志文件」** 按钮手动清理。
+- **版本检测与应用内自更新**：在「系统 ➔ 系统设置 ➔ 版本与系统更新」中通过 `GET /api/system/update/status`、`POST /api/system/update/check` 与 `POST /api/system/update/apply` 检测并执行升级，支持 `auto` / `stable` / `dev` 通道切换及跨通道防 Compose 漂移确认；Docker 环境挂载 `/var/run/docker.sock` 可经由临时自清理助手容器热切换镜像（保留网络与卷配置，启动失败自动回滚），原生二进制支持校验 `SHA256SUMS.txt` 后原子替换，同时兼容 Watchtower HTTP API。
 - **配置备份与恢复**：导出或恢复全量 JSON 配置文件。
 
 ---
