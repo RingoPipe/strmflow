@@ -26,6 +26,10 @@ impl AccountCallGuard {
         st.inflight = st.inflight.saturating_sub(1);
         st.total_requests += 1;
         st.consecutive_failures = 0;
+        let now = Instant::now();
+        if st.cooldown_until.is_some_and(|u| u <= now) {
+            st.cooldown_until = None;
+        }
         st.dead_reason = None;
         st.avg_latency_ms = if st.avg_latency_ms <= 0.1 {
             ms
@@ -34,7 +38,11 @@ impl AccountCallGuard {
         };
     }
 
-    pub fn mark_error(mut self) {
+    pub fn mark_error(self) {
+        self.mark_error_with_streak(true);
+    }
+
+    pub(in crate::gdrive) fn mark_error_with_streak(mut self, count_failure_streak: bool) {
         self.completed = true;
         let elapsed = self.started_at.elapsed();
         crate::metrics::record_gdrive_api_call("error", elapsed);
@@ -43,7 +51,9 @@ impl AccountCallGuard {
         st.inflight = st.inflight.saturating_sub(1);
         st.total_requests += 1;
         st.total_errors += 1;
-        st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+        if count_failure_streak {
+            st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+        }
     }
 }
 
@@ -71,6 +81,9 @@ pub struct PoolCallCtx<'a> {
 pub const DEFAULT_DRIVE_DENIAL_TTL: Duration = Duration::from_secs(15 * 60);
 pub(in crate::gdrive) const DEFAULT_MAX_POOL_COOLDOWN_WAIT: Duration = Duration::from_secs(15);
 pub(in crate::gdrive) const MAX_RATE_LIMIT_FAILOVER_HITS: usize = 2;
+const SINGLE_ACCOUNT_MAX_ATTEMPTS: usize = 3;
+const MAX_SINGLE_ACCOUNT_RETRIES: usize = 2;
+const MAX_POOL_COOLDOWN_WAITS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::gdrive) enum PoolSelectionOutcome {
@@ -233,9 +246,23 @@ impl GoogleDriveHub {
             let base = cooldown_base_secs.max(5);
             match kind {
                 PoolErrorKind::RateLimited => {
-                    let shift = st.consecutive_failures.saturating_sub(1).min(2);
-                    let secs = (base * (1u64 << (shift * 2))).min(300);
-                    Self::extend_cooldown_until(st, now + Duration::from_secs(secs));
+                    let dur = {
+                        #[cfg(test)]
+                        {
+                            self.test_rate_limit_cooldown().unwrap_or_else(|| {
+                                let shift = st.consecutive_failures.saturating_sub(1).min(2);
+                                let secs = (base * (1u64 << (shift * 2))).min(300);
+                                Duration::from_secs(secs)
+                            })
+                        }
+                        #[cfg(not(test))]
+                        {
+                            let shift = st.consecutive_failures.saturating_sub(1).min(2);
+                            let secs = (base * (1u64 << (shift * 2))).min(300);
+                            Duration::from_secs(secs)
+                        }
+                    };
+                    Self::extend_cooldown_until(st, now + dur);
                 }
                 PoolErrorKind::DailyQuota => {
                     Self::extend_cooldown_until(st, now + Duration::from_secs(3600));
@@ -456,6 +483,27 @@ impl GoogleDriveHub {
         PoolBeginOutcome::Ready(idx, guard)
     }
 
+    pub(in crate::gdrive) fn peek_pool_selection(
+        &self,
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        candidates: &[GoogleAccount],
+        drive_id: &str,
+        exclude_ids: &HashSet<String>,
+        require_write: bool,
+    ) -> PoolSelectionOutcome {
+        let mut pool = self.inner.pool.lock();
+        Self::select_candidate_index_locked(
+            &mut pool,
+            pool_key,
+            strategy,
+            candidates,
+            drive_id,
+            exclude_ids,
+            require_write,
+        )
+    }
+
     pub(in crate::gdrive) fn format_all_cooling_error(remaining: Duration) -> anyhow::Error {
         anyhow!(
             "号池内所有可用账号均处于限流冷却中（预计 {} 秒后恢复，HTTP 429 rateLimitExceeded）",
@@ -474,12 +522,18 @@ impl GoogleDriveHub {
         Fut: std::future::Future<Output = Result<T>>,
     {
         let mut tried = HashSet::new();
+        let mut failure_counted_accounts = HashSet::new();
         let mut download_quota_hits = 0usize;
         let mut rate_limit_hits = 0usize;
         let mut write_not_found_hits = 0usize;
         let mut cooldown_waits = 0usize;
+        let mut same_account_retries = 0usize;
+        let mut last_error_kind: Option<PoolErrorKind> = None;
         let mut attempts = 0usize;
-        let max_attempts = candidates.len().clamp(1, opts.max_attempt_cap.max(1));
+        let max_attempts = candidates
+            .len()
+            .max(SINGLE_ACCOUNT_MAX_ATTEMPTS)
+            .min(opts.max_attempt_cap.max(1));
         let mut last_err = anyhow!("{}", opts.empty_pool_msg);
 
         while attempts < max_attempts {
@@ -494,7 +548,9 @@ impl GoogleDriveHub {
                 PoolBeginOutcome::Ready(idx, guard) => (idx, guard),
                 PoolBeginOutcome::AllCooling { earliest_until } => {
                     let remaining = earliest_until.saturating_duration_since(Instant::now());
-                    if cooldown_waits == 0 && remaining <= self.max_pool_cooldown_wait() {
+                    if cooldown_waits < MAX_POOL_COOLDOWN_WAITS
+                        && remaining <= self.max_pool_cooldown_wait()
+                    {
                         cooldown_waits += 1;
                         if !remaining.is_zero() {
                             tokio::time::sleep_until(tokio::time::Instant::from_std(
@@ -509,7 +565,28 @@ impl GoogleDriveHub {
                     }
                     break;
                 }
-                PoolBeginOutcome::Unavailable => break,
+                PoolBeginOutcome::Unavailable => {
+                    // Allow bounded re-selection on the same eligible account(s) after a transient
+                    // or rate-limit failure when no untried candidate remains.
+                    let can_retry_same = attempts > 0
+                        && same_account_retries < MAX_SINGLE_ACCOUNT_RETRIES
+                        && matches!(
+                            last_error_kind,
+                            Some(PoolErrorKind::RateLimited | PoolErrorKind::Transient)
+                        );
+                    if can_retry_same {
+                        same_account_retries += 1;
+                        tried.clear();
+                        if last_error_kind == Some(PoolErrorKind::Transient) {
+                            let backoff = self.compute_backoff_duration(250);
+                            if !backoff.is_zero() {
+                                tokio::time::sleep(backoff).await;
+                            }
+                        }
+                        continue;
+                    }
+                    break;
+                }
             };
             attempts += 1;
             let acc_id = &candidates[idx].id;
@@ -523,7 +600,11 @@ impl GoogleDriveHub {
                 Err(e) => {
                     let msg = format!("{:#}", e);
                     let kind = Self::classify_error_for_op(&msg, opts.require_writable);
-                    guard.mark_error();
+                    last_error_kind = Some(kind);
+                    // Count at most one consecutive-failure increment per account per pooled call
+                    // so internal single-account retries do not self-trip the 3-failure cooldown.
+                    let count_streak = failure_counted_accounts.insert(acc_id.clone());
+                    guard.mark_error_with_streak(count_streak);
                     let error_drive_id = if opts.record_drive_denied {
                         opts.drive_id
                     } else {

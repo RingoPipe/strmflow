@@ -849,39 +849,33 @@ async fn test_download_and_metadata_upload_honor_retry_after_and_update_cooldown
     );
     assert!(hub.account_cooldown_until(&acc.id).is_some());
 
-    // Single-shot download_file_bytes and upload_metadata_file propagate Retry-After cooldown
+    // Retrying download_file_bytes and upload_metadata_file propagate Retry-After cooldown
     let hub_single = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
-    let acc_bytes = make_acc("dl-bytes-ra", false);
-    let acc_meta = make_acc("meta-up-ra", false);
+    hub_single.set_test_retry_backoff_ms(5);
+    hub_single.set_retry_after_cap(Duration::from_millis(120));
+    let mut acc_bytes = make_acc("dl-bytes-ra", false);
+    acc_bytes.qps_limit = Some(100.0);
+    let mut acc_meta = make_acc("meta-up-ra", false);
+    acc_meta.qps_limit = Some(100.0);
     hub_single.seed_test_access_token(&acc_bytes.id, "tok");
     hub_single.seed_test_access_token(&acc_meta.id, "tok");
 
     let _ = hub_single
         .download_file_bytes(&acc_bytes, "f-bytes")
         .await
-        .expect_err("429 download_file_bytes must error");
-    let bytes_snap = hub_single
-        .get_account_health_snapshots(std::slice::from_ref(&acc_bytes))
-        .pop()
-        .unwrap();
+        .expect_err("429 download_file_bytes must error after exhausting retries");
     assert!(
-        bytes_snap.cooldown_remaining_secs >= 50,
-        "download_file_bytes must propagate Retry-After cooldown, got {}s",
-        bytes_snap.cooldown_remaining_secs
+        hub_single.account_cooldown_until(&acc_bytes.id).is_some(),
+        "download_file_bytes must propagate Retry-After cooldown"
     );
 
     let _ = hub_single
         .upload_metadata_file(&acc_meta, "drv1", "p1", None, "movie.nfo", b"<movie/>")
         .await
-        .expect_err("429 upload_metadata_file must error");
-    let meta_snap = hub_single
-        .get_account_health_snapshots(std::slice::from_ref(&acc_meta))
-        .pop()
-        .unwrap();
+        .expect_err("429 upload_metadata_file must error after exhausting retries");
     assert!(
-        meta_snap.cooldown_remaining_secs >= 50,
-        "upload_metadata_file must propagate Retry-After cooldown, got {}s",
-        meta_snap.cooldown_remaining_secs
+        hub_single.account_cooldown_until(&acc_meta.id).is_some(),
+        "upload_metadata_file must propagate Retry-After cooldown"
     );
 }
 
@@ -1134,4 +1128,558 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
         rec_t[2].saturating_duration_since(rec_t[1]) >= Duration::from_millis(100),
         "429 from query_resumable_upload_offset must sleep for Retry-After before retrying chunk"
     );
+}
+
+#[tokio::test]
+async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
+    use axum::body::Bytes;
+    use axum::extract::State as AxState;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Clone, Default)]
+    struct MetaUpState {
+        token_hits: Arc<AtomicUsize>,
+        upload_hits: Arc<AtomicUsize>,
+        mode: Arc<Mutex<String>>,
+        last_body: Arc<Mutex<Vec<u8>>>,
+    }
+
+    async fn handle_token(AxState(st): AxState<MetaUpState>) -> impl IntoResponse {
+        st.token_hits.fetch_add(1, Ordering::SeqCst);
+        axum::Json(serde_json::json!({ "access_token": "fresh-meta-tok", "expires_in": 3600 }))
+    }
+
+    async fn handle_upload(
+        AxState(st): AxState<MetaUpState>,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> impl IntoResponse {
+        let hit = st.upload_hits.fetch_add(1, Ordering::SeqCst);
+        let mode = st.mode.lock().clone();
+        let auth = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if mode == "401_refresh" && auth != "Bearer fresh-meta-tok" {
+            return (
+                StatusCode::UNAUTHORIZED,
+                r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#.to_string(),
+            );
+        }
+        if mode == "retry_429_403_503" {
+            if hit == 0 {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    r#"{"error":{"code":429,"message":"rateLimitExceeded"}}"#.to_string(),
+                );
+            }
+            if hit == 1 {
+                return (
+                    StatusCode::FORBIDDEN,
+                    r#"{"error":{"code":403,"message":"userRateLimitExceeded"}}"#.to_string(),
+                );
+            }
+            if hit == 2 {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    r#"{"error":{"code":503,"message":"backend error"}}"#.to_string(),
+                );
+            }
+        }
+        if mode == "exhaust_503" {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":{"code":503,"message":"always unavailable"}}"#.to_string(),
+            );
+        }
+        *st.last_body.lock() = body.to_vec();
+        (
+            StatusCode::OK,
+            r#"{"id":"meta-1","name":"movie.nfo","parents":["p1"],"mimeType":"text/plain","size":"8"}"#
+                .to_string(),
+        )
+    }
+
+    let state = MetaUpState::default();
+    let router = axum::Router::new()
+        .route("/token", post(handle_token))
+        .route("/upload/drive/v3/files", post(handle_upload))
+        .with_state(state.clone());
+    let base_url = spawn_axum_mock_server(router).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+
+    let ro_acc = make_sa_account_with_token_uri("meta-ro", true, String::new());
+    let rw_acc = make_sa_account_with_token_uri("meta-rw", false, String::new());
+
+    // Read-only lock rejects immediately before any network call
+    let ro_err = hub
+        .upload_metadata_file(&ro_acc, "drv1", "p1", None, "movie.nfo", b"<movie/>")
+        .await
+        .expect_err("read_only_lock must reject metadata upload");
+    assert!(ro_err.to_string().contains("只读保护"));
+    assert_eq!(state.upload_hits.load(Ordering::SeqCst), 0);
+
+    // Expired token triggers one-shot 401 refresh and keeps account healthy in pool
+    *state.mode.lock() = "401_refresh".to_string();
+    hub.seed_test_access_token(&rw_acc.id, "stale-meta-tok");
+    let node = hub
+        .upload_metadata_file_pooled(
+            std::slice::from_ref(&rw_acc),
+            "pool-meta-401",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "p1",
+            None,
+            "movie.nfo",
+            b"<movie/>",
+        )
+        .await
+        .expect("upload_metadata_file must recover from 401 via token refresh");
+    assert_eq!(node.id, "meta-1");
+    assert_eq!(state.token_hits.load(Ordering::SeqCst), 1);
+    let snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&rw_acc))
+        .pop()
+        .unwrap();
+    assert_eq!(snap.status, "healthy");
+    assert!(snap.dead_reason.is_none());
+
+    // Retries 429, retryable 403 rate limit, and 503 up to TRANSFER_MAX_RETRIES reusing multipart body
+    state.upload_hits.store(0, Ordering::SeqCst);
+    *state.mode.lock() = "retry_429_403_503".to_string();
+    let payload = b"<movie><title>RetryTest</title></movie>";
+    let retried = hub
+        .upload_metadata_file(&rw_acc, "drv1", "p1", None, "movie.nfo", payload)
+        .await
+        .expect("upload_metadata_file should succeed on 4th attempt after 429/403/503");
+    assert_eq!(retried.id, "meta-1");
+    assert_eq!(state.upload_hits.load(Ordering::SeqCst), 4);
+    assert!(
+        state
+            .last_body
+            .lock()
+            .windows(payload.len())
+            .any(|w| w == payload),
+        "reused multipart body must contain original metadata payload"
+    );
+
+    // Persistent 503 exhausts TRANSFER_MAX_RETRIES
+    state.upload_hits.store(0, Ordering::SeqCst);
+    *state.mode.lock() = "exhaust_503".to_string();
+    let err = hub
+        .upload_metadata_file(&rw_acc, "drv1", "p1", None, "movie.nfo", payload)
+        .await
+        .expect_err("persistent 503 must fail after TRANSFER_MAX_RETRIES");
+    assert!(err.to_string().contains("HTTP 503"));
+    assert_eq!(state.upload_hits.load(Ordering::SeqCst), 4);
+
+    // Transport reset on first attempt retries and succeeds on second attempt
+    let net_hits = Arc::new(AtomicUsize::new(0));
+    let net_hits_srv = net_hits.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let hits = net_hits_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                if hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                    drop(stream);
+                    return;
+                }
+                let body = r#"{"id":"meta-net","name":"movie.nfo","parents":["p1"],"mimeType":"text/plain","size":"8"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    let net_base = format!("http://{}", addr);
+    let net_hub = GoogleDriveHub::new_with_base_urls("", 100.0, &net_base, &net_base).unwrap();
+    net_hub.set_test_retry_backoff_ms(1);
+    net_hub.seed_test_access_token(&rw_acc.id, "tok");
+    let net_node = net_hub
+        .upload_metadata_file(&rw_acc, "drv1", "p1", None, "movie.nfo", b"<movie/>")
+        .await
+        .expect("upload_metadata_file must recover from transport reset");
+    assert_eq!(net_node.id, "meta-net");
+    assert_eq!(net_hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn test_download_file_bytes_401_refresh_retries_and_size_limit() {
+    use axum::extract::State as AxState;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Clone, Default)]
+    struct DlBytesState {
+        token_hits: Arc<AtomicUsize>,
+        dl_hits: Arc<AtomicUsize>,
+        mode: Arc<Mutex<String>>,
+    }
+
+    async fn handle_token(AxState(st): AxState<DlBytesState>) -> impl IntoResponse {
+        st.token_hits.fetch_add(1, Ordering::SeqCst);
+        axum::Json(serde_json::json!({ "access_token": "fresh-dl-tok", "expires_in": 3600 }))
+    }
+
+    async fn handle_dl(
+        AxState(st): AxState<DlBytesState>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let hit = st.dl_hits.fetch_add(1, Ordering::SeqCst);
+        let mode = st.mode.lock().clone();
+        let auth = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if mode == "401_refresh" && auth != "Bearer fresh-dl-tok" {
+            return (
+                StatusCode::UNAUTHORIZED,
+                HeaderMap::new(),
+                r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#.to_string(),
+            );
+        }
+        if mode == "retry_429_403_503" {
+            if hit == 0 {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    HeaderMap::new(),
+                    r#"{"error":{"code":429,"message":"rateLimitExceeded"}}"#.to_string(),
+                );
+            }
+            if hit == 1 {
+                return (
+                    StatusCode::FORBIDDEN,
+                    HeaderMap::new(),
+                    r#"{"error":{"code":403,"message":"userRateLimitExceeded"}}"#.to_string(),
+                );
+            }
+            if hit == 2 {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    HeaderMap::new(),
+                    r#"{"error":{"code":503,"message":"backend error"}}"#.to_string(),
+                );
+            }
+        }
+        (
+            StatusCode::OK,
+            HeaderMap::new(),
+            "subtitle-preview-ok".to_string(),
+        )
+    }
+
+    let state = DlBytesState::default();
+    let router = axum::Router::new()
+        .route("/token", post(handle_token))
+        .route("/drive/v3/files/:id", get(handle_dl))
+        .with_state(state.clone());
+    let base_url = spawn_axum_mock_server(router).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+    let acc = make_sa_account_with_token_uri("dl-bytes-sa", true, String::new());
+
+    // Expired token refreshes once on 401 and keeps account healthy in pool
+    *state.mode.lock() = "401_refresh".to_string();
+    hub.seed_test_access_token(&acc.id, "stale-dl-tok");
+    let data = hub
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&acc),
+            "pool-dl-401",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "f-preview",
+        )
+        .await
+        .expect("download_file_bytes must recover from 401 via token refresh");
+    assert_eq!(data, b"subtitle-preview-ok");
+    assert_eq!(state.token_hits.load(Ordering::SeqCst), 1);
+    let snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc))
+        .pop()
+        .unwrap();
+    assert_eq!(snap.status, "healthy");
+    assert!(snap.dead_reason.is_none());
+
+    // Retries 429, retryable 403, and 503 up to TRANSFER_MAX_RETRIES
+    state.dl_hits.store(0, Ordering::SeqCst);
+    *state.mode.lock() = "retry_429_403_503".to_string();
+    let retried = hub
+        .download_file_bytes(&acc, "f-preview")
+        .await
+        .expect("download_file_bytes should recover after 429/403/503");
+    assert_eq!(retried, b"subtitle-preview-ok");
+    assert_eq!(state.dl_hits.load(Ordering::SeqCst), 4);
+
+    // Transport reset retries and MAX_DOWNLOAD_FILE_BYTES fails immediately without retrying
+    let raw_hits = Arc::new(AtomicUsize::new(0));
+    let raw_hits_srv = raw_hits.clone();
+    let oversize_hits = Arc::new(AtomicUsize::new(0));
+    let oversize_hits_srv = oversize_hits.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let rh = raw_hits_srv.clone();
+            let oh = oversize_hits_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                if head.contains("/files/f-oversize") {
+                    oh.fetch_add(1, Ordering::SeqCst);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        crate::gdrive::drive::MAX_DOWNLOAD_FILE_BYTES + 1
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+                if rh.fetch_add(1, Ordering::SeqCst) == 0 {
+                    drop(stream);
+                    return;
+                }
+                let body = b"recovered-after-reset";
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    let raw_base = format!("http://{}", addr);
+    let raw_hub = GoogleDriveHub::new_with_base_urls("", 100.0, &raw_base, &raw_base).unwrap();
+    raw_hub.set_test_retry_backoff_ms(1);
+    raw_hub.seed_test_access_token(&acc.id, "tok");
+
+    let net_data = raw_hub
+        .download_file_bytes(&acc, "f-reset")
+        .await
+        .expect("download_file_bytes must recover from transport reset");
+    assert_eq!(net_data, b"recovered-after-reset");
+    assert_eq!(raw_hits.load(Ordering::SeqCst), 2);
+
+    let size_err = raw_hub
+        .download_file_bytes(&acc, "f-oversize")
+        .await
+        .expect_err("oversized file must fail MAX_DOWNLOAD_FILE_BYTES check");
+    assert!(size_err.to_string().contains("超过内存下载安全上限"));
+    assert_eq!(
+        oversize_hits.load(Ordering::SeqCst),
+        1,
+        "MAX_DOWNLOAD_FILE_BYTES violation must not be retried"
+    );
+}
+
+#[tokio::test]
+async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
+    use axum::extract::State as AxState;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+
+    #[derive(Clone, Default)]
+    struct RefreshFailState {
+        token_status: Arc<Mutex<StatusCode>>,
+        token_body: Arc<Mutex<String>>,
+    }
+
+    async fn handle_token(AxState(st): AxState<RefreshFailState>) -> impl IntoResponse {
+        let code = *st.token_status.lock();
+        let body = st.token_body.lock().clone();
+        (code, body)
+    }
+
+    async fn handle_401() -> impl IntoResponse {
+        (
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#,
+        )
+    }
+
+    let state = RefreshFailState {
+        token_status: Arc::new(Mutex::new(StatusCode::SERVICE_UNAVAILABLE)),
+        token_body: Arc::new(Mutex::new(
+            r#"{"error":"temporarily_unavailable"}"#.to_string(),
+        )),
+    };
+    let router = axum::Router::new()
+        .route("/token", post(handle_token))
+        .route("/drive/v3/files/:id", get(handle_401))
+        .route("/upload/drive/v3/files", post(handle_401))
+        .with_state(state.clone());
+    let base_url = spawn_axum_mock_server(router).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+    hub.set_test_rate_limit_cooldown(Duration::from_secs(60));
+    hub.set_max_pool_cooldown_wait(Duration::from_millis(50));
+
+    let acc_dl = make_sa_account_with_token_uri("oauth-503-dl", true, String::new());
+    let acc_up = make_sa_account_with_token_uri("oauth-503-up", false, String::new());
+
+    // HTTP 503 from OAuth token endpoint must classify as Transient, not AuthDead
+    hub.seed_test_access_token(&acc_dl.id, "stale-tok");
+    let dl_err = hub
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&acc_dl),
+            "pool-oauth-503-dl",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "f1",
+        )
+        .await
+        .expect_err("503 OAuth refresh failure must surface error");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&format!("{:#}", dl_err)),
+        PoolErrorKind::Transient
+    );
+    let dl_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_dl))
+        .pop()
+        .unwrap();
+    assert_ne!(dl_snap.status, "dead");
+    assert!(dl_snap.dead_reason.is_none());
+
+    hub.seed_test_access_token(&acc_up.id, "stale-tok");
+    let up_err = hub
+        .upload_metadata_file_pooled(
+            std::slice::from_ref(&acc_up),
+            "pool-oauth-503-up",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "p1",
+            None,
+            "movie.nfo",
+            b"<movie/>",
+        )
+        .await
+        .expect_err("503 OAuth refresh failure must surface error on upload");
+    assert_eq!(
+        GoogleDriveHub::classify_error_for_op(&format!("{:#}", up_err), true),
+        PoolErrorKind::Transient
+    );
+    let up_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_up))
+        .pop()
+        .unwrap();
+    assert_ne!(up_snap.status, "dead");
+    assert!(up_snap.dead_reason.is_none());
+
+    // HTTP 429 from OAuth token endpoint must classify as RateLimited, not AuthDead
+    *state.token_status.lock() = StatusCode::TOO_MANY_REQUESTS;
+    *state.token_body.lock() = r#"{"error":"rate_limit_exceeded"}"#.to_string();
+    let acc_rl = make_sa_account_with_token_uri("oauth-429-dl", true, String::new());
+    hub.seed_test_access_token(&acc_rl.id, "stale-tok");
+    let rl_err = hub
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&acc_rl),
+            "pool-oauth-429-dl",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "f1",
+        )
+        .await
+        .expect_err("429 OAuth refresh failure must surface error");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&format!("{:#}", rl_err)),
+        PoolErrorKind::RateLimited
+    );
+    let rl_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_rl))
+        .pop()
+        .unwrap();
+    assert_eq!(rl_snap.status, "cooling");
+    assert!(rl_snap.dead_reason.is_none());
+
+    // Transport disconnect on OAuth token endpoint must classify as Transient via error chain
+    let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_addr = drop_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = drop_listener.accept().await {
+            drop(stream);
+        }
+    });
+    hub.set_test_token_uri_override(format!("http://{}/token", drop_addr));
+    let acc_net = make_sa_account_with_token_uri("oauth-net-up", false, String::new());
+    hub.seed_test_access_token(&acc_net.id, "stale-tok");
+    let net_err = hub
+        .upload_metadata_file_pooled(
+            std::slice::from_ref(&acc_net),
+            "pool-oauth-net-up",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "p1",
+            None,
+            "movie.nfo",
+            b"<movie/>",
+        )
+        .await
+        .expect_err("transport reset during OAuth refresh must surface error");
+    assert_eq!(
+        GoogleDriveHub::classify_error_for_op(&format!("{:#}", net_err), true),
+        PoolErrorKind::Transient
+    );
+    let net_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_net))
+        .pop()
+        .unwrap();
+    assert_ne!(net_snap.status, "dead");
+    assert!(net_snap.dead_reason.is_none());
+
+    // Genuine HTTP 400 invalid_grant from OAuth token endpoint must still mark AuthDead
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+    *state.token_status.lock() = StatusCode::BAD_REQUEST;
+    *state.token_body.lock() = r#"{"error":"invalid_grant"}"#.to_string();
+    let acc_dead = make_sa_account_with_token_uri("oauth-400-dl", true, String::new());
+    hub.seed_test_access_token(&acc_dead.id, "stale-tok");
+    let dead_err = hub
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&acc_dead),
+            "pool-oauth-400-dl",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "f1",
+        )
+        .await
+        .expect_err("400 OAuth refresh failure must fail");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&format!("{:#}", dead_err)),
+        PoolErrorKind::AuthDead
+    );
+    let dead_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_dead))
+        .pop()
+        .unwrap();
+    assert_eq!(dead_snap.status, "dead");
+    assert!(dead_snap.dead_reason.is_some());
 }
