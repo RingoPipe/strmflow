@@ -8,13 +8,20 @@ use chrono::{DateTime, Utc};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_GITHUB_REPO: &str = "RingoPipe/strmflow";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 const DEFAULT_RESTART_LEASE: Duration = Duration::from_secs(120);
 const DEFAULT_HELPER_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const BINARY_DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+
+pub fn process_boot_id() -> &'static str {
+    static BOOT_ID: OnceLock<String> = OnceLock::new();
+    BOOT_ID.get_or_init(|| uuid::Uuid::new_v4().to_string())
+}
 
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -54,6 +61,7 @@ pub struct UpdateCheckInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateStatusSnapshot {
+    pub boot_id: String,
     pub current_version: String,
     pub current_commit: String,
     pub current_channel: String,
@@ -118,7 +126,7 @@ pub struct UpdateManager {
     github_api_base: String,
     github_repo: String,
     docker_socket_path: String,
-    cached_check: RwLock<Option<UpdateCheckInfo>>,
+    cached_checks: RwLock<HashMap<String, UpdateCheckInfo>>,
     last_error: Arc<RwLock<Option<String>>>,
     last_notified_key: RwLock<Option<String>>,
     apply_state: Arc<Mutex<ApplyLockState>>,
@@ -148,7 +156,7 @@ impl UpdateManager {
             github_api_base: DEFAULT_GITHUB_API_BASE.to_string(),
             github_repo,
             docker_socket_path,
-            cached_check: RwLock::new(None),
+            cached_checks: RwLock::new(HashMap::new()),
             last_error: Arc::new(RwLock::new(None)),
             last_notified_key: RwLock::new(None),
             apply_state: Arc::new(Mutex::new(ApplyLockState::Idle)),
@@ -360,7 +368,7 @@ impl UpdateManager {
             .as_deref()
             .and_then(|img| pinned_tag_warning_for_image(img, &effective_channel));
 
-        let latest = self.cached_check.read().clone();
+        let latest = self.cached_checks.read().get(&effective_channel).cloned();
         let can_self_update = match capability {
             UpdateCapability::DockerSocket | UpdateCapability::WatchtowerApi => true,
             UpdateCapability::DockerManual => false,
@@ -384,6 +392,7 @@ impl UpdateManager {
         };
 
         UpdateStatusSnapshot {
+            boot_id: process_boot_id().to_string(),
             current_version: current_version().to_string(),
             current_commit: current_build_commit().to_string(),
             current_channel: runtime_channel,
@@ -421,7 +430,9 @@ impl UpdateManager {
 
         match check_res {
             Ok(info) => {
-                *self.cached_check.write() = Some(info);
+                self.cached_checks
+                    .write()
+                    .insert(base_snap.effective_channel.clone(), info);
                 *self.last_error.write() = None;
                 Ok(self.status_snapshot(cfg, override_channel).await)
             }
@@ -827,6 +838,7 @@ fn build_binary_download_client_with_policy(
 ) -> Result<reqwest::Client> {
     build_outbound_client_builder(cfg, policy)?
         .read_timeout(Duration::from_secs(30))
+        .timeout(BINARY_DOWNLOAD_TOTAL_TIMEOUT)
         .build()
         .context("初始化二进制下载 HTTP 客户端失败")
 }
