@@ -151,7 +151,11 @@ async function startStaticProxyServer(backendPort: number): Promise<{
     const decodedPath = decodeURIComponent(parsed.pathname);
     const normalizedRel = path.normalize(decodedPath).replace(/^(\.\.(\/|\\|$))+/, '');
     let candidate = path.join(DIST_DIR, normalizedRel);
-    if (!candidate.startsWith(DIST_DIR) || !fs.existsSync(candidate) || fs.statSync(candidate).isDirectory()) {
+    if (
+      !candidate.startsWith(DIST_DIR) ||
+      !fs.existsSync(candidate) ||
+      fs.statSync(candidate).isDirectory()
+    ) {
       candidate = indexHtmlPath;
     }
     const ext = path.extname(candidate).toLowerCase();

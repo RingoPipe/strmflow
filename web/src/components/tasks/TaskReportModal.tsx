@@ -10,7 +10,7 @@ import { Modal } from '../ui/Modal';
 import { PathDisplay } from '../ui/PathDisplay';
 import { ScrollableRegion } from '../ui/ScrollableRegion';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 
 export function TaskReportModal({
   open = true,

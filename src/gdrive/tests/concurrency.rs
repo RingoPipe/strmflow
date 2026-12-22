@@ -89,6 +89,7 @@ async fn test_hub_high_concurrency_stress_with_concurrent_reconfigure() {
             };
             for iter in 0..ITERS_PER_WORKER {
                 let acc = hub
+                    .pool()
                     .select_from_pool(
                         "stress-pool",
                         strategy,
@@ -98,18 +99,19 @@ async fn test_hub_high_concurrency_stress_with_concurrent_reconfigure() {
                         false,
                     )
                     .expect("healthy account must be selected");
-                let guard = hub.begin_account_call(&acc.id);
-                let url = hub.drive_v3_url("/files");
+                let guard = hub.pool().begin_account_call(&acc.id);
+                let url = hub.inner.drive_v3_url("/files");
                 assert!(url.ends_with("/drive/v3/files"));
-                let _oauth = hub.oauth_url("/token");
+                let _oauth = hub.inner.oauth_url("/token");
                 let _client = hub.get_client();
                 let _transfer = hub.get_transfer_client();
                 let tok = hub
+                    .auth()
                     .get_access_token(&acc, false)
                     .await
                     .expect("seeded token must resolve from cache");
                 assert!(tok.starts_with("tok-"));
-                hub.acquire_rate_slot_for(&acc).await;
+                hub.inner.acquire_rate_slot_for(&acc).await;
 
                 if iter % 19 == 0 {
                     // Exercise aborted drop path occasionally
@@ -145,7 +147,7 @@ async fn test_hub_high_concurrency_stress_with_concurrent_reconfigure() {
     );
 
     // Every AccountCallGuard must have balanced inflight back to 0
-    let snaps = hub.get_account_health_snapshots(&accounts);
+    let snaps = hub.pool().get_account_health_snapshots(&accounts);
     let total_inflight: usize = snaps.iter().map(|s| s.inflight).sum();
     let total_requests: u64 = snaps.iter().map(|s| s.total_requests).sum();
     assert_eq!(total_inflight, 0, "all inflight guards must be released");
@@ -202,8 +204,8 @@ fn test_select_and_begin_from_pool_fuses_selection_and_inflight_tracking() {
     let accounts = vec![make_acc("f1", false), make_acc("f2", false)];
     let empty = HashSet::new();
 
-    let crate::gdrive::pool::PoolBeginOutcome::Ready(idx1, guard1) = hub
-        .select_and_begin_from_pool(
+    let crate::gdrive::pool::PoolBeginOutcome::Ready(idx1, guard1) =
+        hub.pool().select_and_begin_from_pool(
             "fused-pool",
             PoolScheduleStrategy::LeastInflight,
             &accounts,
@@ -217,8 +219,8 @@ fn test_select_and_begin_from_pool_fuses_selection_and_inflight_tracking() {
     assert_eq!(accounts[idx1].id, "f1");
 
     // Because inflight was atomically incremented, second LeastInflight picks f2
-    let crate::gdrive::pool::PoolBeginOutcome::Ready(idx2, guard2) = hub
-        .select_and_begin_from_pool(
+    let crate::gdrive::pool::PoolBeginOutcome::Ready(idx2, guard2) =
+        hub.pool().select_and_begin_from_pool(
             "fused-pool",
             PoolScheduleStrategy::LeastInflight,
             &accounts,
@@ -231,13 +233,13 @@ fn test_select_and_begin_from_pool_fuses_selection_and_inflight_tracking() {
     };
     assert_eq!(accounts[idx2].id, "f2");
 
-    let snaps = hub.get_account_health_snapshots(&accounts);
+    let snaps = hub.pool().get_account_health_snapshots(&accounts);
     assert_eq!(snaps.iter().map(|s| s.inflight).sum::<usize>(), 2);
 
     guard1.mark_success();
     drop(guard2);
 
-    let snaps_after = hub.get_account_health_snapshots(&accounts);
+    let snaps_after = hub.pool().get_account_health_snapshots(&accounts);
     assert_eq!(snaps_after.iter().map(|s| s.inflight).sum::<usize>(), 0);
     assert_eq!(
         snaps_after
@@ -301,8 +303,8 @@ async fn bench_hub_warm_path_contention() {
             let mut latencies_us = Vec::with_capacity(ITERS_PER_WORKER);
             for _ in 0..ITERS_PER_WORKER {
                 let t0 = Instant::now();
-                let crate::gdrive::pool::PoolBeginOutcome::Ready(idx, guard) = hub
-                    .select_and_begin_from_pool(
+                let crate::gdrive::pool::PoolBeginOutcome::Ready(idx, guard) =
+                    hub.pool().select_and_begin_from_pool(
                         "bench-pool",
                         PoolScheduleStrategy::LeastInflight,
                         &accounts,
@@ -314,9 +316,9 @@ async fn bench_hub_warm_path_contention() {
                     panic!("benchmark pool selection should succeed");
                 };
                 let acc = &accounts[idx];
-                let _url = hub.drive_v3_url("/files");
+                let _url = hub.inner.drive_v3_url("/files");
                 let _client = hub.get_client();
-                let _tok = hub.get_access_token(acc, false).await.unwrap();
+                let _tok = hub.auth().get_access_token(acc, false).await.unwrap();
                 guard.mark_success();
                 latencies_us.push(t0.elapsed().as_micros() as u64);
             }

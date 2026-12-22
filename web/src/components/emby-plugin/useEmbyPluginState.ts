@@ -11,7 +11,7 @@ import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
 import type { EmbyPluginPanelProps, EmbyPluginTab } from './embyPluginTypes';

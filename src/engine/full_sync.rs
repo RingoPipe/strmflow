@@ -1605,6 +1605,7 @@ impl SyncCoordinator {
                     if let Some(acc) = peek_acc {
                         match self
                             .gdrive
+                            .drive()
                             .fetch_incremental_changes_with_progress(
                                 &acc,
                                 &drv.drive_id,
@@ -1807,7 +1808,7 @@ impl SyncCoordinator {
         Ok((stats, was_cancelled))
     }
 
-    /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty!
+    /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty.
     /// Performs SQLite/local STRM/metadata reconciliation and returns any downstream notifications
     /// to be dispatched AFTER `drive_locks` is dropped.
     #[allow(clippy::too_many_arguments, dead_code)]

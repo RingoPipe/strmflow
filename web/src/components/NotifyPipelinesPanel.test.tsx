@@ -74,7 +74,10 @@ describe('NotifyPipelinesPanel', () => {
     const saveBtn = screen.getByRole('button', { name: /保存配置/ });
     expect(saveBtn).toBeDisabled();
 
-    await user.type(await screen.findByRole('textbox', { name: /Chat ID/ }), '-100123456');
+    await user.type(
+      await screen.findByRole('textbox', { name: /Chat ID/ }, { timeout: 5000 }),
+      '-100123456'
+    );
     await user.click(screen.getByRole('switch', { name: '增量变更' }));
 
     expect(saveBtn).toBeEnabled();
@@ -329,9 +332,11 @@ describe('NotifyPipelinesPanel', () => {
     const { onSaveConfig } = renderNotifyPanel();
 
     // Switch preset to detailed and open Template Studio modal
-    await user.click(await screen.findByRole('button', { name: /完整详情/ }));
+    await user.click(await screen.findByRole('button', { name: /完整详情/ }, { timeout: 5000 }));
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
-    const tplBox = (await screen.findByLabelText(/HTML 源码/)) as HTMLTextAreaElement;
+    const tplBox = (await screen.findByLabelText(/HTML 源码/, undefined, {
+      timeout: 5000,
+    })) as HTMLTextAreaElement;
     fireEvent.change(tplBox, {
       target: { value: `${tplBox.value}\n<p>custom-marker</p>` },
     });
@@ -383,7 +388,7 @@ describe('NotifyPipelinesPanel', () => {
     await user.click(screen.getByRole('button', { name: '横版' }));
 
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
-    const studio = await screen.findByRole('dialog', { name: '通知模板工作台' });
+    const studio = await screen.findByRole('dialog', { name: '通知模板工作台' }, { timeout: 5000 });
     await user.click(within(studio).getByRole('tab', { name: /底部按钮/ }));
 
     await user.click(within(studio).getByRole('button', { name: /添加一行/ }));

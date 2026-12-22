@@ -4,7 +4,8 @@ import type { FmEntry } from '../../types';
 import { formatBytes } from '../../utils/format';
 import { Checkbox } from '../ui/FormControls';
 import { PathDisplay } from '../ui/PathDisplay';
-import { EntryIcon, formatUnixTime } from './fileManagerTypes';
+import { EntryIcon } from './EntryIcon';
+import { formatUnixTime } from './fileManagerTypes';
 
 interface FilePaneRowViewFlags {
   compact: boolean;

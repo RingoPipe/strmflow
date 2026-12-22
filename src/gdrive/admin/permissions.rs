@@ -1,16 +1,19 @@
-use super::super::GoogleDriveHub;
+use super::GdriveAdminClient;
 use crate::models::{DrivePermissionBrief, GoogleAccount};
 use anyhow::Result;
 use serde_json::json;
 
-impl GoogleDriveHub {
+impl GdriveAdminClient<'_> {
     pub async fn get_drive_admin_meta(
         &self,
         acc: &GoogleAccount,
         drive_id: &str,
     ) -> Result<(bool, bool)> {
-        let url = self.api_url(&format!("/drive/v3/drives/{}", drive_id));
+        let url = self
+            .inner
+            .api_url(&format!("/drive/v3/drives/{}", drive_id));
         let val = self
+            .inner
             .get_json_with_retry(
                 acc,
                 &url,
@@ -33,7 +36,9 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         drive_id: &str,
     ) -> Result<Vec<DrivePermissionBrief>> {
-        let url = self.api_url(&format!("/drive/v3/files/{}/permissions", drive_id));
+        let url = self
+            .inner
+            .api_url(&format!("/drive/v3/files/{}/permissions", drive_id));
         let mut out = Vec::new();
         let mut pt = String::new();
         for _ in 0..20 {
@@ -48,7 +53,7 @@ impl GoogleDriveHub {
             if !pt.is_empty() {
                 q.push(("pageToken", pt.clone()));
             }
-            let val = self.get_json_with_retry(acc, &url, &q).await?;
+            let val = self.inner.get_json_with_retry(acc, &url, &q).await?;
             if let Some(arr) = val.get("permissions").and_then(|v| v.as_array()) {
                 for p in arr {
                     let id = p
@@ -104,7 +109,9 @@ impl GoogleDriveHub {
         email: &str,
         role: &str,
     ) -> Result<()> {
-        let url = self.api_url(&format!("/drive/v3/files/{}/permissions", drive_id));
+        let url = self
+            .inner
+            .api_url(&format!("/drive/v3/files/{}/permissions", drive_id));
         let q = vec![
             ("supportsAllDrives", "true".to_string()),
             ("sendNotificationEmail", "false".to_string()),
@@ -114,7 +121,10 @@ impl GoogleDriveHub {
             "role": role,
             "emailAddress": email.trim(),
         });
-        let _ = self.post_json_with_retry(acc, &url, &q, &body).await?;
+        let _ = self
+            .inner
+            .post_json_with_retry(acc, &url, &q, &body)
+            .await?;
         Ok(())
     }
 
@@ -125,13 +135,14 @@ impl GoogleDriveHub {
         perm_id: &str,
         role: &str,
     ) -> Result<()> {
-        let url = self.api_url(&format!(
+        let url = self.inner.api_url(&format!(
             "/drive/v3/files/{}/permissions/{}",
             drive_id, perm_id
         ));
         let q = vec![("supportsAllDrives", "true".to_string())];
         let body = json!({ "role": role });
         let _ = self
+            .inner
             .patch_json_generic_with_retry(acc, &url, &q, &body)
             .await?;
         Ok(())
@@ -143,11 +154,11 @@ impl GoogleDriveHub {
         drive_id: &str,
         perm_id: &str,
     ) -> Result<()> {
-        let url = self.api_url(&format!(
+        let url = self.inner.api_url(&format!(
             "/drive/v3/files/{}/permissions/{}",
             drive_id, perm_id
         ));
         let q = vec![("supportsAllDrives", "true".to_string())];
-        self.delete_generic_with_retry(acc, &url, &q).await
+        self.inner.delete_generic_with_retry(acc, &url, &q).await
     }
 }

@@ -13,12 +13,13 @@ pnpm run lint
 pnpm run format:check
 pnpm run build
 pnpm run typecheck:test
-pnpm test
+pnpm run test:coverage
 
 echo "==> [2/4] Running Documentation & Script Self-Tests..."
 cd "$ROOT_DIR"
 sh scripts/check-docs-drift.sh
 sh scripts/check-conventional-commit.sh --self-test
+sh scripts/check-comment-style.sh --self-test
 
 echo "==> [3/4] Running Rust Formatting, Clippy & Unit Tests..."
 cargo fmt --all -- --check

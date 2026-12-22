@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, Eye, EyeOff, X } from 'lucide-react';
 import { copyToClipboard } from '../../utils/clipboard';
-import { useFormField } from './FormControls';
+import { useFormField } from './formFieldContext';
 import { inputCls } from './styles';
 
 const secretErrorBorderCls =

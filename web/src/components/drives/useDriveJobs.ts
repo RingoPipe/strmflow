@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ActiveJob } from '../../types';
 import { authApi } from '../../api/auth';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 
 export function useDriveJobs({

@@ -2,7 +2,7 @@ use super::super::http::{
     drain_and_discard_response, read_bounded_bytes, read_bounded_error_text, BoundedBodyError,
     MAX_GDRIVE_DRAIN_BYTES, MAX_GDRIVE_ERROR_BODY_BYTES, MAX_GDRIVE_JSON_RESPONSE_BYTES,
 };
-use super::super::GoogleDriveHub;
+use super::GdriveDriveClient;
 use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
 use crate::models::{CloudNode, GoogleAccount};
 use anyhow::{anyhow, bail, Context, Result};
@@ -69,12 +69,12 @@ fn parse_resumable_range_next_offset(range_header: &str) -> Option<u64> {
     end.checked_add(1)
 }
 
-impl GoogleDriveHub {
+impl GdriveDriveClient<'_> {
     async fn query_resumable_upload_offset(
         &self,
         session: &ResumableUploadSession<'_>,
     ) -> ResumableQueryOutcome {
-        self.acquire_rate_slot_for(session.acc).await;
+        self.inner.acquire_rate_slot_for(session.acc).await;
         let resp = match session
             .client
             .put(&session.session_uri)
@@ -104,7 +104,7 @@ impl GoogleDriveHub {
             if let Ok(bytes) = read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await
             {
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    if let Some(node) = Self::parse_file_json(&val, session.drive_id) {
+                    if let Some(node) = super::parse_file_json(&val, session.drive_id) {
                         return ResumableQueryOutcome::Completed(node);
                     }
                 }
@@ -116,10 +116,10 @@ impl GoogleDriveHub {
             return ResumableQueryOutcome::Unauthorized;
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let retry_after = self.parse_retry_after_headers(resp.headers());
+            let retry_after = self.inner.parse_retry_after_headers(resp.headers());
             let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
             if let Some(ra) = retry_after {
-                self.apply_retry_after_cooldown(&session.acc.id, ra);
+                self.inner.apply_retry_after_cooldown(&session.acc.id, ra);
             }
             return ResumableQueryOutcome::RateLimited {
                 retry_after,
@@ -127,13 +127,13 @@ impl GoogleDriveHub {
             };
         }
         if status == reqwest::StatusCode::FORBIDDEN {
-            let retry_after = self.parse_retry_after_headers(resp.headers());
+            let retry_after = self.inner.parse_retry_after_headers(resp.headers());
             let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
                 .await
                 .unwrap_or_default();
             if is_retryable_transfer_status(status, &txt) {
                 if let Some(ra) = retry_after {
-                    self.apply_retry_after_cooldown(&session.acc.id, ra);
+                    self.inner.apply_retry_after_cooldown(&session.acc.id, ra);
                 }
                 return ResumableQueryOutcome::RateLimited {
                     retry_after,
@@ -168,12 +168,12 @@ impl GoogleDriveHub {
         source_path: &Path,
     ) -> Result<CloudNode> {
         let init_url = if let Some(fid) = existing_file_id {
-            self.api_url(&format!(
+            self.inner.api_url(&format!(
                 "/upload/drive/v3/files/{}?uploadType=resumable&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
                 fid
             ))
         } else {
-            self.api_url(
+            self.inner.api_url(
                 "/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
             )
         };
@@ -262,7 +262,7 @@ impl GoogleDriveHub {
         mime: String,
         total_size: u64,
     ) -> Result<ResumableUploadSession<'a>> {
-        let client = self.get_transfer_client();
+        let client = self.inner.get_transfer_client();
         let meta_json = if req.existing_file_id.is_some() {
             json!({ "name": req.file_name })
         } else {
@@ -274,12 +274,12 @@ impl GoogleDriveHub {
             "POST"
         };
 
-        let mut token = self.get_access_token(acc, false).await?;
+        let mut token = self.inner.auth().get_access_token(acc, false).await?;
         let mut init_refreshed_auth = false;
         let mut session_uri_opt: Option<String> = None;
 
         for attempt in 0..TRANSFER_MAX_RETRIES {
-            self.acquire_rate_slot_for(acc).await;
+            self.inner.acquire_rate_slot_for(acc).await;
             let init_req = if req.existing_file_id.is_some() {
                 client.patch(req.init_url)
             } else {
@@ -312,7 +312,7 @@ impl GoogleDriveHub {
                         session_uri_opt = Some(resolved);
                         break;
                     }
-                    let retry_after = self.parse_retry_after_headers(init_resp.headers());
+                    let retry_after = self.inner.parse_retry_after_headers(init_resp.headers());
                     let txt = read_bounded_error_text(init_resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
                         .await
                         .unwrap_or_default();
@@ -322,7 +322,7 @@ impl GoogleDriveHub {
                     {
                         init_refreshed_auth = true;
                         crate::metrics::record_gdrive_retry(init_method_label, "401");
-                        token = self.get_access_token(acc, true).await?;
+                        token = self.inner.auth().get_access_token(acc, true).await?;
                         continue;
                     }
                     let is_retryable = is_retryable_transfer_status(init_status, &txt);
@@ -331,7 +331,7 @@ impl GoogleDriveHub {
                             || init_status == reqwest::StatusCode::FORBIDDEN)
                     {
                         if let Some(ra) = retry_after {
-                            self.apply_retry_after_cooldown(&acc.id, ra);
+                            self.inner.apply_retry_after_cooldown(&acc.id, ra);
                         }
                     }
                     if is_retryable && attempt + 1 < TRANSFER_MAX_RETRIES {
@@ -344,7 +344,8 @@ impl GoogleDriveHub {
                         };
                         crate::metrics::record_gdrive_retry(init_method_label, reason);
                         let local_dur = self.transfer_backoff_duration(attempt);
-                        let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                        let dur =
+                            super::super::http::compute_rate_limit_delay(local_dur, retry_after);
                         tokio::time::sleep(dur).await;
                         continue;
                     }
@@ -382,7 +383,7 @@ impl GoogleDriveHub {
     ) -> Result<CloudNode> {
         let mut empty_refreshed_auth = false;
         for attempt in 0..RESUMABLE_CHUNK_MAX_RETRIES {
-            self.acquire_rate_slot_for(session.acc).await;
+            self.inner.acquire_rate_slot_for(session.acc).await;
             match session
                 .client
                 .put(&session.session_uri)
@@ -423,7 +424,7 @@ impl GoogleDriveHub {
                         };
                         match serde_json::from_slice::<serde_json::Value>(&bytes) {
                             Ok(val) => {
-                                return Self::parse_file_json(&val, session.drive_id)
+                                return super::parse_file_json(&val, session.drive_id)
                                     .ok_or_else(|| anyhow!("解析已上传的文件节点信息失败"));
                             }
                             Err(e) => {
@@ -442,7 +443,7 @@ impl GoogleDriveHub {
                             }
                         }
                     }
-                    let retry_after = self.parse_retry_after_headers(resp.headers());
+                    let retry_after = self.inner.parse_retry_after_headers(resp.headers());
                     let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
                         .await
                         .unwrap_or_default();
@@ -452,7 +453,11 @@ impl GoogleDriveHub {
                     {
                         empty_refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("PUT", "401");
-                        session.token = self.get_access_token(session.acc, true).await?;
+                        session.token = self
+                            .inner
+                            .auth()
+                            .get_access_token(session.acc, true)
+                            .await?;
                         continue;
                     }
                     let is_retryable = is_retryable_transfer_status(status, &txt);
@@ -461,13 +466,14 @@ impl GoogleDriveHub {
                             || status == reqwest::StatusCode::FORBIDDEN)
                     {
                         if let Some(ra) = retry_after {
-                            self.apply_retry_after_cooldown(&session.acc.id, ra);
+                            self.inner.apply_retry_after_cooldown(&session.acc.id, ra);
                         }
                     }
                     if is_retryable && attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
                         crate::metrics::record_gdrive_retry("PUT", "empty_retry");
                         let local_dur = self.transfer_backoff_duration(attempt);
-                        let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                        let dur =
+                            super::super::http::compute_rate_limit_delay(local_dur, retry_after);
                         tokio::time::sleep(dur).await;
                         continue;
                     }
@@ -526,6 +532,8 @@ impl GoogleDriveHub {
                         refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("PUT", "401");
                         session.token = self
+                            .inner
+                            .auth()
                             .get_access_token(session.acc, true)
                             .await
                             .context("断点续传查询偏移量时刷新 OAuth 令牌失败")?;
@@ -539,7 +547,7 @@ impl GoogleDriveHub {
                 } => {
                     crate::metrics::record_gdrive_retry("PUT", reason);
                     let local_dur = self.transfer_backoff_duration(0);
-                    let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                    let dur = super::super::http::compute_rate_limit_delay(local_dur, retry_after);
                     tokio::time::sleep(dur).await;
                     return Ok(ReconcileOutcome::RetrySameChunk);
                 }
@@ -562,7 +570,7 @@ impl GoogleDriveHub {
         let mut chunk_refreshed_auth = false;
 
         for chunk_attempt in 0..RESUMABLE_CHUNK_MAX_RETRIES {
-            self.acquire_rate_slot_for(session.acc).await;
+            self.inner.acquire_rate_slot_for(session.acc).await;
             let send_res = session
                 .client
                 .put(&session.session_uri)
@@ -622,10 +630,10 @@ impl GoogleDriveHub {
                             Ok(bytes) => {
                                 match serde_json::from_slice::<serde_json::Value>(&bytes) {
                                     Ok(val) => {
-                                        let node = Self::parse_file_json(&val, session.drive_id)
+                                        let node = super::parse_file_json(&val, session.drive_id)
                                             .ok_or_else(|| {
-                                                anyhow!("解析已上传的文件节点信息失败")
-                                            })?;
+                                            anyhow!("解析已上传的文件节点信息失败")
+                                        })?;
                                         return Ok(ChunkSendOutcome::Completed(Box::new(node)));
                                     }
                                     Err(e) => {
@@ -679,7 +687,7 @@ impl GoogleDriveHub {
                             }
                         }
                     }
-                    let retry_after = self.parse_retry_after_headers(resp.headers());
+                    let retry_after = self.inner.parse_retry_after_headers(resp.headers());
                     let txt = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
                         .await
                         .unwrap_or_default();
@@ -689,7 +697,11 @@ impl GoogleDriveHub {
                     {
                         chunk_refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("PUT", "401");
-                        session.token = self.get_access_token(session.acc, true).await?;
+                        session.token = self
+                            .inner
+                            .auth()
+                            .get_access_token(session.acc, true)
+                            .await?;
                         continue;
                     }
                     let is_retryable = is_retryable_transfer_status(status, &txt);
@@ -698,7 +710,7 @@ impl GoogleDriveHub {
                             || status == reqwest::StatusCode::FORBIDDEN)
                     {
                         if let Some(ra) = retry_after {
-                            self.apply_retry_after_cooldown(&session.acc.id, ra);
+                            self.inner.apply_retry_after_cooldown(&session.acc.id, ra);
                         }
                     }
                     if is_retryable && chunk_attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
@@ -711,7 +723,8 @@ impl GoogleDriveHub {
                         };
                         crate::metrics::record_gdrive_retry("PUT", reason);
                         let local_dur = self.transfer_backoff_duration(chunk_attempt);
-                        let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                        let dur =
+                            super::super::http::compute_rate_limit_delay(local_dur, retry_after);
                         tokio::time::sleep(dur).await;
                         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                             continue;

@@ -352,6 +352,7 @@ impl SaTestHarness {
         };
         self.db.upsert_account(&acc).await.expect("upsert account");
         self.gdrive
+            .auth()
             .seed_access_token(id, &format!("mock_tok_{}", id));
         acc
     }
@@ -953,13 +954,13 @@ fn test_path_utils_join_rel_path_separators_traversal_and_symlink_escape() {
 #[test]
 fn test_sa_provision_gdrive_static_helpers_and_guards() {
     // Prefix sanitization & SA ID planning with collision avoidance.
-    assert_eq!(GoogleDriveHub::sanitize_sa_prefix("  My_SA!!  "), "my-sa");
+    assert_eq!(strmflow::gdrive::sanitize_sa_prefix("  My_SA!!  "), "my-sa");
     assert_eq!(
-        GoogleDriveHub::sanitize_sa_prefix("123-starts-digit"),
+        strmflow::gdrive::sanitize_sa_prefix("123-starts-digit"),
         "sf-123-starts-digit"
     );
-    assert_eq!(GoogleDriveHub::sanitize_sa_prefix("a"), "strmflow-sa");
-    assert!(GoogleDriveHub::sanitize_sa_prefix("a".repeat(40).as_str()).len() <= 22);
+    assert_eq!(strmflow::gdrive::sanitize_sa_prefix("a"), "strmflow-sa");
+    assert!(strmflow::gdrive::sanitize_sa_prefix("a".repeat(40).as_str()).len() <= 22);
 
     let existing: HashSet<String> = [
         "media-sa-01@proj.iam.gserviceaccount.com".to_string(),
@@ -967,15 +968,15 @@ fn test_sa_provision_gdrive_static_helpers_and_guards() {
     ]
     .into_iter()
     .collect();
-    let planned = GoogleDriveHub::plan_next_sa_ids("Media SA", 3, &existing);
+    let planned = strmflow::gdrive::plan_next_sa_ids("Media SA", 3, &existing);
     assert_eq!(planned, vec!["media-sa-02", "media-sa-04", "media-sa-05"]);
 
     // 600-member Shared Drive headroom guard.
     assert_eq!(
-        GoogleDriveHub::check_drive_member_headroom(590, 5, 595).unwrap(),
+        strmflow::gdrive::check_drive_member_headroom(590, 5, 595).unwrap(),
         0
     );
-    assert!(GoogleDriveHub::check_drive_member_headroom(590, 6, 595).is_err());
+    assert!(strmflow::gdrive::check_drive_member_headroom(590, 6, 595).is_err());
 
     // Permission revocation matcher (case-insensitive, never matches unlisted/empty emails).
     let perms = [
@@ -1015,55 +1016,57 @@ fn test_sa_provision_gdrive_static_helpers_and_guards() {
     ]
     .into_iter()
     .collect();
-    let matched = GoogleDriveHub::match_permissions_for_revoke(&perms, &targets);
+    let matched = strmflow::gdrive::match_permissions_for_revoke(&perms, &targets);
     let matched_ids: Vec<&str> = matched.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(matched_ids, vec!["p2", "p3"]);
 
     // Project display name sanitization.
     assert_eq!(
-        GoogleDriveHub::sanitize_gcp_project_display_name("My  Pool!! @2026", "fallback-proj"),
+        strmflow::gdrive::sanitize_gcp_project_display_name("My  Pool!! @2026", "fallback-proj"),
         "My Pool!! 2026"
     );
     assert_eq!(
-        GoogleDriveHub::sanitize_gcp_project_display_name("ab", "fallback-proj"),
+        strmflow::gdrive::sanitize_gcp_project_display_name("ab", "fallback-proj"),
         "fallback-proj"
     );
 
     // User-managed SA email validation & project extraction.
-    assert!(GoogleDriveHub::is_user_managed_sa_email(
+    assert!(strmflow::gdrive::is_user_managed_sa_email(
         "sf-sa-01@my-proj.iam.gserviceaccount.com"
     ));
-    assert!(!GoogleDriveHub::is_user_managed_sa_email(
+    assert!(!strmflow::gdrive::is_user_managed_sa_email(
         "service-12345@gcp-sa-drive.iam.gserviceaccount.com"
     ));
-    assert!(!GoogleDriveHub::is_user_managed_sa_email(
+    assert!(!strmflow::gdrive::is_user_managed_sa_email(
         "default@sub.proj.iam.gserviceaccount.com"
     ));
-    assert!(!GoogleDriveHub::is_user_managed_sa_email("owner@gmail.com"));
+    assert!(!strmflow::gdrive::is_user_managed_sa_email(
+        "owner@gmail.com"
+    ));
     assert_eq!(
-        GoogleDriveHub::extract_gcp_project_from_sa_email(
+        strmflow::gdrive::extract_gcp_project_from_sa_email(
             "SF-SA-01@My-Proj.iam.gserviceaccount.com"
         ),
         Some("my-proj".to_string())
     );
     assert_eq!(
-        GoogleDriveHub::extract_gcp_project_from_sa_email("owner@gmail.com"),
+        strmflow::gdrive::extract_gcp_project_from_sa_email("owner@gmail.com"),
         None
     );
 
     // Free Google Group helpers.
-    assert!(GoogleDriveHub::is_free_google_group_email(
+    assert!(strmflow::gdrive::is_free_google_group_email(
         "My-Pool@GoogleGroups.com"
     ));
-    assert!(!GoogleDriveHub::is_free_google_group_email(
+    assert!(!strmflow::gdrive::is_free_google_group_email(
         "pool@custom-domain.com"
     ));
     assert_eq!(
-        GoogleDriveHub::free_google_group_manage_url("My-Pool@GoogleGroups.com"),
+        strmflow::gdrive::free_google_group_manage_url("My-Pool@GoogleGroups.com"),
         "https://groups.google.com/g/my-pool/members"
     );
     assert_eq!(
-        GoogleDriveHub::free_google_group_manage_url("invalid"),
+        strmflow::gdrive::free_google_group_manage_url("invalid"),
         "https://groups.google.com/my-groups"
     );
 }

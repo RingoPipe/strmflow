@@ -434,41 +434,46 @@ impl SyncCoordinator {
 
         let pulled = self
             .gdrive
+            .tree()
             .pull_full_drive_tree_pooled(
                 acc,
                 &pool_accounts,
-                &pool_key,
-                pool_strategy,
-                pull_plan,
-                cooldown_base,
-                &drive.drive_id,
-                drive.is_team_drive,
-                Some(ctrl),
-                move |page, cnt, cur_workers, is_calibrating| {
-                    let phase_msg = if is_calibrating && cur_workers > 1 {
-                        format!(
-                            "已拉取 {} 页（累计 {} 条节点 · 探顶中 {} 流）",
-                            page, cnt, cur_workers
-                        )
-                    } else if cur_workers > 1 {
-                        format!(
-                            "已拉取 {} 页（累计 {} 条节点 · {} 流并发）",
-                            page, cnt, cur_workers
-                        )
-                    } else {
-                        format!("已拉取 {} 页（累计 {} 条节点）", page, cnt)
-                    };
-                    hub.update_job_progress(&jid_cb, phase_msg, cnt, prev_total);
-                    if page == 1 || page % 25 == 0 {
-                        hub.emit_log(
-                            "INFO",
-                            "TreeSync",
-                            format!("[{}] 已拉取 {} 页（累计 {} 条节点）", dname, page, cnt),
-                        );
-                    }
+                crate::gdrive::ShardedPullConfig {
+                    pool_key,
+                    drive_id: drive.drive_id.clone(),
+                    is_team_drive: drive.is_team_drive,
+                    strategy: pool_strategy,
+                    plan: pull_plan,
+                    cooldown_base_secs: cooldown_base,
+                    control: Some(ctrl),
                 },
-                move |msg| {
-                    hub_log.emit_log("INFO", "TreeSync", format!("[{}] {}", dname_log, msg));
+                crate::gdrive::ShardedPullCallbacks {
+                    on_progress: move |page, cnt, cur_workers, is_calibrating| {
+                        let phase_msg = if is_calibrating && cur_workers > 1 {
+                            format!(
+                                "已拉取 {} 页（累计 {} 条节点 · 探顶中 {} 流）",
+                                page, cnt, cur_workers
+                            )
+                        } else if cur_workers > 1 {
+                            format!(
+                                "已拉取 {} 页（累计 {} 条节点 · {} 流并发）",
+                                page, cnt, cur_workers
+                            )
+                        } else {
+                            format!("已拉取 {} 页（累计 {} 条节点）", page, cnt)
+                        };
+                        hub.update_job_progress(&jid_cb, phase_msg, cnt, prev_total);
+                        if page == 1 || page % 25 == 0 {
+                            hub.emit_log(
+                                "INFO",
+                                "TreeSync",
+                                format!("[{}] 已拉取 {} 页（累计 {} 条节点）", dname, page, cnt),
+                            );
+                        }
+                    },
+                    on_calibration_log: move |msg| {
+                        hub_log.emit_log("INFO", "TreeSync", format!("[{}] {}", dname_log, msg));
+                    },
                 },
             )
             .await?;
@@ -631,7 +636,8 @@ impl SyncCoordinator {
             let token_before_1b = cur_drive_pre.start_page_token.clone();
 
             // Phase 1b: Catch up any changes that occurred during the full-tree listing window OUTSIDE `drive_locks`.
-            let window_fetch_fut = self.gdrive.fetch_incremental_changes(
+            let gdrive_drive = self.gdrive.drive();
+            let window_fetch_fut = gdrive_drive.fetch_incremental_changes(
                 &watch_acc,
                 &cur_drive_pre.drive_id,
                 cur_drive_pre.is_team_drive,
@@ -657,7 +663,7 @@ impl SyncCoordinator {
                 window_fetch_fut.await
             };
 
-            // Phase 2: Acquire `drive_locks` ONCE for atomic base tree + window staging/commit.
+            // Acquire `drive_locks` ONCE for atomic base tree + window staging/commit.
             let _guard = lock_mutex_cancellable(&lock, active_ctrl).await?;
             if active_ctrl.is_some_and(|c| c.is_cancelled()) {
                 self.emit_log(
@@ -803,7 +809,7 @@ impl SyncCoordinator {
         unreachable!("pull_drive_full_tree_two_phase retry loop always returns on final attempt")
     }
 
-    /// Caller MUST hold `self.lock_for_drive(&drive.drive_id)`!
+    /// Caller MUST hold `self.lock_for_drive(&drive.drive_id)`.
     /// Verifies `start_page_token == token_before` (CAS) before staging or committing window changes
     /// fetched outside `drive_locks`, preventing stale window catch-up from regressing a cursor
     /// already advanced by a concurrent sync.
@@ -1030,7 +1036,7 @@ impl SyncCoordinator {
                     overlay.mark_deleted_file(ch.file_id);
                 }
             } else {
-                // File vanished before full-tree paging reached it: must reconcile local disk!
+                // File vanished before full-tree paging reached it: must reconcile local disk.
                 has_unresolved_delete = true;
                 overlay.mark_deleted_file(ch.file_id);
             }
@@ -1039,7 +1045,7 @@ impl SyncCoordinator {
         Ok((overlay, rclone_hints, changed_paths, has_unresolved_delete))
     }
 
-    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`.
     /// Compares current `gd_drives.start_page_token` against `expected_token_before`; if a
     /// concurrent incremental sync already advanced the cursor, skips applying stale deferred
     /// window changes and prevents overwriting `start_page_token` backwards.
@@ -1087,7 +1093,7 @@ impl SyncCoordinator {
         Ok(true)
     }
 
-    /// Caller MUST NOT hold `self.lock_for_drive(drive_id)`!
+    /// Caller MUST NOT hold `self.lock_for_drive(drive_id)`.
     /// Never exposes SQLite split-brain (`gd_nodes @ T_win` vs `start_page_token @ T_0`):
     /// 1) Builds an in-memory read-only `StagedTreeOverlay` from `deferred_window_changes`
     ///    without mutating SQLite,
@@ -1475,7 +1481,7 @@ impl SyncCoordinator {
         .await
     }
 
-    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`.
     /// When `allow_window_commit` is true and the drive cursor still matches `expected_token_before`,
     /// applies `deferred_window_changes` with `token_to_commit = None` first, then reconciles all
     /// `healthy_tasks` REGARDLESS of whether the CAS matched (because Phase 2 already replaced
