@@ -30,6 +30,53 @@ pub struct WatchReconcileReport {
     pub failed: usize,
 }
 
+#[derive(Default)]
+pub(super) struct WatchReconcileLoopState {
+    running: bool,
+    pending: bool,
+}
+
+struct WatchReconcileRunningGuard {
+    state: Arc<Mutex<WatchReconcileLoopState>>,
+    armed: bool,
+}
+
+impl WatchReconcileRunningGuard {
+    fn new(state: Arc<Mutex<WatchReconcileLoopState>>) -> Self {
+        Self { state, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for WatchReconcileRunningGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut state = self.state.lock();
+            state.running = false;
+            state.pending = false;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchRenewalAttemptOutcome {
+    Renewed,
+    Skipped,
+    CasConflict,
+}
+
+impl WatchRenewalAttemptOutcome {
+    fn into_outcome(self) -> WatchRenewalOutcome {
+        match self {
+            Self::Renewed => WatchRenewalOutcome::Renewed,
+            Self::Skipped | Self::CasConflict => WatchRenewalOutcome::Skipped,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WatchRenewalMode {
     DirectExpiring,
@@ -389,12 +436,12 @@ async fn try_renew_drive_watch_channel_inner(
     gd_webhook_path: &str,
     gd_webhook_secret: &str,
     mode: WatchRenewalMode,
-) -> Result<WatchRenewalOutcome> {
+) -> Result<WatchRenewalAttemptOutcome> {
     let enforce_throttle = mode.enforce_throttle();
     if coord.is_shutting_down()
         || (enforce_throttle && is_pre_db_throttled(coord, drive_id, Instant::now()))
     {
-        return Ok(WatchRenewalOutcome::Skipped);
+        return Ok(WatchRenewalAttemptOutcome::Skipped);
     }
 
     // Reload fresh drive state right before renewing so we use the latest
@@ -465,7 +512,7 @@ async fn try_renew_drive_watch_channel_inner(
         LoadedWatchTarget::MissingAccount { drive, account_id } => {
             if !mode.matches_target(&drive, fresh_now_ms) {
                 clear_throttle(coord, drive_id);
-                return Ok(WatchRenewalOutcome::Skipped);
+                return Ok(WatchRenewalAttemptOutcome::Skipped);
             }
             let fingerprint = WatchDriveFingerprint::from_state(
                 &drive,
@@ -476,7 +523,7 @@ async fn try_renew_drive_watch_channel_inner(
             if enforce_throttle
                 && check_or_reset_throttle(coord, drive_id, &fingerprint, Instant::now())
             {
-                return Ok(WatchRenewalOutcome::Skipped);
+                return Ok(WatchRenewalAttemptOutcome::Skipped);
             }
             if enforce_throttle {
                 let ttl = record_terminal_suppression(coord, drive_id, fingerprint, Instant::now());
@@ -512,7 +559,7 @@ async fn try_renew_drive_watch_channel_inner(
 
     if !mode.matches_target(&fresh_drive, fresh_now_ms) {
         clear_throttle(coord, drive_id);
-        return Ok(WatchRenewalOutcome::Skipped);
+        return Ok(WatchRenewalAttemptOutcome::Skipped);
     }
     let fingerprint = WatchDriveFingerprint::from_state(
         &fresh_drive,
@@ -521,7 +568,7 @@ async fn try_renew_drive_watch_channel_inner(
         gd_webhook_secret,
     );
     if enforce_throttle && check_or_reset_throttle(coord, drive_id, &fingerprint, Instant::now()) {
-        return Ok(WatchRenewalOutcome::Skipped);
+        return Ok(WatchRenewalAttemptOutcome::Skipped);
     }
     if fresh_drive.start_page_token.trim().is_empty() {
         if enforce_throttle {
@@ -570,7 +617,7 @@ async fn try_renew_drive_watch_channel_inner(
                 drive_id = %fresh_drive.drive_id,
                 "Watch channel renewal cancelled due to coordinator shutdown"
             );
-            return Ok(WatchRenewalOutcome::Skipped);
+            return Ok(WatchRenewalAttemptOutcome::Skipped);
         }
         res = coord.gdrive.register_watch_channel(
             &acc,
@@ -636,7 +683,7 @@ async fn try_renew_drive_watch_channel_inner(
                     ),
                 );
             }
-            return Ok(WatchRenewalOutcome::Skipped);
+            return Ok(WatchRenewalAttemptOutcome::CasConflict);
         }
         Err(err) => {
             if enforce_throttle {
@@ -731,7 +778,52 @@ async fn try_renew_drive_watch_channel_inner(
         }
     };
     coord.emit_log("SUCCESS", "WatchRenew", success_msg);
-    Ok(WatchRenewalOutcome::Renewed)
+    Ok(WatchRenewalAttemptOutcome::Renewed)
+}
+
+async fn try_reconcile_drive_watch_channel(
+    coord: &SyncCoordinator,
+    drive_id: &str,
+    public_url: &str,
+    gd_webhook_path: &str,
+    gd_webhook_secret: &str,
+) -> Result<WatchRenewalOutcome> {
+    for attempt in 0..2 {
+        if coord.is_shutting_down() {
+            return Ok(WatchRenewalOutcome::Skipped);
+        }
+        match try_renew_drive_watch_channel_inner(
+            coord,
+            drive_id,
+            public_url,
+            gd_webhook_path,
+            gd_webhook_secret,
+            WatchRenewalMode::ForceActive,
+        )
+        .await?
+        {
+            WatchRenewalAttemptOutcome::Renewed => return Ok(WatchRenewalOutcome::Renewed),
+            WatchRenewalAttemptOutcome::Skipped => return Ok(WatchRenewalOutcome::Skipped),
+            WatchRenewalAttemptOutcome::CasConflict => {
+                if attempt == 0 && !coord.is_shutting_down() {
+                    let still_active = coord
+                        .db
+                        .get_drive(drive_id)
+                        .await?
+                        .is_some_and(|d| !d.watch_channel_id.is_empty());
+                    if still_active {
+                        tracing::info!(
+                            drive_id = %drive_id,
+                            "Retrying forced watch reconciliation once after concurrent channel update"
+                        );
+                        continue;
+                    }
+                }
+                return Ok(WatchRenewalOutcome::Skipped);
+            }
+        }
+    }
+    Ok(WatchRenewalOutcome::Skipped)
 }
 
 /// Attempts a direct, unthrottled renewal of a single drive's Google Drive Watch channel if it is
@@ -753,6 +845,7 @@ pub async fn try_renew_drive_watch_channel(
         WatchRenewalMode::DirectExpiring,
     )
     .await
+    .map(WatchRenewalAttemptOutcome::into_outcome)
 }
 
 /// Attempts a scheduled renewal of a single drive's Google Drive Watch channel with per-drive
@@ -773,6 +866,7 @@ pub async fn try_renew_drive_watch_channel_scheduled(
         WatchRenewalMode::ScheduledExpiring,
     )
     .await
+    .map(WatchRenewalAttemptOutcome::into_outcome)
 }
 
 /// Renews a single drive's Google Drive Watch channel directly (without scheduled backoff) if it
@@ -906,6 +1000,10 @@ async fn stop_drive_watch_channel_for_reconcile(
     let cleared_opt = coord
         .db
         .run_blocking_write(move |db| {
+            let live_cfg = db.load_config()?;
+            if live_cfg.server.public_url.trim().starts_with("https://") {
+                return Ok(None);
+            }
             let Some(outcome) = db.clear_drive_watch_channel(&drive_id_owned)? else {
                 return Ok(None);
             };
@@ -918,7 +1016,6 @@ async fn stop_drive_watch_channel_for_reconcile(
         .await?;
 
     let Some((drive, cleared_watch, acc_opt)) = cleared_opt else {
-        clear_throttle(coord, drive_id);
         return Ok(false);
     };
     clear_throttle(coord, drive_id);
@@ -1031,13 +1128,12 @@ pub async fn reconcile_active_watch_channels(coord: &SyncCoordinator) -> WatchRe
                     if coord.is_shutting_down() {
                         return Ok(WatchRenewalOutcome::Skipped);
                     }
-                    try_renew_drive_watch_channel_inner(
+                    try_reconcile_drive_watch_channel(
                         &coord,
                         &drive_id,
                         &public_url,
                         &gd_webhook_path,
                         &gd_webhook_secret,
-                        WatchRenewalMode::ForceActive,
                     )
                     .await
                 }
@@ -1092,6 +1188,68 @@ pub async fn reconcile_active_watch_channels(coord: &SyncCoordinator) -> WatchRe
     }
 
     report
+}
+
+/// Schedules background watch channel reconciliation with single-flight coalescing per
+/// `SyncCoordinator`. Rapid config updates never overlap and always trigger one follow-up pass
+/// against the latest persisted configuration after an in-flight pass finishes.
+pub fn schedule_watch_reconciliation(coord: &SyncCoordinator) -> bool {
+    if coord.is_shutting_down() {
+        return false;
+    }
+    {
+        let mut state = coord.watch_reconcile_state.lock();
+        if state.running {
+            state.pending = true;
+            return true;
+        }
+        state.running = true;
+        state.pending = false;
+    }
+
+    let coord_bg = coord.clone();
+    let spawned = coord.spawn_background_task(async move {
+        let mut guard =
+            WatchReconcileRunningGuard::new(Arc::clone(&coord_bg.watch_reconcile_state));
+        loop {
+            if coord_bg.is_shutting_down() {
+                break;
+            }
+            let report = reconcile_active_watch_channels(&coord_bg).await;
+            if report.failed > 0 {
+                tracing::warn!(
+                    reregistered = report.reregistered,
+                    stopped = report.stopped,
+                    failed = report.failed,
+                    "Background watch channel reconciliation completed with failures"
+                );
+                coord_bg.emit_log(
+                    "WARN",
+                    "WatchRenew",
+                    format!(
+                        "Webhook 配置变更后 Watch 通道同步完成（已重注册 {}，已停止 {}，失败 {}）",
+                        report.reregistered, report.stopped, report.failed
+                    ),
+                );
+            }
+            let mut state = coord_bg.watch_reconcile_state.lock();
+            if state.pending && !coord_bg.is_shutting_down() {
+                state.pending = false;
+                continue;
+            }
+            state.running = false;
+            state.pending = false;
+            guard.disarm();
+            break;
+        }
+    });
+
+    if !spawned {
+        let mut state = coord.watch_reconcile_state.lock();
+        state.running = false;
+        state.pending = false;
+    }
+    spawned
 }
 
 #[cfg(test)]
@@ -1213,5 +1371,33 @@ mod tests {
         assert!(check_or_reset_throttle(&coord1, "drv_keep", &fp1, t0));
         assert!(!check_or_reset_throttle(&coord1, "drv_drop", &fp2, t0));
         assert!(check_or_reset_throttle(&coord2, "drv_drop", &fp2, t0));
+    }
+
+    #[tokio::test]
+    async fn test_stop_drive_watch_channel_for_reconcile_aborts_when_live_public_url_is_https() {
+        let (_dir, coord) = make_test_coord();
+        let mut cfg = coord.db.load_config().unwrap();
+        cfg.server.public_url = "https://restored.example.com".to_string();
+        coord.db.save_config(&cfg).await.unwrap();
+
+        let drv = sample_drive("drv_https_restored");
+        coord.db.upsert_drive(&drv).await.unwrap();
+
+        let stopped = stop_drive_watch_channel_for_reconcile(&coord, "drv_https_restored")
+            .await
+            .expect("stop helper should succeed");
+        assert!(
+            !stopped,
+            "stop helper must abort when live public_url is https://"
+        );
+
+        let persisted = coord
+            .db
+            .get_drive("drv_https_restored")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.watch_channel_id, "ch_1");
+        assert_eq!(persisted.watch_resource_id, "res_1");
     }
 }

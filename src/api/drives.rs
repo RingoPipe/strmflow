@@ -43,6 +43,7 @@ pub(super) fn public_router() -> Router<ApiState> {
 
 pub const WEBHOOK_CONFIG_GRACE_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const WEBHOOK_AUTH_REJECT_LOG_INTERVAL: Duration = Duration::from_secs(60);
+const WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS: usize = 64;
 
 #[derive(Debug, Clone)]
 struct WebhookGraceEntry {
@@ -50,12 +51,36 @@ struct WebhookGraceEntry {
     expires_at: std::time::Instant,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct WebhookGraceState {
     previous_secret: Option<WebhookGraceEntry>,
     previous_path: Option<WebhookGraceEntry>,
     last_auth_reject_log_at: Option<std::time::Instant>,
     suppressed_auth_rejects: u64,
+}
+
+impl std::fmt::Debug for WebhookGraceState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookGraceState")
+            .field(
+                "previous_secret",
+                &self.previous_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("previous_path", &self.previous_path)
+            .field("last_auth_reject_log_at", &self.last_auth_reject_log_at)
+            .field("suppressed_auth_rejects", &self.suppressed_auth_rejects)
+            .finish()
+    }
+}
+
+fn clamp_log_field(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", prefix)
+    } else {
+        prefix
+    }
 }
 
 impl WebhookGraceState {
@@ -1009,18 +1034,20 @@ pub(super) async fn handle_gd_webhook(
         && (constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
             || st.webhook_grace.lock().matches_grace_secret(channel_token));
     if !token_valid {
-        if let Some(suppressed) = st.webhook_grace.lock().should_log_auth_reject() {
+        let suppressed_opt = st.webhook_grace.lock().should_log_auth_reject();
+        if let Some(suppressed) = suppressed_opt {
+            let clamped_channel_id = clamp_log_field(&channel_id, WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS);
             tracing::warn!(
-                channel_id = %channel_id,
+                channel_id = %clamped_channel_id,
                 resource_state = %resource_state,
                 token_present = !channel_token.trim().is_empty(),
                 suppressed = suppressed,
                 "Rejected Google Drive webhook request due to invalid X-Goog-Channel-Token"
             );
-            let channel_label = if channel_id.is_empty() {
+            let channel_label = if clamped_channel_id.is_empty() {
                 "unknown"
             } else {
-                &channel_id
+                &clamped_channel_id
             };
             let msg = if suppressed > 0 {
                 format!(
@@ -1563,5 +1590,41 @@ mod import_concurrency_tests {
 
         drop(held_permit);
         assert_eq!(bounded_sem.available_permits(), 1);
+    }
+
+    #[test]
+    fn test_webhook_grace_state_debug_redacts_previous_secret_and_clamps_channel_id() {
+        let mut grace = WebhookGraceState::default();
+        grace.record_config_change_at(
+            Some("/hooks/v1".to_string()),
+            Some("super_secret_token_999".to_string()),
+            std::time::Instant::now(),
+            WEBHOOK_CONFIG_GRACE_WINDOW,
+        );
+        let debug_output = format!("{:?}", grace);
+        assert!(
+            debug_output.contains("[REDACTED]"),
+            "Debug output must redact previous_secret: {}",
+            debug_output
+        );
+        assert!(
+            !debug_output.contains("super_secret_token_999"),
+            "Debug output must never expose raw previous_secret: {}",
+            debug_output
+        );
+        assert!(debug_output.contains("/hooks/v1"));
+
+        let short = "ch_short_123";
+        assert_eq!(clamp_log_field(short, 64), short);
+
+        let long_ascii = "a".repeat(80);
+        let clamped_ascii = clamp_log_field(&long_ascii, 64);
+        assert_eq!(clamped_ascii.len(), 67);
+        assert!(clamped_ascii.ends_with("..."));
+
+        let long_utf8 = "网".repeat(70);
+        let clamped_utf8 = clamp_log_field(&long_utf8, 64);
+        assert_eq!(clamped_utf8.chars().count(), 67);
+        assert!(clamped_utf8.ends_with("..."));
     }
 }

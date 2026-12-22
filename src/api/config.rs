@@ -1031,7 +1031,8 @@ async fn put_config_with_query(
         &cfg.server.outbound_allowlist,
     );
     let restore = query.restore;
-    let (saved_cfg, (auth_changed, webhook_change)) = st
+    let webhook_grace = std::sync::Arc::clone(&st.webhook_grace);
+    let (saved_cfg, (auth_changed, webhook_changed)) = st
         .coord
         .db
         .update_config(move |live| {
@@ -1049,17 +1050,20 @@ async fn put_config_with_query(
             let path_changed = cfg.server.gd_webhook_path != live.server.gd_webhook_path;
             let secret_changed =
                 cfg.server.gd_webhook_secret.trim() != live.server.gd_webhook_secret.trim();
-            let webhook_change = if public_url_changed || path_changed || secret_changed {
+            let webhook_changed = public_url_changed || path_changed || secret_changed;
+            if webhook_changed {
                 let prev_path = path_changed.then(|| live.server.gd_webhook_path.clone());
                 let prev_secret = secret_changed
                     .then(|| live.server.gd_webhook_secret.trim().to_string())
                     .filter(|s| !s.is_empty());
-                Some((prev_path, prev_secret))
-            } else {
-                None
-            };
+                webhook_grace.lock().record_config_change(
+                    prev_path,
+                    prev_secret,
+                    super::WEBHOOK_CONFIG_GRACE_WINDOW,
+                );
+            }
             *live = cfg;
-            Ok((auth_changed, webhook_change))
+            Ok((auth_changed, webhook_changed))
         })
         .await
         .map_err(internal_err)?;
@@ -1068,16 +1072,8 @@ async fn put_config_with_query(
     if auth_changed {
         st.auth_sessions.lock().clear();
     }
-    if let Some((prev_path, prev_secret)) = webhook_change {
-        st.webhook_grace.lock().record_config_change(
-            prev_path,
-            prev_secret,
-            super::WEBHOOK_CONFIG_GRACE_WINDOW,
-        );
-        let coord_bg = st.coord.clone();
-        let _ = st.spawn_background_task(async move {
-            let _ = crate::engine::reconcile_active_watch_channels(&coord_bg).await;
-        });
+    if webhook_changed && !st.is_shutting_down() {
+        let _ = crate::engine::schedule_watch_reconciliation(&st.coord);
     }
     st.coord
         .emit_log("INFO", "Config", "系统配置与插件参数已保存生效");

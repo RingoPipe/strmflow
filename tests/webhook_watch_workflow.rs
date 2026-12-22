@@ -1743,3 +1743,320 @@ async fn test_put_config_clearing_or_non_https_public_url_stops_active_watches()
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn test_put_config_rapid_url1_to_url2_coalesces_without_cas_inversion() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.server.public_url = "https://initial.example.com".to_string();
+    cfg.server.gd_webhook_path = "/gd-webhook".to_string();
+    cfg.server.gd_webhook_secret = "rapid_sec".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let far_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+    let mut drv = h.seed_drive("drv_rapid_urls", "acc1", "tok_rapid").await;
+    drv.watch_channel_id = "ch_initial".to_string();
+    drv.watch_resource_id = "res_initial".to_string();
+    drv.watch_expiration = Some(far_exp_ms);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    let new_exp_ms = far_exp_ms + 3600 * 1000;
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_url1",
+        "expiration": new_exp_ms.to_string()
+    })));
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_url2",
+        "expiration": new_exp_ms.to_string()
+    })));
+    // Gate the first watch call (url1) so url2 arrives while pass 1 is in flight.
+    let (arrived, proceed) = h.mock.add_watch_gate(1);
+
+    let (base_url, api_token, _shutdown_tx, srv) = spawn_test_api_server(&h).await;
+    let client = reqwest::Client::new();
+
+    let mut cfg_url1 = cfg.clone();
+    cfg_url1.server.public_url = "https://url1.example.com".to_string();
+    let resp1 = client
+        .put(format!("{}/api/config", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .json(&cfg_url1)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), reqwest::StatusCode::OK);
+
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("pass 1 reconciliation must reach /drive/v3/changes/watch");
+
+    // Save url2 while pass 1 is blocked; single-flight coalescing must queue a follow-up pass.
+    let mut cfg_url2 = cfg_url1.clone();
+    cfg_url2.server.public_url = "https://url2.example.com".to_string();
+    let resp2 = client
+        .put(format!("{}/api/config", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .json(&cfg_url2)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), reqwest::StatusCode::OK);
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/changes/watch"),
+        1,
+        "rapid second save must not overlap a concurrent reconciliation watch call"
+    );
+
+    // Release pass 1; pass 2 must run sequentially and commit url2 cleanly.
+    proceed.notify_one();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let d = h.db.get_drive("drv_rapid_urls").await.unwrap().unwrap();
+            if d.watch_resource_id == "res_url2"
+                && h.mock.count_requests("/drive/v3/channels/stop") >= 2
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("coalesced follow-up pass must commit url2 and stop prior channels");
+
+    let watch_reqs: Vec<_> = h
+        .mock
+        .recorded_requests()
+        .into_iter()
+        .filter(|r| r.path == "/drive/v3/changes/watch")
+        .collect();
+    assert_eq!(watch_reqs.len(), 2);
+    assert_eq!(
+        watch_reqs[0].body.as_ref().unwrap()["address"],
+        "https://url1.example.com/gd-webhook"
+    );
+    assert_eq!(
+        watch_reqs[1].body.as_ref().unwrap()["address"],
+        "https://url2.example.com/gd-webhook"
+    );
+
+    let final_drive = h.db.get_drive("drv_rapid_urls").await.unwrap().unwrap();
+    assert_eq!(final_drive.watch_resource_id, "res_url2");
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_put_config_rapid_clear_to_https_preserves_restored_watch_channel() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.server.public_url = "https://initial.example.com".to_string();
+    cfg.server.gd_webhook_path = "/gd-webhook".to_string();
+    cfg.server.gd_webhook_secret = "clear_https_sec".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let far_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+    let mut drv = h.seed_drive("drv_clear_https", "acc1", "tok_ch").await;
+    drv.total_nodes = 10;
+    drv.watch_channel_id = "ch_before_clear".to_string();
+    drv.watch_resource_id = "res_before_clear".to_string();
+    drv.watch_expiration = Some(far_exp_ms);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    let new_exp_ms = far_exp_ms + 3600 * 1000;
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_after_restore",
+        "expiration": new_exp_ms.to_string()
+    })));
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_after_restore_rereg",
+        "expiration": new_exp_ms.to_string()
+    })));
+
+    // Pause stop_watch_channel on the clear pass so the restore save + manual register
+    // arrive before the clear pass finishes; live HTTPS re-check and coalescing must keep
+    // the restored watch active.
+    let stop_arrived = Arc::new(tokio::sync::Notify::new());
+    let stop_proceed = Arc::new(tokio::sync::Notify::new());
+    let arrived_hook = Arc::clone(&stop_arrived);
+    let proceed_hook = Arc::clone(&stop_proceed);
+    let stop_gated_once = Arc::new(AtomicBool::new(false));
+    let gated_flag = Arc::clone(&stop_gated_once);
+    h.mock.set_on_stop_hook(move || {
+        let arrived_hook = Arc::clone(&arrived_hook);
+        let proceed_hook = Arc::clone(&proceed_hook);
+        let gated_flag = Arc::clone(&gated_flag);
+        async move {
+            if !gated_flag.swap(true, Ordering::SeqCst) {
+                arrived_hook.notify_one();
+                proceed_hook.notified().await;
+            }
+        }
+    });
+
+    let (base_url, api_token, _shutdown_tx, srv) = spawn_test_api_server(&h).await;
+    let client = reqwest::Client::new();
+
+    let mut cleared_cfg = cfg.clone();
+    cleared_cfg.server.public_url.clear();
+    let resp_clear = client
+        .put(format!("{}/api/config", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .json(&cleared_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_clear.status(), reqwest::StatusCode::OK);
+
+    // Wait for the clear pass to hit stop (or restore immediately if it has not cleared yet).
+    let hit_stop = tokio::time::timeout(Duration::from_secs(2), stop_arrived.notified())
+        .await
+        .is_ok();
+
+    let mut restored_cfg = cleared_cfg.clone();
+    restored_cfg.server.public_url = "https://restored.example.com".to_string();
+    let resp_restore = client
+        .put(format!("{}/api/config", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .json(&restored_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_restore.status(), reqwest::StatusCode::OK);
+
+    if hit_stop {
+        // Re-register watch via API while clear pass is finishing its old-channel stop call.
+        let reg_resp = client
+            .post(format!("{}/api/drives/drv_clear_https/watch", base_url))
+            .header("authorization", format!("Bearer {}", api_token))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reg_resp.status(), reqwest::StatusCode::OK);
+        stop_proceed.notify_one();
+    }
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let d = h.db.get_drive("drv_clear_https").await.unwrap().unwrap();
+            if !d.watch_channel_id.is_empty()
+                && d.watch_channel_id != "ch_before_clear"
+                && h.mock.count_requests("/drive/v3/changes/watch") >= 1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("restored HTTPS config must keep an active watch channel");
+
+    // Allow any coalesced follow-up pass to finish and verify the channel remains active.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let final_drive = h.db.get_drive("drv_clear_https").await.unwrap().unwrap();
+    assert!(
+        !final_drive.watch_channel_id.is_empty(),
+        "stale clear pass must never wipe a restored HTTPS watch channel"
+    );
+    let last_watch = h
+        .mock
+        .recorded_requests()
+        .into_iter()
+        .rfind(|r| r.path == "/drive/v3/changes/watch")
+        .expect("at least one watch registration");
+    assert_eq!(
+        last_watch.body.as_ref().unwrap()["address"],
+        "https://restored.example.com/gd-webhook"
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_force_active_reconcile_retries_once_after_racing_scheduled_renewal_cas() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.server.public_url = "https://new-reconcile.example.com".to_string();
+    cfg.server.gd_webhook_path = "/gd-webhook".to_string();
+    cfg.server.gd_webhook_secret = "new_secret".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let mut drv = h.seed_drive("drv_cas_retry", "acc1", "tok_cas").await;
+    drv.watch_channel_id = "ch_old".to_string();
+    drv.watch_resource_id = "res_old".to_string();
+    drv.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+    // Scheduled renewal is ungated and pops first; gated reconcile attempt 1 pops second;
+    // reconcile retry attempt 2 pops third.
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_from_scheduled",
+        "expiration": new_exp_ms.to_string()
+    })));
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_reconcile_attempt1",
+        "expiration": new_exp_ms.to_string()
+    })));
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_reconcile_attempt2",
+        "expiration": new_exp_ms.to_string()
+    })));
+    let (arrived, proceed) = h.mock.add_watch_gate(1);
+
+    let coord_reconcile = h.coord.clone();
+    let reconcile_task = tokio::spawn(async move {
+        strmflow::engine::reconcile_active_watch_channels(&coord_reconcile).await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("reconcile attempt 1 must reach /drive/v3/changes/watch");
+
+    // Simulate a racing scheduled renewal committing with the old webhook config.
+    let renewed = renew_drive_watch_channel(
+        &h.coord,
+        "drv_cas_retry",
+        "https://old-scheduled.example.com",
+        "/gd-webhook",
+        "old_secret",
+    )
+    .await;
+    assert!(renewed, "racing scheduled renewal should commit first");
+
+    // Release reconcile attempt 1; it must stop its orphaned channel, retry once, and commit.
+    proceed.notify_one();
+    let report = tokio::time::timeout(Duration::from_secs(5), reconcile_task)
+        .await
+        .expect("reconcile task should finish")
+        .unwrap();
+    assert_eq!(report.reregistered, 1);
+    assert_eq!(report.failed, 0);
+
+    let final_drive = h.db.get_drive("drv_cas_retry").await.unwrap().unwrap();
+    assert_eq!(final_drive.watch_resource_id, "res_reconcile_attempt2");
+
+    let watch_reqs: Vec<_> = h
+        .mock
+        .recorded_requests()
+        .into_iter()
+        .filter(|r| r.path == "/drive/v3/changes/watch")
+        .collect();
+    assert_eq!(watch_reqs.len(), 3);
+    assert_eq!(
+        watch_reqs[2].body.as_ref().unwrap()["address"],
+        "https://new-reconcile.example.com/gd-webhook"
+    );
+    assert_eq!(watch_reqs[2].body.as_ref().unwrap()["token"], "new_secret");
+}
