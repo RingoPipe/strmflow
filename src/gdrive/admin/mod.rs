@@ -17,7 +17,6 @@ use std::collections::HashSet;
 /// permission administration APIs.
 #[derive(Clone, Copy)]
 pub struct GdriveAdminClient<'a> {
-    #[allow(dead_code)]
     pub(in crate::gdrive) inner: &'a HubInner,
 }
 

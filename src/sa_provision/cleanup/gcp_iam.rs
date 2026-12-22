@@ -33,6 +33,7 @@ impl SaProvisionService {
         for pid in by_project.keys() {
             match self
                 .gdrive
+                .admin()
                 .list_project_service_accounts(&gcp_acc, pid)
                 .await
             {
@@ -205,7 +206,12 @@ impl SaProvisionService {
             *done_gcp,
             Some(total_gcp_targets),
         );
-        match self.gdrive.delete_service_account(gcp_acc, pid, &em).await {
+        match self
+            .gdrive
+            .admin()
+            .delete_service_account(gcp_acc, pid, &em)
+            .await
+        {
             Ok(()) => {
                 report.gcp_sas_deleted += 1;
                 report.gcp_sas.push(GcpSaCleanupItem {

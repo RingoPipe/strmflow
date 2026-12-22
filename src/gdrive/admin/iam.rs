@@ -1,11 +1,11 @@
-use super::super::{GoogleDriveHub, ParsedServiceAccountJson};
+use super::super::{GdriveAdminClient, ParsedServiceAccountJson};
 use crate::models::GoogleAccount;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use serde_json::json;
 
-impl GoogleDriveHub {
+impl GdriveAdminClient<'_> {
     pub async fn list_project_service_accounts(
         &self,
         acc: &GoogleAccount,

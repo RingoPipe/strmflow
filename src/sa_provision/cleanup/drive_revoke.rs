@@ -135,6 +135,7 @@ impl SaProvisionService {
     ) {
         let perms = match self
             .gdrive
+            .admin()
             .list_drive_permissions(admin_acc, &drv.drive_id)
             .await
         {
@@ -201,6 +202,7 @@ impl SaProvisionService {
         }
         match self
             .gdrive
+            .admin()
             .delete_drive_permission(admin_acc, &drv.drive_id, &perm.id)
             .await
         {

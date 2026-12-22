@@ -137,6 +137,7 @@ async fn apply_drive_role_change(
         if let Some(perm) = direct_perm {
             coord
                 .gdrive
+                .admin()
                 .delete_drive_permission(&ctx.admin_acc, drive_id, &perm.id)
                 .await
                 .map_err(|e| format!("移除直加权限失败: {}", e))?;
@@ -153,6 +154,7 @@ async fn apply_drive_role_change(
         } else {
             coord
                 .gdrive
+                .admin()
                 .update_drive_permission(&ctx.admin_acc, drive_id, &perm.id, ctx.norm_role)
                 .await
                 .map_err(|e| format!("更新共享盘角色失败: {}", e))?;
@@ -161,6 +163,7 @@ async fn apply_drive_role_change(
     } else {
         coord
             .gdrive
+            .admin()
             .create_drive_permission(
                 &ctx.admin_acc,
                 drive_id,
@@ -190,6 +193,7 @@ async fn update_single_drive_role(
 
     let perms = match coord
         .gdrive
+        .admin()
         .list_drive_permissions(&ctx.admin_acc, &drv.drive_id)
         .await
     {

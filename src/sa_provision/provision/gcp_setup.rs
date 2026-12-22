@@ -56,6 +56,7 @@ impl SaProvisionService {
         );
         let existing_sas = self
             .gdrive
+            .admin()
             .list_project_service_accounts(&gcp_acc, &project_id)
             .await
             .unwrap_or_default();
@@ -194,6 +195,7 @@ impl SaProvisionService {
             Some(sa_count),
         );
         self.gdrive
+            .admin()
             .create_gcp_project(gcp_acc, &pid, &raw_name)
             .await?;
         report.steps.push(SaProvisionStepLog {
@@ -228,6 +230,7 @@ impl SaProvisionService {
             );
             let enabled = self
                 .gdrive
+                .admin()
                 .is_gcp_service_enabled(gcp_acc, project_id, svc)
                 .await
                 .unwrap_or(false);
@@ -236,6 +239,7 @@ impl SaProvisionService {
             }
             match self
                 .gdrive
+                .admin()
                 .enable_gcp_service(gcp_acc, project_id, svc)
                 .await
             {
@@ -288,6 +292,7 @@ impl SaProvisionService {
 
             match self
                 .gdrive
+                .admin()
                 .create_service_account(gcp_acc, project_id, sa_id, sa_id)
                 .await
             {
@@ -464,6 +469,7 @@ impl SaProvisionService {
     ) {
         match self
             .gdrive
+            .admin()
             .delete_service_account(gcp_acc, project_id, sa_email)
             .await
         {
@@ -506,6 +512,7 @@ impl SaProvisionService {
     ) -> Result<ParsedServiceAccountJson> {
         let mut key_res = self
             .gdrive
+            .admin()
             .create_service_account_key(gcp_acc, project_id, sa_email)
             .await;
         let Err(ref first_err) = key_res else {
@@ -538,6 +545,7 @@ impl SaProvisionService {
             }
             match self
                 .gdrive
+                .admin()
                 .create_service_account_key(gcp_acc, project_id, sa_email)
                 .await
             {

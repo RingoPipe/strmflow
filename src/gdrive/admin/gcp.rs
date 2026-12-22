@@ -1,4 +1,4 @@
-use super::super::GoogleDriveHub;
+use super::GdriveAdminClient;
 use crate::models::{GcpProjectBrief, GoogleAccount};
 use anyhow::{bail, Result};
 use serde_json::json;
@@ -94,7 +94,7 @@ pub fn free_google_group_manage_url(email: &str) -> String {
     "https://groups.google.com/my-groups".to_string()
 }
 
-impl GoogleDriveHub {
+impl GdriveAdminClient<'_> {
     pub async fn list_gcp_projects(&self, acc: &GoogleAccount) -> Result<Vec<GcpProjectBrief>> {
         let url = self.inner.cloud_resource_manager_v1_url("/projects");
         let val = self

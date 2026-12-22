@@ -1,10 +1,10 @@
-use super::super::GoogleDriveHub;
+use super::GdriveAdminClient;
 use crate::models::{GoogleAccount, OrgGroupBrief};
 use anyhow::{anyhow, Context, Result};
 use serde_json::json;
 use std::time::Duration;
 
-impl GoogleDriveHub {
+impl GdriveAdminClient<'_> {
     /// Lists organization groups under `domain` (or `customer=my_customer` if `domain` is empty).
     pub async fn org_list_groups(
         &self,

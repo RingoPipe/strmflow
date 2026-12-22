@@ -1,9 +1,9 @@
-use super::super::GoogleDriveHub;
+use super::GdriveAdminClient;
 use crate::models::{DrivePermissionBrief, GoogleAccount};
 use anyhow::Result;
 use serde_json::json;
 
-impl GoogleDriveHub {
+impl GdriveAdminClient<'_> {
     pub async fn get_drive_admin_meta(
         &self,
         acc: &GoogleAccount,

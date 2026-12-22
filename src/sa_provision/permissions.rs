@@ -105,7 +105,12 @@ impl SaProvisionService {
             already_present_count: 0,
             error: String::new(),
         };
-        match self.gdrive.get_drive_admin_meta(acc, &drv.drive_id).await {
+        match self
+            .gdrive
+            .admin()
+            .get_drive_admin_meta(acc, &drv.drive_id)
+            .await
+        {
             Ok((can_manage, domain_only)) => {
                 item.can_manage_members = can_manage;
                 item.domain_users_only = domain_only;
@@ -115,7 +120,12 @@ impl SaProvisionService {
                 return item;
             }
         }
-        match self.gdrive.list_drive_permissions(acc, &drv.drive_id).await {
+        match self
+            .gdrive
+            .admin()
+            .list_drive_permissions(acc, &drv.drive_id)
+            .await
+        {
             Ok(perms) => {
                 item.total_members = perms.len();
                 item.group_members = perms
@@ -158,6 +168,7 @@ impl SaProvisionService {
     ) -> Result<()> {
         let perms = self
             .gdrive
+            .admin()
             .list_drive_permissions(admin_acc, drive_id)
             .await?;
         let email_low = email.trim().to_lowercase();
@@ -167,6 +178,7 @@ impl SaProvisionService {
 
         let Some(existing) = existing else {
             self.gdrive
+                .admin()
                 .create_drive_permission(admin_acc, drive_id, perm_type, email, target_role)
                 .await?;
             report.drive_perms_created += 1;
@@ -196,6 +208,7 @@ impl SaProvisionService {
         }
 
         self.gdrive
+            .admin()
             .update_drive_permission(admin_acc, drive_id, &existing.id, target_role)
             .await?;
         report.drive_perms_updated += 1;
@@ -405,6 +418,7 @@ impl SaProvisionService {
     ) {
         let perms = match self
             .gdrive
+            .admin()
             .list_drive_permissions(admin_acc, &drv.drive_id)
             .await
         {
@@ -448,6 +462,7 @@ impl SaProvisionService {
 
         match self
             .gdrive
+            .admin()
             .delete_drive_permission(admin_acc, &drv.drive_id, &perm.id)
             .await
         {
