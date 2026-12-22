@@ -132,15 +132,15 @@ pub struct SyncCoordinator {
     test_post_token_check_notify: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
-/// Waits until `rx` observes `true`. If all senders are dropped without sending `true`,
-/// this pends indefinitely so test harnesses that drop `_shutdown_tx` do not spuriously
-/// trigger shutdown.
-pub async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
-    if *rx.borrow() {
-        return;
-    }
-    if rx.wait_for(|&shutting_down| shutting_down).await.is_err() && !*rx.borrow() {
-        std::future::pending::<()>().await;
+pub use crate::job_control::wait_for_shutdown;
+
+impl crate::metrics::BackgroundPanicLogSink for SyncCoordinator {
+    fn emit_background_panic_log(&self, pool: &'static str, message: &str) {
+        self.emit_log(
+            "ERROR",
+            "BackgroundTask",
+            format!("后台任务池 '{}' 发生 panic: {}", pool, message),
+        );
     }
 }
 

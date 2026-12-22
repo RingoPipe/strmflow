@@ -299,7 +299,13 @@ async fn drain_join_set(
     pool: &'static str,
     coord: Option<&SyncCoordinator>,
 ) -> bool {
-    strmflow::metrics::drain_join_set(tasks, timeout, pool, coord).await
+    strmflow::metrics::drain_join_set(
+        tasks,
+        timeout,
+        pool,
+        coord.map(|c| c as &dyn strmflow::metrics::BackgroundPanicLogSink),
+    )
+    .await
 }
 
 fn resolve_startup_log_level_override(

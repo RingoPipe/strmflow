@@ -8,8 +8,8 @@ use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
 use strmflow::metrics::{
     install_prometheus_recorder, record_background_error, record_updater_apply,
-    record_updater_check, record_updater_restart_lease_expiration, updater_capability_label,
-    updater_channel_label, ArchiveDownloadGuard,
+    record_updater_check, record_updater_restart_lease_expiration, updater_channel_label,
+    ArchiveDownloadGuard,
 };
 use strmflow::models::FileManagerRoot;
 use strmflow::updater::UpdateCapability;
@@ -41,27 +41,27 @@ fn assert_updater_metrics(handle: &metrics_exporter_prometheus::PrometheusHandle
     record_background_error("updater", "scheduled_check");
 
     record_updater_apply(
-        UpdateCapability::DockerSocket,
+        UpdateCapability::DockerSocket.as_metric_label(),
         "started",
         Duration::from_millis(250),
     );
     record_updater_apply(
-        UpdateCapability::DockerSocket,
+        UpdateCapability::DockerSocket.as_metric_label(),
         "noop",
         Duration::from_millis(80),
     );
     record_updater_apply(
-        UpdateCapability::DockerManual,
+        UpdateCapability::DockerManual.as_metric_label(),
         "rejected",
         Duration::from_millis(5),
     );
     record_updater_apply(
-        UpdateCapability::NativeBinary,
+        UpdateCapability::NativeBinary.as_metric_label(),
         "error",
         Duration::from_millis(110),
     );
     record_updater_apply(
-        UpdateCapability::WatchtowerApi,
+        UpdateCapability::WatchtowerApi.as_metric_label(),
         "started",
         Duration::from_millis(95),
     );
@@ -270,19 +270,19 @@ fn test_updater_label_normalizers() {
     assert_eq!(updater_channel_label(""), "stable");
 
     assert_eq!(
-        updater_capability_label(UpdateCapability::DockerSocket),
+        UpdateCapability::DockerSocket.as_metric_label(),
         "docker_socket"
     );
     assert_eq!(
-        updater_capability_label(UpdateCapability::WatchtowerApi),
+        UpdateCapability::WatchtowerApi.as_metric_label(),
         "watchtower_api"
     );
     assert_eq!(
-        updater_capability_label(UpdateCapability::DockerManual),
+        UpdateCapability::DockerManual.as_metric_label(),
         "docker_manual"
     );
     assert_eq!(
-        updater_capability_label(UpdateCapability::NativeBinary),
+        UpdateCapability::NativeBinary.as_metric_label(),
         "native_binary"
     );
 }

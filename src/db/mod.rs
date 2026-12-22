@@ -506,8 +506,8 @@ impl Database {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(|p| {
-                crate::filemanager::canonicalize_clean(p)
-                    .unwrap_or_else(|_| crate::filemanager::strip_windows_verbatim_prefix(p))
+                crate::path_utils::canonicalize_clean(p)
+                    .unwrap_or_else(|_| crate::path_utils::strip_windows_verbatim_prefix(p))
             });
 
         let writer_interrupt = writer.get_interrupt_handle();
