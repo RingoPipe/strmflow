@@ -1,13 +1,13 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { GcpApiEnableCard } from './GcpApiEnableCard';
 import {
   GCP_REQUIRED_APIS,
-  GcpApiEnableCard,
   extractDisabledApiFromError,
   extractGcpProjectFromClientOrError,
   isGcpApiDisabledError,
-} from './GcpApiEnableCard';
+} from './gcpApiHelpers';
 
 describe('GcpApiEnableCard helpers and component', () => {
   it('extracts GCP project numbers, disabled APIs, and classifies disabled API errors', () => {

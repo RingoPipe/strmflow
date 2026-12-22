@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import React, { createContext, forwardRef, useContext, useEffect, useId, useRef } from 'react';
+import React, { forwardRef, useEffect, useId, useRef } from 'react';
 import { AlertCircle, Search, X } from 'lucide-react';
 import {
   inputCls,
@@ -10,16 +10,9 @@ import {
   textareaCls,
 } from './styles';
 import { Tooltip } from './Tooltip';
+import { FormFieldContext, useFormField, type FormFieldContextValue } from './formFieldContext';
 
-export interface FormFieldContextValue {
-  controlId: string;
-  labelId: string;
-  hintId?: string;
-  errorId?: string;
-  invalid?: boolean;
-  required?: boolean;
-  group?: boolean;
-}
+export type { FormFieldContextValue };
 
 const errorBorderCls =
   '!border-red-500 dark:!border-red-500 hover:!border-red-500 dark:hover:!border-red-400 focus:!border-red-600 dark:focus:!border-red-400 focus-visible:outline-focus-ring-danger';
@@ -35,12 +28,6 @@ function mergeDescribedBy(...ids: (string | undefined)[]): string | undefined {
     }
   }
   return unique.length > 0 ? unique.join(' ') : undefined;
-}
-
-export const FormFieldContext = createContext<FormFieldContextValue | null>(null);
-
-export function useFormField(): FormFieldContextValue | null {
-  return useContext(FormFieldContext);
 }
 
 export const FieldInput = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(

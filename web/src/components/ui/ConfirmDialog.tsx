@@ -1,17 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { btnDangerSolidCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 import { registerSessionResetHandler } from '../../stores/sessionResetRegistry';
+import { ConfirmContext, type ConfirmFn, type ConfirmOptions } from './confirmContext';
 
-export interface ConfirmOptions {
-  title?: string;
-  headingLevel?: 'h2' | 'h3' | 'h4';
-  message: string;
-  confirmLabel?: string;
-  cancelLabel?: string;
-  danger?: boolean;
-}
+export type { ConfirmOptions };
 
 export function ConfirmDialog({
   open,
@@ -111,10 +105,6 @@ export function ConfirmDialog({
   );
 }
 
-type ConfirmFn = (options: ConfirmOptions | string) => Promise<boolean>;
-
-const ConfirmContext = createContext<ConfirmFn | null>(null);
-
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<(ConfirmOptions & { open: boolean }) | null>(null);
   const resolverRef = useRef<((value: boolean) => void) | null>(null);
@@ -190,17 +180,4 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
       />
     </ConfirmContext.Provider>
   );
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function useOptionalConfirm(): ConfirmFn | null {
-  return useContext(ConfirmContext);
-}
-
-export function useConfirm(): ConfirmFn {
-  const ctx = useContext(ConfirmContext);
-  if (!ctx) {
-    throw new Error('useConfirm must be used within a ConfirmProvider');
-  }
-  return ctx;
 }

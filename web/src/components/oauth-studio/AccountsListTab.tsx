@@ -17,7 +17,7 @@ import { Panel } from '../ui/Layout';
 import { RingGauge } from '../ui/RingGauge';
 import { ScrollableTable } from '../ui/ScrollableTable';
 import { btnGhostCls, tableThCls } from '../ui/styles';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { isServiceAccount } from '../accounts/accountFilters';
 import type { DiscoveredDrivesData } from '../accounts/modals/DiscoveredDrivesModal';
 import { useIsMobile } from '../../hooks/useMediaQuery';
