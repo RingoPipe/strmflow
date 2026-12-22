@@ -1405,3 +1405,586 @@ async fn test_plan_strm_and_metadata_ops_respects_has_writable_account() {
     assert!(readonly_plan.pending_ups.is_empty());
     assert_eq!(readonly_plan.out.skipped, 1);
 }
+
+#[tokio::test]
+async fn test_fm_sync_selected_waits_for_strm_dir_lock_and_locks_canonical_root() {
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("data").join("test.db");
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    #[cfg(unix)]
+    let sync_target_dir = {
+        let alias = tmp.path().join("out_link");
+        std::os::unix::fs::symlink(&out_dir, &alias).unwrap();
+        alias
+    };
+    #[cfg(not(unix))]
+    let sync_target_dir = out_dir.clone();
+
+    let db = Database::open(&db_path).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "root-out".into(),
+        name: "Out".into(),
+        path: out_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let acc = make_test_google_account("acc-lock", true, false);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv-lock".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "LockDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir-show".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: drive.drive_id.clone(),
+                name: "ShowA".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "vid-1".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "dir-show".into(),
+                name: "E01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 50 * 1024 * 1024,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    );
+
+    let canonical_out = crate::path_utils::canonicalize_clean(&out_dir).unwrap();
+    let held_guard = coord
+        .lock_for_strm_dirs_cancellable(&[canonical_out], None)
+        .await
+        .unwrap();
+
+    let mut req = make_meta_upload_sync_req(
+        &drive.drive_id,
+        &sync_target_dir,
+        false,
+        MetaConflictPolicy::KeepLocal,
+    );
+    req.download_missing_meta = Some(false);
+
+    let coord_bg = coord.clone();
+    let mut handle = tokio::spawn(async move { sync_selected_from_cloud(&coord_bg, &req).await });
+
+    tokio::select! {
+        res = &mut handle => {
+            panic!("sync_selected_from_cloud completed while strm_dir_locks was held: {:?}", res);
+        }
+        _ = tokio::time::sleep(Duration::from_millis(80)) => {}
+    }
+    assert!(
+        !out_dir.join("ShowA/E01.strm").exists(),
+        "STRM file must not be written while strm_dir_locks is held"
+    );
+
+    drop(held_guard);
+    let resp = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("sync_selected_from_cloud should resume after lock release")
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.strm_created, 1);
+    assert!(out_dir.join("ShowA/E01.strm").exists());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_fm_sync_selected_dry_run_bypasses_strm_dir_lock() {
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("data").join("test.db");
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let db = Database::open(&db_path).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "root-out".into(),
+        name: "Out".into(),
+        path: out_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let acc = make_test_google_account("acc-dry", true, false);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv-dry".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "DryDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir-show".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: drive.drive_id.clone(),
+                name: "ShowA".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "vid-1".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "dir-show".into(),
+                name: "E01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 50 * 1024 * 1024,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    );
+
+    let canonical_out = crate::path_utils::canonicalize_clean(&out_dir).unwrap();
+    let held_guard = coord
+        .lock_for_strm_dirs_cancellable(&[out_dir.clone(), canonical_out], None)
+        .await
+        .unwrap();
+
+    let mut req = make_meta_upload_sync_req(
+        &drive.drive_id,
+        &out_dir,
+        true,
+        MetaConflictPolicy::KeepLocal,
+    );
+    req.download_missing_meta = Some(false);
+
+    let resp = tokio::time::timeout(
+        Duration::from_secs(5),
+        sync_selected_from_cloud(&coord, &req),
+    )
+    .await
+    .expect("dry_run must bypass strm_dir_locks")
+    .unwrap();
+    assert!(resp.dry_run);
+    assert_eq!(resp.strm_created, 1);
+    assert!(!out_dir.join("ShowA/E01.strm").exists());
+
+    drop(held_guard);
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_fm_sync_selected_untokenized_meta_upload_refreshes_drive_node_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("data").join("test.db");
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(out_dir.join("ShowA")).unwrap();
+    std::fs::write(out_dir.join("ShowA/E01.nfo"), "<local-updated-nfo/>").unwrap();
+
+    let (base_url, _auth_headers, srv_handle) = spawn_mock_resumable_upload_server().await;
+
+    let db = Database::open(&db_path).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "root-out".into(),
+        name: "Out".into(),
+        path: out_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let gdrive =
+        crate::gdrive::GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    let acc = make_test_google_account("acc-untok", true, false);
+    gdrive.seed_access_token(&acc.id, "tok_untok");
+    db.upsert_account(&acc).await.unwrap();
+
+    let mut drive = DriveRecord {
+        drive_id: "drv-untok".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "UntokDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir-show".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: drive.drive_id.clone(),
+                name: "ShowA".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "nfo-1".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "dir-show".into(),
+                name: "E01.nfo".into(),
+                mime_type: "text/xml".into(),
+                is_dir: false,
+                size: 10,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Seed a stale total_nodes count so fallback refresh_drive_node_count is directly observable.
+    drive.total_nodes = 99;
+    db.upsert_drive(&drive).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        gdrive,
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    );
+
+    let res = sync_selected_from_cloud(
+        &coord,
+        &make_meta_upload_sync_req(
+            &drive.drive_id,
+            &out_dir,
+            false,
+            MetaConflictPolicy::LocalUpload,
+        ),
+    )
+    .await
+    .unwrap();
+    srv_handle.abort();
+
+    assert_eq!(res.meta_uploaded, 1);
+    assert_eq!(res.failed, 0);
+    assert!(res.errors.is_empty());
+
+    let updated_node = db.get_node("nfo-1").await.unwrap().unwrap();
+    assert_eq!(updated_node.size, 20);
+    let updated_drive = db.get_drive(&drive.drive_id).await.unwrap().unwrap();
+    assert_eq!(updated_drive.total_nodes, 2);
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_fm_sync_selected_releases_locks_before_tokenized_reconcile() {
+    use axum::extract::{Path as AxumPath, Query, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, patch, put};
+    use axum::Router;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("data").join("test.db");
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(out_dir.join("ShowA")).unwrap();
+    std::fs::write(out_dir.join("ShowA/E01.nfo"), "<local-updated-nfo/>").unwrap();
+
+    let db = Database::open(&db_path).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "root-out".into(),
+        name: "Out".into(),
+        path: out_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let acc = make_test_google_account("acc-tok-ord", true, false);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv-tok-ord".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "TokOrderDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "10".into(),
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir-show".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: drive.drive_id.clone(),
+                name: "ShowA".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "nfo-1".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "dir-show".into(),
+                name: "E01.nfo".into(),
+                mime_type: "text/xml".into(),
+                is_dir: false,
+                size: 10,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    #[derive(Clone)]
+    struct ReconcileProbeState {
+        base_url: Arc<parking_lot::Mutex<String>>,
+        coord_slot: Arc<parking_lot::Mutex<Option<SyncCoordinator>>>,
+        out_dir: std::path::PathBuf,
+        drive_id: String,
+        changes_called: Arc<AtomicBool>,
+        strm_lock_free: Arc<AtomicBool>,
+        drive_lock_free: Arc<AtomicBool>,
+    }
+
+    async fn handle_patch_upload(
+        State(st): State<ReconcileProbeState>,
+        AxumPath(id): AxumPath<String>,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> impl IntoResponse {
+        if q.get("uploadType").map(String::as_str) == Some("resumable") {
+            let mut resp_headers = HeaderMap::new();
+            let loc = format!("{}/resumable/session/{}", *st.base_url.lock(), id);
+            resp_headers.insert(axum::http::header::LOCATION, loc.parse().unwrap());
+            return (StatusCode::OK, resp_headers, String::new());
+        }
+        (
+            StatusCode::BAD_REQUEST,
+            HeaderMap::new(),
+            "expected resumable upload".to_string(),
+        )
+    }
+
+    async fn handle_put_session(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+        let body = serde_json::json!({
+            "id": id,
+            "name": "E01.nfo",
+            "mimeType": "text/xml",
+            "parents": ["dir-show"],
+            "size": "20",
+            "modifiedTime": "2026-01-01T00:00:00Z"
+        })
+        .to_string();
+        (StatusCode::OK, body)
+    }
+
+    async fn handle_changes_list(State(st): State<ReconcileProbeState>) -> impl IntoResponse {
+        st.changes_called.store(true, Ordering::SeqCst);
+        let coord = st.coord_slot.lock().clone().expect("coordinator seeded");
+        let strm_acquired = tokio::time::timeout(
+            Duration::from_secs(2),
+            coord.lock_for_strm_dirs_cancellable(std::slice::from_ref(&st.out_dir), None),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok());
+        st.strm_lock_free.store(strm_acquired, Ordering::SeqCst);
+        let drive_lock = coord.lock_for_drive(&st.drive_id);
+        let drive_free = drive_lock.try_lock().is_ok();
+        st.drive_lock_free.store(drive_free, Ordering::SeqCst);
+
+        let body = serde_json::json!({
+            "newStartPageToken": "10",
+            "changes": []
+        })
+        .to_string();
+        (StatusCode::OK, body)
+    }
+
+    let changes_called = Arc::new(AtomicBool::new(false));
+    let strm_lock_free = Arc::new(AtomicBool::new(false));
+    let drive_lock_free = Arc::new(AtomicBool::new(false));
+    let coord_slot = Arc::new(parking_lot::Mutex::new(None));
+    let state = ReconcileProbeState {
+        base_url: Arc::new(parking_lot::Mutex::new(String::new())),
+        coord_slot: Arc::clone(&coord_slot),
+        out_dir: out_dir.clone(),
+        drive_id: drive.drive_id.clone(),
+        changes_called: Arc::clone(&changes_called),
+        strm_lock_free: Arc::clone(&strm_lock_free),
+        drive_lock_free: Arc::clone(&drive_lock_free),
+    };
+    let app = Router::new()
+        .route("/upload/drive/v3/files/:id", patch(handle_patch_upload))
+        .route("/resumable/session/:id", put(handle_put_session))
+        .route("/drive/v3/changes", get(handle_changes_list))
+        .with_state(state.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    *state.base_url.lock() = base_url.clone();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gdrive =
+        crate::gdrive::GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    gdrive.seed_access_token(&acc.id, "tok_ord");
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        gdrive,
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    );
+    *coord_slot.lock() = Some(coord.clone());
+
+    let res = sync_selected_from_cloud(
+        &coord,
+        &make_meta_upload_sync_req(
+            &drive.drive_id,
+            &out_dir,
+            false,
+            MetaConflictPolicy::LocalUpload,
+        ),
+    )
+    .await
+    .unwrap();
+    srv_handle.abort();
+
+    assert_eq!(res.meta_uploaded, 1);
+    assert_eq!(res.failed, 0);
+    assert!(
+        changes_called.load(Ordering::SeqCst),
+        "tokenized drive must reconcile via changes.list after metadata upload"
+    );
+    assert!(
+        strm_lock_free.load(Ordering::SeqCst),
+        "strm_dir_locks must be released before reconcile_drive_after_cloud_mutation"
+    );
+    assert!(
+        drive_lock_free.load(Ordering::SeqCst),
+        "drive_locks must not be held when calling reconcile_drive_after_cloud_mutation"
+    );
+    let node = db.get_node("nfo-1").await.unwrap().unwrap();
+    assert_eq!(
+        node.size, 10,
+        "tokenized drive must leave gd_nodes untouched for the reconciler"
+    );
+
+    coord.shutdown_log_writer().await;
+}
