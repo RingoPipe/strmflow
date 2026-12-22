@@ -907,6 +907,20 @@ async fn test_http_outbound_test_endpoints_reject_invalid_schemes_and_metadata_i
                     "action": "create"
                 }),
             ),
+            (
+                "/api/telegram/template/test",
+                json!({
+                    "event": "realtime_strm",
+                    "scenario": "single",
+                    "mode": "html",
+                    "telegram": {
+                        "enabled": true,
+                        "bot_token": "tok",
+                        "chat_id": "-100123",
+                        "api_base_url": bad_url
+                    }
+                }),
+            ),
         ];
 
         for (uri, payload) in cases {
@@ -1389,6 +1403,8 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
                     || uri.starts_with("/cgi-bin/webhook/send")
                 {
                     Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                } else if uri.ends_with("/sendMessage") || uri.ends_with("/sendRichMessage") {
+                    Json(json!({ "ok": true }))
                 } else {
                     Json(json!({ "code": 200, "message": "ok", "data": { "username": "admin" } }))
                 }
@@ -1409,6 +1425,11 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
     let mut cfg = AppConfig::default();
     cfg.auth.enabled = false;
     cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+    cfg.telegram.enabled = true;
+    cfg.telegram.api_base_url = stored_origin.clone();
+    cfg.telegram.bot_token = "INERT_TG_TOKEN_WIRE".into();
+    cfg.telegram.chat_id = "-100123".into();
+    cfg.telegram.tmdb_api_key = "INERT_TMDB_KEY_WIRE".into();
     cfg.wechat.mode = "webhook_bot".into();
     cfg.wechat.corpid = "corp-1".into();
     cfg.wechat.agentid = "1000001".into();
@@ -1568,8 +1589,48 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
         assert_eq!(r.status(), StatusCode::OK);
     }
 
+    let r = post(
+        "/api/telegram/template/test",
+        json!({
+            "event": "realtime_strm",
+            "scenario": "single",
+            "mode": "html",
+            "telegram": red.telegram
+        }),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let mut clear_tmdb_tg = red.telegram.clone();
+    clear_tmdb_tg.clear_tmdb_api_key = true;
+    clear_tmdb_tg.tmdb_api_key = "TEMP_TMDB_SHOULD_CLEAR".into();
+    let r = post(
+        "/api/telegram/template/test",
+        json!({
+            "event": "sync_task",
+            "scenario": "single",
+            "mode": "html",
+            "telegram": clear_tmdb_tg
+        }),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
     {
         let captured = stored_reqs.lock();
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.uri.contains("INERT_TG_TOKEN_WIRE")),
+            "same-origin Telegram Studio test must restore and send stored bot_token"
+        );
+        assert!(
+            !captured
+                .iter()
+                .any(|c| c.uri.contains("INERT_TMDB_KEY_WIRE")
+                    || c.uri.contains("TEMP_TMDB_SHOULD_CLEAR")),
+            "Telegram Studio test must never leak tmdb_api_key in Telegram request URI"
+        );
         assert!(
             captured
                 .iter()
@@ -1721,6 +1782,19 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
         assert_eq!(r.status(), StatusCode::OK);
     }
 
+    let mut other_tg = red.telegram.clone();
+    other_tg.api_base_url = other_origin.clone();
+    let _ = post(
+        "/api/telegram/template/test",
+        json!({
+            "event": "realtime_strm",
+            "scenario": "single",
+            "mode": "html",
+            "telegram": other_tg
+        }),
+    )
+    .await;
+
     let leaked = other_reqs.lock();
     assert_eq!(
         leaked
@@ -1742,6 +1816,8 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
             "INERT_WH_HDR_WIRE",
             "INERT_WH_SECRET_WIRE",
             "INERT_MOVIEPILOT_KEY_WIRE",
+            "INERT_TG_TOKEN_WIRE",
+            "INERT_TMDB_KEY_WIRE",
         ] {
             assert!(
                 !req.uri.contains(secret),
@@ -3814,5 +3890,177 @@ async fn test_emby_library_deleted_ignores_unknown_disabled_and_mismatched_expli
         warn_logs
     );
 
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_telegram_studio_validate_transpile_and_test_routes() {
+    use axum::routing::post as axum_post;
+    use tower::ServiceExt;
+
+    let sent_payloads = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let tg_mock = axum::Router::new().route(
+        "/botSTUDIO_HTTP_TOK/sendMessage",
+        axum_post({
+            let out = Arc::clone(&sent_payloads);
+            move |Json(body): Json<serde_json::Value>| async move {
+                out.lock().push(body);
+                Json(json!({ "ok": true }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tg_addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, tg_mock).await;
+    });
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+    cfg.telegram.enabled = true;
+    cfg.telegram.api_base_url = format!("http://{}", tg_addr);
+    cfg.telegram.bot_token = "STUDIO_HTTP_TOK".into();
+    cfg.telegram.chat_id = "-100900".into();
+    cfg.telegram.tmdb_api_key = "STORED_TMDB_KEY".into();
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let db = state.coord.db.clone();
+    let app = build_router(state.clone());
+
+    let post_json = |uri: &str, payload: serde_json::Value| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(&uri)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            (status, body)
+        }
+    };
+
+    // Validate valid draft
+    let (status, valid_res) = post_json(
+        "/api/telegram/template/validate",
+        json!({
+            "event": "realtime_strm",
+            "preset": "compact",
+            "standard_template": "<b>{{task_name}}</b>\n{{details_html}}",
+            "rich_html": "<p><b>{{task_name}}</b></p>"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(valid_res["valid"], true);
+    assert!(valid_res["standard_errors"].as_array().unwrap().is_empty());
+    assert!(valid_res["rich_errors"].as_array().unwrap().is_empty());
+    assert!(!valid_res["previews"].as_array().unwrap().is_empty());
+
+    // Validate invalid draft
+    let (status, invalid_res) = post_json(
+        "/api/telegram/template/validate",
+        json!({
+            "event": "realtime_strm",
+            "preset": "compact",
+            "standard_template": "<script>alert(1)</script>{{#if task_name}}unclosed",
+            "rich_html": "<iframe src=\"https://evil.example\"></iframe>{{#if task_name}}"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(invalid_res["valid"], false);
+    assert!(!invalid_res["standard_errors"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!invalid_res["rich_errors"].as_array().unwrap().is_empty());
+
+    // Transpile standard template to rich HTML and empty fallback
+    let (status, transpile_res) = post_json(
+        "/api/telegram/template/transpile",
+        json!({
+            "event": "realtime_strm",
+            "standard_template": "<b>实时同步 · {{task_name}}</b>\n{{details_html}}\n<i>{{timestamp_html}}</i>"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rich_html = transpile_res["rich_html"].as_str().unwrap_or_default();
+    assert!(rich_html.contains("<p><b>实时同步 · {{task_name}}</b></p>"));
+    assert!(rich_html.contains("{{changes_diff_html}}"));
+    assert!(rich_html.contains("<footer>"));
+
+    let (status, empty_transpile) = post_json(
+        "/api/telegram/template/transpile",
+        json!({
+            "event": "emby_event",
+            "standard_template": ""
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!empty_transpile["rich_html"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .is_empty());
+
+    // Live Studio test dispatch with stored bot_token + tmdb_api_key handling
+    let red = redact_config(cfg.clone());
+    let (status, test_res) = post_json(
+        "/api/telegram/template/test",
+        json!({
+            "event": "realtime_strm",
+            "scenario": "single",
+            "mode": "html",
+            "telegram": red.telegram
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(test_res["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("单目录"));
+    assert_eq!(sent_payloads.lock().len(), 1);
+    assert_eq!(sent_payloads.lock()[0]["chat_id"], "-100900");
+    assert_eq!(sent_payloads.lock()[0]["parse_mode"], "HTML");
+
+    // clear_tmdb_api_key must not mutate persisted config in DB
+    let mut cleared_tg = red.telegram.clone();
+    cleared_tg.clear_tmdb_api_key = true;
+    let (status, _) = post_json(
+        "/api/telegram/template/test",
+        json!({
+            "event": "sync_task",
+            "scenario": "single",
+            "mode": "plain",
+            "telegram": cleared_tg
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sent_payloads.lock().len(), 2);
+    assert!(sent_payloads.lock()[1].get("parse_mode").is_none());
+    assert_eq!(
+        db.load_config().unwrap().telegram.tmdb_api_key,
+        "STORED_TMDB_KEY"
+    );
+
+    srv_handle.abort();
     state.coord.shutdown_log_writer().await;
 }

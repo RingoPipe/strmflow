@@ -7,6 +7,7 @@ import {
   SkeletonListRows,
   SkeletonTableRows,
   btnGhostCls,
+  compactTargetCls,
 } from '../UiPrimitives';
 import type { CloudTreeBreadcrumb } from './useCloudTreeBrowser';
 
@@ -28,6 +29,7 @@ export function CloudTreeBreadcrumbs({
   return (
     <BreadcrumbNav
       className={className}
+      buttonClassName={`${compactTargetCls} px-1 text-ink-info hover:underline font-medium`}
       items={breadcrumbs.map((b) => ({
         key: b.id,
         label: b.name,

@@ -2,8 +2,8 @@ use super::super::http::{
     drain_and_discard, read_bounded_json, read_bounded_text, MAX_JSON_RESPONSE_BYTES,
 };
 use super::super::telegram_client::{
-    send_telegram_rich_document, send_telegram_rich_photo, TelegramPhotoPayload,
-    TelegramRichDocumentPayload,
+    send_telegram_rich_document, send_telegram_rich_message, send_telegram_rich_photo,
+    TelegramPhotoPayload, TelegramRichDocumentPayload,
 };
 use super::super::*;
 use axum::{http::StatusCode, routing::get, routing::post, Json, Router};
@@ -1831,4 +1831,252 @@ async fn test_alist_retries_429_5xx_and_classifies_dispatch_report() {
     assert!(classified
         .iter()
         .any(|(is_fail, m)| *is_fail && m.contains("/AppErr401") && m.contains("code=401")));
+}
+
+#[tokio::test]
+async fn test_telegram_rich_document_multipart_success_fields() {
+    use axum::body::Bytes;
+    use axum::http::HeaderMap;
+    use parking_lot::Mutex;
+
+    let captured_ctype = Arc::new(Mutex::new(String::new()));
+    let captured_body = Arc::new(Mutex::new(Vec::<u8>::new()));
+
+    let app = Router::new().route(
+        "/botRICH_MP_TOK/sendRichMessage",
+        post({
+            let ct = Arc::clone(&captured_ctype);
+            let bd = Arc::clone(&captured_body);
+            move |headers: HeaderMap, body: Bytes| async move {
+                *ct.lock() = headers
+                    .get(axum::http::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                *bd.lock() = body.to_vec();
+                (StatusCode::OK, Json(json!({ "ok": true })))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+
+    let tg = TelegramChannelConfig {
+        enabled: true,
+        bot_token: "RICH_MP_TOK".into(),
+        chat_id: "-100777".into(),
+        message_thread_id: Some(88),
+        disable_notification: true,
+        protect_content: true,
+        ..Default::default()
+    };
+    let markup = json!({
+        "inline_keyboard": [[{"text": "Watch", "url": "https://emby.example.com"}]]
+    });
+    let png_bytes = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+    let msg = send_telegram_rich_document(
+        &dispatcher,
+        &dispatcher.lan_client,
+        &tg,
+        "emby_event",
+        &TelegramRichDocumentPayload {
+            is_markdown: false,
+            content: "<p><b>Poster Card</b></p>",
+            reply_markup: Some(&markup),
+            inline_photo: Some((&png_bytes, "image/png")),
+        },
+    )
+    .await
+    .expect("multipart sendRichMessage must succeed");
+    assert_eq!(msg, "Telegram Rich 图文推送成功");
+
+    let ctype = captured_ctype.lock().clone();
+    assert!(
+        ctype.starts_with("multipart/form-data; boundary=----StrmFlowTgRich"),
+        "unexpected content-type: {}",
+        ctype
+    );
+    let raw = captured_body.lock().clone();
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.contains("name=\"chat_id\"\r\n\r\n-100777\r\n"));
+    assert!(text.contains("name=\"message_thread_id\"\r\n\r\n88\r\n"));
+    assert!(text.contains("name=\"disable_notification\"\r\n\r\ntrue\r\n"));
+    assert!(text.contains("name=\"protect_content\"\r\n\r\ntrue\r\n"));
+    assert!(text.contains("name=\"reply_markup\"\r\n\r\n"));
+    assert!(text.contains("https://emby.example.com"));
+    assert!(text.contains("name=\"rich_message\"\r\n\r\n"));
+    assert!(text.contains("<p><b>Poster Card</b></p>"));
+    assert!(text.contains("attach://poster"));
+    assert!(text.contains("name=\"poster\"; filename=\"poster.png\"\r\n"));
+    assert!(text.contains("Content-Type: image/png\r\n\r\n"));
+    assert!(raw.windows(png_bytes.len()).any(|w| w == png_bytes));
+}
+
+#[tokio::test]
+async fn test_telegram_entity_parse_failed_plain_text_fallback() {
+    use axum::body::Bytes;
+    use parking_lot::Mutex;
+
+    let msg_requests = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let photo_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let app = Router::new()
+        .route(
+            "/botEPF_TOK/sendMessage",
+            post({
+                let reqs = Arc::clone(&msg_requests);
+                move |Json(body): Json<serde_json::Value>| async move {
+                    let has_parse_mode = body.get("parse_mode").is_some();
+                    reqs.lock().push(body);
+                    if has_parse_mode {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "ok": false,
+                                "description": "Bad Request: can't parse entities: Can't find end of the entity"
+                            })),
+                        )
+                    } else {
+                        (StatusCode::OK, Json(json!({ "ok": true })))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/botEPF_TOK/sendPhoto",
+            post({
+                let reqs = Arc::clone(&photo_requests);
+                move |body: Bytes| async move {
+                    let body_str = String::from_utf8_lossy(&body).to_string();
+                    let has_parse_mode = body_str.contains("name=\"parse_mode\"");
+                    reqs.lock().push(body_str);
+                    if has_parse_mode {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "ok": false,
+                                "description": "Bad Request: can't parse entities: Unsupported start tag"
+                            })),
+                        )
+                    } else {
+                        (StatusCode::OK, Json(json!({ "ok": true })))
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+
+    let tg = TelegramChannelConfig {
+        enabled: true,
+        bot_token: "EPF_TOK".into(),
+        chat_id: "-100888".into(),
+        ..Default::default()
+    };
+
+    let html_res = send_telegram_rich_message(
+        &dispatcher,
+        &dispatcher.lan_client,
+        &tg,
+        "sync_task",
+        "<b>Hello</b> <i>World</i>",
+        Some("HTML"),
+        None,
+    )
+    .await
+    .expect("HTML sendMessage must fall back to plain text on EntityParseFailed");
+    assert_eq!(html_res, "Telegram 消息推送成功");
+
+    let md_res = send_telegram_rich_message(
+        &dispatcher,
+        &dispatcher.lan_client,
+        &tg,
+        "sync_task",
+        "*Bold* \\_Escaped\\_",
+        Some("MarkdownV2"),
+        None,
+    )
+    .await
+    .expect("MarkdownV2 sendMessage must fall back to plain text on EntityParseFailed");
+    assert_eq!(md_res, "Telegram 消息推送成功");
+
+    {
+        let reqs = msg_requests.lock();
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[0]["parse_mode"], "HTML");
+        assert!(reqs[1].get("parse_mode").is_none());
+        assert_eq!(reqs[1]["text"], "Hello World");
+        assert_eq!(reqs[2]["parse_mode"], "MarkdownV2");
+        assert!(reqs[3].get("parse_mode").is_none());
+        let plain_md = reqs[3]["text"].as_str().unwrap_or_default();
+        assert!(plain_md.contains("Bold"));
+        assert!(plain_md.contains("_Escaped_"));
+        assert!(!plain_md.contains("\\_"));
+    }
+
+    let photo_bytes = [0xFFu8, 0xD8, 0xFF, 0xE0];
+    let photo_html_res = send_telegram_rich_photo(
+        &dispatcher,
+        &dispatcher.lan_client,
+        &tg,
+        "emby_event",
+        &TelegramPhotoPayload {
+            caption: "<b>Movie</b> <code>4K</code>",
+            parse_mode: Some("HTML"),
+            reply_markup: None,
+            photo_bytes: &photo_bytes,
+            photo_content_type: "image/jpeg",
+        },
+    )
+    .await
+    .expect("HTML sendPhoto must fall back to plain text on EntityParseFailed");
+    assert_eq!(photo_html_res, "Telegram 图文推送成功");
+
+    let photo_md_res = send_telegram_rich_photo(
+        &dispatcher,
+        &dispatcher.lan_client,
+        &tg,
+        "emby_event",
+        &TelegramPhotoPayload {
+            caption: "*Movie* \\(2024\\)",
+            parse_mode: Some("MarkdownV2"),
+            reply_markup: None,
+            photo_bytes: &photo_bytes,
+            photo_content_type: "image/jpeg",
+        },
+    )
+    .await
+    .expect("MarkdownV2 sendPhoto must fall back to plain text on EntityParseFailed");
+    assert_eq!(photo_md_res, "Telegram 图文推送成功");
+
+    {
+        let reqs = photo_requests.lock();
+        assert_eq!(reqs.len(), 4);
+        assert!(reqs[0].contains("name=\"parse_mode\"\r\n\r\nHTML\r\n"));
+        assert!(!reqs[1].contains("name=\"parse_mode\""));
+        assert!(reqs[1].contains("name=\"caption\"\r\n\r\nMovie 4K\r\n"));
+        assert!(reqs[1].contains("name=\"photo\"; filename=\"poster.jpg\""));
+
+        assert!(reqs[2].contains("name=\"parse_mode\"\r\n\r\nMarkdownV2\r\n"));
+        assert!(!reqs[3].contains("name=\"parse_mode\""));
+        assert!(reqs[3].contains("Movie (2024)"));
+        assert!(!reqs[3].contains("\\(2024\\)"));
+    }
 }

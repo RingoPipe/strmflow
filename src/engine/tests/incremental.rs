@@ -7584,3 +7584,210 @@ async fn test_reconcile_bulk_shared_drive_runs_healthy_task_and_aggregates_failu
     srv.abort();
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_incremental_sync_oversized_meta_queueing_and_bypass_modes() {
+    use axum::{
+        extract::{Path as AxumPath, State as AxumState},
+        http::StatusCode,
+        routing::get,
+        Router,
+    };
+
+    let requested_files = Arc::new(Mutex::new(Vec::<String>::new()));
+    let requested_srv = requested_files.clone();
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:file_id",
+            get(
+                move |AxumState(reqs): AxumState<Arc<Mutex<Vec<String>>>>,
+                      AxumPath(file_id): AxumPath<String>| async move {
+                    reqs.lock().push(file_id.clone());
+                    (StatusCode::OK, format!("<meta>{}</meta>", file_id))
+                },
+            ),
+        )
+        .with_state(requested_srv);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mnt");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let db = Database::open(&tmp.path().join("inc_oversized.db")).unwrap();
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(5);
+    let acc = make_test_sa_account("sa_inc_over", "proj_over", true);
+    hub.seed_test_access_token(&acc.id, "tok_inc_over");
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_inc_over".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let mut task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
+    task.id = "task_inc_over".into();
+    task.meta_download_source = MetaDownloadSource::DriveApi;
+    task.meta_exts = ".nfo,.mka".into();
+    task.max_meta_size_mb = 10;
+    task.oversized_meta_approval_enabled = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let coord = SyncCoordinator::new(db.clone(), hub, IntegrationDispatcher::new().unwrap());
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    let make_meta_change = |file_id: &str, name: &str, size: i64| ResolvedCloudChange {
+        file_id: file_id.into(),
+        is_dir: false,
+        old_path: None,
+        new_path: Some(format!("/MediaDrive/ShowA/{}", name)),
+        old_name: String::new(),
+        old_parent_id: String::new(),
+        old_md5: String::new(),
+        old_size: 0,
+        new_node: Some(CloudNode {
+            id: file_id.into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "dir_show".into(),
+            name: name.into(),
+            mime_type: "application/octet-stream".into(),
+            is_dir: false,
+            size,
+            md5_checksum: format!("md5_{}", file_id),
+            modified_time: 100,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }),
+        deleted_subtree_files: 0,
+    };
+
+    // Approval enabled: normal metadata downloads while oversized metadata queues a pending batch.
+    let initial_changes = vec![
+        make_meta_change("f_small", "small.nfo", 128),
+        make_meta_change("f_big_queue", "big_queue.mka", 20 * 1024 * 1024),
+    ];
+    let (stats_queued, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &initial_changes,
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats_queued.meta_downloaded, 1);
+    assert_eq!(stats_queued.meta_oversize_skipped, 1);
+    let batch_id = stats_queued
+        .pending_approval_id
+        .clone()
+        .expect("oversized metadata should enqueue a pending approval batch");
+    assert!(strm_dir.join("ShowA/small.nfo").exists());
+    assert!(!strm_dir.join("ShowA/big_queue.mka").exists());
+
+    let queued_batch = db
+        .get_pending_approval(&batch_id)
+        .await
+        .unwrap()
+        .expect("queued OversizedMeta batch must be persisted");
+    assert_eq!(queued_batch.kind, ApprovalBatchKind::OversizedMeta);
+    assert_eq!(queued_batch.oversized_meta_items.len(), 1);
+    assert_eq!(queued_batch.oversized_meta_items[0].file_id, "f_big_queue");
+    assert_eq!(queued_batch.oversized_meta_items[0].limit_mb, 10);
+    assert!(!queued_batch.oversized_meta_items[0].use_local_mount);
+    let _ = db.take_pending_approval(&batch_id).await.unwrap();
+
+    // Approval disabled: oversized metadata is skipped without creating any pending approval batch.
+    task.oversized_meta_approval_enabled = false;
+    db.upsert_task(&task).await.unwrap();
+    let disabled_changes = vec![make_meta_change(
+        "f_big_disabled",
+        "big_disabled.mka",
+        25 * 1024 * 1024,
+    )];
+    let (stats_disabled, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &disabled_changes,
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats_disabled.meta_downloaded, 0);
+    assert_eq!(stats_disabled.meta_oversize_skipped, 1);
+    assert!(stats_disabled.pending_approval_id.is_none());
+    assert!(!strm_dir.join("ShowA/big_disabled.mka").exists());
+    assert!(db.list_pending_approvals().await.unwrap().is_empty());
+
+    // max_meta_size_mb == 0 disables the size cap and downloads large metadata directly.
+    task.max_meta_size_mb = 0;
+    task.oversized_meta_approval_enabled = true;
+    db.upsert_task(&task).await.unwrap();
+    let unlimited_changes = vec![make_meta_change(
+        "f_big_unlimited",
+        "big_unlimited.mka",
+        30 * 1024 * 1024,
+    )];
+    let (stats_unlimited, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &unlimited_changes,
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats_unlimited.meta_downloaded, 1);
+    assert_eq!(stats_unlimited.meta_oversize_skipped, 0);
+    assert!(stats_unlimited.pending_approval_id.is_none());
+    assert_eq!(
+        std::fs::read_to_string(strm_dir.join("ShowA/big_unlimited.mka")).unwrap(),
+        "<meta>f_big_unlimited</meta>"
+    );
+    assert!(db.list_pending_approvals().await.unwrap().is_empty());
+    assert_eq!(
+        *requested_files.lock(),
+        vec!["f_small".to_string(), "f_big_unlimited".to_string()]
+    );
+
+    srv.abort();
+    coord.shutdown_log_writer().await;
+}

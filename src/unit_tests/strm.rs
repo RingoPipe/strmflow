@@ -1033,3 +1033,36 @@ fn test_windows_local_sanitization_before_validation_and_url_separation() {
         "/mnt/rclone/pilipili/Mission: Impossible/CON.mkv"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn test_windows_long_path_write_strm_if_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut deep = tmp.path().to_path_buf();
+    for i in 0..6 {
+        deep.push(format!("anime_season_{}_{}", i, "s".repeat(42)));
+    }
+    let strm_path = deep.join("episode_01_long_path.strm");
+    assert!(
+        strm_path.to_string_lossy().encode_utf16().count() > 260,
+        "target STRM path must exceed MAX_PATH: {}",
+        strm_path.display()
+    );
+
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/ep01.mkv", false, false).unwrap(),
+        StrmWriteOutcome::Created
+    );
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/ep01.mkv", false, false).unwrap(),
+        StrmWriteOutcome::Unchanged
+    );
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/ep01_v2.mkv", false, false).unwrap(),
+        StrmWriteOutcome::Updated
+    );
+    assert_eq!(
+        std::fs::read_to_string(crate::path_utils::to_windows_io_path(&strm_path)).unwrap(),
+        "http://example.com/ep01_v2.mkv"
+    );
+}

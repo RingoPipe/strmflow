@@ -69,7 +69,9 @@ describe('OutboundWebhookModal', () => {
     // Switch format to custom_template and insert variable
     await user.selectOptions(within(dialog).getByLabelText('报文格式'), 'custom_template');
     expect(within(dialog).getByLabelText('Body 模板')).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: '{{ACTION}}' }));
+    const actionChip = within(dialog).getByRole('button', { name: '{{ACTION}}' });
+    expect(actionChip).toHaveClass('inline-flex', 'items-center', 'min-h-6', 'min-w-6');
+    await user.click(actionChip);
     expect(latest!.item.custom_body_template).toContain('{{ACTION}}');
 
     // Edit timeout and behavior switches

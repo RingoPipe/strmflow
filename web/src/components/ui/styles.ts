@@ -49,3 +49,6 @@ export const stickyHeaderScrollCls = 'scroll-pt-16';
 export const stickyActionScrollCls = 'overflow-x-auto md:scroll-pr-96';
 
 export const floatingDockScrollCls = 'scroll-pb-floating-dock';
+
+// Minimum 24x24 CSS px interactive target for compact inline controls (WCAG 2.2 SC 2.5.8 / Technique C42)
+export const compactTargetCls = 'inline-flex items-center min-h-6 min-w-6';

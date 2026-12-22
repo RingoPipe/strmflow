@@ -196,11 +196,36 @@ describe('AuditComponents', () => {
       expect(screen.getByText('未入池')).toBeInTheDocument();
       expect(screen.getByText('绑定：Movies')).toBeInTheDocument();
 
+      const selectHeader = screen.getByRole('columnheader', { name: '选' });
+      expect(selectHeader).toHaveClass('w-11', 'lg:w-9');
+
       const checkboxes = screen.getAllByRole('checkbox');
       expect(checkboxes[0]).toBeEnabled();
       expect(checkboxes[0]).toBeChecked();
+      expect(checkboxes[0]).toHaveAccessibleName('选择账号 SA Worker 1');
+      expect(checkboxes[0]).toHaveAttribute('title', '勾选清理');
+      expect(checkboxes[0]).toHaveClass('accent-red-600', 'dark:accent-red-400', 'text-ink-danger');
+      expect(checkboxes[0].closest('label')).toHaveClass(
+        'min-h-[44px]',
+        'min-w-[44px]',
+        'lg:min-h-6',
+        'lg:min-w-6'
+      );
+
       expect(checkboxes[1]).toBeDisabled();
       expect(checkboxes[1]).not.toBeChecked();
+      expect(checkboxes[1]).toHaveAccessibleName('选择账号 Primary OAuth');
+      expect(checkboxes[1]).toHaveAttribute(
+        'title',
+        '该账号正在充当网盘主账号，受保护禁止批量删除'
+      );
+      expect(checkboxes[1].closest('label')).toHaveClass(
+        'min-h-[44px]',
+        'min-w-[44px]',
+        'lg:min-h-6',
+        'lg:min-w-6',
+        'cursor-not-allowed'
+      );
 
       await user.click(checkboxes[0]);
       expect(onToggleAccount).toHaveBeenCalledWith('sa-1', false);

@@ -26,15 +26,15 @@ export function TemplateDiagnosticsBar({
           <span>校验服务暂不可用：{validationError}</span>
         </div>
       ) : activeErrors.length > 0 ? (
-        <div className="space-y-1 max-h-24 overflow-y-auto">
+        <div className="space-y-1 max-h-28 overflow-y-auto">
           {activeErrors.map((err, idx) => (
             <button
               key={idx}
               type="button"
               onClick={() => onJumpToLine(err.line)}
-              className="flex w-full items-start gap-1.5 text-left text-ink-danger hover:underline"
+              className="flex w-full min-h-6 items-center gap-1.5 text-left text-ink-danger hover:underline"
             >
-              <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" aria-hidden="true" />
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>
                 第 {err.line} 行第 {err.column} 列：{err.message}
               </span>
@@ -42,15 +42,15 @@ export function TemplateDiagnosticsBar({
           ))}
         </div>
       ) : (
-        <div className="space-y-0.5 max-h-16 overflow-y-auto">
+        <div className="space-y-0.5 max-h-20 overflow-y-auto">
           {activeWarnings.map((w, idx) => (
             <button
               key={idx}
               type="button"
               onClick={() => onJumpToLine(w.line)}
-              className="flex w-full items-start gap-1.5 text-left text-[11px] text-ink-warning hover:underline"
+              className="flex w-full min-h-6 items-center gap-1.5 text-left text-[11px] text-ink-warning hover:underline"
             >
-              <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" aria-hidden="true" />
+              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>
                 第 {w.line} 行提示：{w.message}
               </span>

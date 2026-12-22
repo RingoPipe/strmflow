@@ -5,7 +5,7 @@ use crate::filemanager::{
 use crate::models::{CloudLinkType, StrmMode, SyncTask};
 use crate::path_utils::{
     canonicalize_clean, path_eq, path_eq_or_starts_with, path_strictly_within,
-    strip_windows_verbatim_prefix,
+    strip_windows_verbatim_prefix, to_windows_io_path,
 };
 use anyhow::{anyhow, bail, Result};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
@@ -314,7 +314,7 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
         strip_windows_verbatim_prefix(&std::env::current_dir()?).join(clean)
     };
     let stripped_raw = strip_trailing_separators(&abs_raw);
-    if std::fs::symlink_metadata(&stripped_raw).is_ok() {
+    if std::fs::symlink_metadata(to_windows_io_path(&stripped_raw)).is_ok() {
         return canonicalize_clean(&stripped_raw).map_err(|e| {
             anyhow!(
                 "{}符号链接或路径 '{}' 无法解析: {}",
@@ -330,7 +330,7 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
     let mut cur = abs.as_path();
     loop {
         let cur_stripped = strip_trailing_separators(cur);
-        if std::fs::symlink_metadata(&cur_stripped).is_ok() {
+        if std::fs::symlink_metadata(to_windows_io_path(&cur_stripped)).is_ok() {
             let mut resolved = canonicalize_clean(&cur_stripped).map_err(|e| {
                 anyhow!(
                     "{}祖先路径或符号链接 '{}' 无法解析: {}",
@@ -580,7 +580,7 @@ impl ScopedRootValidator {
                         cur_resolved.push(seg);
                         continue;
                     }
-                    match std::fs::symlink_metadata(&cur) {
+                    match std::fs::symlink_metadata(to_windows_io_path(&cur)) {
                         Ok(meta) => {
                             if meta.file_type().is_symlink() {
                                 traversed_symlink = true;
@@ -599,7 +599,9 @@ impl ScopedRootValidator {
                                     );
                                 }
                                 self.check_guards(&canon, &cur, true)?;
-                                if self.allowed_roots.is_some() && !canon.is_dir() {
+                                if self.allowed_roots.is_some()
+                                    && !to_windows_io_path(&canon).is_dir()
+                                {
                                     bail!("父路径 '{}' 不是目录", canon.display());
                                 }
                                 cur_resolved = canon;
@@ -686,7 +688,7 @@ impl ScopedRootValidator {
         }
 
         // Always inspect the final leaf path and never cache leaf files or symlinks.
-        match std::fs::symlink_metadata(&candidate) {
+        match std::fs::symlink_metadata(to_windows_io_path(&candidate)) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
                     let canon = canonicalize_clean(&candidate).map_err(|e| {
@@ -878,9 +880,10 @@ pub fn write_strm_if_changed(
     force_overwrite: bool,
     dry_run: bool,
 ) -> Result<StrmWriteOutcome> {
-    let existed = strm_path.exists();
+    let io_strm = to_windows_io_path(strm_path);
+    let existed = io_strm.exists();
     if existed && !force_overwrite {
-        if let Ok(existing) = std::fs::read_to_string(strm_path) {
+        if let Ok(existing) = std::fs::read_to_string(io_strm.as_ref()) {
             if existing.trim() == content.trim() {
                 return Ok(StrmWriteOutcome::Unchanged);
             }

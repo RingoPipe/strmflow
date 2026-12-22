@@ -876,7 +876,7 @@ impl GoogleDriveHub {
     }
 
     #[cfg(test)]
-    pub(in crate::gdrive) fn set_test_retry_backoff_ms(&self, ms: u64) {
+    pub(crate) fn set_test_retry_backoff_ms(&self, ms: u64) {
         self.set_retry_backoff_ms(ms);
     }
 

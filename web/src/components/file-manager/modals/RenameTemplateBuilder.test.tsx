@@ -288,4 +288,39 @@ describe('RenameTemplateBuilder', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('uses defined surface-subtle tokens instead of undefined surface-base classes across controls', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <BuilderHarness
+        initialTokens={[
+          { kind: 'field', value: 'title', prefix: '', suffix: '', optional: false },
+          { kind: 'text', value: ' - ' },
+          { kind: 'field', value: 'year', prefix: ' (', suffix: ')', optional: true },
+        ]}
+      />
+    );
+
+    expect(container.innerHTML).not.toContain('bg-surface-base');
+    expect(container.innerHTML).not.toContain('ring-offset-surface-base');
+
+    const yearChip = screen.getByRole('button', {
+      name: /^变量积木：\s*␣\(\s*年份\s*\)\s*（可选）$/,
+    });
+    await user.click(yearChip);
+
+    expect(yearChip).toHaveClass('ring-offset-surface-subtle');
+    expect(yearChip.className).not.toContain('ring-offset-surface-base');
+    expect(screen.getByLabelText('积木前缀连接符')).toHaveClass('bg-surface-subtle');
+    expect(screen.getByLabelText('积木后缀连接符')).toHaveClass('bg-surface-subtle');
+    expect(screen.getByRole('button', { name: '向左移动积木' })).toHaveClass('bg-surface-subtle');
+    expect(screen.getByRole('button', { name: '向右移动积木' })).toHaveClass('bg-surface-subtle');
+    expect(container.innerHTML).not.toContain('bg-surface-base');
+    expect(container.innerHTML).not.toContain('ring-offset-surface-base');
+
+    const sepChip = screen.getByRole('button', { name: /固定分隔符：.*-/ });
+    await user.click(sepChip);
+    expect(screen.getByLabelText('固定文本内容')).toHaveClass('bg-surface-subtle');
+    expect(container.innerHTML).not.toContain('bg-surface-base');
+  });
 });

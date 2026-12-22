@@ -34,9 +34,44 @@ fn emit_build_metadata() {
     println!("cargo:rustc-env=STRMFLOW_BUILD_CHANNEL={}", channel);
 }
 
+const WINDOWS_LONG_PATH_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+
+fn emit_windows_long_path_manifest() {
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_os != "windows" || target_env != "msvc" {
+        return;
+    }
+
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR must be set by Cargo"));
+    let manifest_path = out_dir.join("strmflow.exe.manifest");
+    fs::write(&manifest_path, WINDOWS_LONG_PATH_MANIFEST).unwrap_or_else(|err| {
+        eprintln!(
+            "error: failed to write Windows application manifest '{}': {err}",
+            manifest_path.display()
+        );
+        process::exit(1);
+    });
+
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!(
+        "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
+        manifest_path.display()
+    );
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     emit_build_metadata();
+    emit_windows_long_path_manifest();
 
     let manifest_dir = PathBuf::from(
         env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set by Cargo"),

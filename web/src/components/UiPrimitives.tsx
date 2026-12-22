@@ -12,6 +12,8 @@ export {
   tableTdCls,
   stickyActionThCls,
   stickyActionTdCls,
+  // eslint-disable-next-line react-refresh/only-export-components
+  compactTargetCls,
 } from './ui/styles';
 
 export { Toolbar, Panel } from './ui/Layout';
