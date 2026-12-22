@@ -490,6 +490,21 @@ fn test_build_helper_container_payload_disables_autoremove_and_forwards_log_env(
         Some(&json!(false))
     );
     assert_eq!(
+        default_payload.pointer("/HostConfig/RestartPolicy"),
+        Some(&json!({
+            "Name": "on-failure",
+            "MaximumRetryCount": 3
+        }))
+    );
+    assert_eq!(
+        default_payload.pointer("/Labels/io.strmflow.role"),
+        Some(&json!("docker-self-update-helper"))
+    );
+    assert_eq!(
+        default_payload.pointer("/Labels/io.strmflow.target-container-id"),
+        Some(&json!("cid_old_123456"))
+    );
+    assert_eq!(
         default_payload.get("Env"),
         Some(&json!([
             "STRMFLOW_LOG_FORMAT=text",
@@ -523,6 +538,30 @@ fn test_build_helper_container_payload_disables_autoremove_and_forwards_log_env(
             "STRMFLOW_LOG_FORMAT=text",
             "STRMFLOW_LOG_LEVEL=info"
         ]))
+    );
+}
+
+#[test]
+fn test_derive_original_name_from_rollback() {
+    assert_eq!(
+        docker::derive_original_name_from_rollback("/strmflow-rollback-deadbeef1234"),
+        Some("strmflow")
+    );
+    assert_eq!(
+        docker::derive_original_name_from_rollback("my-app-rollback-0123456789abcdef"),
+        Some("my-app")
+    );
+    assert_eq!(
+        docker::derive_original_name_from_rollback("/strmflow"),
+        None
+    );
+    assert_eq!(
+        docker::derive_original_name_from_rollback("-rollback-abc123"),
+        None
+    );
+    assert_eq!(
+        docker::derive_original_name_from_rollback("strmflow-rollback-"),
+        None
     );
 }
 
@@ -684,6 +723,8 @@ mod docker_mock_socket_tests {
             health_poll_interval: Duration::ZERO,
             health_max_attempts: 3,
             no_healthcheck_consecutive_checks: 3,
+            stop_inspect_timeout: Duration::from_secs(5),
+            create_timeout: Duration::from_secs(5),
         }
     }
 
@@ -868,7 +909,9 @@ mod docker_mock_socket_tests {
         assert!(server_running
             .recorded()
             .iter()
-            .all(|r| !r.path.contains("/rename") && !r.path.contains("/create")));
+            .all(|r| !r.path.contains("/rename")
+                && !r.path.contains("/create")
+                && !r.path.contains("/start")));
 
         // Case C: stop returns 304 (already stopped) and inspect confirms Running == false.
         let server_304 = MockDockerServer::start(Arc::new(|req| {
@@ -929,6 +972,7 @@ mod docker_mock_socket_tests {
                         (204, Vec::new())
                     }
                     ("POST", "/containers/create?name=strmflow") => (201, body_clone.clone()),
+                    ("GET", "/containers/strmflow/json") => (404, b"no such container".to_vec()),
                     ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
                     other => panic!("unexpected request in {}: {:?}", label, other),
                 }
@@ -1299,6 +1343,7 @@ mod docker_mock_socket_tests {
                     (204, Vec::new())
                 }
                 ("POST", "/containers/create?name=strmflow") => (500, b"create failure".to_vec()),
+                ("GET", "/containers/strmflow/json") => (404, b"no such container".to_vec()),
                 ("POST", "/containers/oldcid123456/rename?name=strmflow") => {
                     (500, b"rename conflict".to_vec())
                 }
@@ -1450,6 +1495,7 @@ mod docker_mock_socket_tests {
                     ("POST", "/containers/create?name=strmflow") => {
                         (500, b"create failure".to_vec())
                     }
+                    ("GET", "/containers/strmflow/json") => (404, b"no such container".to_vec()),
                     ("POST", "/containers/oldcid123456/rename?name=strmflow") => {
                         if fail_rename {
                             (409, b"name already in use".to_vec())
@@ -2188,6 +2234,589 @@ mod docker_mock_socket_tests {
             "StartPeriod should allow starting container to become healthy after base attempts",
         );
         assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 6);
+    }
+
+    #[derive(Clone)]
+    struct TestLogWriter(Arc<Mutex<Vec<u8>>>);
+
+    struct TestLogGuard(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for TestLogGuard {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TestLogWriter {
+        type Writer = TestLogGuard;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            TestLogGuard(Arc::clone(&self.0))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_helper_restarts_container_on_post_stop_inspect_non_200_and_bad_json() {
+        use tracing::instrument::WithSubscriber;
+
+        for (label, inspect_resp) in [
+            ("non_200", (500u16, b"inspect unavailable".to_vec())),
+            ("malformed_json", (200u16, b"{bad-json".to_vec())),
+        ] {
+            let inspect_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let inspect_calls_srv = Arc::clone(&inspect_calls);
+            let resp_clone = inspect_resp.clone();
+            let server = MockDockerServer::start(Arc::new(move |req| {
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("GET", "/containers/oldcid123456/json") => {
+                        let call =
+                            inspect_calls_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if call == 0 {
+                            (
+                                200,
+                                serde_json::to_vec(&multi_network_inspect(true)).unwrap(),
+                            )
+                        } else {
+                            resp_clone.clone()
+                        }
+                    }
+                    ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                    ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
+                    other => panic!("unexpected request in {}: {:?}", label, other),
+                }
+            }))
+            .await;
+
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .with_writer(TestLogWriter(Arc::clone(&captured)))
+                .finish();
+
+            let err = docker::run_docker_self_update_helper_with_timings(
+                &server.socket_str(),
+                "oldcid123456",
+                "ghcr.io/ringopipe/strmflow:latest",
+                fast_timings(),
+            )
+            .with_subscriber(subscriber)
+            .await
+            .expect_err("post-stop inspect error must fail after restarting container");
+
+            assert!(
+                err.to_string().contains("已恢复原容器运行"),
+                "{}: expected restart confirmation in error, got: {}",
+                label,
+                err
+            );
+            assert!(
+                server
+                    .recorded()
+                    .iter()
+                    .any(|r| r.method == "POST" && r.path == "/containers/oldcid123456/start"),
+                "{}: must call restart_stopped_container",
+                label
+            );
+            let logs = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+            assert!(
+                logs.contains("recovery_state=\"old_container_restarted\"")
+                    || logs.contains("recovery_state=old_container_restarted"),
+                "{}: expected recovery_state log, got:\n{}",
+                label,
+                logs
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_helper_restarts_container_on_post_stop_inspect_timeout() {
+        use tracing::instrument::WithSubscriber;
+
+        let temp_dir = tempfile::tempdir().expect("create tempdir for timeout mock socket");
+        let socket_path = temp_dir.path().join("docker-timeout.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind timeout mock unix socket");
+        let sock_str = socket_path.to_string_lossy().to_string();
+        let recorded = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let recorded_srv = Arc::clone(&recorded);
+        let inspect_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let inspect_calls_srv = Arc::clone(&inspect_calls);
+
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let recorded = Arc::clone(&recorded_srv);
+                let inspect_calls = Arc::clone(&inspect_calls_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let path = parts.next().unwrap_or("").to_string();
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push((method.clone(), path.clone()));
+
+                    match (method.as_str(), path.as_str()) {
+                        ("GET", "/containers/oldcid123456/json") => {
+                            let call =
+                                inspect_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            if call == 0 {
+                                let body =
+                                    serde_json::to_vec(&multi_network_inspect(true)).unwrap();
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(resp.as_bytes()).await;
+                                let _ = stream.write_all(&body).await;
+                            } else {
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                            }
+                        }
+                        ("POST", "/containers/oldcid123456/stop?t=25")
+                        | ("POST", "/containers/oldcid123456/start") => {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                        other => panic!("unexpected timeout test request: {:?}", other),
+                    }
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(TestLogWriter(Arc::clone(&captured)))
+            .finish();
+
+        let mut timings = fast_timings();
+        timings.stop_inspect_timeout = Duration::from_millis(80);
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &sock_str,
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            timings,
+        )
+        .with_subscriber(subscriber)
+        .await
+        .expect_err("post-stop inspect timeout must fail after restarting container");
+
+        assert!(err.to_string().contains("已恢复原容器运行"), "got: {}", err);
+        assert!(recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, p)| m == "POST" && p == "/containers/oldcid123456/start"));
+        let logs = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+        assert!(
+            logs.contains("old_container_restarted"),
+            "expected recovery_state in logs, got:\n{}",
+            logs
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_helper_cleans_up_untracked_replacement_on_create_malformed_json() {
+        let untracked_deleted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let deleted_srv = Arc::clone(&untracked_deleted);
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                ("POST", p)
+                    if p.starts_with(
+                        "/containers/oldcid123456/rename?name=strmflow%2Drollback%2D",
+                    ) =>
+                {
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (201, b"{truncated".to_vec()),
+                ("GET", "/containers/strmflow/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "Id": "untracked_new_01",
+                        "Name": "/strmflow"
+                    }))
+                    .unwrap(),
+                ),
+                ("DELETE", "/containers/untracked%5Fnew%5F01?force=true") => {
+                    deleted_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/oldcid123456/rename?name=strmflow") => {
+                    if deleted_srv.load(std::sync::atomic::Ordering::SeqCst) {
+                        (204, Vec::new())
+                    } else {
+                        (409, b"name already in use".to_vec())
+                    }
+                }
+                ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &server.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect_err("malformed create JSON must fail and roll back cleanly");
+
+        assert!(err.to_string().contains("已自动回滚原容器"), "got: {}", err);
+        assert!(untracked_deleted.load(std::sync::atomic::Ordering::SeqCst));
+        let reqs = server.recorded();
+        let del_pos = reqs
+            .iter()
+            .position(|r| {
+                r.method == "DELETE" && r.path == "/containers/untracked%5Fnew%5F01?force=true"
+            })
+            .expect("untracked replacement must be deleted");
+        let rename_pos = reqs
+            .iter()
+            .position(|r| {
+                r.method == "POST" && r.path == "/containers/oldcid123456/rename?name=strmflow"
+            })
+            .expect("old container must be renamed back");
+        assert!(del_pos < rename_pos, "delete must precede rollback rename");
+    }
+
+    #[tokio::test]
+    async fn test_helper_cleans_up_untracked_replacement_on_create_timeout() {
+        let temp_dir = tempfile::tempdir().expect("create tempdir for create timeout mock socket");
+        let socket_path = temp_dir.path().join("docker-create-timeout.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind create timeout unix socket");
+        let sock_str = socket_path.to_string_lossy().to_string();
+        let untracked_deleted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let deleted_srv = Arc::clone(&untracked_deleted);
+
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let deleted = Arc::clone(&deleted_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let path = parts.next().unwrap_or("").to_string();
+
+                    let write_json = |status: u16, reason: &str, body: Vec<u8>| {
+                        let mut out = format!(
+                            "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            status,
+                            reason,
+                            body.len()
+                        )
+                        .into_bytes();
+                        out.extend_from_slice(&body);
+                        out
+                    };
+
+                    match (method.as_str(), path.as_str()) {
+                        ("GET", "/containers/oldcid123456/json") => {
+                            let body = serde_json::to_vec(&multi_network_inspect(false)).unwrap();
+                            let _ = stream.write_all(&write_json(200, "OK", body)).await;
+                        }
+                        ("POST", "/containers/oldcid123456/stop?t=25") => {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                        ("POST", p)
+                            if p.starts_with(
+                                "/containers/oldcid123456/rename?name=strmflow%2Drollback%2D",
+                            ) =>
+                        {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                        ("POST", "/containers/create?name=strmflow") => {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                        ("GET", "/containers/strmflow/json") => {
+                            let body = serde_json::to_vec(&json!({
+                                "Id": "untracked_timeout_02",
+                                "Name": "/strmflow"
+                            }))
+                            .unwrap();
+                            let _ = stream.write_all(&write_json(200, "OK", body)).await;
+                        }
+                        ("DELETE", "/containers/untracked%5Ftimeout%5F02?force=true") => {
+                            deleted.store(true, std::sync::atomic::Ordering::SeqCst);
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                        ("POST", "/containers/oldcid123456/rename?name=strmflow") => {
+                            if deleted.load(std::sync::atomic::Ordering::SeqCst) {
+                                let _ = stream
+                                    .write_all(
+                                        b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+                                    )
+                                    .await;
+                            } else {
+                                let _ = stream
+                                    .write_all(&write_json(
+                                        409,
+                                        "Conflict",
+                                        b"name already in use".to_vec(),
+                                    ))
+                                    .await;
+                            }
+                        }
+                        ("POST", "/containers/oldcid123456/start") => {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                        other => panic!("unexpected create timeout request: {:?}", other),
+                    }
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let mut timings = fast_timings();
+        timings.create_timeout = Duration::from_millis(80);
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &sock_str,
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            timings,
+        )
+        .await
+        .expect_err("create timeout must fail and roll back cleanly");
+
+        assert!(err.to_string().contains("已自动回滚原容器"), "got: {}", err);
+        assert!(untracked_deleted.load(std::sync::atomic::Ordering::SeqCst));
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_helper_reentry_cleans_up_rollback_when_replacement_is_healthy() {
+        let server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "Id": "oldcid123456",
+                        "Name": "/strmflow-rollback-deadbeef1234",
+                        "State": { "Running": false }
+                    }))
+                    .unwrap(),
+                ),
+                ("GET", "/containers/strmflow/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "Id": "newcidhealthy99",
+                        "Name": "/strmflow",
+                        "Config": { "Image": "ghcr.io/ringopipe/strmflow:latest" },
+                        "State": {
+                            "Running": true,
+                            "Health": { "Status": "healthy" }
+                        }
+                    }))
+                    .unwrap(),
+                ),
+                ("DELETE", "/containers/oldcid123456?force=true") => (204, Vec::new()),
+                other => panic!("unexpected healthy reentry request: {:?}", other),
+            }
+        }))
+        .await;
+
+        docker::run_docker_self_update_helper_with_timings(
+            &server.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect("reentry with healthy replacement should clean up rollback container and exit 0");
+
+        let reqs = server.recorded();
+        assert!(reqs
+            .iter()
+            .any(|r| r.method == "DELETE" && r.path == "/containers/oldcid123456?force=true"));
+        assert!(reqs.iter().all(|r| !r.path.contains("/rename")));
+    }
+
+    #[tokio::test]
+    async fn test_helper_reentry_rolls_back_when_replacement_unhealthy_or_missing() {
+        // Case 1: unhealthy replacement holds original name.
+        let server_unhealthy = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "Id": "oldcid123456",
+                        "Name": "/strmflow-rollback-deadbeef1234",
+                        "State": { "Running": false }
+                    }))
+                    .unwrap(),
+                ),
+                ("GET", "/containers/strmflow/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "Id": "badnewcid88",
+                        "Name": "/strmflow",
+                        "Config": { "Image": "ghcr.io/ringopipe/strmflow:latest" },
+                        "State": {
+                            "Running": true,
+                            "Health": { "Status": "unhealthy" }
+                        }
+                    }))
+                    .unwrap(),
+                ),
+                ("DELETE", "/containers/badnewcid88?force=true") => (204, Vec::new()),
+                ("POST", "/containers/oldcid123456/rename?name=strmflow") => (204, Vec::new()),
+                ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
+                other => panic!("unexpected unhealthy reentry request: {:?}", other),
+            }
+        }))
+        .await;
+
+        docker::run_docker_self_update_helper_with_timings(
+            &server_unhealthy.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect("reentry rollback with unhealthy replacement should recover and exit 0");
+
+        let reqs = server_unhealthy.recorded();
+        assert!(reqs
+            .iter()
+            .any(|r| r.method == "DELETE" && r.path == "/containers/badnewcid88?force=true"));
+        assert!(reqs.iter().any(|r| {
+            r.method == "POST" && r.path == "/containers/oldcid123456/rename?name=strmflow"
+        }));
+        assert!(reqs
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/containers/oldcid123456/start"));
+
+        // Case 2: original name is absent (404) after crash right after rename.
+        let server_absent = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "Id": "oldcid123456",
+                        "Name": "/strmflow-rollback-deadbeef1234",
+                        "State": { "Running": false }
+                    }))
+                    .unwrap(),
+                ),
+                ("GET", "/containers/strmflow/json") => (404, b"no such container".to_vec()),
+                ("POST", "/containers/oldcid123456/rename?name=strmflow") => (204, Vec::new()),
+                ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
+                other => panic!("unexpected absent reentry request: {:?}", other),
+            }
+        }))
+        .await;
+
+        docker::run_docker_self_update_helper_with_timings(
+            &server_absent.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect("reentry rollback with absent replacement should recover and exit 0");
+
+        let absent_reqs = server_absent.recorded();
+        assert!(absent_reqs.iter().any(|r| {
+            r.method == "POST" && r.path == "/containers/oldcid123456/rename?name=strmflow"
+        }));
+        assert!(absent_reqs
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/containers/oldcid123456/start"));
+    }
+
+    #[tokio::test]
+    async fn test_guard_blocks_restarting_helper_and_inspect_treats_restarting_as_active() {
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_123456".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "Id": "sha256:newimage0009" })).unwrap(),
+                ),
+                ("GET", "/containers/json?all=1") => (
+                    200,
+                    serde_json::to_vec(&json!([
+                        {
+                            "Id": "restarting_helper_1",
+                            "Names": ["/strmflow-updater-restarting"],
+                            "State": "restarting"
+                        }
+                    ]))
+                    .unwrap(),
+                ),
+                ("GET", "/containers/restarting%5Fhelper%5F1/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "State": {
+                            "Running": false,
+                            "Restarting": true,
+                            "ExitCode": 1
+                        }
+                    }))
+                    .unwrap(),
+                ),
+                other => panic!("unexpected restarting guard request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::trigger_docker_socket_self_update(
+            &server.socket_str(),
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+        )
+        .await
+        .expect_err("restarting helper must block concurrent self-update");
+        assert!(err.to_string().contains("上一次自更新助手仍在收尾健康检查"));
+
+        let exited =
+            docker::inspect_helper_container_exited(&server.socket_str(), "restarting_helper_1")
+                .await;
+        assert_eq!(
+            exited, None,
+            "restarting helper must not be reported as exited"
+        );
     }
 
     #[tokio::test]
