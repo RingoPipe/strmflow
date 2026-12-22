@@ -60,6 +60,7 @@ pub(super) enum IntegrationOutcome {
     Network,
     AppError,
     PolicyBlocked,
+    Aborted,
 }
 
 impl IntegrationOutcome {
@@ -72,6 +73,7 @@ impl IntegrationOutcome {
             Self::Network => "network",
             Self::AppError => "app_error",
             Self::PolicyBlocked => "policy_blocked",
+            Self::Aborted => "aborted",
         }
     }
 }
@@ -90,6 +92,19 @@ impl PendingMeasurement {
             record_integration_request(
                 self.target.as_str(),
                 outcome.as_str(),
+                self.started.elapsed(),
+            );
+        }
+    }
+}
+
+impl Drop for PendingMeasurement {
+    fn drop(&mut self) {
+        if !self.recorded {
+            self.recorded = true;
+            record_integration_request(
+                self.target.as_str(),
+                IntegrationOutcome::Aborted.as_str(),
                 self.started.elapsed(),
             );
         }
@@ -142,29 +157,26 @@ pub(super) async fn send_measured_deferred(
     target: IntegrationTarget,
     req: RequestBuilder,
 ) -> std::result::Result<(Response, Option<PendingMeasurement>), reqwest::Error> {
-    let started = Instant::now();
+    let pending = PendingMeasurement {
+        target,
+        started: Instant::now(),
+        recorded: false,
+    };
     match req.send().await {
         Ok(resp) => {
             let defer_status = resp.status().is_success()
                 || (target == IntegrationTarget::MountProbe && resp.status().is_redirection());
             if defer_status {
-                Ok((
-                    resp,
-                    Some(PendingMeasurement {
-                        target,
-                        started,
-                        recorded: false,
-                    }),
-                ))
+                Ok((resp, Some(pending)))
             } else {
                 let outcome = classify_http_status(resp.status());
-                record_integration_request(target.as_str(), outcome.as_str(), started.elapsed());
+                pending.record(outcome);
                 Ok((resp, None))
             }
         }
         Err(err) => {
             let outcome = classify_reqwest_error(&err);
-            record_integration_request(target.as_str(), outcome.as_str(), started.elapsed());
+            pending.record(outcome);
             Err(err)
         }
     }
