@@ -5,7 +5,7 @@ use super::media::{
 use parking_lot::Mutex;
 use regex::{Regex, RegexBuilder};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 const MAX_TEMPLATE_LEN: usize = 1024;
@@ -83,7 +83,39 @@ pub struct MpTemplateParseResult {
 enum TemplateNode {
     Literal(String),
     Var(String),
-    Optional(Vec<TemplateNode>),
+    Conditional {
+        branches: Vec<Vec<TemplateNode>>,
+        has_else: bool,
+    },
+}
+
+struct ConditionalFrame {
+    branches: Vec<Vec<TemplateNode>>,
+    current_branch: Vec<TemplateNode>,
+    has_else: bool,
+}
+
+fn active_branch_mut<'a>(
+    root: &'a mut Vec<TemplateNode>,
+    cond_stack: &'a mut [ConditionalFrame],
+) -> &'a mut Vec<TemplateNode> {
+    if let Some(frame) = cond_stack.last_mut() {
+        &mut frame.current_branch
+    } else {
+        root
+    }
+}
+
+fn push_conditional_node(
+    target: &mut Vec<TemplateNode>,
+    mut branches: Vec<Vec<TemplateNode>>,
+    current_branch: Vec<TemplateNode>,
+    has_else: bool,
+) {
+    branches.push(current_branch);
+    if branches.iter().any(|b| !b.is_empty()) {
+        target.push(TemplateNode::Conditional { branches, has_else });
+    }
 }
 
 fn strip_jinja_trim_markers(inner: &str) -> &str {
@@ -156,7 +188,8 @@ fn extract_filename_template(raw: &str) -> String {
 }
 
 fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
-    let mut stack: Vec<Vec<TemplateNode>> = vec![Vec::new()];
+    let mut root: Vec<TemplateNode> = Vec::new();
+    let mut cond_stack: Vec<ConditionalFrame> = Vec::new();
     let mut rest = input;
     while !rest.is_empty() {
         let next_var = rest.find("{{");
@@ -168,22 +201,19 @@ fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
             (None, None) => None,
         };
         let Some(pos) = next_pos else {
-            if let Some(top) = stack.last_mut() {
-                top.push(TemplateNode::Literal(rest.to_string()));
-            }
+            active_branch_mut(&mut root, &mut cond_stack)
+                .push(TemplateNode::Literal(rest.to_string()));
             break;
         };
         if pos > 0 {
-            if let Some(top) = stack.last_mut() {
-                top.push(TemplateNode::Literal(rest[..pos].to_string()));
-            }
+            active_branch_mut(&mut root, &mut cond_stack)
+                .push(TemplateNode::Literal(rest[..pos].to_string()));
             rest = &rest[pos..];
         }
         if rest.starts_with("{{") {
             let Some(end) = rest.find("}}") else {
-                if let Some(top) = stack.last_mut() {
-                    top.push(TemplateNode::Literal(rest.to_string()));
-                }
+                active_branch_mut(&mut root, &mut cond_stack)
+                    .push(TemplateNode::Literal(rest.to_string()));
                 break;
             };
             let expr = strip_jinja_trim_markers(&rest[2..end]);
@@ -196,53 +226,54 @@ fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
                 .unwrap_or(expr)
                 .trim();
             if !var_name.is_empty() {
-                if let Some(top) = stack.last_mut() {
-                    top.push(TemplateNode::Var(var_name.to_string()));
-                }
+                active_branch_mut(&mut root, &mut cond_stack)
+                    .push(TemplateNode::Var(var_name.to_string()));
             }
             rest = &rest[end + 2..];
         } else if rest.starts_with("{%") {
             let Some(end) = rest.find("%}") else {
-                if let Some(top) = stack.last_mut() {
-                    top.push(TemplateNode::Literal(rest.to_string()));
-                }
+                active_branch_mut(&mut root, &mut cond_stack)
+                    .push(TemplateNode::Literal(rest.to_string()));
                 break;
             };
             let tag = strip_jinja_trim_markers(&rest[2..end]);
             let low = tag.to_ascii_lowercase();
             if low.starts_with("if ") || low.starts_with("if(") {
-                stack.push(Vec::new());
-            } else if low.starts_with("elif ") || low == "else" {
-                // Keep primary branch optional and discard alternative branch text inside the same block.
-                if stack.len() > 1 {
-                    let branch = stack.pop().unwrap_or_default();
-                    if let Some(parent) = stack.last_mut() {
-                        if !branch.is_empty() {
-                            parent.push(TemplateNode::Optional(branch));
-                        }
-                    }
-                    stack.push(Vec::new());
+                cond_stack.push(ConditionalFrame {
+                    branches: Vec::new(),
+                    current_branch: Vec::new(),
+                    has_else: false,
+                });
+            } else if low.starts_with("elif ") || low.starts_with("elif(") {
+                if let Some(frame) = cond_stack.last_mut() {
+                    let finished = std::mem::take(&mut frame.current_branch);
+                    frame.branches.push(finished);
                 }
-            } else if low.starts_with("endif") && stack.len() > 1 {
-                let branch = stack.pop().unwrap_or_default();
-                if let Some(parent) = stack.last_mut() {
-                    if !branch.is_empty() {
-                        parent.push(TemplateNode::Optional(branch));
-                    }
+            } else if low == "else" {
+                if let Some(frame) = cond_stack.last_mut() {
+                    let finished = std::mem::take(&mut frame.current_branch);
+                    frame.branches.push(finished);
+                    frame.has_else = true;
+                }
+            } else if low.starts_with("endif") {
+                if let Some(frame) = cond_stack.pop() {
+                    let parent = active_branch_mut(&mut root, &mut cond_stack);
+                    push_conditional_node(
+                        parent,
+                        frame.branches,
+                        frame.current_branch,
+                        frame.has_else,
+                    );
                 }
             }
             rest = &rest[end + 2..];
         }
     }
-    while stack.len() > 1 {
-        let dangling = stack.pop().unwrap_or_default();
-        if let Some(parent) = stack.last_mut() {
-            if !dangling.is_empty() {
-                parent.push(TemplateNode::Optional(dangling));
-            }
-        }
+    while let Some(frame) = cond_stack.pop() {
+        let parent = active_branch_mut(&mut root, &mut cond_stack);
+        push_conditional_node(parent, frame.branches, frame.current_branch, false);
     }
-    stack.pop().unwrap_or_default()
+    root
 }
 
 fn canonical_var_key(raw: &str) -> Option<&'static str> {
@@ -347,12 +378,19 @@ fn is_auto_optional_slot(canon: &str) -> bool {
 fn emit_var_pattern(
     canon: &'static str,
     last_char: Option<char>,
-    used_groups: &mut HashSet<&'static str>,
+    group_counts: &mut HashMap<&'static str, usize>,
     out: &mut String,
 ) {
     let pat = pattern_for_var(canon, last_char);
-    if canon != "ignored" && used_groups.insert(canon) {
-        out.push_str(&format!("(?P<{}>{})", canon, pat));
+    if canon != "ignored" {
+        let count = group_counts.entry(canon).or_insert(0);
+        let idx = *count;
+        *count += 1;
+        if idx == 0 {
+            out.push_str(&format!("(?P<{}>{})", canon, pat));
+        } else {
+            out.push_str(&format!("(?P<{}__{}>{})", canon, idx, pat));
+        }
     } else {
         out.push_str(&format!("(?:{})", pat));
     }
@@ -360,7 +398,7 @@ fn emit_var_pattern(
 
 fn emit_nodes(
     nodes: &[TemplateNode],
-    used_groups: &mut HashSet<&'static str>,
+    group_counts: &mut HashMap<&'static str, usize>,
     out: &mut String,
     last_char: &mut Option<char>,
     inside_optional: bool,
@@ -387,7 +425,7 @@ fn emit_nodes(
                     let sep_last = sep.chars().last();
                     out.push_str("(?:");
                     out.push_str(&regex::escape(sep));
-                    emit_var_pattern(canon, sep_last, used_groups, out);
+                    emit_var_pattern(canon, sep_last, group_counts, out);
                     out.push_str(")?");
                     *last_char = None;
                     i += 2;
@@ -404,14 +442,34 @@ fn emit_nodes(
             }
             TemplateNode::Var(raw_name) => {
                 let canon = canonical_var_key(raw_name).unwrap_or("ignored");
-                emit_var_pattern(canon, *last_char, used_groups, out);
+                emit_var_pattern(canon, *last_char, group_counts, out);
                 *last_char = None;
             }
-            TemplateNode::Optional(children) => {
-                out.push_str("(?:");
-                let mut inner_last = *last_char;
-                emit_nodes(children, used_groups, out, &mut inner_last, true);
-                out.push_str(")?");
+            TemplateNode::Conditional { branches, has_else } => {
+                let non_empty: Vec<&[TemplateNode]> = branches
+                    .iter()
+                    .filter(|b| !b.is_empty())
+                    .map(Vec::as_slice)
+                    .collect();
+                if !non_empty.is_empty() {
+                    let any_empty = non_empty.len() < branches.len();
+                    let is_optional = !*has_else || any_empty;
+                    let entry_last = *last_char;
+                    out.push_str("(?:");
+                    for (branch_idx, branch) in non_empty.iter().enumerate() {
+                        if branch_idx > 0 {
+                            out.push('|');
+                        }
+                        let mut branch_last = entry_last;
+                        emit_nodes(branch, group_counts, out, &mut branch_last, true);
+                    }
+                    out.push(')');
+                    if is_optional {
+                        out.push('?');
+                    } else {
+                        *last_char = None;
+                    }
+                }
             }
         }
         i += 1;
@@ -423,12 +481,12 @@ fn compile_filename_template_uncached(filename_tpl: &str) -> Option<Arc<Regex>> 
     if nodes.is_empty() {
         return None;
     }
-    let mut used_groups = HashSet::new();
+    let mut group_counts = HashMap::new();
     let mut pattern = String::from("^");
     let mut last_char = None;
     emit_nodes(
         &nodes,
-        &mut used_groups,
+        &mut group_counts,
         &mut pattern,
         &mut last_char,
         false,
@@ -471,6 +529,48 @@ fn extract_stem(path_or_name: &str) -> &str {
     strip_known_media_extension(file_name)
 }
 
+fn format_season_episode_parts(season_raw: &str, episode_raw: &str) -> String {
+    let format_part = |raw: &str, prefix_char: char, allow_ep_prefix: bool| -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let rest = if allow_ep_prefix {
+            trimmed
+                .strip_prefix("EP")
+                .or_else(|| trimmed.strip_prefix("Ep"))
+                .or_else(|| trimmed.strip_prefix("eP"))
+                .or_else(|| trimmed.strip_prefix("ep"))
+                .or_else(|| trimmed.strip_prefix('E'))
+                .or_else(|| trimmed.strip_prefix('e'))
+                .unwrap_or(trimmed)
+        } else {
+            trimmed
+                .strip_prefix(prefix_char)
+                .or_else(|| trimmed.strip_prefix(prefix_char.to_ascii_lowercase()))
+                .unwrap_or(trimmed)
+        }
+        .trim();
+        if rest.is_empty() {
+            return String::new();
+        }
+        if let Ok(num) = rest.parse::<u32>() {
+            format!("{}{:02}", prefix_char, num)
+        } else {
+            format!("{}{}", prefix_char, rest.to_ascii_uppercase())
+        }
+    };
+
+    let season = format_part(season_raw, 'S', false);
+    let episode = format_part(episode_raw, 'E', true);
+    match (season.is_empty(), episode.is_empty()) {
+        (false, false) => format!("{}{}", season, episode),
+        (true, false) => episode,
+        (false, true) => season,
+        (true, true) => String::new(),
+    }
+}
+
 fn try_apply_template(
     template: &str,
     stem: &str,
@@ -479,14 +579,30 @@ fn try_apply_template(
     let caps = re.captures(stem)?;
 
     let cap_str = |name: &str| -> String {
-        caps.name(name)
-            .map(|m| m.as_str().trim().to_string())
-            .unwrap_or_default()
+        let prefix = format!("{}__", name);
+        for group_name in re.capture_names().flatten() {
+            let matches_key = group_name == name
+                || group_name.strip_prefix(&prefix).is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                });
+            if matches_key {
+                if let Some(m) = caps.name(group_name) {
+                    let val = m.as_str().trim();
+                    if !val.is_empty() {
+                        return val.to_string();
+                    }
+                }
+            }
+        }
+        String::new()
     };
 
     let title = cap_str("title");
     let year = cap_str("year");
-    let season_episode = cap_str("season_episode").to_ascii_uppercase();
+    let mut season_episode = cap_str("season_episode").to_ascii_uppercase();
+    if season_episode.is_empty() {
+        season_episode = format_season_episode_parts(&cap_str("season"), &cap_str("episode"));
+    }
 
     let mut specs = ParsedMediaSpecs::default();
     for field in [
@@ -560,7 +676,9 @@ fn template_mentions_var(template: &str, expected: &str) -> bool {
     fn walk(nodes: &[TemplateNode], expected: &str) -> bool {
         nodes.iter().any(|n| match n {
             TemplateNode::Var(raw) => canonical_var_key(raw) == Some(expected),
-            TemplateNode::Optional(children) => walk(children, expected),
+            TemplateNode::Conditional { branches, .. } => {
+                branches.iter().any(|b| walk(b, expected))
+            }
             TemplateNode::Literal(_) => false,
         })
     }
@@ -578,7 +696,9 @@ fn try_anchor_guided_template(
     static RE_SE: OnceLock<Regex> = OnceLock::new();
     static RE_YEAR_PAREN: OnceLock<Regex> = OnceLock::new();
 
-    if template_mentions_var(template, "season_episode") {
+    if template_mentions_var(template, "season_episode")
+        || (template_mentions_var(template, "season") && template_mentions_var(template, "episode"))
+    {
         let re_se = RE_SE.get_or_init(|| {
             Regex::new(r"(?i)(?:^|[^a-z0-9])(s\d{1,2}e\d{1,4}(?:[-~]e?\d{1,4})?)(?:[^a-z0-9]|$)")
                 .unwrap()
@@ -850,7 +970,7 @@ mod tests {
                 release_summary: None,
             };
 
-        // 1. MP template configured: skips duplicate 1080p already in episode_label
+        // MP template configured: skips duplicate 1080p already in episode_label.
         let rec_mp = make_rec(
             "added",
             "S01E10 · 1080p",
@@ -872,7 +992,7 @@ mod tests {
             Some("简繁特效 · Crunchyroll@Nest")
         );
 
-        // 2. Unconfigured MP templates: falls back to built-in regex parser
+        // Unconfigured MP templates: falls back to built-in regex parser.
         let rec_fallback = make_rec(
             "added",
             "S01E10 · 1080p",
@@ -883,21 +1003,21 @@ mod tests {
             Some("WEB-DL · Crunchyroll")
         );
 
-        // 3. Movie without resolution in episode_label includes resolution in summary
+        // Movie without resolution in episode_label includes resolution in summary.
         let rec_movie = make_rec("added", "", "Dune (2024) 2160p.REMUX.DV.WiKi.mkv");
         assert_eq!(
             build_activity_release_summary(&rec_movie, "", "").as_deref(),
             Some("2160p · REMUX · DoVi · WiKi")
         );
 
-        // 4. Folder deletion returns None so directory name stays intact
+        // Folder deletion returns None so directory name stays intact.
         let rec_folder = make_rec("folder_deleted", "", "Season 7");
         assert_eq!(
             build_activity_release_summary(&rec_folder, P_SERVER_MOVIE_TPL, P_SERVER_TV_TPL),
             None
         );
 
-        // 5. Plain filename without recognizable specs returns None for frontend dedup fallback
+        // Plain filename without recognizable specs returns None for frontend dedup fallback.
         let rec_plain = make_rec("added", "", "extras.mkv");
         assert_eq!(build_activity_release_summary(&rec_plain, "", ""), None);
     }
@@ -1118,5 +1238,117 @@ mod tests {
         assert_eq!(res.0.source, "WEB-DL");
         assert_eq!(res.0.video_codec, "HEVC");
         assert_eq!(res.0.release_group, "VCB-Studio");
+    }
+
+    #[test]
+    fn test_mp_template_composes_separate_season_and_episode_tokens() {
+        let split_tpl =
+            "{{title}} - S{{season}} - E{{episode}} {{videoFormat}}.{{releaseGroup}}{{fileExt}}";
+        let res = parse_media_specs_with_templates(
+            "葬送的芙莉莲 - S1 - E5 1080p.VCB-Studio.mkv",
+            "episode",
+            "",
+            split_tpl,
+        );
+        assert_eq!(res.matched_by, "tv_template");
+        assert_eq!(res.title, "葬送的芙莉莲");
+        assert_eq!(res.season_episode, "S01E05");
+        assert_eq!(res.specs.resolution, "1080p");
+        assert_eq!(res.specs.release_group, "VCB-Studio");
+
+        // Minimal template without specs or year still matches when season and episode compose.
+        let minimal_tpl = "{{title}} {{season}} {{episode}}{{fileExt}}";
+        let minimal =
+            parse_media_specs_with_templates("One Piece s2 EP105.strm", "episode", "", minimal_tpl);
+        assert_eq!(minimal.matched_by, "tv_template");
+        assert_eq!(minimal.title, "One Piece");
+        assert_eq!(minimal.season_episode, "S02E105");
+
+        let ep_only_tpl = "{{title}} - {{episode}}{{fileExt}}";
+        let ep_only =
+            parse_media_specs_with_templates("OVA Special - E9.mkv", "episode", "", ep_only_tpl);
+        assert_eq!(ep_only.matched_by, "tv_template");
+        assert_eq!(ep_only.season_episode, "E09");
+
+        let season_only_tpl = "{{title}} Season {{season}}{{fileExt}}";
+        let season_only = parse_media_specs_with_templates(
+            "Arc Pack Season 3.mkv",
+            "episode",
+            "",
+            season_only_tpl,
+        );
+        assert_eq!(season_only.matched_by, "tv_template");
+        assert_eq!(season_only.season_episode, "S03");
+    }
+
+    #[test]
+    fn test_mp_template_handles_if_elif_else_alternation_and_duplicate_captures() {
+        let branch_tpl = "{% if cn_title %}CN_{{title}}{% elif(en_title) %}EN_{{en_title}}{% else %}ALT_{{original_title}}{% endif %} ({{year}}) {{videoFormat}}{% if releaseGroup %}.{{releaseGroup}}{% elif(team) %}-{{team}}{% else %}.PROPER{% endif %}{{fileExt}}";
+
+        let branch_if = parse_media_specs_with_templates(
+            "CN_沙丘 (2024) 2160p.WiKi.mkv",
+            "movie",
+            branch_tpl,
+            "",
+        );
+        assert_eq!(branch_if.matched_by, "movie_template");
+        assert_eq!(branch_if.title, "沙丘");
+        assert_eq!(branch_if.year, "2024");
+        assert_eq!(branch_if.specs.resolution, "2160p");
+        assert_eq!(branch_if.specs.release_group, "WiKi");
+
+        let branch_elif = parse_media_specs_with_templates(
+            "EN_Dune (2024) 1080p-VCB-Studio.mkv",
+            "movie",
+            branch_tpl,
+            "",
+        );
+        assert_eq!(branch_elif.matched_by, "movie_template");
+        assert_eq!(branch_elif.title, "Dune");
+        assert_eq!(branch_elif.specs.resolution, "1080p");
+        assert_eq!(branch_elif.specs.release_group, "VCB-Studio");
+
+        let branch_else = parse_media_specs_with_templates(
+            "ALT_Dune Part Two (2024) 1080p.PROPER.mkv",
+            "movie",
+            branch_tpl,
+            "",
+        );
+        assert_eq!(branch_else.matched_by, "movie_template");
+        assert_eq!(branch_else.title, "Dune Part Two");
+        assert_eq!(branch_else.specs.resolution, "1080p");
+        assert_eq!(branch_else.specs.release_group, "");
+
+        // Required alternation with else does not match when every branch is omitted.
+        assert!(try_apply_template(branch_tpl, " (2024) 1080p.PROPER").is_none());
+
+        // Optional alternation without else still matches when omitted.
+        let opt_elif_tpl = "{{title}} ({{year}}){% if resourceType %}.{{resourceType}}{% elif(videoCodec) %}-{{videoCodec}}{% endif %}{{fileExt}}";
+        let omitted =
+            parse_media_specs_with_templates("Interstellar (2014).mkv", "movie", opt_elif_tpl, "");
+        assert_eq!(omitted.matched_by, "movie_template");
+        assert_eq!(omitted.title, "Interstellar");
+        assert_eq!(omitted.year, "2014");
+
+        // Empty branch inside if/else stays valid and acts as optional.
+        let empty_branch_tpl =
+            "{{title}} ({{year}}) {{videoFormat}}{% if raw %}{% else %}.{{releaseGroup}}{% endif %}{{fileExt}}";
+        let with_group = parse_media_specs_with_templates(
+            "Interstellar (2014) 2160p.WiKi.mkv",
+            "movie",
+            empty_branch_tpl,
+            "",
+        );
+        assert_eq!(with_group.matched_by, "movie_template");
+        assert_eq!(with_group.specs.release_group, "WiKi");
+
+        let without_group = parse_media_specs_with_templates(
+            "Interstellar (2014) 2160p.mkv",
+            "movie",
+            empty_branch_tpl,
+            "",
+        );
+        assert_eq!(without_group.matched_by, "movie_template");
+        assert_eq!(without_group.specs.release_group, "");
     }
 }

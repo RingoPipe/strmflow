@@ -8,6 +8,7 @@ import type {
   EmbyServerConfig,
   EmbyTestResult,
   MoviePilotTestResult,
+  MpTemplateParseResult,
 } from '../../types';
 import { installFetchRouter, jsonResponse, makeConfig } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
@@ -653,5 +654,145 @@ describe('useEmbyPluginState', () => {
       'Emby [Emby Bad] 刷新失败: connection refused',
     ]);
     expect(notify).toHaveBeenCalledWith('error', '部分服务器刷新失败（1 台失败），请查看下方日志');
+  });
+
+  it('aborts stale and post-unmount testMpConnection and testMpParse requests', async () => {
+    const config = makeConfig();
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+    const notify = vi.fn();
+
+    const connSignals: Array<AbortSignal | undefined> = [];
+    const connResolvers: Array<(res: MoviePilotTestResult) => void> = [];
+    const connRejectors: Array<(err: unknown) => void> = [];
+    vi.spyOn(integrationsApi, 'testMoviePilot').mockImplementation((_cfg, opts) => {
+      connSignals.push(opts?.signal);
+      return new Promise<MoviePilotTestResult>((resolve, reject) => {
+        connResolvers.push(resolve);
+        connRejectors.push(reject);
+      });
+    });
+
+    const parseSignals: Array<AbortSignal | undefined> = [];
+    const parseResolvers: Array<(res: MpTemplateParseResult) => void> = [];
+    vi.spyOn(integrationsApi, 'testMoviePilotParse').mockImplementation((_payload, opts) => {
+      parseSignals.push(opts?.signal);
+      return new Promise<MpTemplateParseResult>((resolve) => {
+        parseResolvers.push(resolve);
+      });
+    });
+
+    const makeParseResult = (title: string): MpTemplateParseResult => ({
+      matched_by: 'tv_template',
+      title,
+      year: '2025',
+      season_episode: 'S01E01',
+      quality: '1080p',
+      media_specs: '1080p',
+      specs: {
+        resolution: '1080p',
+        source: '',
+        video_codec: '',
+        hdr_range: '',
+        bit_depth: '',
+        audio_codec: '',
+        release_group: 'VCB-Studio',
+        language: '简繁内封',
+      },
+    });
+
+    const { result, unmount } = renderHook(
+      () => useEmbyPluginState({ config, onSaveConfig, notify }),
+      { wrapper }
+    );
+
+    // Overlapping testMpConnection aborts the first call and suppresses its late error.
+    let conn1!: Promise<void>;
+    let conn2!: Promise<void>;
+    act(() => {
+      conn1 = result.current.testMpConnection();
+    });
+    expect(result.current.testingMp).toBe(true);
+    expect(connSignals[0]?.aborted).toBe(false);
+
+    act(() => {
+      conn2 = result.current.testMpConnection();
+    });
+    expect(connSignals[0]?.aborted).toBe(true);
+    expect(connSignals[1]?.aborted).toBe(false);
+
+    await act(async () => {
+      connRejectors[0](new DOMException('Aborted', 'AbortError'));
+      await conn1;
+    });
+    expect(result.current.testingMp).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
+
+    await act(async () => {
+      connResolvers[1]({
+        connected: true,
+        message: 'MoviePilot 连接成功',
+        movie_rename_format: '',
+        tv_rename_format: '',
+      });
+      await conn2;
+    });
+    expect(result.current.testingMp).toBe(false);
+    expect(notify).toHaveBeenCalledWith('success', 'MoviePilot 连接成功');
+
+    // Overlapping testMpParse aborts the first call and ignores its stale parseResult.
+    let parse1!: Promise<void>;
+    let parse2!: Promise<void>;
+    act(() => {
+      parse1 = result.current.testMpParse('Old Sample S01E01.mkv', 'episode');
+    });
+    expect(result.current.testingParse).toBe(true);
+    expect(parseSignals[0]?.aborted).toBe(false);
+
+    act(() => {
+      parse2 = result.current.testMpParse('New Sample S01E02.mkv', 'episode');
+    });
+    expect(parseSignals[0]?.aborted).toBe(true);
+    expect(parseSignals[1]?.aborted).toBe(false);
+
+    await act(async () => {
+      parseResolvers[0](makeParseResult('Stale Show'));
+      await parse1;
+    });
+    expect(result.current.parseResult).toBeNull();
+    expect(result.current.testingParse).toBe(true);
+
+    await act(async () => {
+      parseResolvers[1](makeParseResult('Fresh Show'));
+      await parse2;
+    });
+    expect(result.current.testingParse).toBe(false);
+    expect(result.current.parseResult?.title).toBe('Fresh Show');
+
+    // Unmounting aborts in-flight connection and parse requests without post-unmount toasts.
+    notify.mockClear();
+    let conn3!: Promise<void>;
+    let parse3!: Promise<void>;
+    act(() => {
+      conn3 = result.current.testMpConnection();
+      parse3 = result.current.testMpParse('After Unmount S01E03.mkv', 'episode');
+    });
+    expect(connSignals[2]?.aborted).toBe(false);
+    expect(parseSignals[2]?.aborted).toBe(false);
+
+    unmount();
+    expect(connSignals[2]?.aborted).toBe(true);
+    expect(parseSignals[2]?.aborted).toBe(true);
+
+    await act(async () => {
+      connResolvers[2]({
+        connected: true,
+        message: 'Stale after unmount',
+        movie_rename_format: '',
+        tv_rename_format: '',
+      });
+      parseResolvers[2](makeParseResult('Stale after unmount'));
+      await Promise.all([conn3, parse3]);
+    });
+    expect(notify).not.toHaveBeenCalled();
   });
 });

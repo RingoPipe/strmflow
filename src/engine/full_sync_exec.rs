@@ -1939,7 +1939,7 @@ impl SyncCoordinator {
     ) -> Result<OrphanScanResult> {
         let expected_strm_count = state.expected_strm_paths.len();
         // CRITICAL: Never run orphan cleanup if cancelled midway, otherwise un-scanned
-        // existing STRMs would be falsely treated as orphans and deleted!
+        // existing STRMs would be falsely treated as orphans and deleted.
         if state.was_cancelled {
             self.record_cancelled_orphan_skip(task, &mut state.stats);
             return Ok(OrphanScanResult {
