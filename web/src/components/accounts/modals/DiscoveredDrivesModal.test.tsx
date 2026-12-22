@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { installFetchRouter, jsonResponse, makeDrive } from '../../../test/fixtures';
+import * as appDomainsStore from '../../../stores/appDomainsStore';
+import { getToasts } from '../../../stores/toastStore';
 import { DiscoveredDrivesModal, type DiscoveredDrivesData } from './DiscoveredDrivesModal';
 
 function renderModal(overrides: Partial<React.ComponentProps<typeof DiscoveredDrivesModal>> = {}) {
@@ -17,8 +19,9 @@ function renderModal(overrides: Partial<React.ComponentProps<typeof DiscoveredDr
   };
   const drives = [makeDrive({ drive_id: 'drv-existing', drive_name: 'Movies Drive' })];
   const onClose = vi.fn();
-  const onRefreshAll = vi.fn().mockResolvedValue(undefined);
-  const notify = vi.fn();
+  const onRefreshAll = vi
+    .spyOn(appDomainsStore, 'refreshAccountsDomain')
+    .mockResolvedValue(undefined);
 
   const view = render(
     <ConfirmProvider>
@@ -26,14 +29,12 @@ function renderModal(overrides: Partial<React.ComponentProps<typeof DiscoveredDr
         discovered={discovered}
         drives={drives}
         onClose={onClose}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
         {...overrides}
       />
     </ConfirmProvider>
   );
 
-  return { ...view, discovered, drives, onClose, onRefreshAll, notify };
+  return { ...view, discovered, drives, onClose, onRefreshAll };
 }
 
 describe('DiscoveredDrivesModal', () => {
@@ -79,7 +80,7 @@ describe('DiscoveredDrivesModal', () => {
       'POST /api/drives': (req) =>
         makeDrive({ drive_id: req.body.drive_id, drive_name: req.body.drive_name }),
     });
-    const { notify, onRefreshAll } = renderModal();
+    const { onRefreshAll } = renderModal();
 
     await user.click(screen.getByRole('button', { name: '一键添加全部' }));
 
@@ -87,7 +88,9 @@ describe('DiscoveredDrivesModal', () => {
       expect(calls).toHaveLength(2);
     });
     expect(calls.map((c) => c.body.drive_id)).toEqual(['drv-new-1', 'drv-new-2']);
-    expect(notify).toHaveBeenCalledWith('success', '已批量添加 2 个共享盘');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已批量添加 2 个共享盘' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
   });
 
@@ -102,7 +105,7 @@ describe('DiscoveredDrivesModal', () => {
         return { ok: true };
       },
     });
-    const { notify, onRefreshAll } = renderModal();
+    const { onRefreshAll } = renderModal();
 
     // Cancel confirmation -> no API call
     await user.click(screen.getByRole('button', { name: '移除' }));
@@ -118,7 +121,9 @@ describe('DiscoveredDrivesModal', () => {
       expect(calls).toHaveLength(1);
     });
     expect(calls[0]).toMatchObject({ method: 'DELETE', url: '/api/drives/drv-existing' });
-    expect(notify).toHaveBeenCalledWith('info', '已移除共享盘「Movies Drive」');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已移除共享盘「Movies Drive」' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
 
     // Confirm removal -> API error
@@ -127,7 +132,9 @@ describe('DiscoveredDrivesModal', () => {
     await user.click(screen.getByRole('button', { name: '确认移除' }));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('drive busy'));
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: expect.stringContaining('drive busy') })
+      );
     });
   });
 
@@ -149,7 +156,7 @@ describe('DiscoveredDrivesModal', () => {
           rejectSave = reject;
         }),
     });
-    const { notify, onRefreshAll } = renderModal();
+    const { onRefreshAll } = renderModal();
 
     const addButtons = screen.getAllByRole('button', { name: '添加' });
     await user.click(addButtons[0]);
@@ -162,7 +169,9 @@ describe('DiscoveredDrivesModal', () => {
     rejectSave(new Error('permission denied'));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'permission denied');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'permission denied' })
+      );
     });
     expect(onRefreshAll).not.toHaveBeenCalled();
     expect(screen.getAllByRole('button', { name: '添加' })).toHaveLength(2);
@@ -181,7 +190,7 @@ describe('DiscoveredDrivesModal', () => {
         return jsonResponse({ error: 'quota exceeded' }, 429);
       },
     });
-    const { notify, onRefreshAll } = renderModal();
+    const { onRefreshAll } = renderModal();
 
     await user.click(screen.getByRole('button', { name: '一键添加全部' }));
 
@@ -197,7 +206,12 @@ describe('DiscoveredDrivesModal', () => {
       expect(calls).toHaveLength(2);
       expect(onRefreshAll).toHaveBeenCalledTimes(1);
     });
-    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('成功 1 个，失败 1 个'));
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: expect.stringContaining('成功 1 个，失败 1 个'),
+      })
+    );
     expect(screen.getByRole('button', { name: '一键添加全部' })).toBeEnabled();
   });
 });

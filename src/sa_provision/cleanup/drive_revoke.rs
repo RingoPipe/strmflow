@@ -235,7 +235,10 @@ impl SaProvisionService {
                 });
             }
         }
-        gentle_throttle_sleep(450, 150).await;
+        if gentle_throttle_sleep(450, 150, ctx.ctrl.map(std::sync::Arc::as_ref)).await {
+            out.report.cancelled = true;
+            return false;
+        }
         true
     }
 }

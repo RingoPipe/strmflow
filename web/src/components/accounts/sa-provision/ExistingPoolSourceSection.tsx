@@ -13,7 +13,6 @@ interface ExistingPoolSourceSectionProps {
   loadingPoolEmails: boolean;
   onLoadExistingPoolEmails: (poolId: string) => void;
   groupEmail: string;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export function ExistingPoolSourceSection({
@@ -25,7 +24,6 @@ export function ExistingPoolSourceSection({
   loadingPoolEmails,
   onLoadExistingPoolEmails,
   groupEmail,
-  notify,
 }: ExistingPoolSourceSectionProps) {
   return (
     <div className="space-y-3">
@@ -60,11 +58,7 @@ export function ExistingPoolSourceSection({
       </FormRow>
       {poolEmailsPreview && (
         <div className="rounded-lg border border-border-default p-3 bg-white dark:bg-surface-canvas/60">
-          <CopySaEmailsBox
-            emails={poolEmailsPreview}
-            groupEmail={groupEmail.trim() || undefined}
-            notify={notify}
-          />
+          <CopySaEmailsBox emails={poolEmailsPreview} groupEmail={groupEmail.trim() || undefined} />
         </div>
       )}
     </div>

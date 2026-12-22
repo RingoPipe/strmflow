@@ -11,10 +11,8 @@ export function DirectSaCleanupModal({
   pools,
   drives,
   activeJobs = [],
-  onTriggerJobPoll,
   onClose,
   onCleaned,
-  notify,
 }: {
   open?: boolean;
   selectedSas: GoogleAccount[];
@@ -22,10 +20,8 @@ export function DirectSaCleanupModal({
   pools: AccountPool[];
   drives: DriveRecord[];
   activeJobs?: ActiveJob[];
-  onTriggerJobPoll?: () => void;
   onClose: () => void;
   onCleaned: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   return (
     <SaCleanupFlow
@@ -35,9 +31,7 @@ export function DirectSaCleanupModal({
       pools={pools}
       drives={drives}
       activeJobs={activeJobs}
-      onTriggerJobPoll={onTriggerJobPoll}
       onCleaned={onCleaned}
-      notify={notify}
       renderLayout={({ content, busy, report, handlePreview, handleExecute }) => (
         <Modal
           open={open}

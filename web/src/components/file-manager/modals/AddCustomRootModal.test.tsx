@@ -17,7 +17,7 @@ describe('AddCustomRootModal', () => {
 
     const { unmount } = render(
       <ConfirmProvider>
-        <AddCustomRootModal onClose={onCloseClean} onAdded={vi.fn()} notify={vi.fn()} />
+        <AddCustomRootModal onClose={onCloseClean} onAdded={vi.fn()} />
       </ConfirmProvider>
     );
 
@@ -29,7 +29,7 @@ describe('AddCustomRootModal', () => {
     const onCloseDirty = vi.fn();
     render(
       <ConfirmProvider>
-        <AddCustomRootModal onClose={onCloseDirty} onAdded={vi.fn()} notify={vi.fn()} />
+        <AddCustomRootModal onClose={onCloseDirty} onAdded={vi.fn()} />
       </ConfirmProvider>
     );
 
@@ -62,7 +62,6 @@ describe('AddCustomRootModal', () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     const onAdded = vi.fn();
-    const notify = vi.fn();
 
     let resolveAdd!: (value: FileManagerRoot) => void;
     vi.spyOn(fileManagerApi, 'fmAddRoot').mockImplementation(
@@ -74,7 +73,7 @@ describe('AddCustomRootModal', () => {
 
     render(
       <ConfirmProvider>
-        <AddCustomRootModal onClose={onClose} onAdded={onAdded} notify={notify} />
+        <AddCustomRootModal onClose={onClose} onAdded={onAdded} />
       </ConfirmProvider>
     );
 

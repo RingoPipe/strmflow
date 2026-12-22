@@ -5,6 +5,7 @@ import { makeFmEntry, makeMedium } from '../../test/fixtures';
 import type { FmEntry } from '../../types';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import { FilePaneTable } from './FilePaneTable';
+import { FilePaneProvider } from './context/FilePaneProvider';
 
 function makeController(overrides: Partial<FilePaneController> = {}): FilePaneController {
   const activeMedium = makeMedium();
@@ -21,7 +22,6 @@ function makeController(overrides: Partial<FilePaneController> = {}): FilePaneCo
     onAnyPaneShouldReload: vi.fn(),
     onMediaChanged: vi.fn().mockResolvedValue(undefined),
     onOpenAddRoot: vi.fn(),
-    notify: vi.fn(),
     selectedMediumId: activeMedium.id,
     setSelectedMediumId: vi.fn(),
     activeMedium,
@@ -148,12 +148,14 @@ describe('FilePaneTable', () => {
     );
 
     const { container } = render(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           displayedEntries: entries,
           entryCounts: { total: entries.length, folders: 0, files: entries.length },
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     const renderedDataRows = container.querySelectorAll('tbody tr[data-index]');
@@ -175,7 +177,7 @@ describe('FilePaneTable', () => {
     const toggleSelectAll = vi.fn();
 
     const { rerender } = render(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           displayedEntries: entries,
           selectedIds: new Set(['f1', 'f2']),
@@ -183,7 +185,9 @@ describe('FilePaneTable', () => {
           toggleSort,
           toggleSelectAll,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     const selectAllCheckbox = screen.getByRole('checkbox', { name: '全选当前目录' });
@@ -197,21 +201,25 @@ describe('FilePaneTable', () => {
     expect(toggleSort.mock.calls).toEqual([['name'], ['size'], ['modified_time']]);
 
     rerender(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           compact: true,
           displayedEntries: entries,
           toggleSort,
           toggleSelectAll,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
     expect(screen.queryByRole('button', { name: '修改时间' })).not.toBeInTheDocument();
   });
 
   it('renders loading skeletons when loading with no displayed entries', () => {
     const { container } = render(
-      <FilePaneTable ctrl={makeController({ loading: true, displayedEntries: [] })} />
+      <FilePaneProvider ctrl={makeController({ loading: true, displayedEntries: [] })}>
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     expect(container.querySelectorAll('tbody tr')).toHaveLength(5);
@@ -224,14 +232,16 @@ describe('FilePaneTable', () => {
     const onOpenAddRoot = vi.fn();
 
     const { rerender } = render(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           isMissingRoot: true,
           initializingRoot: false,
           handleInitMissingRoot,
           onOpenAddRoot,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     expect(screen.getByText('本地目录尚未创建')).toBeInTheDocument();
@@ -244,14 +254,16 @@ describe('FilePaneTable', () => {
     expect(onOpenAddRoot).toHaveBeenCalledTimes(1);
 
     rerender(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           isMissingRoot: true,
           initializingRoot: true,
           handleInitMissingRoot,
           onOpenAddRoot,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
     expect(screen.getByRole('button', { name: '正在创建...' })).toBeDisabled();
   });
@@ -261,24 +273,32 @@ describe('FilePaneTable', () => {
     const refreshCurrent = vi.fn().mockResolvedValue(undefined);
 
     const { rerender } = render(
-      <FilePaneTable
+      <FilePaneProvider
         ctrl={makeController({
           error: 'permission denied',
           displayedEntries: [],
           refreshCurrent,
         })}
-      />
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
     );
 
     expect(screen.getByText('目录列表加载失败，请检查权限或目录状态后重试。')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '重新加载' }));
     expect(refreshCurrent).toHaveBeenCalledWith(false);
 
-    rerender(<FilePaneTable ctrl={makeController({ displayedEntries: [], searchInput: '' })} />);
+    rerender(
+      <FilePaneProvider ctrl={makeController({ displayedEntries: [], searchInput: '' })}>
+        <FilePaneTable />
+      </FilePaneProvider>
+    );
     expect(screen.getByText('当前目录为空（右键可新建文件夹）')).toBeInTheDocument();
 
     rerender(
-      <FilePaneTable ctrl={makeController({ displayedEntries: [], searchInput: 'nonexistent' })} />
+      <FilePaneProvider ctrl={makeController({ displayedEntries: [], searchInput: 'nonexistent' })}>
+        <FilePaneTable />
+      </FilePaneProvider>
     );
     expect(screen.getByText('没有匹配的文件或文件夹')).toBeInTheDocument();
   });

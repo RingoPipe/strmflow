@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type {
+  AppConfig,
   EmbyServerConfig,
   EmbyTestResult,
   MoviePilotConfig,
@@ -11,10 +12,11 @@ import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { notify } from '../../stores/toastStore';
 import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
-import type { EmbyPluginPanelProps, EmbyPluginTab } from './embyPluginTypes';
+import type { EmbyPluginTab } from './embyPluginTypes';
 import {
   buildEmbyServerWebhookUrls,
   buildEmbyWebhookUrl,
@@ -38,8 +40,10 @@ const DEFAULT_MOVIEPILOT_CONFIG: MoviePilotConfig = {
 export function useEmbyPluginState({
   config,
   onSaveConfig,
-  notify,
-}: Pick<EmbyPluginPanelProps, 'config' | 'onSaveConfig' | 'notify'>) {
+}: {
+  config: AppConfig;
+  onSaveConfig: (next: AppConfig) => Promise<void>;
+}) {
   const [tab, setTab] = useState<EmbyPluginTab>('servers');
   const confirmDialog = useConfirm();
 

@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Columns2, FolderPlus, RefreshCw, PanelTop } from 'lucide-react';
-import type { DriveRecord, FmStorageMedium, SyncTask } from '../types';
+import type { FmStorageMedium } from '../types';
 import { isAbortError } from '../api/client';
 import { fileManagerApi } from '../api/filemanager';
+import { refreshConfig, useDrives, useTasks } from '../stores/appDomainsStore';
+import { notify } from '../stores/toastStore';
 import { LazyModalPresence } from './ui/LazyModalPresence';
 import { PageHeader } from './ui/PageHeader';
 import { Skeleton } from './ui/Status';
@@ -20,18 +22,9 @@ const addCustomRootModalLoader = createRetryableLazy(() =>
   }))
 );
 
-export const FileManagerPanel = memo(function FileManagerPanel({
-  tasks,
-  drives,
-  onRefreshConfig,
-  notify,
-}: {
-  tasks: SyncTask[];
-  drives: DriveRecord[];
-  onRefreshConfig?: () => Promise<void>;
-  onRefreshAll?: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
-}) {
+export const FileManagerPanel = memo(function FileManagerPanel() {
+  const drives = useDrives();
+  const tasks = useTasks();
   const workspaceHeadingId = useId();
   const [media, setMedia] = useState<FmStorageMedium[]>([]);
   const [loadingMedia, setLoadingMedia] = useState(true);
@@ -62,7 +55,7 @@ export const FileManagerPanel = memo(function FileManagerPanel({
         setLoadingMedia(false);
       }
     }
-  }, [notify]);
+  }, []);
 
   useEffect(() => {
     void loadMedia();
@@ -102,8 +95,8 @@ export const FileManagerPanel = memo(function FileManagerPanel({
   }, []);
 
   const handleMediaChanged = useCallback(async () => {
-    await Promise.all([loadMedia(), onRefreshConfig?.()]);
-  }, [loadMedia, onRefreshConfig]);
+    await Promise.all([loadMedia(), refreshConfig()]);
+  }, [loadMedia]);
 
   const handleRootAdded = useCallback(() => {
     void handleMediaChanged();
@@ -218,7 +211,6 @@ export const FileManagerPanel = memo(function FileManagerPanel({
               isActivePane={activePaneId === 'left'}
               onActivatePane={handleActivateLeftPane}
               media={media}
-              tasks={tasks}
               initialMediumId={defaultLeftId}
               compact={dualPane}
               peerLocation={dualPane ? rightLoc : null}
@@ -229,7 +221,6 @@ export const FileManagerPanel = memo(function FileManagerPanel({
               onAnyPaneShouldReload={triggerReloadBoth}
               onMediaChanged={handleMediaChanged}
               onOpenAddRoot={handleOpenAddRoot}
-              notify={notify}
             />
             {dualPane && (
               <div
@@ -257,7 +248,6 @@ export const FileManagerPanel = memo(function FileManagerPanel({
                 isActivePane={activePaneId === 'right'}
                 onActivatePane={handleActivateRightPane}
                 media={media}
-                tasks={tasks}
                 initialMediumId={defaultRightId}
                 compact={true}
                 peerLocation={leftLoc}
@@ -268,7 +258,6 @@ export const FileManagerPanel = memo(function FileManagerPanel({
                 onAnyPaneShouldReload={triggerReloadBoth}
                 onMediaChanged={handleMediaChanged}
                 onOpenAddRoot={handleOpenAddRoot}
-                notify={notify}
               />
             )}
           </div>
@@ -288,7 +277,6 @@ export const FileManagerPanel = memo(function FileManagerPanel({
                 open={open}
                 onClose={handleCloseAddRoot}
                 onAdded={handleRootAdded}
-                notify={notify}
               />
             )}
           />

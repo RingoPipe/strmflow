@@ -261,7 +261,6 @@ describe('TelegramTemplateStudioModal', () => {
     const user = userEvent.setup();
     const onApply = vi.fn();
     const onClose = vi.fn();
-    const notify = vi.fn();
 
     render(
       <TelegramTemplateStudioModal
@@ -271,7 +270,6 @@ describe('TelegramTemplateStudioModal', () => {
         telegramConfig={makeTelegramConfig()}
         onApply={onApply}
         onClose={onClose}
-        notify={notify}
       />
     );
 

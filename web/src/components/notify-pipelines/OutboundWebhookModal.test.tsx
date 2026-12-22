@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import type { OutboundWebhookConfig } from '../../types';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
+import { getToasts } from '../../stores/toastStore';
 import { OutboundWebhookModal } from './OutboundWebhookModal';
 
 function makeWebhook(overrides: Partial<OutboundWebhookConfig> = {}): OutboundWebhookConfig {
@@ -36,7 +37,6 @@ describe('OutboundWebhookModal', () => {
           ? jsonResponse({ error: '连接超时' }, 504)
           : { results: ['200 OK (10ms)', 'HMAC verified'] },
     });
-    const notify = vi.fn();
     const onSave = vi.fn();
     let latest: ConfigArrayModalState<OutboundWebhookConfig> | null = null;
 
@@ -52,7 +52,6 @@ describe('OutboundWebhookModal', () => {
           onChange={setEditing}
           onSave={onSave}
           onClose={vi.fn()}
-          notify={notify}
         />
       );
     }
@@ -104,13 +103,17 @@ describe('OutboundWebhookModal', () => {
       expect(calls).toHaveLength(1);
     });
     expect(calls[0].body.action).toBe('delete');
-    expect(notify).toHaveBeenCalledWith('success', '200 OK (10ms) | HMAC verified');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '200 OK (10ms) | HMAC verified' })
+    );
 
     // Simulate push error feedback
     failPush = true;
     await user.click(within(dialog).getByRole('button', { name: '发送' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '连接超时');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '连接超时' })
+      );
     });
 
     await user.click(within(dialog).getByRole('button', { name: '保存' }));
@@ -133,7 +136,6 @@ describe('OutboundWebhookModal', () => {
           onChange={setEditing}
           onSave={vi.fn()}
           onClose={vi.fn()}
-          notify={vi.fn()}
         />
       );
     }

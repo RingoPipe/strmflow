@@ -1,20 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
 import { btnSecondaryCls } from '../ui/styles';
+import { notify } from '../../stores/toastStore';
 import { copyToClipboard } from '../../utils/clipboard';
 
 /**
  * Reusable 10-per-batch SA email copy panel (comma-separated for instant paste into groups.google.com).
  */
-export function CopySaEmailsBox({
-  emails,
-  groupEmail,
-  notify,
-}: {
-  emails: string[];
-  groupEmail?: string;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
-}) {
+export function CopySaEmailsBox({ emails, groupEmail }: { emails: string[]; groupEmail?: string }) {
   const [copiedKey, setCopiedKey] = useState('');
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);

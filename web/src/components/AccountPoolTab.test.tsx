@@ -1,7 +1,8 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { AccountDriveRole, AccountHealthSnapshot } from '../types';
+import { getToasts } from '../stores/toastStore';
 import {
   installFetchRouter,
   jsonResponse,
@@ -44,16 +45,17 @@ function makeDriveRole(overrides: Partial<AccountDriveRole> = {}): AccountDriveR
 describe('AccountPoolTab', () => {
   it('renders empty state when no pools exist and opens new pool modal from CTA', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const calls = installFetchRouter({
+      'GET /api/accounts': () => [makeAccount({ id: 'acc-1', name: 'Primary OAuth' })],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/overview': () => ({}),
+    });
 
     render(
       <AccountPoolTab
         accounts={[makeAccount({ id: 'acc-1', name: 'Primary OAuth' })]}
         pools={[]}
         healthList={[]}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
       />
     );
 
@@ -61,9 +63,11 @@ describe('AccountPoolTab', () => {
     expect(screen.getByText('暂未配置号池分组')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /全部折叠/ })).not.toBeInTheDocument();
 
-    // Refresh button calls onRefreshAll
+    // Refresh button triggers accounts domain refresh
     await user.click(screen.getByRole('button', { name: /刷新状态/ }));
-    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'GET' && c.url === '/api/pools')).toBe(true);
+    });
 
     // Empty state CTA opens the creation modal
     await user.click(screen.getByRole('button', { name: /创建第一个号池/ }));
@@ -73,8 +77,6 @@ describe('AccountPoolTab', () => {
 
   it('renders pool cards, member health/role badges, drive role filtering, and collapse toggles', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
 
     const accOAuth = makeAccount({
       id: 'acc-1',
@@ -194,8 +196,6 @@ describe('AccountPoolTab', () => {
         healthList={healthList}
         driveRoles={driveRoles}
         drives={[drive1, drive2]}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
       />
     );
 
@@ -246,8 +246,6 @@ describe('AccountPoolTab', () => {
 
   it('creates, edits, and deletes pools via modals with expected API payloads', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
 
     const acc1 = makeAccount({ id: 'acc-1', name: 'OAuth 1', email: 'o1@example.com' });
     const sa1 = makeAccount({
@@ -266,20 +264,18 @@ describe('AccountPoolTab', () => {
     });
 
     const calls = installFetchRouter({
+      'GET /api/accounts': () => [acc1, sa1],
+      'GET /api/pools': () => ({ pools: [existingPool], health: [], drive_roles: [] }),
+      'GET /api/drives': () => [],
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/overview': () => ({}),
       'POST /api/pools': (req) => ({ id: 'pool-new', ...req.body }),
       'PUT /api/pools/pool-1': (req) => req.body,
       'DELETE /api/pools/pool-1': () => ({ ok: true, deleted_sa_count: 1 }),
     });
 
-    render(
-      <AccountPoolTab
-        accounts={[acc1, sa1]}
-        pools={[existingPool]}
-        healthList={[]}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
-      />
-    );
+    render(<AccountPoolTab accounts={[acc1, sa1]} pools={[existingPool]} healthList={[]} />);
 
     // 1. Create new pool
     await user.click(screen.getByRole('button', { name: /新建号池/ }));
@@ -308,8 +304,12 @@ describe('AccountPoolTab', () => {
         cooldown_base_secs: 15,
       });
     });
-    expect(notify).toHaveBeenCalledWith('success', '号池「动漫只读池」已保存');
-    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '号池「动漫只读池」已保存' })
+    );
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'GET' && c.url === '/api/pools')).toBe(true);
+    });
 
     // 2. Edit existing pool
     await user.click(screen.getByRole('button', { name: '更多号池操作：旧号池' }));
@@ -329,7 +329,9 @@ describe('AccountPoolTab', () => {
         account_ids: ['sa-1'],
       });
     });
-    expect(notify).toHaveBeenCalledWith('success', '号池「主力号池 v2」已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '号池「主力号池 v2」已保存' })
+    );
 
     // 3. Delete pool with local SA deletion option enabled
     await user.click(screen.getByRole('button', { name: '更多号池操作：旧号池' }));
@@ -345,16 +347,16 @@ describe('AccountPoolTab', () => {
       );
       expect(delCall).toBeDefined();
     });
-    expect(notify).toHaveBeenCalledWith(
-      'info',
-      '已删除号池「旧号池」，已同步删除 1 个本地 SA 记录'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: '已删除号池「旧号池」，已同步删除 1 个本地 SA 记录',
+      })
     );
   });
 
   it('runs batch health test, role probe, cooldown reset, and SA email copy actions', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
 
     const sa1 = makeAccount({
       id: 'sa-1',
@@ -366,6 +368,9 @@ describe('AccountPoolTab', () => {
     const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Movies TD', pool_id: 'pool-1' });
 
     const calls = installFetchRouter({
+      'GET /api/accounts': () => [sa1],
+      'GET /api/pools': () => ({ pools: [pool], health: [], drive_roles: [] }),
+      'GET /api/overview': () => ({}),
       'POST /api/pools/pool-1/test': () => ({
         pool_id: 'pool-1',
         total: 1,
@@ -409,22 +414,15 @@ describe('AccountPoolTab', () => {
       }),
     });
 
-    render(
-      <AccountPoolTab
-        accounts={[sa1]}
-        pools={[pool]}
-        healthList={[]}
-        drives={[drive]}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
-      />
-    );
+    render(<AccountPoolTab accounts={[sa1]} pools={[pool]} healthList={[]} drives={[drive]} />);
 
     // Batch health test renders inline report and notifies success
     await user.click(screen.getByRole('button', { name: /批量测活/ }));
     expect(await screen.findByText('最近测活结果：正常 1 / 1')).toBeInTheDocument();
     expect(screen.getByText('88ms')).toBeInTheDocument();
-    expect(notify).toHaveBeenCalledWith('success', '测活完成：1 / 1 个账号令牌签发正常');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '测活完成：1 / 1 个账号令牌签发正常' })
+    );
 
     // Probe roles
     await user.click(screen.getByRole('button', { name: /检测网盘权限/ }));
@@ -433,9 +431,11 @@ describe('AccountPoolTab', () => {
         calls.some((c) => c.method === 'POST' && c.url === '/api/pools/pool-1/probe-roles')
       ).toBe(true);
     });
-    expect(notify).toHaveBeenCalledWith(
-      'success',
-      '权限检测完成（1 盘）：Movies TD：管理员 0 · 内容管理员 1 · 查看者 0'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '权限检测完成（1 盘）：Movies TD：管理员 0 · 内容管理员 1 · 查看者 0',
+      })
     );
 
     // Reset health
@@ -446,7 +446,12 @@ describe('AccountPoolTab', () => {
         calls.some((c) => c.method === 'POST' && c.url === '/api/pools/pool-1/reset-health')
       ).toBe(true);
     });
-    expect(notify).toHaveBeenCalledWith('info', '已重置「测活号池」内全部账号的冷却与异常状态');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: '已重置「测活号池」内全部账号的冷却与异常状态',
+      })
+    );
 
     // Copy SA emails opens modal
     await user.click(screen.getByRole('button', { name: '更多号池操作：测活号池' }));
@@ -457,8 +462,6 @@ describe('AccountPoolTab', () => {
 
   it('surfaces API error feedback via notify when save, test, reset, probe, or delete fail', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
 
     const sa1 = makeAccount({
       id: 'sa-1',
@@ -477,43 +480,42 @@ describe('AccountPoolTab', () => {
       'DELETE /api/pools/pool-1': () => jsonResponse({ error: '数据库写入锁定' }, 500),
     });
 
-    render(
-      <AccountPoolTab
-        accounts={[sa1]}
-        pools={[pool]}
-        healthList={[]}
-        drives={[drive]}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
-      />
-    );
+    render(<AccountPoolTab accounts={[sa1]} pools={[pool]} healthList={[]} drives={[drive]} />);
 
     // Failed save
     await user.click(screen.getByRole('button', { name: /新建号池/ }));
     await user.type(screen.getByPlaceholderText('例如：动漫只读并发池'), '重复名称');
     await user.click(screen.getByRole('button', { name: '保存号池' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '号池名称已存在');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '号池名称已存在' })
+      );
     });
     await user.click(screen.getByRole('button', { name: '取消' }));
 
     // Failed batch test
     await user.click(screen.getByRole('button', { name: /批量测活/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '上游 Token 服务不可用');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '上游 Token 服务不可用' })
+      );
     });
 
     // Failed reset health
     await user.click(screen.getByRole('button', { name: '更多号池操作：故障池' }));
     await user.click(await screen.findByRole('menuitem', { name: '重置冷却' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '重置冷却失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '重置冷却失败' })
+      );
     });
 
     // Failed probe roles
     await user.click(screen.getByRole('button', { name: /检测网盘权限/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '权限探测超时');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '权限探测超时' })
+      );
     });
 
     // Failed delete
@@ -521,7 +523,9 @@ describe('AccountPoolTab', () => {
     await user.click(await screen.findByRole('menuitem', { name: '删除号池' }));
     await user.click(screen.getByRole('button', { name: /确认删除号池/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '数据库写入锁定');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '数据库写入锁定' })
+      );
     });
   });
 });

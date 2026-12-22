@@ -6,6 +6,8 @@ import type { ActiveJob, DriveDedupeReport, DriveDuplicatesSummary } from '../..
 import { drivesApi } from '../../api/drives';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useDriveDedupe } from './useDriveDedupe';
+import * as appDomainsStore from '../../stores/appDomainsStore';
+import { getToasts } from '../../stores/toastStore';
 
 function makeSummary(overrides: Partial<DriveDuplicatesSummary> = {}): DriveDuplicatesSummary {
   return {
@@ -120,7 +122,6 @@ describe('useDriveDedupe', () => {
     const summary = makeSummary();
     const inspectSpy = vi.spyOn(drivesApi, 'inspectDuplicates').mockResolvedValue(summary);
     const onSwitchToDuplicatesTab = vi.fn();
-    const notify = vi.fn();
 
     const { result } = renderHook(
       () =>
@@ -128,9 +129,6 @@ describe('useDriveDedupe', () => {
           initialDriveId: 'drv-1',
           activeJobs: [],
           onSwitchToDuplicatesTab,
-          onRefreshAll: vi.fn().mockResolvedValue(undefined),
-          triggerJobPoll: vi.fn(),
-          notify,
         }),
       { wrapper }
     );
@@ -184,7 +182,6 @@ describe('useDriveDedupe', () => {
         resolveSecond = resolve;
       });
     });
-    const notify = vi.fn();
 
     const { result, unmount } = renderHook(
       () =>
@@ -192,9 +189,6 @@ describe('useDriveDedupe', () => {
           initialDriveId: 'drv-1',
           activeJobs: [],
           onSwitchToDuplicatesTab: vi.fn(),
-          onRefreshAll: vi.fn().mockResolvedValue(undefined),
-          triggerJobPoll: vi.fn(),
-          notify,
         }),
       { wrapper }
     );
@@ -211,7 +205,7 @@ describe('useDriveDedupe', () => {
     expect(signals).toHaveLength(2);
     expect(signals[0].aborted).toBe(true);
     expect(signals[1].aborted).toBe(false);
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
 
     // Resolve second request
     const secondSummary = makeSummary({ total_duplicate_groups: 1 });
@@ -232,12 +226,11 @@ describe('useDriveDedupe', () => {
     expect(signals).toHaveLength(3);
     unmount();
     expect(signals[2].aborted).toBe(true);
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('notifies error when inspectDuplicates fails with non-abort error', async () => {
     vi.spyOn(drivesApi, 'inspectDuplicates').mockRejectedValue(new Error('目录树损坏'));
-    const notify = vi.fn();
 
     const { result } = renderHook(
       () =>
@@ -245,9 +238,6 @@ describe('useDriveDedupe', () => {
           initialDriveId: 'drv-1',
           activeJobs: [],
           onSwitchToDuplicatesTab: vi.fn(),
-          onRefreshAll: vi.fn().mockResolvedValue(undefined),
-          triggerJobPoll: vi.fn(),
-          notify,
         }),
       { wrapper }
     );
@@ -256,7 +246,9 @@ describe('useDriveDedupe', () => {
       await result.current.loadDuplicates('drv-1');
     });
 
-    expect(notify).toHaveBeenCalledWith('error', '目录树损坏');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '目录树损坏' })
+    );
     expect(result.current.loadingDup).toBe(false);
   });
 
@@ -273,9 +265,6 @@ describe('useDriveDedupe', () => {
           presetDupDriveId: 'drv-preset',
           onClearPresetDupDriveId,
           onSwitchToDuplicatesTab,
-          onRefreshAll: vi.fn().mockResolvedValue(undefined),
-          triggerJobPoll: vi.fn(),
-          notify: vi.fn(),
         }),
       { wrapper }
     );
@@ -292,7 +281,9 @@ describe('useDriveDedupe', () => {
 
   it('refreshes all and reloads duplicates when a drive_dedupe job finishes for the current drive', async () => {
     const inspectSpy = vi.spyOn(drivesApi, 'inspectDuplicates').mockResolvedValue(makeSummary());
-    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const refreshSpy = vi
+      .spyOn(appDomainsStore, 'refreshDrivesDomain')
+      .mockResolvedValue(undefined);
 
     const { rerender } = renderHook(
       ({ activeJobs }: { activeJobs: ActiveJob[] }) =>
@@ -300,9 +291,6 @@ describe('useDriveDedupe', () => {
           initialDriveId: 'drv-1',
           activeJobs,
           onSwitchToDuplicatesTab: vi.fn(),
-          onRefreshAll,
-          triggerJobPoll: vi.fn(),
-          notify: vi.fn(),
         }),
       {
         initialProps: { activeJobs: [makeDedupeJob('drv-1'), makeDedupeJob('drv-other')] },
@@ -313,14 +301,14 @@ describe('useDriveDedupe', () => {
     // Other drive's dedupe finishes -> refreshes all, does not reload drv-1 duplicates
     rerender({ activeJobs: [makeDedupeJob('drv-1')] });
     await waitFor(() => {
-      expect(onRefreshAll).toHaveBeenCalledTimes(1);
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
     });
     expect(inspectSpy).not.toHaveBeenCalled();
 
     // Current drive's dedupe finishes -> refreshes all AND reloads drv-1 duplicates
     rerender({ activeJobs: [] });
     await waitFor(() => {
-      expect(onRefreshAll).toHaveBeenCalledTimes(2);
+      expect(refreshSpy).toHaveBeenCalledTimes(2);
       expect(inspectSpy).toHaveBeenCalledWith(
         'drv-1',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
@@ -331,7 +319,6 @@ describe('useDriveDedupe', () => {
   it('runs dry-run preview without confirmation and handles dry-run API errors', async () => {
     const report = makeReport({ remaining_duplicate_groups: 2 });
     const runSpy = vi.spyOn(drivesApi, 'runDriveDedupe').mockResolvedValueOnce(report);
-    const notify = vi.fn();
 
     const { result } = renderHook(
       () =>
@@ -339,9 +326,6 @@ describe('useDriveDedupe', () => {
           initialDriveId: 'drv-1',
           activeJobs: [],
           onSwitchToDuplicatesTab: vi.fn(),
-          onRefreshAll: vi.fn().mockResolvedValue(undefined),
-          triggerJobPoll: vi.fn(),
-          notify,
         }),
       { wrapper }
     );
@@ -352,7 +336,9 @@ describe('useDriveDedupe', () => {
 
     expect(runSpy).toHaveBeenCalledWith('drv-1', expect.objectContaining({ dry_run: true }));
     expect(result.current.dedupeReport).toEqual(report);
-    expect(notify).toHaveBeenCalledWith('info', '预览完成，预计剩余重名组：2');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '预览完成，预计剩余重名组：2' })
+    );
     expect(result.current.runningDedupe).toBe(false);
 
     // Error path
@@ -360,7 +346,9 @@ describe('useDriveDedupe', () => {
     await act(async () => {
       await result.current.runDedupeAction(true);
     });
-    expect(notify).toHaveBeenCalledWith('error', '预览超时');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '预览超时' })
+    );
     expect(result.current.runningDedupe).toBe(false);
   });
 
@@ -371,7 +359,7 @@ describe('useDriveDedupe', () => {
       .mockResolvedValueOnce({ started: true, message: '已启动后台整合' })
       .mockResolvedValueOnce({ started: false, message: '已有运行中的整合任务' });
     const triggerJobPoll = vi.fn();
-    const notify = vi.fn();
+    appDomainsStore.registerJobPollTrigger(triggerJobPoll);
 
     const { result } = renderHook(
       () =>
@@ -379,9 +367,6 @@ describe('useDriveDedupe', () => {
           initialDriveId: 'drv-1',
           activeJobs: [],
           onSwitchToDuplicatesTab: vi.fn(),
-          onRefreshAll: vi.fn().mockResolvedValue(undefined),
-          triggerJobPoll,
-          notify,
         }),
       { wrapper }
     );
@@ -420,7 +405,9 @@ describe('useDriveDedupe', () => {
       'drv-1',
       expect.objectContaining({ dry_run: false, path_prefix: ' /Movies ' })
     );
-    expect(notify).toHaveBeenCalledWith('success', '已启动后台整合');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已启动后台整合' })
+    );
     expect(triggerJobPoll).toHaveBeenCalledTimes(1);
     expect(result.current.showDedupeModal).toBe(false);
 
@@ -437,7 +424,9 @@ describe('useDriveDedupe', () => {
       await actionPromise!;
     });
 
-    expect(notify).toHaveBeenCalledWith('info', '已有运行中的整合任务');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已有运行中的整合任务' })
+    );
     expect(triggerJobPoll).toHaveBeenCalledTimes(2);
   });
 });

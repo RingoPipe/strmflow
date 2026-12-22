@@ -6,6 +6,7 @@ import { App } from './App';
 import { authApi } from './api/auth';
 import { ConfirmProvider } from './components/ui/ConfirmDialog';
 import { useConfirm } from './components/ui/confirmContext';
+import { triggerJobPoll } from './stores/appDomainsStore';
 import { getPageSubTitle, setPageSubTitle } from './stores/pageTitleStore';
 import { useSseLogs } from './stores/sseLogStore';
 import { notify, useToasts } from './stores/toastStore';
@@ -296,6 +297,74 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       const latestEs = MockEventSource.instances[MockEventSource.instances.length - 1];
       expect(latestEs).not.toBe(firstEs);
       expect(latestEs.closed).toBe(false);
+    });
+  });
+
+  it('keeps triggerJobPoll working across logout reset and re-login while AppShell stays mounted', async () => {
+    window.history.replaceState({}, '', '/');
+    const user = userEvent.setup();
+    let authed = true;
+    let activeJobPollCount = 0;
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/overview': () =>
+          authed ? makeOverview() : jsonResponse({ error: 'unauthorized' }, 401),
+        'GET /api/jobs/active': () => {
+          if (!authed) {
+            return jsonResponse({ error: 'unauthorized' }, 401);
+          }
+          activeJobPollCount += 1;
+          return [];
+        },
+        'POST /api/auth/logout': () => {
+          authed = false;
+          return { ok: true };
+        },
+        'POST /api/auth/login': () => {
+          authed = true;
+          return { ok: true, username: 'admin' };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(activeJobPollCount).toBeGreaterThanOrEqual(1);
+    });
+
+    const logoutBtn = await screen.findByRole('button', { name: /退出/ });
+    await user.click(logoutBtn);
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+
+    const pollsWhileLoggedOut = activeJobPollCount;
+    act(() => {
+      triggerJobPoll();
+    });
+    expect(activeJobPollCount).toBe(pollsWhileLoggedOut);
+
+    await user.type(screen.getByLabelText('密码'), 'restored-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(activeJobPollCount).toBeGreaterThan(pollsWhileLoggedOut);
+    });
+
+    const pollsAfterRelogin = activeJobPollCount;
+    act(() => {
+      triggerJobPoll();
+    });
+    await waitFor(() => {
+      expect(activeJobPollCount).toBeGreaterThan(pollsAfterRelogin);
     });
   });
 
