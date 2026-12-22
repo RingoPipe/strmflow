@@ -591,7 +591,7 @@ pub fn restore_backup_executable(target_exe: &Path) -> Result<()> {
             target_exe,
             WINDOWS_ROLLBACK_MAX_ATTEMPTS,
             WINDOWS_ROLLBACK_RETRY_DELAY,
-            std::fs::rename,
+            |from, to| std::fs::rename(from, to),
         )
     }
 }
@@ -875,7 +875,7 @@ pub fn replace_executable_atomically(target_exe: &Path, new_binary: &Path) -> Re
                 target_exe,
                 WINDOWS_ROLLBACK_MAX_ATTEMPTS,
                 WINDOWS_ROLLBACK_RETRY_DELAY,
-                std::fs::rename,
+                |from, to| std::fs::rename(from, to),
             ) {
                 Ok(()) => return Err(swap_err).context("替换新可执行文件失败，已回滚旧版本"),
                 Err(rb_err) => {
