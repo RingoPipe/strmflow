@@ -12,7 +12,10 @@ use strmflow::api::{
     build_router, ApiState, LoginRateLimiter, LOGIN_VERIFY_CONCURRENCY,
     SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
 };
-use strmflow::engine::{renew_drive_watch_channel, renew_expiring_watch_channels};
+use strmflow::engine::{
+    renew_drive_watch_channel, renew_expiring_watch_channels, try_renew_drive_watch_channel,
+    WatchRenewalOutcome,
+};
 use strmflow::models::{WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy, WorkflowNode};
 use strmflow::workflow::{dispatch_internal_event, execute_workflow, tick_cron_workflows};
 
@@ -918,4 +921,315 @@ async fn test_update_drive_watch_account_clears_watch_atomically_stops_old_after
     assert_eq!(stop_body["resourceId"], "res_old_acct");
 
     srv.abort();
+}
+
+async fn configure_watch_server_settings(h: &TestHarness) {
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.server.public_url = "https://strm.example.com".to_string();
+    cfg.server.gd_webhook_path = "/gd-webhook".to_string();
+    cfg.server.gd_webhook_secret = "watch_sec".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+}
+
+#[tokio::test]
+async fn test_watch_renewal_backs_off_on_http_500_and_honors_429_retry_after() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+    configure_watch_server_settings(&h).await;
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let mut drv_500 = h.seed_drive("drv_backoff_500", "acc1", "tok_500").await;
+    drv_500.watch_channel_id = "ch_500".to_string();
+    drv_500.watch_resource_id = "res_500".to_string();
+    drv_500.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv_500).await.unwrap();
+
+    h.mock.push_watch(MockResponse::err(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        json!({ "error": { "code": 500, "message": "temporary outage" } }),
+    ));
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/changes/watch"),
+        1,
+        "repeated ticks after HTTP 500 must back off and issue only one watch request"
+    );
+
+    // Clear the 500 drive so the Retry-After scenario isolates its own request count.
+    h.db.delete_drive("drv_backoff_500").await.unwrap();
+    h.mock.clear_requests();
+
+    let mut drv_429 = h.seed_drive("drv_backoff_429", "acc1", "tok_429").await;
+    drv_429.watch_channel_id = "ch_429".to_string();
+    drv_429.watch_resource_id = "res_429".to_string();
+    drv_429.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv_429).await.unwrap();
+
+    let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+    h.mock.push_watch(
+        MockResponse::err(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": { "code": 429, "message": "rate limited" } }),
+        )
+        .with_header("retry-after", "1"),
+    );
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_429_recovered",
+        "expiration": new_exp_ms.to_string()
+    })));
+
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/changes/watch"),
+        1,
+        "immediate tick during Retry-After window must not issue another watch request"
+    );
+
+    tokio::time::sleep(Duration::from_millis(1150)).await;
+    assert_eq!(
+        renew_expiring_watch_channels(&h.coord).await,
+        1,
+        "renewal must resume and succeed once Retry-After window expires"
+    );
+    assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 2);
+    let updated = h.db.get_drive("drv_backoff_429").await.unwrap().unwrap();
+    assert_eq!(updated.watch_resource_id, "res_429_recovered");
+}
+
+#[tokio::test]
+async fn test_watch_renewal_suppresses_terminal_faults_until_fingerprint_changes() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+    h.seed_account("acc2").await;
+    configure_watch_server_settings(&h).await;
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+
+    // Missing watch account is suppressed until watch_account_id changes.
+    let mut drv_missing_acc = h.seed_drive("drv_missing_acc", "acc1", "tok_ma").await;
+    drv_missing_acc.watch_account_id = "acc_nonexistent".to_string();
+    drv_missing_acc.watch_channel_id = "ch_ma".to_string();
+    drv_missing_acc.watch_resource_id = "res_ma".to_string();
+    drv_missing_acc.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv_missing_acc).await.unwrap();
+
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    let err_logs_after_first = h
+        .coord
+        .log_ring
+        .lock()
+        .iter()
+        .filter(|e| e.scope == "WatchRenew" && e.level == "ERROR")
+        .count();
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    let err_logs_after_second = h
+        .coord
+        .log_ring
+        .lock()
+        .iter()
+        .filter(|e| e.scope == "WatchRenew" && e.level == "ERROR")
+        .count();
+    assert_eq!(
+        err_logs_after_first, err_logs_after_second,
+        "suppressed missing-account drive must not spam error logs on subsequent ticks"
+    );
+    assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 0);
+
+    drv_missing_acc.watch_account_id = "acc2".to_string();
+    h.db.upsert_drive(&drv_missing_acc).await.unwrap();
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_ma_ok",
+        "expiration": new_exp_ms.to_string()
+    })));
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 1);
+    assert_eq!(
+        h.db.get_drive("drv_missing_acc")
+            .await
+            .unwrap()
+            .unwrap()
+            .watch_resource_id,
+        "res_ma_ok"
+    );
+
+    // Empty or whitespace-only start_page_token is rejected locally and suppressed until updated.
+    h.mock.clear_requests();
+    let mut drv_empty_tok = h.seed_drive("drv_empty_tok", "acc1", "   ").await;
+    drv_empty_tok.watch_channel_id = "ch_et".to_string();
+    drv_empty_tok.watch_resource_id = "res_et".to_string();
+    drv_empty_tok.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv_empty_tok).await.unwrap();
+
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/changes/watch"),
+        0,
+        "empty start_page_token must never call register_watch_channel"
+    );
+
+    drv_empty_tok.start_page_token = "tok_populated".to_string();
+    h.db.upsert_drive(&drv_empty_tok).await.unwrap();
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_et_ok",
+        "expiration": new_exp_ms.to_string()
+    })));
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 1);
+    assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 1);
+
+    // HTTP 400, 403, and 404 responses suppress retries until start_page_token or watch_account_id changes.
+    for (idx, status) in [
+        axum::http::StatusCode::BAD_REQUEST,
+        axum::http::StatusCode::FORBIDDEN,
+        axum::http::StatusCode::NOT_FOUND,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.mock.clear_requests();
+        let drive_id = format!("drv_terminal_{}", status.as_u16());
+        let mut drv = h.seed_drive(&drive_id, "acc1", "tok_initial").await;
+        drv.watch_channel_id = format!("ch_{}", idx);
+        drv.watch_resource_id = format!("res_{}", idx);
+        drv.watch_expiration = Some(now_ms + 3600 * 1000);
+        h.db.upsert_drive(&drv).await.unwrap();
+
+        h.mock.push_watch(MockResponse::err(
+            status,
+            json!({ "error": { "code": status.as_u16(), "message": "terminal fault" } }),
+        ));
+        assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+        assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+        assert_eq!(
+            h.mock.count_requests("/drive/v3/changes/watch"),
+            1,
+            "HTTP {} must suppress subsequent watch renewal calls",
+            status.as_u16()
+        );
+
+        if idx % 2 == 0 {
+            drv.start_page_token = "tok_updated".to_string();
+        } else {
+            drv.watch_account_id = "acc2".to_string();
+        }
+        h.db.upsert_drive(&drv).await.unwrap();
+        h.mock.push_watch(MockResponse::ok(json!({
+            "resourceId": format!("res_recovered_{}", status.as_u16()),
+            "expiration": new_exp_ms.to_string()
+        })));
+        assert_eq!(renew_expiring_watch_channels(&h.coord).await, 1);
+        assert_eq!(h.mock.count_requests("/drive/v3/changes/watch"), 2);
+    }
+}
+
+#[tokio::test]
+async fn test_watch_renewal_rejects_missing_or_blank_resource_id_without_mutating_state() {
+    let h = TestHarness::new().await;
+    let acc = h.seed_account("acc1").await;
+    configure_watch_server_settings(&h).await;
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let future_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+
+    // Direct register_watch_channel check for omitted resourceId.
+    h.mock.push_watch(MockResponse::ok(json!({
+        "expiration": future_exp_ms.to_string()
+    })));
+    let omitted_err = h
+        .gdrive
+        .register_watch_channel(
+            &acc,
+            "drv_blank_res",
+            true,
+            "tok_1",
+            "https://strm.example.com/gd-webhook",
+            "watch_sec",
+        )
+        .await
+        .expect_err("omitted resourceId on HTTP 200 must fail");
+    assert!(omitted_err.to_string().contains("resourceId"));
+
+    // Renewal pass with whitespace-only resourceId must preserve SQLite watch fields and never stop old channel.
+    h.mock.clear_requests();
+    let old_exp_ms = now_ms + 3600 * 1000;
+    let mut drv = h.seed_drive("drv_blank_res", "acc1", "tok_1").await;
+    drv.watch_channel_id = "keep_ch_blank".to_string();
+    drv.watch_resource_id = "keep_res_blank".to_string();
+    drv.watch_expiration = Some(old_exp_ms);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "   ",
+        "expiration": future_exp_ms.to_string()
+    })));
+    assert_eq!(renew_expiring_watch_channels(&h.coord).await, 0);
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/channels/stop"),
+        0,
+        "invalid empty resourceId response must never call stop_watch_channel"
+    );
+
+    let kept = h.db.get_drive("drv_blank_res").await.unwrap().unwrap();
+    assert_eq!(kept.watch_channel_id, "keep_ch_blank");
+    assert_eq!(kept.watch_resource_id, "keep_res_blank");
+    assert_eq!(kept.watch_expiration, Some(old_exp_ms));
+}
+
+#[tokio::test]
+async fn test_watch_renewal_cancels_promptly_on_shutdown_without_recording_failure() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+    configure_watch_server_settings(&h).await;
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let mut drv = h.seed_drive("drv_shutdown", "acc1", "tok_sd").await;
+    drv.watch_channel_id = "ch_sd".to_string();
+    drv.watch_resource_id = "res_sd".to_string();
+    drv.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    let (arrived, proceed) = h.mock.add_watch_gate(1);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = h.coord.clone().with_shutdown_rx(shutdown_rx);
+
+    let coord_task = coord.clone();
+    let renew_task = tokio::spawn(async move {
+        try_renew_drive_watch_channel(
+            &coord_task,
+            "drv_shutdown",
+            "https://strm.example.com",
+            "/gd-webhook",
+            "watch_sec",
+        )
+        .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("renewal should reach blocked /drive/v3/changes/watch");
+
+    let _ = shutdown_tx.send(true);
+    let outcome = tokio::time::timeout(Duration::from_secs(2), renew_task)
+        .await
+        .expect("shutdown must cancel in-flight watch renewal promptly")
+        .unwrap()
+        .expect("shutdown cancellation must return Ok(Skipped), not Err");
+    assert_eq!(outcome, WatchRenewalOutcome::Skipped);
+
+    let err_logs = coord
+        .log_ring
+        .lock()
+        .iter()
+        .filter(|e| e.scope == "WatchRenew" && e.level == "ERROR")
+        .count();
+    assert_eq!(
+        err_logs, 0,
+        "shutdown cancellation must not emit spurious WatchRenew error logs"
+    );
+
+    // Release the mock gate so the background axum handler finishes cleanly.
+    proceed.notify_one();
 }

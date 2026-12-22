@@ -2058,6 +2058,7 @@ async fn test_watch_renewal_logs_and_records_metrics_on_db_error_api_error_and_s
 
     // Successful renewal -> renewed metric + SUCCESS log.
     fail_watch.store(false, Ordering::SeqCst);
+    crate::engine::watch::clear_watch_renewal_throttle(&coord, "drv_watch_u");
     let ok_before = parse_prometheus_counter(&metrics_handle.render(), ok_key);
     assert!(
         crate::engine::watch::renew_drive_watch_channel(

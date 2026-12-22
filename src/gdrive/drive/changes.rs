@@ -3,6 +3,30 @@ use crate::models::{CloudNode, GoogleAccount};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::fmt;
+use std::time::Duration;
+
+#[derive(Debug)]
+struct WatchRegisterHttpError {
+    status: u16,
+    retry_after: Option<Duration>,
+    summary: Option<String>,
+}
+
+impl fmt::Display for WatchRegisterHttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.summary {
+            Some(summary) => write!(
+                f,
+                "注册 Google Push 通知通道失败 (HTTP {})：{}",
+                self.status, summary
+            ),
+            None => write!(f, "注册 Google Push 通知通道失败 (HTTP {})", self.status),
+        }
+    }
+}
+
+impl std::error::Error for WatchRegisterHttpError {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SharedDriveBrief {
@@ -291,6 +315,11 @@ impl GoogleDriveHub {
         Ok((new_start_token, changes))
     }
 
+    pub fn watch_register_http_error(err: &anyhow::Error) -> Option<(u16, Option<Duration>)> {
+        err.downcast_ref::<WatchRegisterHttpError>()
+            .map(|e| (e.status, e.retry_after))
+    }
+
     pub async fn register_watch_channel(
         &self,
         acc: &GoogleAccount,
@@ -331,28 +360,36 @@ impl GoogleDriveHub {
             .await?;
 
         let status = resp.status();
+        let retry_after = if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        {
+            self.parse_retry_after_headers(resp.headers())
+        } else {
+            None
+        };
         let body = resp.text().await?;
         if !status.is_success() {
             tracing::warn!(
                 drive_id = %drive_id,
                 status = status.as_u16(),
+                retry_after_secs = retry_after.map(|d| d.as_secs()),
                 body_snippet = %crate::outbound::truncate_body_for_log(&body, 512),
                 "Changes.Watch registration returned non-success status"
             );
-            match Self::extract_google_api_error_summary(&body) {
-                Some(summary) => bail!(
-                    "注册 Google Push 通知通道失败 (HTTP {})：{}",
-                    status.as_u16(),
-                    summary
-                ),
-                None => bail!("注册 Google Push 通知通道失败 (HTTP {})", status.as_u16()),
-            }
+            let summary = Self::extract_google_api_error_summary(&body);
+            return Err(anyhow::Error::new(WatchRegisterHttpError {
+                status: status.as_u16(),
+                retry_after,
+                summary,
+            }));
         }
         let val: serde_json::Value = serde_json::from_str(&body)?;
         let res_id = val
             .get("resourceId")
             .and_then(|v| v.as_str())
-            .unwrap_or_default()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("Google Drive Push 通知通道注册响应缺少有效 resourceId"))?
             .to_string();
         let final_exp = val
             .get("expiration")
