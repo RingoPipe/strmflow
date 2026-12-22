@@ -5,9 +5,51 @@ import { getOutputPortOffset } from '../../../utils/workflowHelpers';
 import { NODE_H } from './nodeCatalog';
 import type { WiringState } from './useCanvasViewport';
 
+const EDGE_DELETE_HIT_SIZE = 'max(24px, calc(24px / var(--canvas-zoom, 1)))';
+
+function getEdgeHitStrokeWidth(zoom: number): number {
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  return Math.max(24, Math.ceil(24 / safeZoom));
+}
+
 function makeBezier(x1: number, y1: number, x2: number, y2: number): string {
   const delta = Math.max(55, Math.abs(x2 - x1) * 0.45);
   return `M ${x1} ${y1} C ${x1 + delta} ${y1}, ${x2 - delta} ${y2}, ${x2} ${y2}`;
+}
+
+interface CanvasEdgesLayerProps {
+  edges: WorkflowEdge[];
+  nodeById: Record<string, WorkflowNode>;
+  selectedEdgeId: string | null;
+  focusedEdgeId: string | null;
+  wiring: WiringState | null;
+  zoom?: number;
+  edgeRefs: React.MutableRefObject<Record<string, SVGGElement | null>>;
+  onSelectNode: (id: string | null) => void;
+  onSelectEdge: (id: string | null) => void;
+  onFocusEdge: (id: string | null) => void;
+  onDeleteEdge: (id: string) => void;
+  announce: (msg: string) => void;
+}
+
+function areCanvasEdgesLayerPropsEqual(
+  prev: CanvasEdgesLayerProps,
+  next: CanvasEdgesLayerProps
+): boolean {
+  return (
+    prev.edges === next.edges &&
+    prev.nodeById === next.nodeById &&
+    prev.selectedEdgeId === next.selectedEdgeId &&
+    prev.focusedEdgeId === next.focusedEdgeId &&
+    prev.wiring === next.wiring &&
+    prev.edgeRefs === next.edgeRefs &&
+    prev.onSelectNode === next.onSelectNode &&
+    prev.onSelectEdge === next.onSelectEdge &&
+    prev.onFocusEdge === next.onFocusEdge &&
+    prev.onDeleteEdge === next.onDeleteEdge &&
+    prev.announce === next.announce &&
+    getEdgeHitStrokeWidth(prev.zoom ?? 1) === getEdgeHitStrokeWidth(next.zoom ?? 1)
+  );
 }
 
 export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
@@ -16,25 +58,15 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
   selectedEdgeId,
   focusedEdgeId,
   wiring,
+  zoom = 1,
   edgeRefs,
   onSelectNode,
   onSelectEdge,
   onFocusEdge,
   onDeleteEdge,
   announce,
-}: {
-  edges: WorkflowEdge[];
-  nodeById: Record<string, WorkflowNode>;
-  selectedEdgeId: string | null;
-  focusedEdgeId: string | null;
-  wiring: WiringState | null;
-  edgeRefs: React.MutableRefObject<Record<string, SVGGElement | null>>;
-  onSelectNode: (id: string | null) => void;
-  onSelectEdge: (id: string | null) => void;
-  onFocusEdge: (id: string | null) => void;
-  onDeleteEdge: (id: string) => void;
-  announce: (msg: string) => void;
-}) {
+}: CanvasEdgesLayerProps) {
+  const hitStrokeWidth = getEdgeHitStrokeWidth(zoom);
   const selectedEdgeMeta = useMemo(() => {
     if (!selectedEdgeId) return null;
     const edge = edges.find((e) => e.id === selectedEdgeId);
@@ -132,7 +164,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
               d={d}
               fill="none"
               stroke="transparent"
-              strokeWidth={14}
+              strokeWidth={hitStrokeWidth}
               onClick={(ev) => {
                 ev.stopPropagation();
                 onSelectNode(null);
@@ -161,6 +193,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
       nodeById,
       selectedEdgeId,
       focusedEdgeId,
+      hitStrokeWidth,
       edgeRefs,
       onFocusEdge,
       onSelectNode,
@@ -243,17 +276,24 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
           style={{
             left: selectedEdgeMeta.mx,
             top: selectedEdgeMeta.my,
+            minWidth: EDGE_DELETE_HIT_SIZE,
+            minHeight: EDGE_DELETE_HIT_SIZE,
           }}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             onDeleteEdge(selectedEdgeMeta.edge.id);
           }}
-          className="absolute z-10 -translate-x-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-rose-500 hover:bg-rose-600 text-white shadow-sm flex items-center justify-center focus-visible:outline-focus-ring-danger"
+          className="group absolute z-10 -translate-x-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-full focus-visible:outline-focus-ring-danger"
         >
-          <X className="h-3.5 w-3.5" />
+          <span
+            aria-hidden="true"
+            className="flex h-6 w-6 items-center justify-center rounded-full bg-rose-500 group-hover:bg-rose-600 text-white shadow-sm transition-colors"
+          >
+            <X className="h-3.5 w-3.5" />
+          </span>
         </button>
       )}
     </>
   );
-});
+}, areCanvasEdgesLayerPropsEqual);
