@@ -834,3 +834,461 @@ async fn test_emby_manual_force_refresh_isolates_server_and_item_failures() {
         results[1]
     );
 }
+
+#[test]
+fn test_parse_retry_after_delta_seconds_and_http_date() {
+    use super::super::http::parse_retry_after;
+    use chrono::TimeZone;
+    use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+
+    let now = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 21, 12, 0, 0)
+        .unwrap();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(RETRY_AFTER, HeaderValue::from_static(" 7 "));
+    assert_eq!(
+        parse_retry_after(&headers, now),
+        Some(Duration::from_secs(7))
+    );
+
+    headers.insert(RETRY_AFTER, HeaderValue::from_static("0"));
+    assert_eq!(parse_retry_after(&headers, now), Some(Duration::ZERO));
+
+    headers.insert(
+        RETRY_AFTER,
+        HeaderValue::from_static("Mon, 21 Dec 2026 12:00:15 GMT"),
+    );
+    assert_eq!(
+        parse_retry_after(&headers, now),
+        Some(Duration::from_secs(15))
+    );
+
+    headers.insert(
+        RETRY_AFTER,
+        HeaderValue::from_static("Mon, 21 Dec 2026 11:59:00 GMT"),
+    );
+    assert_eq!(parse_retry_after(&headers, now), Some(Duration::ZERO));
+
+    headers.insert(RETRY_AFTER, HeaderValue::from_static("invalid-value"));
+    assert_eq!(parse_retry_after(&headers, now), None);
+}
+
+#[test]
+fn test_circuit_breaker_closed_open_half_open_and_retry_after() {
+    use super::super::http::{CircuitBreakerPolicy, CircuitBreakerRegistry, IntegrationTarget};
+
+    let registry = Arc::new(CircuitBreakerRegistry::new());
+    let policy = CircuitBreakerPolicy {
+        failure_threshold: 2,
+        base_cooldown: Duration::from_millis(40),
+        max_cooldown: Duration::from_millis(120),
+    };
+    let host = "http://127.0.0.1:5572";
+
+    let p1 = registry
+        .acquire(IntegrationTarget::Rclone, host, policy)
+        .expect("closed circuit must issue permit");
+    p1.record_failure(None);
+    assert!(
+        registry.is_open(IntegrationTarget::Rclone, host).is_none(),
+        "single failure below threshold must keep circuit closed"
+    );
+
+    let p2 = registry
+        .acquire(IntegrationTarget::Rclone, host, policy)
+        .expect("closed circuit must issue second permit");
+    p2.record_failure(Some(Duration::from_millis(80)));
+    assert!(
+        registry.is_open(IntegrationTarget::Rclone, host).is_some(),
+        "reaching failure threshold must open circuit"
+    );
+    assert!(
+        registry
+            .acquire(IntegrationTarget::Rclone, host, policy)
+            .is_err(),
+        "open circuit must reject callers during cooldown"
+    );
+
+    std::thread::sleep(Duration::from_millis(95));
+    let probe = registry
+        .acquire(IntegrationTarget::Rclone, host, policy)
+        .expect("expired cooldown must allow single half-open probe");
+    assert!(
+        registry
+            .acquire(IntegrationTarget::Rclone, host, policy)
+            .is_err(),
+        "concurrent caller while half-open probe is in flight must be rejected"
+    );
+
+    drop(probe);
+    let probe_retry = registry
+        .acquire(IntegrationTarget::Rclone, host, policy)
+        .expect("dropped unresolved half-open permit must release probe slot");
+    probe_retry.record_success();
+
+    assert!(
+        registry.is_open(IntegrationTarget::Rclone, host).is_none(),
+        "successful half-open probe must close circuit"
+    );
+
+    for _ in 0..2 {
+        registry
+            .acquire(IntegrationTarget::Rclone, host, policy)
+            .unwrap()
+            .record_failure(None);
+    }
+    assert!(registry.is_open(IntegrationTarget::Rclone, host).is_some());
+    registry.clear();
+    assert!(
+        registry.is_open(IntegrationTarget::Rclone, host).is_none(),
+        "clear must reset all breaker state"
+    );
+}
+
+#[tokio::test]
+async fn test_rclone_retries_429_retry_after_and_transient_5xx_without_retrying_401_403() {
+    use axum::http::header::RETRY_AFTER;
+    use axum::response::IntoResponse;
+
+    let hits_429 = Arc::new(AtomicUsize::new(0));
+    let hits_5xx = Arc::new(AtomicUsize::new(0));
+    let hits_401 = Arc::new(AtomicUsize::new(0));
+    let hits_403 = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/rl429/vfs/refresh",
+            post({
+                let hits = Arc::clone(&hits_429);
+                move || async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [(RETRY_AFTER, "1")],
+                            Json(json!({ "error": "rate limited" })),
+                        )
+                            .into_response()
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(json!({ "result": { "Movies": "OK" } })),
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/flaky5xx/vfs/refresh",
+            post({
+                let hits = Arc::clone(&hits_5xx);
+                move || async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n < 3 {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(json!({ "result": { "Movies": "OK" } })),
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/auth401/vfs/refresh",
+            post({
+                let hits = Arc::clone(&hits_401);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::UNAUTHORIZED
+                }
+            }),
+        )
+        .route(
+            "/auth403/vfs/refresh",
+            post({
+                let hits = Arc::clone(&hits_403);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::FORBIDDEN
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let make_target = |id: &str, path_prefix: &str| RcloneTarget {
+        id: id.into(),
+        name: id.into(),
+        enabled: true,
+        host: format!("{}{}", base_url, path_prefix),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 10,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    let hints = vec![RcloneRefreshHint {
+        path: "/Movies/Demo/a.mkv".into(),
+        is_dir: false,
+        is_deleted: false,
+    }];
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    let t0 = Instant::now();
+    let report_429 = dispatcher
+        .notify_rclone_report(&[], &[make_target("rc-429", "/rl429")], &hints, true)
+        .await;
+    let elapsed_429 = t0.elapsed();
+    assert_eq!(report_429.succeeded, 1);
+    assert!(!report_429.has_failures());
+    assert_eq!(hits_429.load(Ordering::SeqCst), 2);
+    assert!(
+        elapsed_429 >= Duration::from_millis(900),
+        "429 Retry-After: 1 must be honored before retrying, took {:?}",
+        elapsed_429
+    );
+
+    let report_5xx = dispatcher
+        .notify_rclone_report(&[], &[make_target("rc-5xx", "/flaky5xx")], &hints, true)
+        .await;
+    assert_eq!(report_5xx.succeeded, 1);
+    assert!(!report_5xx.has_failures());
+    assert_eq!(hits_5xx.load(Ordering::SeqCst), 3);
+
+    let report_401 = dispatcher
+        .notify_rclone_report(&[], &[make_target("rc-401", "/auth401")], &hints, true)
+        .await;
+    assert_eq!(report_401.succeeded, 0);
+    assert_eq!(report_401.failed.len(), 1);
+    assert_eq!(
+        hits_401.load(Ordering::SeqCst),
+        1,
+        "HTTP 401 must not be retried"
+    );
+
+    let report_403 = dispatcher
+        .notify_rclone_report(&[], &[make_target("rc-403", "/auth403")], &hints, true)
+        .await;
+    assert_eq!(report_403.succeeded, 0);
+    assert_eq!(report_403.failed.len(), 1);
+    assert_eq!(
+        hits_403.load(Ordering::SeqCst),
+        1,
+        "HTTP 403 must not be retried"
+    );
+}
+
+#[tokio::test]
+async fn test_rclone_batch_opens_circuit_breaker_and_skips_remaining_directories() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/vfs/refresh",
+        post({
+            let hits = Arc::clone(&hits);
+            move || async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                StatusCode::BAD_GATEWAY
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let target = RcloneTarget {
+        id: "rc-down".into(),
+        name: "RcloneDown".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 10,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    let hints: Vec<RcloneRefreshHint> = (0..20)
+        .map(|i| RcloneRefreshHint {
+            path: format!("/Lib{}/Show{}/ep.mkv", i, i),
+            is_dir: false,
+            is_deleted: false,
+        })
+        .collect();
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let report = dispatcher
+        .notify_rclone_report(&[], std::slice::from_ref(&target), &hints, true)
+        .await;
+    let first_batch_hits = hits.load(Ordering::SeqCst);
+    assert_eq!(report.succeeded, 0);
+    assert!(report.has_failures());
+    assert!(
+        report.failed.iter().any(|m| m.contains("熔断")),
+        "expected circuit breaker summary in failures, got: {:?}",
+        report.failed
+    );
+    assert!(
+        first_batch_hits < 20,
+        "breaker must stop dispatching remaining waves (expected < 20 hits vs 60 without breaker, got {})",
+        first_batch_hits
+    );
+
+    let second_report = dispatcher
+        .notify_rclone_report(&[], std::slice::from_ref(&target), &hints[..2], true)
+        .await;
+    assert_eq!(second_report.succeeded, 0);
+    assert!(second_report.has_failures());
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        first_batch_hits,
+        "subsequent call during breaker cooldown must fast-fail with zero upstream requests"
+    );
+
+    dispatcher.update_outbound_policy(false, &[]);
+    let _ = dispatcher
+        .notify_rclone_report(&[], &[target], &hints[..1], true)
+        .await;
+    assert!(
+        hits.load(Ordering::SeqCst) > first_batch_hits,
+        "update_outbound_policy must clear circuit breaker state"
+    );
+}
+
+#[tokio::test]
+async fn test_rclone_refresh_aborts_promptly_on_cancellation() {
+    use crate::job_control::JobControl;
+    use axum::http::header::RETRY_AFTER;
+    use axum::response::IntoResponse;
+
+    let app = Router::new()
+        .route(
+            "/slow/vfs/refresh",
+            post(|| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                StatusCode::OK
+            }),
+        )
+        .route(
+            "/retry-after/rc/noop",
+            post(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(RETRY_AFTER, "5")],
+                    Json(json!({ "error": "slow down" })),
+                )
+                    .into_response()
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let slow_target = RcloneTarget {
+        id: "rc-slow".into(),
+        name: "RcloneSlow".into(),
+        enabled: true,
+        host: format!("{}/slow", base_url),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 15,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    let hints: Vec<RcloneRefreshHint> = (0..10)
+        .map(|i| RcloneRefreshHint {
+            path: format!("/SlowLib{}/Item{}/a.mkv", i, i),
+            is_dir: false,
+            is_deleted: false,
+        })
+        .collect();
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let ctrl = Arc::new(JobControl::new());
+    let ctrl_cancel = Arc::clone(&ctrl);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        ctrl_cancel.cancel();
+    });
+
+    let t0 = Instant::now();
+    let report = dispatcher
+        .notify_rclone_report_with_control(&[], &[slow_target], &hints, true, Some(&ctrl))
+        .await;
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "JobControl cancellation must abort Rclone batch promptly, took {:?}",
+        elapsed
+    );
+    assert!(
+        report.failed.iter().any(|m| m.contains("已取消")),
+        "expected cancellation failure message, got: {:?}",
+        report.failed
+    );
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let shutdown_dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(shutdown_rx);
+    let retry_target = RcloneTarget {
+        id: "rc-retry-cancel".into(),
+        name: "RcloneRetryCancel".into(),
+        enabled: true,
+        host: format!("{}/retry-after", base_url),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 15,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let _ = shutdown_tx.send(true);
+    });
+
+    let t1 = Instant::now();
+    let err = shutdown_dispatcher
+        .test_or_full_refresh_rclone(&retry_target, false)
+        .await
+        .expect_err("shutdown cancellation during Retry-After sleep must fail");
+    let elapsed_retry_cancel = t1.elapsed();
+    assert!(
+        elapsed_retry_cancel < Duration::from_secs(2),
+        "shutdown signal must interrupt Retry-After delay promptly, took {:?}",
+        elapsed_retry_cancel
+    );
+    assert!(
+        err.to_string().contains("已取消"),
+        "expected cancellation error, got: {}",
+        err
+    );
+}

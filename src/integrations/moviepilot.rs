@@ -1,11 +1,13 @@
 use super::http::{
-    drain_and_discard, outcome_for_body_error, read_bounded_json, read_bounded_text,
-    send_measured_deferred, validate_target_url, IntegrationOutcome, IntegrationTarget,
+    circuit_breaker_host_key, drain_and_discard, outcome_for_body_error, parse_retry_after,
+    read_bounded_json, read_bounded_text, send_measured_with_retry, validate_target_url,
+    CancelSignal, IntegrationOutcome, IntegrationTarget, ResiliencePolicy, RetrySendError,
     MAX_DRAIN_BYTES,
 };
 use super::IntegrationDispatcher;
 use crate::models::{parse_specs_from_text, MoviePilotConfig, ParsedMediaSpecs};
 use anyhow::{anyhow, bail, Result};
+use chrono::Utc;
 use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
@@ -13,6 +15,7 @@ use std::time::{Duration, Instant};
 
 pub(super) const MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES: usize = 256;
 pub(super) const MOVIEPILOT_RECOGNIZE_CACHE_TTL: Duration = Duration::from_secs(60);
+pub(super) const MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(15);
 pub(super) const MAX_CONCURRENT_MOVIEPILOT_RECOGNIZE: usize = 4;
 const MOVIEPILOT_MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
@@ -24,8 +27,9 @@ pub(super) struct MoviePilotRecognizeKey {
 
 #[derive(Debug, Clone)]
 pub(super) struct CachedMoviePilotRecognize {
-    pub(super) value: MoviePilotRecognizeFallback,
+    pub(super) value: Option<MoviePilotRecognizeFallback>,
     pub(super) cached_at: Instant,
+    pub(super) ttl: Duration,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,25 +106,47 @@ pub(super) async fn fetch_rename_formats(
     })?;
 
     let timeout = Duration::from_secs(cfg.timeout_seconds.clamp(3, 15));
-    let mut req = dispatcher
-        .lan_client
-        .get(&url)
-        .header("Accept", "application/json")
-        .timeout(timeout);
-    if !cfg.api_key.trim().is_empty() {
-        req = req.header("X-API-KEY", cfg.api_key.trim());
-    }
+    let api_key = cfg.api_key.trim();
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
 
-    let (resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::MoviePilot, req)
-        .await
-        .map_err(|e| {
-            let sanitized = e.without_url();
+    let (resp, mut pending_metric) = send_measured_with_retry(
+        dispatcher,
+        IntegrationTarget::MoviePilot,
+        &url,
+        ResiliencePolicy::moviepilot_retry(),
+        &mut cancel,
+        || {
+            let mut req = dispatcher
+                .lan_client
+                .get(&url)
+                .header("Accept", "application/json")
+                .timeout(timeout);
+            if !api_key.is_empty() {
+                req = req.header("X-API-KEY", api_key);
+            }
+            req
+        },
+    )
+    .await
+    .map_err(|e| match e {
+        RetrySendError::Transport(err) => {
+            let sanitized = err.without_url();
             tracing::warn!(
                 error = %sanitized,
                 "MoviePilot rename formats request failed"
             );
             anyhow!("连接 MoviePilot 失败：{}", sanitized)
-        })?;
+        }
+        RetrySendError::CircuitOpen { retry_after } => {
+            let secs = retry_after.as_secs().max(1);
+            tracing::warn!(
+                retry_after_secs = secs,
+                "MoviePilot rename formats request fast-failed by circuit breaker"
+            );
+            anyhow!("MoviePilot 熔断保护中，请 {} 秒后重试", secs)
+        }
+        RetrySendError::Cancelled => anyhow!("MoviePilot 请求已取消"),
+    })?;
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         drain_and_discard(resp, MAX_DRAIN_BYTES).await;
@@ -297,10 +323,10 @@ fn get_moviepilot_recognize_lock(
 fn read_cached_moviepilot_recognize(
     dispatcher: &IntegrationDispatcher,
     key: &MoviePilotRecognizeKey,
-) -> Option<MoviePilotRecognizeFallback> {
+) -> Option<Option<MoviePilotRecognizeFallback>> {
     let guard = dispatcher.moviepilot_recognize_cache.read();
     guard.get(key).and_then(|entry| {
-        if entry.cached_at.elapsed() <= MOVIEPILOT_RECOGNIZE_CACHE_TTL {
+        if entry.cached_at.elapsed() <= entry.ttl {
             Some(entry.value.clone())
         } else {
             None
@@ -311,10 +337,11 @@ fn read_cached_moviepilot_recognize(
 fn write_cached_moviepilot_recognize(
     dispatcher: &IntegrationDispatcher,
     key: MoviePilotRecognizeKey,
-    value: MoviePilotRecognizeFallback,
+    value: Option<MoviePilotRecognizeFallback>,
+    ttl: Duration,
 ) {
     let mut guard = dispatcher.moviepilot_recognize_cache.write();
-    guard.retain(|_, entry| entry.cached_at.elapsed() <= MOVIEPILOT_RECOGNIZE_CACHE_TTL);
+    guard.retain(|_, entry| entry.cached_at.elapsed() <= entry.ttl);
     while !guard.contains_key(&key) && guard.len() >= MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES {
         let Some(oldest_key) = guard
             .iter()
@@ -330,6 +357,7 @@ fn write_cached_moviepilot_recognize(
         CachedMoviePilotRecognize {
             value,
             cached_at: Instant::now(),
+            ttl,
         },
     );
 }
@@ -362,51 +390,106 @@ pub(crate) async fn recognize_media_fallback(
         query_title: query_title.to_string(),
     };
     if let Some(hit) = read_cached_moviepilot_recognize(dispatcher, &cache_key) {
-        return Some(hit);
+        return hit;
+    }
+
+    let host_key = circuit_breaker_host_key(&url);
+    if dispatcher
+        .circuit_breakers
+        .is_open(IntegrationTarget::MoviePilot, &host_key)
+        .is_some()
+    {
+        return None;
     }
 
     let key_lock = get_moviepilot_recognize_lock(dispatcher, &cache_key);
     let _flight_guard = key_lock.lock().await;
     if let Some(hit) = read_cached_moviepilot_recognize(dispatcher, &cache_key) {
-        return Some(hit);
+        return hit;
+    }
+    if dispatcher
+        .circuit_breakers
+        .is_open(IntegrationTarget::MoviePilot, &host_key)
+        .is_some()
+    {
+        return None;
     }
 
-    let _permit = dispatcher
-        .moviepilot_recognize_semaphore
-        .acquire()
-        .await
-        .ok()?;
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+    let _permit = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return None,
+        permit = dispatcher.moviepilot_recognize_semaphore.acquire() => permit.ok()?,
+    };
 
     let timeout = recognize_timeout(cfg.timeout_seconds);
-    let mut req = dispatcher
-        .lan_client
-        .get(&url)
-        .header("Accept", "application/json")
-        .timeout(timeout);
-    if !cfg.api_key.trim().is_empty() {
-        req = req.header("X-API-KEY", cfg.api_key.trim());
-    }
+    let api_key = cfg.api_key.trim();
 
-    let (resp, mut pending_metric) =
-        match send_measured_deferred(IntegrationTarget::MoviePilot, req).await {
-            Ok((r, pending)) if r.status().is_success() => (r, pending),
-            Ok((r, _)) => {
-                let status = r.status().as_u16();
-                drain_and_discard(r, MAX_DRAIN_BYTES).await;
-                tracing::warn!(
-                    status,
-                    "MoviePilot recognize fallback returned non-success status"
-                );
-                return None;
+    let (resp, mut pending_metric) = match send_measured_with_retry(
+        dispatcher,
+        IntegrationTarget::MoviePilot,
+        &url,
+        ResiliencePolicy::moviepilot_fallback(),
+        &mut cancel,
+        || {
+            let mut req = dispatcher
+                .lan_client
+                .get(&url)
+                .header("Accept", "application/json")
+                .timeout(timeout);
+            if !api_key.is_empty() {
+                req = req.header("X-API-KEY", api_key);
             }
-            Err(e) => {
-                tracing::warn!(
-                    error = %e.without_url(),
-                    "MoviePilot recognize fallback request failed, degrading gracefully"
-                );
-                return None;
-            }
-        };
+            req
+        },
+    )
+    .await
+    {
+        Ok((r, pending)) if r.status().is_success() => (r, pending),
+        Ok((r, _)) => {
+            let status = r.status();
+            let neg_ttl = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                parse_retry_after(r.headers(), Utc::now())
+                    .map(|d| {
+                        d.clamp(
+                            MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL,
+                            MOVIEPILOT_RECOGNIZE_CACHE_TTL,
+                        )
+                    })
+                    .unwrap_or(MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL)
+            } else {
+                MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL
+            };
+            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+            tracing::warn!(
+                status = status.as_u16(),
+                "MoviePilot recognize fallback returned non-success status"
+            );
+            write_cached_moviepilot_recognize(dispatcher, cache_key, None, neg_ttl);
+            return None;
+        }
+        Err(RetrySendError::Transport(e)) => {
+            tracing::warn!(
+                error = %e.without_url(),
+                "MoviePilot recognize fallback request failed, degrading gracefully"
+            );
+            write_cached_moviepilot_recognize(
+                dispatcher,
+                cache_key,
+                None,
+                MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL,
+            );
+            return None;
+        }
+        Err(RetrySendError::CircuitOpen { retry_after }) => {
+            tracing::debug!(
+                retry_after_secs = retry_after.as_secs().max(1),
+                "MoviePilot recognize fallback skipped by open circuit breaker"
+            );
+            return None;
+        }
+        Err(RetrySendError::Cancelled) => return None,
+    };
 
     let status = resp.status();
     let json = match read_bounded_json::<Value>(resp, MOVIEPILOT_MAX_RESPONSE_BYTES).await {
@@ -419,6 +502,12 @@ pub(crate) async fn recognize_media_fallback(
                 status = status.as_u16(),
                 error = %e,
                 "MoviePilot recognize fallback returned invalid JSON"
+            );
+            write_cached_moviepilot_recognize(
+                dispatcher,
+                cache_key,
+                None,
+                MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL,
             );
             return None;
         }
@@ -436,13 +525,32 @@ pub(crate) async fn recognize_media_fallback(
             reason = %reason,
             "MoviePilot recognize fallback API returned success=false"
         );
+        write_cached_moviepilot_recognize(
+            dispatcher,
+            cache_key,
+            None,
+            MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL,
+        );
         return None;
     }
     if let Some(m) = pending_metric.take() {
         m.record(IntegrationOutcome::Success);
     }
-    let parsed = parse_recognize_payload(&json)?;
-    write_cached_moviepilot_recognize(dispatcher, cache_key, parsed.clone());
+    let Some(parsed) = parse_recognize_payload(&json) else {
+        write_cached_moviepilot_recognize(
+            dispatcher,
+            cache_key,
+            None,
+            MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL,
+        );
+        return None;
+    };
+    write_cached_moviepilot_recognize(
+        dispatcher,
+        cache_key,
+        Some(parsed.clone()),
+        MOVIEPILOT_RECOGNIZE_CACHE_TTL,
+    );
     Some(parsed)
 }
 
@@ -687,6 +795,261 @@ mod tests {
             rec.is_none(),
             "responses > 512 KiB must degrade cleanly to None in recognize_media_fallback"
         );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_fetch_rename_formats_retries_transient_5xx_and_429_but_not_401() {
+        use axum::http::header::RETRY_AFTER;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::{routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let retry_hits = Arc::new(AtomicUsize::new(0));
+        let auth_hits = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/flaky/api/v1/system/env",
+                get({
+                    let hits = Arc::clone(&retry_hits);
+                    move || async move {
+                        let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                        if n == 1 {
+                            StatusCode::BAD_GATEWAY.into_response()
+                        } else if n == 2 {
+                            (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [(RETRY_AFTER, "1")],
+                                Json(json!({ "success": false })),
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "success": true,
+                                    "data": {
+                                        "MOVIE_RENAME_FORMAT": "{{title}} ({{year}}){{fileExt}}"
+                                    }
+                                })),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/auth/api/v1/system/env",
+                get({
+                    let hits = Arc::clone(&auth_hits);
+                    move || async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::UNAUTHORIZED
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let flaky_cfg = MoviePilotConfig {
+            enabled: true,
+            host: format!("http://{}/flaky", addr),
+            api_key: "mp-key".into(),
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let res = fetch_rename_formats(&dispatcher, &flaky_cfg)
+            .await
+            .expect("fetch_rename_formats must recover after transient 502 and 429");
+        assert!(res.connected);
+        assert_eq!(res.movie_rename_format, "{{title}} ({{year}}){{fileExt}}");
+        assert_eq!(retry_hits.load(Ordering::SeqCst), 3);
+        assert!(
+            t0.elapsed() >= Duration::from_millis(900),
+            "429 Retry-After: 1 must be honored"
+        );
+
+        let auth_cfg = MoviePilotConfig {
+            enabled: true,
+            host: format!("http://{}/auth", addr),
+            api_key: "bad-key".into(),
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+        let err = fetch_rename_formats(&dispatcher, &auth_cfg)
+            .await
+            .expect_err("HTTP 401 must fail");
+        assert!(err.to_string().contains("401"));
+        assert_eq!(
+            auth_hits.load(Ordering::SeqCst),
+            1,
+            "HTTP 401 must not be retried"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_recognize_media_fallback_negative_cache_coalesces_concurrent_failures() {
+        use axum::extract::Query;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::{routing::get, Json, Router};
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/api/v1/media/recognize",
+            get({
+                let hits = Arc::clone(&hits);
+                move |Query(params): Query<HashMap<String, String>>| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    match params.get("title").map(String::as_str).unwrap_or_default() {
+                        "Fail500.mkv" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                        "Fail429.mkv" => StatusCode::TOO_MANY_REQUESTS.into_response(),
+                        "FailFalse.mkv" => (
+                            StatusCode::OK,
+                            Json(json!({ "success": false, "message": "not found" })),
+                        )
+                            .into_response(),
+                        _ => (StatusCode::OK, Json(json!({ "success": true, "data": {} })))
+                            .into_response(),
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let cfg = MoviePilotConfig {
+            enabled: true,
+            host: format!("http://{}", addr),
+            api_key: "mp-key".into(),
+            enable_recognize_fallback: true,
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+
+        for (idx, title) in [
+            "Fail500.mkv",
+            "Fail429.mkv",
+            "FailFalse.mkv",
+            "EmptyPayload.mkv",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if idx == 2 {
+                // Reset breaker after 2 server/429 failures so success=false and empty payload are exercised directly.
+                dispatcher.update_outbound_policy(false, &[]);
+            }
+            let before = hits.load(Ordering::SeqCst);
+            let mut joins = Vec::new();
+            for _ in 0..5 {
+                let disp = dispatcher.clone();
+                let cfg_c = cfg.clone();
+                let t = title.to_string();
+                joins.push(tokio::spawn(async move {
+                    recognize_media_fallback(&disp, &cfg_c, &t).await
+                }));
+            }
+            for j in joins {
+                assert!(j.await.unwrap().is_none());
+            }
+            assert_eq!(
+                hits.load(Ordering::SeqCst) - before,
+                1,
+                "concurrent waiters for '{}' must coalesce via negative cache",
+                title
+            );
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_recognize_media_fallback_circuit_breaker_fast_fails_distinct_titles() {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::{routing::get, Json, Router};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let healthy = Arc::new(AtomicBool::new(false));
+        let app = Router::new().route(
+            "/api/v1/media/recognize",
+            get({
+                let hits = Arc::clone(&hits);
+                let healthy = Arc::clone(&healthy);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    if !healthy.load(Ordering::SeqCst) {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "media_info": {
+                                    "tmdb_id": 424242,
+                                    "overview": "Recovered"
+                                }
+                            })),
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let cfg = MoviePilotConfig {
+            enabled: true,
+            host: format!("http://{}", addr),
+            api_key: "mp-key".into(),
+            enable_recognize_fallback: true,
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+
+        for i in 0..8 {
+            let title = format!("Outage.Title.{}.mkv", i);
+            assert!(recognize_media_fallback(&dispatcher, &cfg, &title)
+                .await
+                .is_none());
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            3,
+            "host circuit breaker must open after 3 failures and fast-fail distinct titles"
+        );
+
+        healthy.store(true, Ordering::SeqCst);
+        dispatcher.update_outbound_policy(false, &[]);
+        let recovered = recognize_media_fallback(&dispatcher, &cfg, "Recovered.Title.mkv")
+            .await
+            .expect("clearing policy must allow recovered MoviePilot calls");
+        assert_eq!(recovered.tmdb_id, "424242");
 
         server.abort();
     }

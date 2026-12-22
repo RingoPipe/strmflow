@@ -504,8 +504,9 @@ async fn test_full_refresh_rclone_targets_concurrent_bounded_and_ordered() {
         let cur_c = in_flight.clone();
         let max_c = max_in_flight.clone();
         let delay_ms = if i == 0 { 160 } else { 70 };
+        // Use a non-retryable 4xx failure so bounded-concurrency timing stays independent of 5xx retry backoff.
         let status = if i == 1 {
-            StatusCode::INTERNAL_SERVER_ERROR
+            StatusCode::FORBIDDEN
         } else {
             StatusCode::OK
         };
