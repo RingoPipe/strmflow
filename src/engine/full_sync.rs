@@ -28,6 +28,14 @@ use uuid::Uuid;
 
 pub(super) const META_STAGE_DIR_PREFIX: &str = ".strmflow_stage_";
 
+fn compact_meta_stage_dir_name() -> String {
+    format!(
+        "{}{}",
+        META_STAGE_DIR_PREFIX,
+        crate::path_utils::compact_temp_token()
+    )
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct StrmArtifactCleanupReport {
     pub removed_stage_dirs: usize,
@@ -83,10 +91,11 @@ fn cleanup_single_strm_root(root: &Path, ctrl: Option<&JobControl>) -> StrmArtif
     let Ok(canon) = crate::path_utils::canonicalize_clean(root) else {
         return report;
     };
-    if !canon.is_dir() {
+    let io_canon = crate::path_utils::to_windows_io_path(&canon);
+    if !io_canon.is_dir() {
         return report;
     }
-    let mut iter = walkdir::WalkDir::new(&canon)
+    let mut iter = walkdir::WalkDir::new(io_canon.as_ref())
         .follow_links(false)
         .into_iter();
     while let Some(entry_res) = iter.next() {
@@ -110,7 +119,7 @@ fn cleanup_single_strm_root(root: &Path, ctrl: Option<&JobControl>) -> StrmArtif
         let fname = entry.file_name().to_string_lossy();
         let ftype = entry.file_type();
         if ftype.is_dir() && fname.starts_with(META_STAGE_DIR_PREFIX) {
-            match std::fs::remove_dir_all(entry.path()) {
+            match std::fs::remove_dir_all(crate::path_utils::to_windows_io_path(entry.path())) {
                 Ok(()) => report.removed_stage_dirs += 1,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => {
@@ -124,11 +133,13 @@ fn cleanup_single_strm_root(root: &Path, ctrl: Option<&JobControl>) -> StrmArtif
             iter.skip_current_dir();
             continue;
         }
+        let is_atomic_tmp = fname.starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
+            || fname.starts_with(crate::path_utils::LEGACY_ATOMIC_TMP_FILE_PREFIX);
         if ftype.is_file()
-            && fname.starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
+            && is_atomic_tmp
             && fname.ends_with(crate::path_utils::ATOMIC_TMP_FILE_SUFFIX)
         {
-            match std::fs::remove_file(entry.path()) {
+            match std::fs::remove_file(crate::path_utils::to_windows_io_path(entry.path())) {
                 Ok(()) => report.removed_tmp_files += 1,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => {
@@ -265,11 +276,12 @@ pub(super) struct StageCloudMetaItemReq<'a> {
 }
 
 fn remove_stage_dir_with_retry(dir: &Path) {
+    let io_dir = crate::path_utils::to_windows_io_path(dir);
     // On Unix (ENOTEMPTY) or Windows (ERROR_SHARING_VIOLATION), aborted child tasks
     // may still be closing or unlinking files in spawn_blocking. Retry briefly off
     // the Tokio worker thread until handles are released.
     for attempt in 0..10u32 {
-        match std::fs::remove_dir_all(dir) {
+        match std::fs::remove_dir_all(io_dir.as_ref()) {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) if attempt < 9 => {
@@ -382,13 +394,15 @@ fn move_staged_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Result
         bail!("任务已取消");
     }
     if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(crate::path_utils::to_windows_io_path(parent))?;
     }
-    match std::fs::rename(src, dst) {
+    let io_src = crate::path_utils::to_windows_io_path(src);
+    let io_dst = crate::path_utils::to_windows_io_path(dst);
+    match std::fs::rename(io_src.as_ref(), io_dst.as_ref()) {
         Ok(()) => Ok(()),
         Err(_) => {
             crate::metadata_transfer::atomic_copy_file(src, dst, ctrl)?;
-            let _ = std::fs::remove_file(src);
+            let _ = std::fs::remove_file(io_src.as_ref());
             Ok(())
         }
     }
@@ -1983,12 +1997,10 @@ impl SyncCoordinator {
                 .and_then(|item| item.dst.parent().map(Path::to_path_buf))
                 .unwrap_or_else(std::env::temp_dir)
         };
-        let stage_dir = stage_parent.join(format!(
-            "{}{}",
-            META_STAGE_DIR_PREFIX,
-            Uuid::new_v4().simple()
-        ));
-        if let Err(e) = tokio::fs::create_dir_all(&stage_dir).await {
+        let stage_dir = stage_parent.join(compact_meta_stage_dir_name());
+        if let Err(e) =
+            tokio::fs::create_dir_all(crate::path_utils::to_windows_io_path(&stage_dir)).await
+        {
             return StagedMetaDownloadBatch {
                 stage_guard: None,
                 orig_len,
@@ -3426,5 +3438,47 @@ mod startup_cleanup_tests {
         assert!(coord.drain_background_tasks(Duration::from_secs(5)).await);
         assert!(!orphan_tmp.exists());
         coord.shutdown_log_writer().await;
+    }
+
+    #[test]
+    fn test_compact_meta_stage_dir_name_preserves_prefix_and_short_suffix() {
+        let name = compact_meta_stage_dir_name();
+        assert!(name.starts_with(META_STAGE_DIR_PREFIX));
+        assert_eq!(
+            name.len(),
+            META_STAGE_DIR_PREFIX.len() + 10,
+            "stage dir name should use compact 10-hex suffix"
+        );
+        let hex = &name[META_STAGE_DIR_PREFIX.len()..];
+        assert!(hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_long_path_move_staged_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut deep = tmp.path().to_path_buf();
+        for i in 0..6 {
+            deep.push(format!("stage_dir_{}_{}", i, "m".repeat(42)));
+        }
+        let stage_dir = deep.join(compact_meta_stage_dir_name());
+        std::fs::create_dir_all(crate::path_utils::to_windows_io_path(&stage_dir)).unwrap();
+
+        let staged_src = stage_dir.join("000000.stage");
+        let final_dst = deep.join("final_long_metadata_poster.nfo");
+        assert!(final_dst.to_string_lossy().encode_utf16().count() > 260);
+        std::fs::write(
+            crate::path_utils::to_windows_io_path(&staged_src),
+            b"<nfo/>",
+        )
+        .unwrap();
+
+        move_staged_file(&staged_src, &final_dst, None).unwrap();
+        assert_eq!(
+            std::fs::read(crate::path_utils::to_windows_io_path(&final_dst)).unwrap(),
+            b"<nfo/>"
+        );
+        remove_stage_dir_with_retry(&stage_dir);
+        assert!(!crate::path_utils::to_windows_io_path(&stage_dir).exists());
     }
 }

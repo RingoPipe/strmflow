@@ -1,6 +1,7 @@
 use super::super::{GoogleDriveHub, PoolErrorKind};
 use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
 use crate::models::GoogleAccount;
+use crate::path_utils::{compact_temp_token, to_windows_io_path};
 use anyhow::{anyhow, bail, Result};
 use futures::StreamExt;
 use std::io::SeekFrom;
@@ -59,13 +60,18 @@ async fn reset_part_writer(writer: &mut BufWriter<tokio::fs::File>) -> Result<()
     Ok(())
 }
 
+fn compact_download_part_name() -> String {
+    format!(".sfd_{}.part", compact_temp_token())
+}
+
 fn remove_part_file_with_retry(path: &Path) {
+    let io_path = to_windows_io_path(path);
     // On Windows, if a task is aborted while `tokio::fs::File::write_all` is
     // still finishing on the blocking pool, an immediate unlink can hit
     // ERROR_SHARING_VIOLATION. Retry briefly off the Tokio worker thread until
     // the file handle is released.
     for attempt in 0..10u32 {
-        match std::fs::remove_file(path) {
+        match std::fs::remove_file(io_path.as_ref()) {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) if attempt < 9 => {
@@ -478,23 +484,16 @@ impl GoogleDriveHub {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        tokio::fs::create_dir_all(parent).await?;
+        tokio::fs::create_dir_all(to_windows_io_path(parent)).await?;
 
-        let base_name = target
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "download".to_string());
-        let part_path = parent.join(format!(
-            ".{}.{}.part",
-            base_name,
-            uuid::Uuid::new_v4().simple()
-        ));
+        let part_path = parent.join(compact_download_part_name());
+        let io_part_path = to_windows_io_path(&part_path).into_owned();
+        let io_target = to_windows_io_path(target).into_owned();
         let mut guard = PartFileGuard::new(part_path.clone());
 
         let max_stream_attempts = policy.max_stream_attempts.max(1);
         let write_result: Result<u64> = async {
-            let file = tokio::fs::File::create(&part_path).await?;
+            let file = tokio::fs::File::create(&io_part_path).await?;
             let mut writer = BufWriter::with_capacity(STREAM_FILE_WRITE_BUF_BYTES, file);
             let mut total_bytes: u64 = 0;
             let mut current_resp = initial_resp;
@@ -584,7 +583,7 @@ impl GoogleDriveHub {
 
                 writer.flush().await?;
                 drop(writer);
-                tokio::fs::rename(&part_path, target).await?;
+                tokio::fs::rename(&io_part_path, &io_target).await?;
                 return Ok(total_bytes);
             }
 
@@ -598,10 +597,23 @@ impl GoogleDriveHub {
                 Ok(total_bytes)
             }
             Err(e) => {
-                let _ = tokio::fs::remove_file(&part_path).await;
+                let _ = tokio::fs::remove_file(&io_part_path).await;
                 guard.disarm();
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compact_download_part_name_is_bounded_and_ends_with_part() {
+        let name = compact_download_part_name();
+        assert!(name.starts_with(".sfd_"));
+        assert!(name.ends_with(".part"));
+        assert_eq!(name.len(), 20, "compact .part filename must be 20 chars");
     }
 }
