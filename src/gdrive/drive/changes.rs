@@ -3,6 +3,31 @@ use crate::models::{CloudNode, GoogleAccount};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::fmt;
+use std::time::Duration;
+
+#[derive(Debug)]
+struct WatchRegisterHttpError {
+    status: u16,
+    is_rate_limit: bool,
+    retry_after: Option<Duration>,
+    summary: Option<String>,
+}
+
+impl fmt::Display for WatchRegisterHttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.summary {
+            Some(summary) => write!(
+                f,
+                "注册 Google Push 通知通道失败 (HTTP {})：{}",
+                self.status, summary
+            ),
+            None => write!(f, "注册 Google Push 通知通道失败 (HTTP {})", self.status),
+        }
+    }
+}
+
+impl std::error::Error for WatchRegisterHttpError {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SharedDriveBrief {
@@ -291,6 +316,11 @@ impl GoogleDriveHub {
         Ok((new_start_token, changes))
     }
 
+    pub fn watch_register_http_error(err: &anyhow::Error) -> Option<(u16, bool, Option<Duration>)> {
+        err.downcast_ref::<WatchRegisterHttpError>()
+            .map(|e| (e.status, e.is_rate_limit, e.retry_after))
+    }
+
     pub async fn register_watch_channel(
         &self,
         acc: &GoogleAccount,
@@ -300,11 +330,6 @@ impl GoogleDriveHub {
         callback_url: &str,
         channel_token: &str,
     ) -> Result<WatchRegistration> {
-        self.acquire_rate_slot_for(acc).await;
-        let token = self.get_access_token(acc, false).await?;
-        let channel_id = uuid::Uuid::new_v4().to_string();
-        let exp_ms = (chrono::Utc::now().timestamp() + 6 * 86400 + 12 * 3600) * 1000;
-
         let mut q = vec![
             ("pageToken", page_token.to_string()),
             ("supportsAllDrives", "true".to_string()),
@@ -315,58 +340,94 @@ impl GoogleDriveHub {
         }
 
         let watch_url = self.api_url("/drive/v3/changes/watch");
-        let resp = self
-            .get_client()
-            .post(&watch_url)
-            .bearer_auth(&token)
-            .query(&q)
-            .json(&json!({
-                "id": channel_id,
-                "type": "web_hook",
-                "address": callback_url,
-                "token": channel_token,
-                "expiration": exp_ms,
-            }))
-            .send()
-            .await?;
+        let mut attempt = 0u8;
+        loop {
+            self.acquire_rate_slot_for(acc).await;
+            let token = self.get_access_token(acc, attempt > 0).await?;
+            let channel_id = uuid::Uuid::new_v4().to_string();
+            let exp_ms = (chrono::Utc::now().timestamp() + 6 * 86400 + 12 * 3600) * 1000;
 
-        let status = resp.status();
-        let body = resp.text().await?;
-        if !status.is_success() {
-            tracing::warn!(
-                drive_id = %drive_id,
-                status = status.as_u16(),
-                body_snippet = %crate::outbound::truncate_body_for_log(&body, 512),
-                "Changes.Watch registration returned non-success status"
-            );
-            match Self::extract_google_api_error_summary(&body) {
-                Some(summary) => bail!(
-                    "注册 Google Push 通知通道失败 (HTTP {})：{}",
-                    status.as_u16(),
-                    summary
-                ),
-                None => bail!("注册 Google Push 通知通道失败 (HTTP {})", status.as_u16()),
+            let resp = self
+                .get_client()
+                .post(&watch_url)
+                .bearer_auth(&token)
+                .query(&q)
+                .json(&json!({
+                    "id": channel_id,
+                    "type": "web_hook",
+                    "address": callback_url,
+                    "token": channel_token,
+                    "expiration": exp_ms,
+                }))
+                .send()
+                .await?;
+
+            let status = resp.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+                crate::metrics::record_gdrive_retry("POST", "401");
+                let _ = resp.text().await;
+                attempt += 1;
+                continue;
             }
+
+            let parsed_retry_after = if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                self.parse_retry_after_headers(resp.headers())
+            } else {
+                None
+            };
+            let body = resp.text().await?;
+            if !status.is_success() {
+                let is_rate_limit = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || (status == reqwest::StatusCode::FORBIDDEN
+                        && (body.contains("rateLimitExceeded")
+                            || body.contains("userRateLimitExceeded")));
+                let retry_after =
+                    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE || is_rate_limit {
+                        parsed_retry_after
+                    } else {
+                        None
+                    };
+                tracing::warn!(
+                    drive_id = %drive_id,
+                    status = status.as_u16(),
+                    is_rate_limit,
+                    retry_after_secs = retry_after.map(|d| d.as_secs()),
+                    body_snippet = %crate::outbound::truncate_body_for_log(&body, 512),
+                    "Changes.Watch registration returned non-success status"
+                );
+                let summary = Self::extract_google_api_error_summary(&body);
+                return Err(anyhow::Error::new(WatchRegisterHttpError {
+                    status: status.as_u16(),
+                    is_rate_limit,
+                    retry_after,
+                    summary,
+                }));
+            }
+            let val: serde_json::Value = serde_json::from_str(&body)?;
+            let res_id = val
+                .get("resourceId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("Google Drive Push 通知通道注册响应缺少有效 resourceId"))?
+                .to_string();
+            let final_exp = val
+                .get("expiration")
+                .and_then(|v| {
+                    v.as_str()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .or_else(|| v.as_i64())
+                })
+                .unwrap_or(exp_ms);
+            return Ok(WatchRegistration {
+                channel_id,
+                resource_id: res_id,
+                expiration_ms: final_exp,
+            });
         }
-        let val: serde_json::Value = serde_json::from_str(&body)?;
-        let res_id = val
-            .get("resourceId")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let final_exp = val
-            .get("expiration")
-            .and_then(|v| {
-                v.as_str()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .or_else(|| v.as_i64())
-            })
-            .unwrap_or(exp_ms);
-        Ok(WatchRegistration {
-            channel_id,
-            resource_id: res_id,
-            expiration_ms: final_exp,
-        })
     }
 
     pub async fn stop_watch_channel(

@@ -165,6 +165,7 @@ async fn delete_drive(
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
     st.coord.db.delete_drive(&id).await.map_err(internal_err)?;
+    crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -340,6 +341,7 @@ async fn register_drive_watch(
 
     match cas_result {
         Ok(true) => {
+            crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
             drive.watch_channel_id = reg.channel_id;
             drive.watch_resource_id = reg.resource_id;
             drive.watch_expiration = Some(reg.expiration_ms);
@@ -422,6 +424,7 @@ async fn stop_drive_watch(
 
     let (drive, cleared_watch, acc_opt) =
         cleared_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+    crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
     if let (Some(cleared), Some(acc)) = (cleared_watch, acc_opt) {
         if !cleared.channel_id.is_empty() && !cleared.resource_id.is_empty() {
             let _ = st

@@ -30,6 +30,7 @@ use tokio::sync::Notify;
 pub struct MockResponse {
     pub status: StatusCode,
     pub body: Value,
+    pub headers: Vec<(String, String)>,
 }
 
 impl MockResponse {
@@ -37,11 +38,21 @@ impl MockResponse {
         Self {
             status: StatusCode::OK,
             body,
+            headers: Vec::new(),
         }
     }
 
     pub fn err(status: StatusCode, body: Value) -> Self {
-        Self { status, body }
+        Self {
+            status,
+            body,
+            headers: Vec::new(),
+        }
+    }
+
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
     }
 }
 
@@ -1003,7 +1014,16 @@ async fn handle_watch(
             }))
         })
     };
-    (resp.status, Json(resp.body))
+    let mut headers = HeaderMap::new();
+    for (name, value) in resp.headers {
+        if let (Ok(hname), Ok(hval)) = (
+            axum::http::header::HeaderName::from_bytes(name.as_bytes()),
+            axum::http::header::HeaderValue::from_str(&value),
+        ) {
+            headers.append(hname, hval);
+        }
+    }
+    (resp.status, headers, Json(resp.body))
 }
 
 async fn handle_stop(
