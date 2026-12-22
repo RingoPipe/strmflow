@@ -81,6 +81,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
       )}
 
       <ToolbarBreadcrumbBar
+        paneLabel={paneLabel}
         isGdrive={isGdrive}
         listing={listing}
         loading={loading}

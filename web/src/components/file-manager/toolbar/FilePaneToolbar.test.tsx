@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { FmListResp, FmStorageMedium } from '../../../types';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
@@ -194,6 +195,49 @@ describe('FilePaneToolbar', () => {
   });
 
   describe('breadcrumb & path navigation bar', () => {
+    it('renders a labeled nav landmark with ordered crumbs, aria-current, and distinct dual-pane names', async () => {
+      const leftCtrl = createMockController({ paneLabel: '左窗格' });
+      const rightCtrl = createMockController({ paneLabel: '右窗格' });
+
+      const { container, rerender } = render(
+        <div>
+          <FilePaneToolbar ctrl={leftCtrl} />
+          <FilePaneToolbar ctrl={rightCtrl} />
+        </div>
+      );
+
+      const leftNav = screen.getByRole('navigation', { name: '左窗格 目录路径' });
+      const rightNav = screen.getByRole('navigation', { name: '右窗格 目录路径' });
+
+      const leftList = within(leftNav).getByRole('list');
+      expect(leftList.tagName).toBe('OL');
+      const leftItems = within(leftList).getAllByRole('listitem');
+      expect(leftItems).toHaveLength(2);
+      expect(leftItems[0].querySelector('svg')).toBeNull();
+      expect(leftItems[1].querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+      expect(within(leftNav).getByRole('button', { name: '本地 STRM' })).not.toHaveAttribute(
+        'aria-current'
+      );
+      expect(within(leftNav).getByRole('button', { name: 'Movies' })).toHaveAttribute(
+        'aria-current',
+        'location'
+      );
+      expect(within(rightNav).getByRole('button', { name: 'Movies' })).toHaveAttribute(
+        'aria-current',
+        'location'
+      );
+
+      const dualResults = await axe.run(container, {
+        rules: { 'color-contrast': { enabled: false } },
+      });
+      expect(dualResults.violations).toEqual([]);
+
+      const singleCtrl = createMockController({ paneLabel: undefined });
+      rerender(<FilePaneToolbar ctrl={singleCtrl} />);
+      expect(screen.getByRole('navigation', { name: '目录路径' })).toBeInTheDocument();
+    });
+
     it('navigates via breadcrumb buttons, parent button, and refresh button', async () => {
       const user = userEvent.setup();
       const ctrl = createMockController();
