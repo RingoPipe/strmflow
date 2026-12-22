@@ -857,6 +857,18 @@ async fn proxy_emby_poster_with_options(
         return Ok(hit);
     }
 
+    let key_lock = get_poster_fetch_lock(dispatcher, &cache_key);
+    let _flight_guard = key_lock.lock().await;
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Ok(hit);
+    }
+
+    let _permit = dispatcher
+        .remote_cover_semaphore
+        .acquire()
+        .await
+        .map_err(|_| anyhow::anyhow!("远端封面并发控制已关闭"))?;
+
     let client = EmbyClient::from_server(dispatcher, srv);
     let path = format!("/emby/Items/{}/Images/Primary", item_id);
     let mut query: Vec<(&str, &str)> = if prefer_webp {
