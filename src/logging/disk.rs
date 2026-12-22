@@ -1,0 +1,226 @@
+use parking_lot::Mutex;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub(super) const DISK_LOG_WARN_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone)]
+pub(crate) struct LogWriteEntry {
+    pub log_dir: PathBuf,
+    pub date: String,
+    pub line: String,
+    pub max_size_bytes: u64,
+}
+
+pub(crate) struct DiskLogErrorTracker {
+    write_errors: Arc<AtomicU64>,
+    last_warn_at: Mutex<Option<Instant>>,
+    suppressed_since_last_warn: AtomicU64,
+    warn_interval: Duration,
+}
+
+impl DiskLogErrorTracker {
+    pub(crate) fn new(write_errors: Arc<AtomicU64>, warn_interval: Duration) -> Self {
+        Self {
+            write_errors,
+            last_warn_at: Mutex::new(None),
+            suppressed_since_last_warn: AtomicU64::new(0),
+            warn_interval,
+        }
+    }
+
+    pub(crate) fn record_error(&self, operation: &'static str, path: &Path, err: &std::io::Error) {
+        let total_errors = self.write_errors.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::metrics::record_log_write_error();
+        let now = Instant::now();
+        let mut last_warn = self.last_warn_at.lock();
+        let should_warn = match *last_warn {
+            None => true,
+            Some(prev) => now.saturating_duration_since(prev) >= self.warn_interval,
+        };
+        if should_warn {
+            let suppressed = self.suppressed_since_last_warn.swap(0, Ordering::Relaxed);
+            *last_warn = Some(now);
+            drop(last_warn);
+            // Emit directly to tracing (stdout/stderr), never back into SyncCoordinator::emit_log.
+            tracing::warn!(
+                operation = operation,
+                path = %path.display(),
+                error = %err,
+                write_errors = total_errors,
+                suppressed_warnings = suppressed,
+                "Disk log I/O failure"
+            );
+        } else {
+            self.suppressed_since_last_warn
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+pub(crate) struct OpenLogFile<W: Write = std::fs::File> {
+    pub(super) log_dir: PathBuf,
+    pub(super) date: String,
+    pub(super) writer: BufWriter<W>,
+    pub(super) current_size: u64,
+}
+
+impl<W: Write> OpenLogFile<W> {
+    fn active_path(&self) -> PathBuf {
+        self.log_dir.join(format!("strmflow-{}.log", self.date))
+    }
+}
+
+#[cfg(test)]
+impl<W: Write> OpenLogFile<W> {
+    pub(crate) fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+pub(crate) fn flush_open_log<W: Write>(open: &mut OpenLogFile<W>, tracker: &DiskLogErrorTracker) {
+    if let Err(err) = open.writer.flush() {
+        let path = open.active_path();
+        tracker.record_error("flush", &path, &err);
+    }
+}
+
+pub(crate) fn write_line_to_open_log<W: Write>(
+    open: &mut OpenLogFile<W>,
+    line: &str,
+    incoming_bytes: u64,
+    tracker: &DiskLogErrorTracker,
+) {
+    match writeln!(open.writer, "{}", line) {
+        Ok(()) => {
+            open.current_size = open.current_size.saturating_add(incoming_bytes);
+        }
+        Err(err) => {
+            let path = open.active_path();
+            tracker.record_error("write", &path, &err);
+        }
+    }
+}
+
+pub(super) fn flush_and_drop_log_writer<W: Write>(
+    state: &mut Option<OpenLogFile<W>>,
+    tracker: &DiskLogErrorTracker,
+) {
+    if let Some(mut open) = state.take() {
+        flush_open_log(&mut open, tracker);
+    }
+}
+
+fn next_rotation_path(log_dir: &Path, date: &str) -> PathBuf {
+    let mut idx = 1u64;
+    loop {
+        let candidate = log_dir.join(format!("strmflow-{}.{}.log", date, idx));
+        if !candidate.exists() {
+            return candidate;
+        }
+        idx = idx.saturating_add(1);
+    }
+}
+
+pub(super) fn open_daily_log_file(
+    log_dir: &Path,
+    date: &str,
+    tracker: &DiskLogErrorTracker,
+) -> Option<OpenLogFile> {
+    let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
+    if std::fs::symlink_metadata(&clean_dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        let err = std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing disk log write because log_dir is a symlink",
+        );
+        tracker.record_error("open_symlink_dir", log_dir, &err);
+        return None;
+    }
+    if let Err(err) = std::fs::create_dir_all(log_dir) {
+        tracker.record_error("create_dir_all", log_dir, &err);
+        return None;
+    }
+    let path = log_dir.join(format!("strmflow-{}.log", date));
+    if std::fs::symlink_metadata(&path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        let err = std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing disk log write because target log file is a symlink",
+        );
+        tracker.record_error("open_symlink_file", &path, &err);
+        return None;
+    }
+    let file = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(err) => {
+            tracker.record_error("open", &path, &err);
+            return None;
+        }
+    };
+    let current_size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    Some(OpenLogFile {
+        log_dir: log_dir.to_path_buf(),
+        date: date.to_string(),
+        writer: BufWriter::new(file),
+        current_size,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn write_log_entry_buffered(state: &mut Option<OpenLogFile>, entry: &LogWriteEntry) {
+    let tracker = DiskLogErrorTracker::new(Arc::new(AtomicU64::new(0)), DISK_LOG_WARN_INTERVAL);
+    write_log_entry_buffered_with_tracker(state, entry, &tracker);
+}
+
+pub(crate) fn write_log_entry_buffered_with_tracker(
+    state: &mut Option<OpenLogFile>,
+    entry: &LogWriteEntry,
+    tracker: &DiskLogErrorTracker,
+) {
+    let needs_open = match state {
+        Some(open) => open.log_dir != entry.log_dir || open.date != entry.date,
+        None => true,
+    };
+    if needs_open {
+        flush_and_drop_log_writer(state, tracker);
+        *state = open_daily_log_file(&entry.log_dir, &entry.date, tracker);
+    }
+
+    let incoming_bytes = entry.line.len() as u64 + 1;
+    let should_rotate = match state {
+        Some(open) => {
+            entry.max_size_bytes > 0
+                && open.current_size > 0
+                && open.current_size.saturating_add(incoming_bytes) > entry.max_size_bytes
+        }
+        None => false,
+    };
+
+    if should_rotate {
+        flush_and_drop_log_writer(state, tracker);
+        let active_path = entry.log_dir.join(format!("strmflow-{}.log", entry.date));
+        if active_path.exists() {
+            let rotated_path = next_rotation_path(&entry.log_dir, &entry.date);
+            if let Err(err) = std::fs::rename(&active_path, &rotated_path) {
+                tracker.record_error("rename", &active_path, &err);
+            }
+        }
+        *state = open_daily_log_file(&entry.log_dir, &entry.date, tracker);
+    }
+
+    if let Some(open) = state.as_mut() {
+        write_line_to_open_log(open, &entry.line, incoming_bytes, tracker);
+    }
+}
