@@ -268,7 +268,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
           />
         </FormRow>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/60 p-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-lg border border-border-default bg-surface-subtle/60 p-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
@@ -366,7 +366,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   className={`text-left rounded-lg border px-3 py-2 transition-colors ${
                     active
                       ? 'border-ink-primary bg-surface-subtle sf-row-selected'
-                      : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300'
+                      : 'border-border-default hover:border-slate-300'
                   }`}
                 >
                   <div className="text-xs font-semibold text-slate-900 dark:text-zinc-100">

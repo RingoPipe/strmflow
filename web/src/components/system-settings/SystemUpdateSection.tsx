@@ -491,10 +491,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         </div>
 
         {showWatchtower && (
-          <div
-            id={watchtowerPanelId}
-            className="space-y-1 pt-2 border-t border-slate-200/70 dark:border-zinc-800/80"
-          >
+          <div id={watchtowerPanelId} className="space-y-1 pt-2 border-t border-border-subtle">
             <FormRow
               label="Watchtower URL"
               extra="仅在不挂载 /var/run/docker.sock 时需要填写，例如 http://watchtower:8080/v1/update"

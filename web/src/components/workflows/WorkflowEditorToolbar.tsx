@@ -98,7 +98,7 @@ export function WorkflowEditorToolbar({
             onClick={onUndo}
             aria-label="撤销"
             title="撤销 (Ctrl+Z)"
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Undo2 className="h-3.5 w-3.5" />
           </button>
@@ -108,7 +108,7 @@ export function WorkflowEditorToolbar({
             onClick={onRedo}
             aria-label="重做"
             title="重做 (Ctrl+Shift+Z)"
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Redo2 className="h-3.5 w-3.5" />
           </button>

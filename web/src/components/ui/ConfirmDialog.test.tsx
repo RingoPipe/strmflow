@@ -55,7 +55,8 @@ describe('ConfirmModal and useConfirm', () => {
     expect(axeResults.violations).toEqual([]);
 
     const confirmBtn = screen.getByRole('button', { name: '永久删除' });
-    expect(confirmBtn).toHaveClass('bg-red-600');
+    expect(confirmBtn).toHaveClass('bg-surface-danger-solid');
+    expect(confirmBtn.className).not.toMatch(/\bshadow-/);
 
     await user.click(confirmBtn);
     expect(onConfirm).toHaveBeenCalledTimes(1);

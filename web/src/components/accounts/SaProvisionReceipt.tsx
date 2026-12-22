@@ -15,7 +15,7 @@ export function SaProvisionReceipt({
       title={
         <span className="inline-flex flex-wrap items-center gap-2">
           <span>执行回执</span>
-          <span className="rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-zinc-300">
+          <span className="rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-zinc-300">
             耗时 {(report.duration_ms / 1000).toFixed(1)}s
           </span>
           {report.cancelled && (
@@ -57,7 +57,7 @@ export function SaProvisionReceipt({
         </div>
 
         {report.target_sa_emails.length > 0 && (
-          <div className="rounded-xl border border-slate-200 dark:border-zinc-800 p-3.5 bg-white dark:bg-surface-canvas/40">
+          <div className="rounded-xl border border-border-default p-3.5 bg-white dark:bg-surface-canvas/40">
             <CopySaEmailsBox
               emails={report.target_sa_emails}
               groupEmail={report.group_email || undefined}
@@ -71,7 +71,7 @@ export function SaProvisionReceipt({
             <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
               执行步骤明细
             </div>
-            <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 divide-y divide-slate-100 dark:divide-zinc-800/70">
+            <div className="rounded-lg border border-border-subtle divide-y divide-border-subtle">
               {report.steps.map((st, idx) => (
                 <div
                   key={idx}

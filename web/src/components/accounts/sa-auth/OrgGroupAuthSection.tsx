@@ -125,7 +125,7 @@ export function OrgGroupAuthSection({
   }
 
   return (
-    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-1 bg-surface-subtle/40">
+    <div className="rounded-lg border border-border-subtle p-3.5 space-y-1 bg-surface-subtle/40">
       <FormRow
         label="域名群组管理员 (C)"
         required

@@ -16,7 +16,7 @@ interface CleanupStageItem {
  */
 export function CleanupStageList({ stages }: { stages: CleanupStageItem[] }) {
   return (
-    <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card divide-y divide-slate-200/80 dark:divide-zinc-800">
+    <div className="rounded-lg border border-border-default bg-surface-card divide-y divide-border-subtle">
       {stages.map((stage) => {
         const hasToggle =
           typeof stage.checked === 'boolean' && typeof stage.onToggle === 'function';

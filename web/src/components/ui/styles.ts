@@ -31,6 +31,9 @@ export const btnDangerCls =
 export const btnDangerToolbarCls =
   'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-danger bg-surface-danger hover:bg-surface-danger-hover active:scale-[0.98] disabled:opacity-40 disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-ink-danger focus-visible:outline-focus-ring-danger transition-[color,background-color,border-color,transform] duration-150 shrink-0';
 
+export const btnDangerSolidCls =
+  'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-transparent bg-surface-danger-solid hover:bg-surface-danger-solid-hover active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-white focus-visible:outline-focus-ring-danger transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-spring)] shrink-0';
+
 export const tableThCls =
   'px-4 py-2.5 text-left text-[11.5px] font-medium tracking-wide text-ink-muted bg-surface-subtle/80 border-b border-border-subtle whitespace-nowrap';
 

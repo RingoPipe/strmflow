@@ -23,7 +23,7 @@ export function SaSourceConfigPanel({
       right={
         <ToggleButtonGroup
           ariaLabel="SA 来源模式"
-          className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-subtle/80 p-0.5 text-xs"
+          className="inline-flex rounded-lg border border-border-default bg-surface-subtle/80 p-0.5 text-xs"
         >
           <ToggleButton
             pressed={ctrl.sourceMode === 'generate'}

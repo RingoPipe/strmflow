@@ -146,7 +146,7 @@ export function SyncCloudModal({
                   className={`rounded-lg border p-2.5 text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                     active
                       ? 'border-ink-primary bg-surface-subtle'
-                      : 'border-slate-200 dark:border-zinc-800 bg-surface-card hover:border-slate-300 dark:hover:border-zinc-700'
+                      : 'border-border-default bg-surface-card hover:border-border-strong'
                   }`}
                 >
                   <div
@@ -163,7 +163,7 @@ export function SyncCloudModal({
           </ToggleButtonGroup>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/70 p-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-border-subtle bg-surface-subtle/70 p-3.5">
           <FormField label="关联同步任务">
             <FieldSelect
               value={state.taskId}
@@ -228,7 +228,7 @@ export function SyncCloudModal({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-3">
+        <div className="rounded-lg border border-border-subtle p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
               元数据处理策略（NFO / 海报 / 字幕）

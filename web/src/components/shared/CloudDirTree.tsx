@@ -20,7 +20,7 @@ export interface CloudDirTreeNode {
 export function CloudTreeBreadcrumbs({
   breadcrumbs,
   onNavigate,
-  className = 'flex flex-wrap items-center gap-1 text-xs pb-2 border-b border-slate-200 dark:border-zinc-800',
+  className = 'flex flex-wrap items-center gap-1 text-xs pb-2 border-b border-border-default',
 }: {
   breadcrumbs: CloudTreeBreadcrumb[];
   onNavigate: (crumb: CloudTreeBreadcrumb) => void;
@@ -129,7 +129,7 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTree
     onToggleSelect,
     onEnterDir,
     enterLabel = '进入下级',
-    listClassName = 'max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800',
+    listClassName = 'max-h-80 overflow-y-auto divide-y divide-border-subtle',
   } = props;
 
   return (
@@ -152,7 +152,7 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTree
             return (
               <div
                 key={dir.id}
-                className="flex items-center justify-between gap-2 py-2 px-1 hover:bg-slate-50 dark:hover:bg-zinc-800/50"
+                className="flex items-center justify-between gap-2 py-2 px-1 hover:bg-surface-subtle/50"
               >
                 {onToggleSelect ? (
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">

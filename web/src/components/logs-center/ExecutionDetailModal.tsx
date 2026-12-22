@@ -52,23 +52,23 @@ export function ExecutionDetailModal({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center font-mono tabular-nums">
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
+          <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">新增 STRM</div>
             <div className="mt-1 text-base font-bold text-ink-success">
               +{detail.st.strm_created}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
+          <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">改写 STRM</div>
             <div className="mt-1 text-base font-bold text-ink-info">~{detail.st.strm_updated}</div>
           </div>
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
+          <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">删除 STRM</div>
             <div className="mt-1 text-base font-bold text-ink-danger">
               -{detail.st.strm_deleted}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
+          <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">元数据 下/传/GC</div>
             <div className="mt-1 text-base font-bold text-slate-700 dark:text-zinc-200">
               {detail.st.meta_downloaded} / {detail.st.meta_uploaded} /{' '}

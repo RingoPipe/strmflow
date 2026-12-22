@@ -18,11 +18,11 @@ function WorkflowWorkspaceSkeleton() {
       role="status"
       aria-busy="true"
       aria-label="加载工作流"
-      className="flex-1 min-w-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 surface-card overflow-hidden"
+      className="flex-1 min-w-0 flex flex-col rounded-xl border border-border-default surface-card overflow-hidden"
     >
       <div
         aria-hidden="true"
-        className="px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3"
+        className="px-4 py-2.5 border-b border-border-default flex flex-wrap items-center justify-between gap-3"
       >
         <div className="flex items-center gap-3 min-w-0">
           <Skeleton className="h-6 w-32 sm:w-44 rounded-full" />
@@ -73,7 +73,7 @@ function WorkflowWorkspaceSkeleton() {
             {[0, 1, 2].map((idx) => (
               <div
                 key={idx}
-                className="relative z-10 w-44 rounded-xl border border-slate-200/80 dark:border-zinc-800 surface-card p-3.5 space-y-3"
+                className="relative z-10 w-44 rounded-xl border border-border-subtle surface-card p-3.5 space-y-3"
               >
                 <div className="flex items-center gap-2.5">
                   <Skeleton className="h-7 w-7 rounded-lg shrink-0" />
@@ -83,7 +83,7 @@ function WorkflowWorkspaceSkeleton() {
                   <Skeleton className="h-2.5 w-full" />
                   <Skeleton className="h-2.5 w-4/5" />
                 </div>
-                <div className="pt-1.5 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between">
+                <div className="pt-1.5 border-t border-border-subtle flex items-center justify-between">
                   <Skeleton className="h-4 w-12 rounded-full" />
                   <Skeleton className="h-2 w-2 rounded-full" />
                 </div>
@@ -92,8 +92,8 @@ function WorkflowWorkspaceSkeleton() {
           </div>
         </div>
 
-        <div className="w-full xl:w-80 xl:shrink-0 xl:min-h-0 border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-zinc-800 bg-surface-sidebar flex flex-col">
-          <div className="px-3 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+        <div className="w-full xl:w-80 xl:shrink-0 xl:min-h-0 border-t xl:border-t-0 xl:border-l border-border-default bg-surface-sidebar flex flex-col">
+          <div className="px-3 py-2.5 border-b border-border-default flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Skeleton className="h-5 w-16 rounded" />
               <Skeleton className="h-5 w-20 rounded" />

@@ -33,7 +33,7 @@ export function PoolCardTitle({
         onClick={() => onToggleCollapsed(pool.id)}
         aria-expanded={!isCollapsed}
         title={isCollapsed ? '点击展开号池成员明细' : '点击折叠号池成员明细'}
-        className="inline-flex items-center gap-1.5 rounded-md -ml-1.5 px-1.5 py-0.5 text-left hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+        className="inline-flex items-center gap-1.5 rounded-md -ml-1.5 px-1.5 py-0.5 text-left hover:bg-surface-subtle transition-colors"
       >
         {isCollapsed ? (
           <ChevronRight className="h-4 w-4 text-ink-muted shrink-0" />
