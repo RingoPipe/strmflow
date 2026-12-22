@@ -52,7 +52,7 @@ export function PoolCleanupDetailedReport({
           >
             {report.dry_run
               ? `预览结果：共匹配 ${report.total_matched} 项待清理（尚未改动任何云端或本地数据）`
-              : `全链路清理完成！共执行 ${report.total_executed} / ${report.total_matched} 项 · 耗时 ${(report.duration_ms / 1000).toFixed(1)}s`}
+              : `清理完成，共执行 ${report.total_executed} / ${report.total_matched} 项 · 耗时 ${(report.duration_ms / 1000).toFixed(1)}s`}
           </span>
         </div>
       </div>

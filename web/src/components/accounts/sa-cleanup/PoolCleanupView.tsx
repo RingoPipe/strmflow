@@ -350,7 +350,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
               <Loader2 className="h-4 w-4 animate-spin shrink-0 text-ink-success" />
               <span>
                 {busy === 'execute'
-                  ? '正在执行全链路云端与本地清理，请勿关闭窗口…'
+                  ? '正在执行云端与本地清理，请勿关闭窗口…'
                   : '正在扫描云端与本地待清理清单（只读 Dry-Run）…'}
               </span>
             </div>
@@ -368,7 +368,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           {activeJob && typeof activeJob.total === 'number' && activeJob.total > 0 ? (
             <div className="space-y-1">
               <ProgressBar
-                label={busy === 'execute' ? '号池全链路清理进度' : '号池清理演练扫描进度'}
+                label={busy === 'execute' ? '号池云端与本地清理进度' : '号池清理演练扫描进度'}
                 value={Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100))}
                 valueText={`已完成 ${activeJob.processed} / ${activeJob.total}`}
                 tone="good"
@@ -386,7 +386,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             </div>
           ) : (
             <ProgressBar
-              label={busy === 'execute' ? '号池全链路清理进度' : '号池清理演练扫描进度'}
+              label={busy === 'execute' ? '号池云端与本地清理进度' : '号池清理演练扫描进度'}
               value={null}
               valueText={activeJob?.phase || (busy === 'execute' ? '正在执行清理' : '正在扫描')}
               tone="good"

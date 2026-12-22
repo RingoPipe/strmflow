@@ -17,7 +17,7 @@ const SIZE_MISMATCH_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: 'smart_by_type',
-    title: '按类型智能保留（推荐）',
+    title: '按文件类型保留（推荐）',
     desc: 'NFO/海报/字幕留最新且正常(非0B)，视频留体积最大',
   },
   {

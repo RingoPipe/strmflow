@@ -356,7 +356,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                     className={defaultItemCls}
                   >
                     <Wand2 className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />{' '}
-                    智能批量重命名...
+                    批量重命名...
                   </MenuItem>
                 </>
               )}

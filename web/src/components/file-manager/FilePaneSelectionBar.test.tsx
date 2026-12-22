@@ -111,7 +111,7 @@ describe('FilePaneSelectionBar', () => {
     expect(ctrl.setSelectedIds).toHaveBeenCalledWith(new Set());
     expect(ctrl.anchorIdxRef.current).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: '智能重命名' }));
+    await user.click(screen.getByRole('button', { name: '批量重命名' }));
     expect(ctrl.setShowBatchRename).toHaveBeenCalledWith(true);
 
     await user.click(screen.getByRole('button', { name: '复制' }));
@@ -165,7 +165,7 @@ describe('FilePaneSelectionBar', () => {
     expect(screen.getByRole('button', { name: '同步' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制到对侧' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '智能重命名' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '批量重命名' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '移动' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '移动到对侧' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '移入回收站' })).not.toBeInTheDocument();

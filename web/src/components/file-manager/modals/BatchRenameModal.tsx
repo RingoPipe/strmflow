@@ -43,7 +43,7 @@ export function BatchRenameModal({
   return (
     <Modal
       open={open}
-      title={`智能批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
+      title={`批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
       widthCls="max-w-4xl"
       heightCls="sm:sf-modal-h-680"
       dirty={isDirty && !executing}
@@ -54,7 +54,7 @@ export function BatchRenameModal({
           active={ruleState.mode}
           onChange={(nextMode) => setRuleField('mode', nextMode)}
           tabs={[
-            { key: 'episode', label: '剧集智能格式化' },
+            { key: 'episode', label: '剧集格式化' },
             { key: 'template', label: '积木模板' },
             { key: 'replace', label: '查找替换 / 正则' },
             { key: 'affix', label: '前后缀与裁剪' },

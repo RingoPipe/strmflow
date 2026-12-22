@@ -44,7 +44,7 @@ export function WorkflowOverviewSection({
         extra={
           visibleWebhookToken
             ? '此密钥仅在创建或重置后展示一次，请及时复制保存。'
-            : '出于安全原因，已有密钥不回显；保存工作流时将自动保留现有密钥，如需获取新地址请点击右侧重置按钮。'
+            : '已有密钥不回显，保存时自动保留；如需新地址请点击右侧重置。'
         }
         extraClassName="mt-1 text-[10px] text-ink-muted"
       >

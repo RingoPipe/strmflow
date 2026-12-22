@@ -52,7 +52,7 @@ export function PoolDeleteModal({
     >
       <div className="space-y-3 text-xs">
         <FieldGroup
-          legend="删除号池后，已绑定此号池的共享盘会自动回落到网盘主账号，不会影响任何云端文件。请选择对池内本地账号的处理方式："
+          legend="删除后，绑定共享盘将回落到主账号，不影响云端文件。选择本地账号处理方式："
           legendClassName="block w-full p-0 mb-3 text-slate-600 dark:text-zinc-300"
         >
           <div className="space-y-2">
@@ -105,7 +105,7 @@ export function PoolDeleteModal({
             }}
             className="inline-flex items-center gap-1 rounded border border-control-border bg-surface-card px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-surface-subtle"
           >
-            <span>打开全链路清理</span>
+            <span>打开云端与本地清理</span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0" />
           </button>
         </div>

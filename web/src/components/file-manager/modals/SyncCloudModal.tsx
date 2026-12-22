@@ -59,7 +59,7 @@ export function SyncCloudModal({
     {
       key: 'strm_only',
       title: '仅同步 STRM',
-      desc: '跳过元数据，极速生成/更新 STRM',
+      desc: '跳过元数据，仅生成或更新 STRM',
     },
     {
       key: 'force_overwrite',

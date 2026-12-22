@@ -218,8 +218,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           {
             id: 'stage-4',
             title: '删除本地 SA 并自动移出所有所属号池',
-            description:
-              '同步删除本地凭证、角色缓存，并自动从所属号池移出避免悬空残留；仍自动保护网盘主账号/Watch 监听账号，且不删号池本身。',
+            description: '删除本地凭证与角色缓存并移出号池，保护主账号与 Watch 账号，不删号池。',
             checked: deleteLocalSas,
             onToggle: (checked) => {
               setDeleteLocalSas(checked);
