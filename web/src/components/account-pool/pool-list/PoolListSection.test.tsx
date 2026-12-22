@@ -389,4 +389,95 @@ describe('PoolListSection', () => {
       'true'
     );
   });
+
+  it('excludes restricted members on active drive from healthy count and renders restricted badge tooltip', () => {
+    const sa1 = makeAccount({ id: 'sa-1', name: 'SA 1', auth_type: 'service_account' });
+    const sa2 = makeAccount({ id: 'sa-2', name: 'SA 2', auth_type: 'service_account' });
+    const sa3 = makeAccount({ id: 'sa-3', name: 'SA 3', auth_type: 'service_account' });
+    const pool = makePool({
+      id: 'pool-restricted',
+      name: '主同步号池',
+      account_ids: ['sa-1', 'sa-2', 'sa-3'],
+      cooldown_base_secs: 15,
+    });
+    const drv1 = makeDrive({
+      drive_id: 'drv-movies',
+      drive_name: '电影主盘',
+      pool_id: 'pool-restricted',
+    });
+    const drv2 = makeDrive({
+      drive_id: 'drv-tv',
+      drive_name: '剧集盘',
+      pool_id: 'pool-restricted',
+    });
+    const healthMap = new Map<string, AccountHealthSnapshot>([
+      [
+        'sa-1',
+        {
+          account_id: 'sa-1',
+          status: 'healthy',
+          inflight: 1,
+          total_requests: 100,
+          total_errors: 0,
+          avg_latency_ms: 40,
+          consecutive_failures: 0,
+          cooldown_remaining_secs: 0,
+          denied_drives: [],
+        },
+      ],
+      [
+        'sa-2',
+        {
+          account_id: 'sa-2',
+          status: 'restricted',
+          inflight: 0,
+          total_requests: 50,
+          total_errors: 3,
+          avg_latency_ms: 95,
+          consecutive_failures: 1,
+          cooldown_remaining_secs: 0,
+          denied_drives: ['drv-movies'],
+        },
+      ],
+      [
+        'sa-3',
+        {
+          account_id: 'sa-3',
+          status: 'restricted',
+          inflight: 0,
+          total_requests: 40,
+          total_errors: 1,
+          avg_latency_ms: 70,
+          consecutive_failures: 0,
+          cooldown_remaining_secs: 0,
+          denied_drives: ['drv-tv'],
+        },
+      ],
+    ]);
+
+    const ctrl = createMockController({
+      accounts: [sa1, sa2, sa3],
+      pools: [pool],
+      drives: [drv1, drv2],
+      healthMap,
+      selectedRoleDriveByPool: { 'pool-restricted': 'drv-movies' },
+    });
+
+    render(<PoolListSection ctrl={ctrl} />);
+
+    // sa-1 is healthy and sa-3 is only denied on drv-tv, so 2/3 are available on drv-movies.
+    expect(screen.getByText(/可用 2\/3 · 冷却基准 15s/)).toBeInTheDocument();
+
+    const currentDriveRestricted = screen.getByText('当前盘受限');
+    expect(currentDriveRestricted).toHaveAttribute(
+      'title',
+      '受限网盘：电影主盘（读取受限）· 点击重置健康可立即恢复'
+    );
+
+    const otherDriveRestricted = screen.getByText('部分受限');
+    expect(otherDriveRestricted).toHaveAttribute(
+      'title',
+      '受限网盘：剧集盘（读取受限）· 点击重置健康可立即恢复'
+    );
+  });
 });

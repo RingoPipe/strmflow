@@ -420,17 +420,32 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         );
     }
 
-    // DriveDenied (read operations)
+    // DriveDenied (read 403) vs NotFound (item-scoped read 404)
     for msg in [
         "Google Drive API 返回错误 (HTTP 403)：Forbidden",
-        "Google Drive API 返回错误 (HTTP 404)：File not found",
-        "teamDriveFileNotFound",
         "insufficientFilePermissions",
     ] {
         assert_eq!(
             GoogleDriveHub::classify_error(msg),
             PoolErrorKind::DriveDenied,
             "expected DriveDenied on read for: {}",
+            msg
+        );
+    }
+    for msg in [
+        "Google Drive API 返回错误 (HTTP 404)：File not found",
+        "teamDriveFileNotFound",
+    ] {
+        assert_eq!(
+            GoogleDriveHub::classify_error(msg),
+            PoolErrorKind::NotFound,
+            "expected NotFound on item-scoped read for: {}",
+            msg
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_drive_scoped_error(msg),
+            PoolErrorKind::DriveDenied,
+            "expected DriveDenied on drive-scoped read for: {}",
             msg
         );
     }

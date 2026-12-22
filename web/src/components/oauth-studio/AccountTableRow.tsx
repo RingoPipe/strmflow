@@ -23,6 +23,7 @@ import { hasGcpScope, hasOrgGroupScope, isServiceAccount } from '../accounts/acc
 interface AccountTableRowProps {
   account: GoogleAccount;
   health?: AccountHealthSnapshot;
+  driveNamesById?: Map<string, string>;
   personalDrive?: DriveRecord;
   saChecked: boolean;
   isScanning: boolean;
@@ -119,10 +120,20 @@ function buildAccountMenuItems({
   ];
 }
 
+function needsHealthReset(health?: AccountHealthSnapshot): boolean {
+  if (!health) return false;
+  return (
+    health.status === 'cooling' ||
+    health.status === 'dead' ||
+    health.status === 'restricted' ||
+    (health.denied_drives?.length ?? 0) > 0
+  );
+}
+
 export function AccountMobileCard(props: AccountTableRowProps) {
-  const { account, health, saChecked, onToggleSa, onResetHealth, onEdit } = props;
+  const { account, health, driveNamesById, saChecked, onToggleSa, onResetHealth, onEdit } = props;
   const isSa = isServiceAccount(account);
-  const needReset = health && (health.status === 'cooling' || health.status === 'dead');
+  const needReset = needsHealthReset(health);
   const menuItems = buildAccountMenuItems({ ...props, isSa });
 
   return (
@@ -167,7 +178,7 @@ export function AccountMobileCard(props: AccountTableRowProps) {
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-subtle">
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-secondary">
-          <HealthBadge health={health} />
+          <HealthBadge health={health} driveNamesById={driveNamesById} />
           {needReset && (
             <IconButton
               label="重置冷却/异常状态"
@@ -200,9 +211,9 @@ export function AccountMobileCard(props: AccountTableRowProps) {
 }
 
 export function AccountTableRow(props: AccountTableRowProps) {
-  const { account, health, saChecked, onToggleSa, onResetHealth, onEdit } = props;
+  const { account, health, driveNamesById, saChecked, onToggleSa, onResetHealth, onEdit } = props;
   const isSa = isServiceAccount(account);
-  const needReset = health && (health.status === 'cooling' || health.status === 'dead');
+  const needReset = needsHealthReset(health);
   const menuItems = buildAccountMenuItems({ ...props, isSa });
 
   return (
@@ -259,7 +270,7 @@ export function AccountTableRow(props: AccountTableRowProps) {
       </td>
       <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
         <div className="inline-flex items-center gap-1.5">
-          <HealthBadge health={health} />
+          <HealthBadge health={health} driveNamesById={driveNamesById} />
           {needReset && (
             <IconButton
               label="重置冷却/异常状态"

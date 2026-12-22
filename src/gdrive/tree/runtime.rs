@@ -289,7 +289,7 @@ impl ShardedPullRuntime {
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let kind = GoogleDriveHub::classify_error(&msg);
+                    let kind = GoogleDriveHub::classify_drive_scoped_error(&msg);
                     last_kind = Some(kind);
                     if kind == PoolErrorKind::RateLimited {
                         self.rate_limit_counter.fetch_add(1, Ordering::Relaxed);

@@ -339,6 +339,7 @@ pub fn pool_error_kind_label(kind: PoolErrorKind) -> &'static str {
         PoolErrorKind::AuthDead => "auth_dead",
         PoolErrorKind::DriveDenied => "drive_denied",
         PoolErrorKind::WriteDenied => "write_denied",
+        PoolErrorKind::NotFound => "not_found",
         PoolErrorKind::Transient => "transient",
         PoolErrorKind::Fatal => "fatal",
     }

@@ -382,7 +382,7 @@ impl GoogleDriveHub {
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let kind = Self::classify_error(&msg);
+                    let kind = Self::classify_drive_scoped_error(&msg);
                     call_guard.mark_error();
                     self.record_pool_error(&cand.id, drive_id, kind, cooldown_base_secs, &msg);
                     last_probe_err = Some(e);
