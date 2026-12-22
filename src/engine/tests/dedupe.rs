@@ -1562,7 +1562,8 @@ async fn test_scoped_dedupe_loads_only_target_subtree_from_50k_drive() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::time::Instant;
 
     let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
     let tmp_dir = _tmp_dir_guard.path().to_path_buf();
@@ -1706,21 +1707,28 @@ async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
     let stop = Arc::new(tokio::sync::Notify::new());
     let tick_notify = Arc::new(tokio::sync::Notify::new());
     let ticks = Arc::new(AtomicUsize::new(0));
+    let max_gap_ms = Arc::new(AtomicU64::new(0));
     let ready_bg = Arc::clone(&ready);
     let stop_bg = Arc::clone(&stop);
     let tick_notify_bg = Arc::clone(&tick_notify);
     let ticks_bg = Arc::clone(&ticks);
+    let max_gap_bg = Arc::clone(&max_gap_ms);
     let heartbeat = tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(15));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
         ready_bg.notify_one();
+        let mut last = Instant::now();
         loop {
             tokio::select! {
                 biased;
                 _ = stop_bg.notified() => break,
                 _ = interval.tick() => {
+                    let now = Instant::now();
+                    let gap = now.duration_since(last).as_millis() as u64;
+                    last = now;
                     ticks_bg.fetch_add(1, Ordering::Relaxed);
+                    max_gap_bg.fetch_max(gap, Ordering::Relaxed);
                     tick_notify_bg.notify_waiters();
                 }
             }
@@ -1770,6 +1778,11 @@ async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
     assert!(
         ticks_during >= 1,
         "concurrent async heartbeat must continue ticking during 50k-node dry_run (ticks_during={ticks_during})"
+    );
+    assert!(
+        max_gap_ms.load(Ordering::Relaxed) < 600,
+        "concurrent async heartbeat gap too high ({} ms) during 50k-node dry_run",
+        max_gap_ms.load(Ordering::Relaxed)
     );
     assert_eq!(report.dirs_merged, groups);
     assert_eq!(report.duplicate_dirs_trashed, groups);
