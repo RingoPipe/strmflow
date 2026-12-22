@@ -106,6 +106,7 @@ struct HubInner {
     reconfigure_lock: Mutex<()>,
     // Auth subsystem
     tokens: RwLock<HashMap<String, CachedToken>>,
+    auth_backoffs: RwLock<HashMap<String, AuthBackoffState>>,
     sa_signing_keys: RwLock<HashMap<String, CachedSigningKey>>,
     token_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     // Rate pacing subsystem
@@ -256,10 +257,34 @@ enum ControlledJsonOutcome {
     Aborted(AbortReason),
 }
 
+pub(in crate::gdrive) const DEFAULT_TOKEN_TTL_SECS: u64 = 2400;
+pub(in crate::gdrive) const TOKEN_EXPIRY_SAFETY_MARGIN_SECS: u64 = 120;
+
+#[derive(Clone, Copy)]
+pub(in crate::gdrive) struct AuthBackoffState {
+    pub(in crate::gdrive) until: Instant,
+    pub(in crate::gdrive) rate_limited: bool,
+}
+
 #[derive(Clone)]
 struct CachedToken {
     access_token: String,
     obtained_at: Instant,
+    expires_at: Instant,
+}
+
+impl CachedToken {
+    fn new(access_token: String, obtained_at: Instant, ttl: Duration) -> Self {
+        Self {
+            access_token,
+            obtained_at,
+            expires_at: obtained_at + ttl,
+        }
+    }
+
+    fn is_fresh(&self, now: Instant) -> bool {
+        now < self.expires_at
+    }
 }
 
 impl GoogleDriveHub {
@@ -353,6 +378,7 @@ impl GoogleDriveHub {
                 max_pool_cooldown_wait: RwLock::new(pool::DEFAULT_MAX_POOL_COOLDOWN_WAIT),
                 reconfigure_lock: Mutex::new(()),
                 tokens: RwLock::new(HashMap::new()),
+                auth_backoffs: RwLock::new(HashMap::new()),
                 sa_signing_keys: RwLock::new(HashMap::new()),
                 token_locks: Mutex::new(HashMap::new()),
                 account_slots: Mutex::new(HashMap::new()),
@@ -452,10 +478,11 @@ impl GoogleDriveHub {
     pub fn seed_access_token(&self, account_id: &str, access_token: &str) {
         self.inner.tokens.write().insert(
             account_id.to_string(),
-            CachedToken {
-                access_token: access_token.to_string(),
-                obtained_at: Instant::now(),
-            },
+            CachedToken::new(
+                access_token.to_string(),
+                Instant::now(),
+                Duration::from_secs(DEFAULT_TOKEN_TTL_SECS),
+            ),
         );
     }
 
@@ -660,6 +687,7 @@ impl GoogleDriveHub {
 
     pub fn invalidate_account_cache(&self, account_id: &str) {
         self.inner.tokens.write().remove(account_id);
+        self.inner.auth_backoffs.write().remove(account_id);
         self.inner.sa_signing_keys.write().remove(account_id);
         self.reset_account_slots(&[account_id]);
         let mut pool = self.inner.pool.lock();
@@ -677,6 +705,12 @@ impl GoogleDriveHub {
             let mut tokens = self.inner.tokens.write();
             for id in account_ids {
                 tokens.remove(id);
+            }
+        }
+        {
+            let mut backoffs = self.inner.auth_backoffs.write();
+            for id in account_ids {
+                backoffs.remove(id);
             }
         }
         {

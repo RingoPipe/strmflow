@@ -2035,3 +2035,111 @@ async fn test_single_account_and_direct_streaming_download_retain_full_retries()
     assert_eq!(std::fs::read(&target_503).unwrap(), b"recovered-503");
     assert_eq!(err_5xx_hits.load(Ordering::SeqCst), 4);
 }
+
+#[tokio::test]
+async fn test_pooled_single_shot_transfers_recover_from_401_without_marking_auth_dead() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits_srv = token_hits.clone();
+    let router = axum::Router::new()
+        .route(
+            "/token",
+            post(move || {
+                let hits = token_hits_srv.clone();
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    axum::Json(serde_json::json!({
+                        "access_token": format!("fresh-pool-tok-{}", n),
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/files/:id",
+            get(|headers: HeaderMap| async move {
+                let auth = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if !auth.starts_with("Bearer fresh-pool-tok-") {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#,
+                    )
+                        .into_response();
+                }
+                (StatusCode::OK, b"pooled-bytes-ok".to_vec()).into_response()
+            }),
+        )
+        .route(
+            "/upload/drive/v3/files",
+            post(|headers: HeaderMap| async move {
+                let auth = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if !auth.starts_with("Bearer fresh-pool-tok-") {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#,
+                    )
+                        .into_response();
+                }
+                (
+                    StatusCode::OK,
+                    r#"{"id":"up-401-ok","name":"a.nfo","parents":["p1"],"mimeType":"text/plain","size":"4"}"#,
+                )
+                    .into_response()
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+
+    let acc = make_sa_account_with_token_uri("pool-401-sa", false, String::new());
+    hub.seed_test_access_token(&acc.id, "expired-pool-tok");
+
+    let dl = hub
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&acc),
+            "pool-dl-401-check",
+            PoolScheduleStrategy::Failover,
+            30,
+            "drv1",
+            "file-1",
+        )
+        .await
+        .expect("download_file_bytes_pooled must recover from single 401");
+    assert_eq!(dl, b"pooled-bytes-ok");
+
+    hub.seed_test_access_token(&acc.id, "expired-pool-tok-2");
+    let up = hub
+        .upload_metadata_file_pooled(
+            std::slice::from_ref(&acc),
+            "pool-up-401-check",
+            PoolScheduleStrategy::Failover,
+            30,
+            "drv1",
+            "p1",
+            None,
+            "a.nfo",
+            b"meta",
+        )
+        .await
+        .expect("upload_metadata_file_pooled must recover from single 401");
+    assert_eq!(up.id, "up-401-ok");
+    assert_eq!(token_hits.load(Ordering::SeqCst), 2);
+
+    let snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc))
+        .pop()
+        .unwrap();
+    assert_eq!(snap.status, "healthy");
+    assert!(snap.dead_reason.is_none());
+}

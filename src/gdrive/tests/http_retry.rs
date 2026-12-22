@@ -296,13 +296,7 @@ async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
     let hub = GoogleDriveHub::new("", 50.0).unwrap();
     let mut acc = make_acc("retry-acc-1", true);
     acc.qps_limit = Some(50.0);
-    hub.inner.tokens.write().insert(
-        acc.id.clone(),
-        CachedToken {
-            access_token: "cached_tok".into(),
-            obtained_at: Instant::now(),
-        },
-    );
+    hub.seed_test_access_token(&acc.id, "cached_tok");
 
     // 1. User cancel aborts during 429 retry backoff (>1.2s)
     let ctrl = Arc::new(crate::job_control::JobControl::new());
@@ -501,26 +495,14 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
     let url = format!("{}/api/resource", base_url);
 
     // Seed stale token and verify GET refreshes on 401
-    hub.inner.tokens.write().insert(
-        acc.id.clone(),
-        CachedToken {
-            access_token: "stale_tok".into(),
-            obtained_at: Instant::now(),
-        },
-    );
+    hub.seed_test_access_token(&acc.id, "stale_tok");
     let get_val = hub.get_json_with_retry(&acc, &url, &[]).await.unwrap();
     assert_eq!(get_val["ok"], true);
     assert_eq!(get_val["auth"], "Bearer fresh_tok_1");
 
     // Re-seed stale token and verify PATCH (drive), POST, generic PATCH, DELETE all refresh on 401
     for op in ["patch", "post", "patch_generic", "delete"] {
-        hub.inner.tokens.write().insert(
-            acc.id.clone(),
-            CachedToken {
-                access_token: "stale_tok".into(),
-                obtained_at: Instant::now(),
-            },
-        );
+        hub.seed_test_access_token(&acc.id, "stale_tok");
         match op {
             "patch" => {
                 let v = hub
@@ -610,13 +592,7 @@ async fn test_http_retry_429_and_5xx_recovery() {
     let hub = GoogleDriveHub::new("", 100.0).unwrap();
     let mut acc = make_acc("retry-rec-1", false);
     acc.qps_limit = Some(100.0);
-    hub.inner.tokens.write().insert(
-        acc.id.clone(),
-        CachedToken {
-            access_token: "tok".into(),
-            obtained_at: Instant::now(),
-        },
-    );
+    hub.seed_test_access_token(&acc.id, "tok");
 
     let v429 = hub
         .get_json_with_retry(&acc, &format!("{}/rl", base_url), &[])
@@ -658,13 +634,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
     let mut ro_acc = make_acc("ro-1", true);
     ro_acc.qps_limit = Some(100.0);
-    hub.inner.tokens.write().insert(
-        ro_acc.id.clone(),
-        CachedToken {
-            access_token: "tok".into(),
-            obtained_at: Instant::now(),
-        },
-    );
+    hub.seed_test_access_token(&ro_acc.id, "tok");
 
     // 1. patch_json_with_retry unconditionally rejects read_only_lock accounts
     let patch_err = hub
@@ -723,13 +693,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
     // 4. Empty 204 body on PATCH falls back to {}
     let mut rw_acc = make_acc("rw-1", false);
     rw_acc.qps_limit = Some(100.0);
-    hub.inner.tokens.write().insert(
-        rw_acc.id.clone(),
-        CachedToken {
-            access_token: "tok".into(),
-            obtained_at: Instant::now(),
-        },
-    );
+    hub.seed_test_access_token(&rw_acc.id, "tok");
     let empty_patch_val = hub
         .patch_json_with_retry(
             &rw_acc,
@@ -788,13 +752,7 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
     // Custom api_base_url Drive endpoints are also guarded by read_only_lock
     let custom_hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
-    custom_hub.inner.tokens.write().insert(
-        ro_acc.id.clone(),
-        CachedToken {
-            access_token: "tok".into(),
-            obtained_at: Instant::now(),
-        },
-    );
+    custom_hub.seed_test_access_token(&ro_acc.id, "tok");
     let custom_drive_url = format!("{}/drive/v3/files/drv1/permissions/perm1", base_url);
     let custom_patch_err = custom_hub
         .patch_json_generic_with_retry(
@@ -924,13 +882,7 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
     hub.set_test_retry_backoff_ms(1);
     let mut acc = make_acc("exh-1", false);
     acc.qps_limit = Some(500.0);
-    hub.inner.tokens.write().insert(
-        acc.id.clone(),
-        CachedToken {
-            access_token: "tok".into(),
-            obtained_at: Instant::now(),
-        },
-    );
+    hub.seed_test_access_token(&acc.id, "tok");
 
     // 1. GET 429 exhaustion after 7 attempts
     let err_429 = hub

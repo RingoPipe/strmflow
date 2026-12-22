@@ -705,6 +705,40 @@ impl GoogleDriveHub {
         Ok(())
     }
 
+    /// Read-lock-exempt POST helper for non-mutating Drive endpoints such as watch subscriptions
+    /// (`/drive/v3/changes/watch` and `/drive/v3/channels/stop`).
+    pub(in crate::gdrive) async fn post_json_unrestricted_with_retry(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        body: &serde_json::Value,
+        response_mode: RetryResponseMode,
+        exhaust_label: &str,
+    ) -> Result<serde_json::Value> {
+        match self
+            .execute_json_request_with_retry(
+                acc,
+                RetryRequestSpec {
+                    method: Method::POST,
+                    url,
+                    query,
+                    json_body: Some(body),
+                    max_attempts: 6,
+                    response_mode,
+                    exhaust_label,
+                    abort_ctx: None,
+                },
+            )
+            .await?
+        {
+            ControlledJsonOutcome::Value(v) => Ok(v),
+            ControlledJsonOutcome::Aborted(_) => {
+                bail!("{} request aborted for {}", exhaust_label, url)
+            }
+        }
+    }
+
     /// Guarded POST helper with rate limiting, 401 refresh, and 429/5xx exponential backoff.
     pub(in crate::gdrive) async fn post_json_with_retry(
         &self,
