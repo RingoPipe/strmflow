@@ -921,9 +921,13 @@ impl SyncCoordinator {
              state: &mut DedupeGraphState,
              work: &mut DirMergeWork,
              all_moved_ok: &mut bool| {
-                let Ok((cid, child_name, child_is_dir, child_path, res)) = res else {
-                    *all_moved_ok = false;
-                    return;
+                let (cid, child_name, child_is_dir, child_path, res) = match res {
+                    Ok(val) => val,
+                    Err(join_err) => {
+                        crate::metrics::record_join_error("dedupe_worker", join_err, Some(self));
+                        *all_moved_ok = false;
+                        return;
+                    }
                 };
                 match res {
                     Ok(()) => {
@@ -1438,8 +1442,12 @@ impl SyncCoordinator {
         let mut join_set = JoinSet::new();
         let apply_result = |res: Result<(PlannedFileOp, Result<()>), tokio::task::JoinError>,
                             state: &mut DedupeGraphState| {
-            let Ok((op, res)) = res else {
-                return;
+            let (op, res) = match res {
+                Ok(val) => val,
+                Err(join_err) => {
+                    crate::metrics::record_join_error("dedupe_worker", join_err, Some(self));
+                    return;
+                }
             };
             match res {
                 Ok(()) => state.apply_file_op_success(op),
@@ -1595,8 +1603,12 @@ impl SyncCoordinator {
              state: &mut DedupeGraphState,
              empty_by_depth: &mut BTreeMap<usize, BTreeSet<(String, String)>>,
              progressed: &mut bool| {
-                let Ok((did, dpath, res)) = res else {
-                    return;
+                let (did, dpath, res) = match res {
+                    Ok(val) => val,
+                    Err(join_err) => {
+                        crate::metrics::record_join_error("dedupe_worker", join_err, Some(self));
+                        return;
+                    }
                 };
                 match res {
                     Ok(()) => {

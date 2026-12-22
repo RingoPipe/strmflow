@@ -909,6 +909,14 @@ pub async fn apply_native_binary_update(
     checksums_url: &str,
     binary_name: &str,
 ) -> Result<String> {
+    let started = Instant::now();
+    tracing::info!(
+        component = "binary_updater",
+        stage = "start",
+        asset_name = %asset_name,
+        "Starting native binary self-update"
+    );
+
     let validated_checksums_url = policy
         .validate_url(checksums_url)
         .map_err(|e| anyhow!("SHA256SUMS.txt 下载地址无效: {}", e))?;
@@ -975,6 +983,14 @@ pub async fn apply_native_binary_update(
     .await;
 
     if let Err(err) = download_and_verify {
+        tracing::warn!(
+            component = "binary_updater",
+            stage = "download_and_verify",
+            asset_name = %asset_name,
+            duration_ms = started.elapsed().as_millis() as u64,
+            error = %err,
+            "Native binary download or SHA-256 verification failed"
+        );
         let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
         return Err(err);
     }
@@ -987,6 +1003,8 @@ pub async fn apply_native_binary_update(
         let new_bin = extract_binary_from_archive(&archive_path, &extract_dir, &binary_name_owned)?;
         let version_line = smoke_test_binary(&new_bin)?;
         tracing::info!(
+            component = "binary_updater",
+            stage = "smoke_test",
             binary = %new_bin.display(),
             version_output = %version_line,
             "Verified extracted binary with --version smoke test"
@@ -998,7 +1016,26 @@ pub async fn apply_native_binary_update(
     .map_err(|e| anyhow!("二进制替换任务异常中断: {}", e))?;
 
     let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-    swap_res?;
+    if let Err(err) = swap_res {
+        tracing::warn!(
+            component = "binary_updater",
+            stage = "replace_binary",
+            asset_name = %asset_name,
+            duration_ms = started.elapsed().as_millis() as u64,
+            error = %err,
+            "Native binary extraction, smoke test, or atomic swap failed"
+        );
+        return Err(err);
+    }
+
+    tracing::info!(
+        component = "binary_updater",
+        stage = "completed",
+        asset_name = %asset_name,
+        target_exe = %current_exe.display(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        "Replaced native binary after SHA-256 and smoke test verification"
+    );
 
     Ok(format!(
         "已完成 SHA-256 校验与自检并替换二进制文件（{}），服务即将优雅重启切换至新版本",

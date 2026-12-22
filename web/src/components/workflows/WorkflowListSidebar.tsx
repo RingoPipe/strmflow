@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { LayoutTemplate, Plus } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
-import { SkeletonListRows, btnSecondaryCls } from '../UiPrimitives';
+import { SkeletonListRows, StatusDotLabel, btnSecondaryCls } from '../UiPrimitives';
 import { buildStarterTemplate } from './starterTemplates';
 
 export function WorkflowListSidebar({
@@ -123,10 +123,10 @@ export function WorkflowListSidebar({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-xs font-semibold text-ink-primary">{w.name}</span>
-                  <span
-                    className={`h-2 w-2 rounded-full shrink-0 ${
-                      w.enabled ? 'bg-emerald-500' : 'bg-ink-faint'
-                    }`}
+                  <StatusDotLabel
+                    tone={w.enabled ? 'good' : 'neutral'}
+                    label={w.enabled ? '已启用' : '已停用'}
+                    className="shrink-0"
                   />
                 </div>
                 <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted">

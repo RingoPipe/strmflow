@@ -95,6 +95,12 @@ enum ApplyLockState {
     RestartPending { expires_at: Instant },
 }
 
+struct ApplyFailure {
+    capability: UpdateCapability,
+    outcome: &'static str,
+    err: anyhow::Error,
+}
+
 struct ApplyGuard<'a> {
     state: &'a Mutex<ApplyLockState>,
     armed: bool,
@@ -210,7 +216,9 @@ impl UpdateManager {
             expired
         };
         if expired {
+            crate::metrics::record_updater_restart_lease_expiration();
             tracing::warn!(
+                component = "updater",
                 "Previous update restart lease expired without process exit; releasing update lock"
             );
         }
@@ -272,14 +280,42 @@ impl UpdateManager {
         self.finish_apply_with_helper(guard, res, None)
     }
 
+    #[cfg(test)]
     fn finish_apply_with_helper(
         &self,
         guard: ApplyGuard<'_>,
         res: Result<UpdateApplyResult>,
         helper_id: Option<String>,
     ) -> Result<UpdateApplyResult> {
+        let mapped = res.map_err(|err| ApplyFailure {
+            capability: UpdateCapability::NativeBinary,
+            outcome: "error",
+            err,
+        });
+        self.finish_apply_with_helper_timed(guard, mapped, helper_id, Instant::now())
+    }
+
+    fn finish_apply_with_helper_timed(
+        &self,
+        guard: ApplyGuard<'_>,
+        res: std::result::Result<UpdateApplyResult, ApplyFailure>,
+        helper_id: Option<String>,
+        started: Instant,
+    ) -> Result<UpdateApplyResult> {
+        let elapsed = started.elapsed();
         match res {
             Ok(ok) => {
+                let outcome = if ok.started { "started" } else { "noop" };
+                crate::metrics::record_updater_apply(ok.capability, outcome, elapsed);
+                tracing::info!(
+                    component = "updater",
+                    capability = crate::metrics::updater_capability_label(ok.capability),
+                    outcome = outcome,
+                    target_version = %ok.target_version,
+                    will_restart = ok.will_restart,
+                    duration_ms = elapsed.as_millis() as u64,
+                    "Self-update apply completed"
+                );
                 if ok.will_restart {
                     let expires_at = guard.enter_restart_pending(self.restart_lease);
                     if let Some(hid) = helper_id {
@@ -291,10 +327,19 @@ impl UpdateManager {
                 *self.last_error.write() = None;
                 Ok(ok)
             }
-            Err(err) => {
+            Err(failure) => {
+                crate::metrics::record_updater_apply(failure.capability, failure.outcome, elapsed);
+                tracing::warn!(
+                    component = "updater",
+                    capability = crate::metrics::updater_capability_label(failure.capability),
+                    outcome = failure.outcome,
+                    duration_ms = elapsed.as_millis() as u64,
+                    error = %failure.err,
+                    "Self-update apply did not start"
+                );
                 drop(guard);
-                *self.last_error.write() = Some(err.to_string());
-                Err(err)
+                *self.last_error.write() = Some(failure.err.to_string());
+                Err(failure.err)
             }
         }
     }
@@ -306,11 +351,28 @@ impl UpdateManager {
             (*state != ApplyLockState::Idle, expired)
         };
         if expired {
+            crate::metrics::record_updater_restart_lease_expiration();
             tracing::warn!(
+                component = "updater",
                 "Previous update restart lease expired without process exit; releasing update lock"
             );
         }
         applying
+    }
+
+    async fn detect_capability(&self, cfg: &AppConfig) -> UpdateCapability {
+        let docker_runtime = docker::probe_docker_runtime(&self.docker_socket_path).await;
+        if docker_runtime.is_some() {
+            UpdateCapability::DockerSocket
+        } else if docker::is_running_in_docker() {
+            if !cfg.update.watchtower_url.trim().is_empty() {
+                UpdateCapability::WatchtowerApi
+            } else {
+                UpdateCapability::DockerManual
+            }
+        } else {
+            UpdateCapability::NativeBinary
+        }
     }
 
     pub fn should_notify_for(&self, key: &str) -> bool {
@@ -416,20 +478,53 @@ impl UpdateManager {
         cfg: &AppConfig,
         override_channel: Option<&str>,
     ) -> Result<UpdateStatusSnapshot> {
+        let started = Instant::now();
         let base_snap = self.status_snapshot(cfg, override_channel).await;
+        let channel = crate::metrics::updater_channel_label(&base_snap.effective_channel);
         let policy = OutboundPolicy::from_config_and_env(
             cfg.server.block_private_outbound,
             &cfg.server.outbound_allowlist,
         );
-        let client = build_github_client_with_policy(cfg, policy.clone())?;
+        let client = match build_github_client_with_policy(cfg, policy.clone()) {
+            Ok(client) => client,
+            Err(err) => {
+                let elapsed = started.elapsed();
+                crate::metrics::record_updater_check(channel, "error", elapsed);
+                tracing::warn!(
+                    component = "updater",
+                    channel = channel,
+                    outcome = "error",
+                    duration_ms = elapsed.as_millis() as u64,
+                    error = %err,
+                    "Self-update check failed while building HTTP client"
+                );
+                return Err(err);
+            }
+        };
         let check_res = if base_snap.effective_channel == "dev" {
             self.fetch_latest_dev(&client, &policy).await
         } else {
             self.fetch_latest_stable(&client, &policy).await
         };
 
+        let elapsed = started.elapsed();
         match check_res {
             Ok(info) => {
+                let outcome = if info.has_update {
+                    "update_available"
+                } else {
+                    "up_to_date"
+                };
+                crate::metrics::record_updater_check(channel, outcome, elapsed);
+                tracing::info!(
+                    component = "updater",
+                    channel = channel,
+                    outcome = outcome,
+                    latest_version = %info.latest_version,
+                    has_update = info.has_update,
+                    duration_ms = elapsed.as_millis() as u64,
+                    "Self-update check completed"
+                );
                 self.cached_checks
                     .write()
                     .insert(base_snap.effective_channel.clone(), info);
@@ -437,6 +532,15 @@ impl UpdateManager {
                 Ok(self.status_snapshot(cfg, override_channel).await)
             }
             Err(err) => {
+                crate::metrics::record_updater_check(channel, "error", elapsed);
+                tracing::warn!(
+                    component = "updater",
+                    channel = channel,
+                    outcome = "error",
+                    duration_ms = elapsed.as_millis() as u64,
+                    error = %err,
+                    "Self-update check failed"
+                );
                 *self.last_error.write() = Some(err.to_string());
                 Err(err)
             }
@@ -455,10 +559,33 @@ impl UpdateManager {
     where
         F: FnOnce() + Send + 'static,
     {
+        let started = Instant::now();
         if has_active_jobs && !force_while_busy {
+            let capability = self.detect_capability(cfg).await;
+            let elapsed = started.elapsed();
+            crate::metrics::record_updater_apply(capability, "rejected", elapsed);
+            tracing::warn!(
+                component = "updater",
+                capability = crate::metrics::updater_capability_label(capability),
+                outcome = "rejected",
+                reason = "active_jobs",
+                duration_ms = elapsed.as_millis() as u64,
+                "Self-update apply rejected while background jobs are active"
+            );
             bail!("当前有正在运行的同步、拉树或工作流任务，请等待空闲后再更新");
         }
         let Some(guard) = self.try_acquire_apply_guard() else {
+            let capability = self.detect_capability(cfg).await;
+            let elapsed = started.elapsed();
+            crate::metrics::record_updater_apply(capability, "rejected", elapsed);
+            tracing::warn!(
+                component = "updater",
+                capability = crate::metrics::updater_capability_label(capability),
+                outcome = "rejected",
+                reason = "already_applying",
+                duration_ms = elapsed.as_millis() as u64,
+                "Self-update apply rejected because another update is already in progress"
+            );
             bail!("已有更新任务正在执行中，请勿重复触发");
         };
 
@@ -472,8 +599,10 @@ impl UpdateManager {
             .await;
 
         match res {
-            Ok((ok, helper_id)) => self.finish_apply_with_helper(guard, Ok(ok), helper_id),
-            Err(err) => self.finish_apply_with_helper(guard, Err(err), None),
+            Ok((ok, helper_id)) => {
+                self.finish_apply_with_helper_timed(guard, Ok(ok), helper_id, started)
+            }
+            Err(failure) => self.finish_apply_with_helper_timed(guard, Err(failure), None, started),
         }
     }
 
@@ -483,30 +612,52 @@ impl UpdateManager {
         override_channel: Option<&str>,
         allow_channel_switch: bool,
         request_shutdown: F,
-    ) -> Result<(UpdateApplyResult, Option<String>)>
+    ) -> std::result::Result<(UpdateApplyResult, Option<String>), ApplyFailure>
     where
         F: FnOnce() + Send + 'static,
     {
-        let snap = self.check_for_updates(cfg, override_channel).await?;
+        let snap = match self.check_for_updates(cfg, override_channel).await {
+            Ok(snap) => snap,
+            Err(err) => {
+                let capability = self.detect_capability(cfg).await;
+                return Err(ApplyFailure {
+                    capability,
+                    outcome: "error",
+                    err,
+                });
+            }
+        };
+        let capability = snap.capability;
+        let fail_error = |err: anyhow::Error| ApplyFailure {
+            capability,
+            outcome: "error",
+            err,
+        };
+        let fail_rejected = |err: anyhow::Error| ApplyFailure {
+            capability,
+            outcome: "rejected",
+            err,
+        };
+
         let latest = snap
             .latest
             .clone()
-            .ok_or_else(|| anyhow!("未能获取到最新版本信息"))?;
+            .ok_or_else(|| fail_error(anyhow!("未能获取到最新版本信息")))?;
 
         if snap.compose_drift_warning.is_some() && !allow_channel_switch {
-            bail!(
+            return Err(fail_rejected(anyhow!(
                 "{}",
                 snap.compose_drift_warning
                     .as_deref()
                     .unwrap_or("跨通道更新需显式确认")
-            );
+            )));
         }
 
-        match snap.capability {
+        match capability {
             UpdateCapability::DockerSocket => {
                 let runtime = docker::probe_docker_runtime(&self.docker_socket_path)
                     .await
-                    .ok_or_else(|| anyhow!("Docker Socket 不可用，请检查挂载权限"))?;
+                    .ok_or_else(|| fail_error(anyhow!("Docker Socket 不可用，请检查挂载权限")))?;
                 let target_image = snap
                     .target_image
                     .clone()
@@ -516,7 +667,8 @@ impl UpdateManager {
                     &runtime,
                     &target_image,
                 )
-                .await?;
+                .await
+                .map_err(fail_error)?;
                 Ok((
                     build_docker_socket_apply_result(
                         outcome,
@@ -528,7 +680,7 @@ impl UpdateManager {
                 ))
             }
             UpdateCapability::WatchtowerApi => {
-                let msg = trigger_watchtower_update(cfg).await?;
+                let msg = trigger_watchtower_update(cfg).await.map_err(fail_error)?;
                 Ok((
                     UpdateApplyResult {
                         started: true,
@@ -540,12 +692,14 @@ impl UpdateManager {
                     None,
                 ))
             }
-            UpdateCapability::DockerManual => {
-                bail!("当前 Docker 容器未挂载 /var/run/docker.sock 且未配置 Watchtower API，请在宿主机执行 docker compose pull && docker compose up -d 完成更新")
-            }
+            UpdateCapability::DockerManual => Err(fail_rejected(anyhow!(
+                "当前 Docker 容器未挂载 /var/run/docker.sock 且未配置 Watchtower API，请在宿主机执行 docker compose pull && docker compose up -d 完成更新"
+            ))),
             UpdateCapability::NativeBinary => {
                 if snap.effective_channel != "stable" {
-                    bail!("原生二进制部署仅支持稳定版 (stable) 自动下载更新；测试版请使用 Docker :dev 镜像")
+                    return Err(fail_rejected(anyhow!(
+                        "原生二进制部署仅支持稳定版 (stable) 自动下载更新；测试版请使用 Docker :dev 镜像"
+                    )));
                 }
                 if !latest.has_update {
                     return Ok((
@@ -559,26 +713,27 @@ impl UpdateManager {
                         None,
                     ));
                 }
-                let (_, binary_name) = binary::current_release_asset_spec()
-                    .ok_or_else(|| anyhow!("当前操作系统/架构暂未提供官方预编译二进制包"))?;
+                let (_, binary_name) = binary::current_release_asset_spec().ok_or_else(|| {
+                    fail_error(anyhow!("当前操作系统/架构暂未提供官方预编译二进制包"))
+                })?;
                 let asset_name = latest
                     .binary_asset_name
                     .as_deref()
-                    .ok_or_else(|| anyhow!("该 Release 未包含适配当前平台的安装包"))?;
+                    .ok_or_else(|| fail_error(anyhow!("该 Release 未包含适配当前平台的安装包")))?;
                 let asset_url = latest
                     .binary_asset_url
                     .as_deref()
-                    .ok_or_else(|| anyhow!("缺少二进制安装包下载地址"))?;
-                let checksums_url = latest
-                    .checksums_url
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("缺少 SHA256SUMS.txt 校验文件，为安全起见已拒绝更新"))?;
+                    .ok_or_else(|| fail_error(anyhow!("缺少二进制安装包下载地址")))?;
+                let checksums_url = latest.checksums_url.as_deref().ok_or_else(|| {
+                    fail_error(anyhow!("缺少 SHA256SUMS.txt 校验文件，为安全起见已拒绝更新"))
+                })?;
 
                 let policy = OutboundPolicy::from_config_and_env(
                     cfg.server.block_private_outbound,
                     &cfg.server.outbound_allowlist,
                 );
-                let client = build_binary_download_client_with_policy(cfg, policy.clone())?;
+                let client =
+                    build_binary_download_client_with_policy(cfg, policy.clone()).map_err(fail_error)?;
                 let msg = binary::apply_native_binary_update(
                     &client,
                     &policy,
@@ -587,7 +742,8 @@ impl UpdateManager {
                     checksums_url,
                     binary_name,
                 )
-                .await?;
+                .await
+                .map_err(fail_error)?;
 
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(800)).await;

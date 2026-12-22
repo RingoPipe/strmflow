@@ -248,7 +248,7 @@ impl BlockingReadDb {
     }
 
     pub fn list_all_drive_nodes(&self, drive_id: &str) -> Result<Vec<CloudNode>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         Self::list_all_drive_nodes_on_conn(&conn, drive_id)
     }
 }

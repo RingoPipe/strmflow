@@ -171,4 +171,31 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText(/耗时/)).toHaveClass('tabular-nums');
     expect(within(dialog).getByText('+5').closest('.grid')).toHaveClass('tabular-nums');
   });
+
+  it('includes duplicate_conflicts_skipped and wash_upgrades_refreshed in totalTrackedOps header count', async () => {
+    render(
+      <ExecutionDetailModal
+        detail={{
+          ts: '2026-12-16T03:00:00Z',
+          st: makeStats({
+            strm_created: 1,
+            strm_updated: 0,
+            strm_deleted: 0,
+            meta_downloaded: 0,
+            meta_uploaded: 0,
+            meta_deleted_or_gc: 0,
+            duplicate_conflicts_skipped: 4,
+            wash_upgrades_refreshed: 3,
+            sample_actions: ['[+STRM] Movies/A.strm', '[洗版刷新] Movies/B.strm'],
+            errors: [],
+          }),
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(within(dialog).getByText('2 / 8')).toBeInTheDocument();
+    expect(within(dialog).getByText('[洗版刷新] Movies/B.strm')).toHaveClass('break-all');
+  });
 });

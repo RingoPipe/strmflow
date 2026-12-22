@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { FmListResp, FmStorageMedium } from '../../../types';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
@@ -194,6 +195,49 @@ describe('FilePaneToolbar', () => {
   });
 
   describe('breadcrumb & path navigation bar', () => {
+    it('renders a labeled nav landmark with ordered crumbs, aria-current, and distinct dual-pane names', async () => {
+      const leftCtrl = createMockController({ paneLabel: '左窗格' });
+      const rightCtrl = createMockController({ paneLabel: '右窗格' });
+
+      const { container, rerender } = render(
+        <div>
+          <FilePaneToolbar ctrl={leftCtrl} />
+          <FilePaneToolbar ctrl={rightCtrl} />
+        </div>
+      );
+
+      const leftNav = screen.getByRole('navigation', { name: '左窗格 目录路径' });
+      const rightNav = screen.getByRole('navigation', { name: '右窗格 目录路径' });
+
+      const leftList = within(leftNav).getByRole('list');
+      expect(leftList.tagName).toBe('OL');
+      const leftItems = within(leftList).getAllByRole('listitem');
+      expect(leftItems).toHaveLength(2);
+      expect(leftItems[0].querySelector('svg')).toBeNull();
+      expect(leftItems[1].querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+      expect(within(leftNav).getByRole('button', { name: '本地 STRM' })).not.toHaveAttribute(
+        'aria-current'
+      );
+      expect(within(leftNav).getByRole('button', { name: 'Movies' })).toHaveAttribute(
+        'aria-current',
+        'location'
+      );
+      expect(within(rightNav).getByRole('button', { name: 'Movies' })).toHaveAttribute(
+        'aria-current',
+        'location'
+      );
+
+      const dualResults = await axe.run(container, {
+        rules: { 'color-contrast': { enabled: false } },
+      });
+      expect(dualResults.violations).toEqual([]);
+
+      const singleCtrl = createMockController({ paneLabel: undefined });
+      rerender(<FilePaneToolbar ctrl={singleCtrl} />);
+      expect(screen.getByRole('navigation', { name: '目录路径' })).toBeInTheDocument();
+    });
+
     it('navigates via breadcrumb buttons, parent button, and refresh button', async () => {
       const user = userEvent.setup();
       const ctrl = createMockController();
@@ -300,6 +344,17 @@ describe('FilePaneToolbar', () => {
       expect(screen.getByLabelText('过滤当前目录')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: '搜索' })).not.toBeInTheDocument();
 
+      const modeGroup = screen.getByRole('group', { name: '搜索模式' });
+      expect(modeGroup).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '当前筛选' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      expect(screen.getByRole('button', { name: '全局搜索' })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
+
       await user.click(screen.getByRole('button', { name: '全局搜索' }));
       expect(ctrl.setSearchMode).toHaveBeenCalledWith('global');
 
@@ -312,15 +367,38 @@ describe('FilePaneToolbar', () => {
       });
       rerender(<FilePaneToolbar ctrl={globalCtrl} />);
 
+      expect(screen.getByRole('button', { name: '当前筛选' })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
+      expect(screen.getByRole('button', { name: '全局搜索' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
       expect(screen.getByLabelText('全局搜索文件')).toBeInTheDocument();
       const submitBtn = screen.getByRole('button', { name: '搜索' });
       expect(submitBtn).toBeEnabled();
+      expect(submitBtn).not.toHaveAttribute('aria-busy');
       fireEvent.submit(submitBtn.closest('form')!);
       expect(globalCtrl.handleGlobalSearch).toHaveBeenCalledTimes(1);
 
+      const searchingCtrl = createMockController({
+        searchMode: 'global',
+        searchInput: 'Inception',
+        searchingGlobal: true,
+      });
+      rerender(<FilePaneToolbar ctrl={searchingCtrl} />);
+
+      const loadingSubmitBtn = screen.getByRole('button', { name: '正在全局搜索' });
+      expect(loadingSubmitBtn).toBeDisabled();
+      expect(loadingSubmitBtn).toHaveAttribute('aria-busy', 'true');
+      const spinner = loadingSubmitBtn.querySelector('svg');
+      expect(spinner).not.toBeNull();
+      expect(spinner).toHaveAttribute('aria-hidden', 'true');
+
       await user.click(screen.getByRole('button', { name: '当前筛选' }));
-      expect(globalCtrl.setSearchMode).toHaveBeenCalledWith('local');
-      expect(globalCtrl.setGlobalResults).toHaveBeenCalledWith(null);
+      expect(searchingCtrl.setSearchMode).toHaveBeenCalledWith('local');
+      expect(searchingCtrl.setGlobalResults).toHaveBeenCalledWith(null);
     });
 
     it('renders global search results banner with reset button and error banner', async () => {
@@ -344,6 +422,70 @@ describe('FilePaneToolbar', () => {
       expect(ctrl.setGlobalResults).toHaveBeenCalledWith(null);
       expect(ctrl.setSearchInput).toHaveBeenCalledWith('');
       expect(ctrl.setSearchMode).toHaveBeenCalledWith('local');
+    });
+
+    it('announces local filter entry counts via pre-mounted LiveStatus without moving focus', async () => {
+      vi.useFakeTimers();
+      try {
+        const initialCtrl = createMockController({
+          listing: null,
+          loading: false,
+          entryCounts: { total: 0, folders: 0, files: 0 },
+        });
+        const { container, rerender } = render(<FilePaneToolbar ctrl={initialCtrl} />);
+
+        const liveRegion = screen.getByRole('status');
+        expect(liveRegion).toHaveAttribute('aria-live', 'polite');
+        expect(liveRegion).toHaveAttribute('aria-atomic', 'true');
+        expect(liveRegion).toHaveTextContent('');
+
+        const loadingCtrl = createMockController({
+          listing: null,
+          loading: true,
+          entryCounts: { total: 0, folders: 0, files: 0 },
+        });
+        rerender(<FilePaneToolbar ctrl={loadingCtrl} />);
+        expect(liveRegion).toHaveTextContent('');
+
+        const loadedCtrl = createMockController({
+          loading: false,
+          entryCounts: { total: 5, folders: 2, files: 3 },
+        });
+        rerender(<FilePaneToolbar ctrl={loadedCtrl} />);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(liveRegion).toHaveTextContent('');
+
+        const filterInput = screen.getByLabelText('过滤当前目录');
+        filterInput.focus();
+
+        const filteredCtrl = createMockController({
+          loading: false,
+          searchInput: 'Dune',
+          entryCounts: { total: 2, folders: 0, files: 2 },
+        });
+        rerender(<FilePaneToolbar ctrl={filteredCtrl} />);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(liveRegion).toHaveTextContent('当前筛选显示 2 项');
+        expect(document.activeElement).toBe(filterInput);
+
+        const emptyCtrl = createMockController({
+          loading: false,
+          searchInput: 'Nope',
+          entryCounts: { total: 0, folders: 0, files: 0 },
+        });
+        rerender(<FilePaneToolbar ctrl={emptyCtrl} />);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(liveRegion).toHaveTextContent('当前目录暂无匹配项');
+        expect(document.activeElement).toBe(filterInput);
+
+        vi.useRealTimers();
+        const results = await axe.run(container, {
+          rules: { 'color-contrast': { enabled: false } },
+        });
+        expect(results.violations).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

@@ -1,11 +1,13 @@
 use crate::gdrive::PoolErrorKind;
+use crate::updater::UpdateCapability;
 use anyhow::{anyhow, Result};
 use metrics::{
     counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram, Unit,
 };
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use parking_lot::Mutex;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Standard Prometheus histogram buckets (in seconds) covering sub-millisecond DB/HTTP
@@ -259,6 +261,60 @@ fn register_metric_descriptions() {
         Unit::Count,
         "Total queued notification jobs processed by the notification worker grouped by job kind and outcome"
     );
+
+    register_updater_and_archive_metric_descriptions();
+}
+
+fn register_updater_and_archive_metric_descriptions() {
+    // Self-updater metrics
+    describe_counter!(
+        "strmflow_updater_checks_total",
+        Unit::Count,
+        "Total self-updater version checks grouped by channel and outcome"
+    );
+    describe_histogram!(
+        "strmflow_updater_check_duration_seconds",
+        Unit::Seconds,
+        "Self-updater version check duration in seconds grouped by channel and outcome"
+    );
+    describe_counter!(
+        "strmflow_updater_applies_total",
+        Unit::Count,
+        "Total self-updater apply attempts grouped by capability and outcome"
+    );
+    describe_histogram!(
+        "strmflow_updater_apply_duration_seconds",
+        Unit::Seconds,
+        "Self-updater apply duration in seconds grouped by capability and outcome"
+    );
+    describe_counter!(
+        "strmflow_updater_restart_lease_expirations_total",
+        Unit::Count,
+        "Total self-updater restart leases that expired without process exit"
+    );
+    counter!("strmflow_updater_restart_lease_expirations_total").increment(0);
+
+    // Archive download streaming metrics
+    describe_gauge!(
+        "strmflow_archive_downloads_active",
+        Unit::Count,
+        "Currently streaming file manager archive downloads grouped by format"
+    );
+    describe_counter!(
+        "strmflow_archive_downloads_total",
+        Unit::Count,
+        "Total finished file manager archive downloads grouped by format, mode, and outcome"
+    );
+    describe_counter!(
+        "strmflow_archive_download_bytes_total",
+        Unit::Bytes,
+        "Total archive bytes streamed by file manager archive producers grouped by format"
+    );
+    describe_histogram!(
+        "strmflow_archive_download_duration_seconds",
+        Unit::Seconds,
+        "File manager archive download streaming duration in seconds grouped by format, mode, and outcome"
+    );
 }
 
 /// Normalizes an HTTP method string to a strictly bounded label set.
@@ -485,16 +541,13 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
-/// Inspects a completed `JoinSet` task result, logging and counting panics while ignoring
-/// cooperative aborts/cancellations. Returns `true` if a panic was recorded.
-pub fn record_join_result(
+/// Inspects a `JoinError` from a `JoinSet` or `JoinHandle`, logging and counting panics while
+/// ignoring cooperative aborts/cancellations. Returns `true` if a panic was recorded.
+pub fn record_join_error(
     pool: &'static str,
-    res: std::result::Result<(), tokio::task::JoinError>,
+    join_err: tokio::task::JoinError,
     coord: Option<&crate::engine::SyncCoordinator>,
 ) -> bool {
-    let Err(join_err) = res else {
-        return false;
-    };
     if !join_err.is_panic() {
         return false;
     }
@@ -515,6 +568,19 @@ pub fn record_join_result(
         );
     }
     true
+}
+
+/// Inspects a completed `JoinSet` task result, logging and counting panics while ignoring
+/// cooperative aborts/cancellations. Returns `true` if a panic was recorded.
+pub fn record_join_result(
+    pool: &'static str,
+    res: std::result::Result<(), tokio::task::JoinError>,
+    coord: Option<&crate::engine::SyncCoordinator>,
+) -> bool {
+    match res {
+        Ok(()) => false,
+        Err(join_err) => record_join_error(pool, join_err, coord),
+    }
 }
 
 /// Reaps all already-finished tasks from a `JoinSet`, logging and counting any task panics.
@@ -629,4 +695,172 @@ pub fn record_notify_delivery(job_kind: &'static str, outcome: &'static str) {
         "outcome" => outcome
     )
     .increment(1);
+}
+
+/// Normalizes an updater channel string to a strictly bounded label set (`stable` or `dev`).
+pub fn updater_channel_label(channel: &str) -> &'static str {
+    if channel.trim().eq_ignore_ascii_case("dev") {
+        "dev"
+    } else {
+        "stable"
+    }
+}
+
+/// Maps `UpdateCapability` to a strictly bounded Prometheus label.
+pub fn updater_capability_label(capability: UpdateCapability) -> &'static str {
+    match capability {
+        UpdateCapability::DockerSocket => "docker_socket",
+        UpdateCapability::WatchtowerApi => "watchtower_api",
+        UpdateCapability::DockerManual => "docker_manual",
+        UpdateCapability::NativeBinary => "native_binary",
+    }
+}
+
+pub fn record_updater_check(channel: &str, outcome: &'static str, duration: Duration) {
+    let channel_label = updater_channel_label(channel);
+    counter!(
+        "strmflow_updater_checks_total",
+        "channel" => channel_label,
+        "outcome" => outcome
+    )
+    .increment(1);
+    histogram!(
+        "strmflow_updater_check_duration_seconds",
+        "channel" => channel_label,
+        "outcome" => outcome
+    )
+    .record(duration.as_secs_f64());
+}
+
+pub fn record_updater_apply(
+    capability: UpdateCapability,
+    outcome: &'static str,
+    duration: Duration,
+) {
+    let capability_label = updater_capability_label(capability);
+    counter!(
+        "strmflow_updater_applies_total",
+        "capability" => capability_label,
+        "outcome" => outcome
+    )
+    .increment(1);
+    histogram!(
+        "strmflow_updater_apply_duration_seconds",
+        "capability" => capability_label,
+        "outcome" => outcome
+    )
+    .record(duration.as_secs_f64());
+}
+
+pub fn record_updater_restart_lease_expiration() {
+    counter!("strmflow_updater_restart_lease_expirations_total").increment(1);
+}
+
+pub fn inc_archive_downloads_active(format: &'static str) {
+    gauge!("strmflow_archive_downloads_active", "format" => format).increment(1.0);
+}
+
+pub fn dec_archive_downloads_active(format: &'static str) {
+    gauge!("strmflow_archive_downloads_active", "format" => format).decrement(1.0);
+}
+
+pub fn record_archive_download_bytes(format: &'static str, bytes: u64) {
+    if bytes > 0 {
+        counter!("strmflow_archive_download_bytes_total", "format" => format).increment(bytes);
+    }
+}
+
+pub fn record_archive_download_finished(
+    format: &'static str,
+    mode: &'static str,
+    outcome: &'static str,
+    duration: Duration,
+) {
+    counter!(
+        "strmflow_archive_downloads_total",
+        "format" => format,
+        "mode" => mode,
+        "outcome" => outcome
+    )
+    .increment(1);
+    histogram!(
+        "strmflow_archive_download_duration_seconds",
+        "format" => format,
+        "mode" => mode,
+        "outcome" => outcome
+    )
+    .record(duration.as_secs_f64());
+}
+
+/// Shared byte counter for streaming archive producers so chunk senders can update
+/// `strmflow_archive_download_bytes_total` live while keeping an exact total for logging.
+#[derive(Debug, Clone)]
+pub struct ArchiveByteTracker {
+    format: &'static str,
+    bytes_sent: Arc<AtomicU64>,
+}
+
+impl ArchiveByteTracker {
+    pub fn add(&self, bytes: u64) {
+        if bytes > 0 {
+            self.bytes_sent.fetch_add(bytes, Ordering::Relaxed);
+            record_archive_download_bytes(self.format, bytes);
+        }
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.bytes_sent.load(Ordering::Relaxed)
+    }
+}
+
+/// RAII guard for spawned archive producer tasks that keeps `strmflow_archive_downloads_active`
+/// balanced even if the task is aborted or panics before calling `finish`.
+pub struct ArchiveDownloadGuard {
+    format: &'static str,
+    mode: &'static str,
+    started_at: Instant,
+    byte_tracker: ArchiveByteTracker,
+    finished: bool,
+}
+
+impl ArchiveDownloadGuard {
+    pub fn new(format: &'static str, mode: &'static str) -> Self {
+        inc_archive_downloads_active(format);
+        Self {
+            format,
+            mode,
+            started_at: Instant::now(),
+            byte_tracker: ArchiveByteTracker {
+                format,
+                bytes_sent: Arc::new(AtomicU64::new(0)),
+            },
+            finished: false,
+        }
+    }
+
+    pub fn byte_tracker(&self) -> ArchiveByteTracker {
+        self.byte_tracker.clone()
+    }
+
+    pub fn finish(mut self, outcome: &'static str) -> (u64, Duration) {
+        self.finished = true;
+        let elapsed = self.started_at.elapsed();
+        let bytes_sent = self.byte_tracker.total_bytes();
+        record_archive_download_finished(self.format, self.mode, outcome, elapsed);
+        (bytes_sent, elapsed)
+    }
+}
+
+impl Drop for ArchiveDownloadGuard {
+    fn drop(&mut self) {
+        dec_archive_downloads_active(self.format);
+        if !self.finished {
+            record_archive_download_finished(
+                self.format,
+                self.mode,
+                "error",
+                self.started_at.elapsed(),
+            );
+        }
+    }
 }

@@ -965,10 +965,13 @@ describe('Mobile responsive card views', () => {
       />
     );
 
-    const statusRegion = screen.getByRole('status');
-    expect(statusRegion).toHaveAttribute('aria-busy', 'true');
+    const statusRegions = screen.getAllByRole('status');
+    const statusRegion = statusRegions.find((el) => el.getAttribute('aria-busy') === 'true');
+    expect(statusRegion).toBeDefined();
     expect(statusRegion).toHaveTextContent('加载执行记录...');
-    expect(statusRegion.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
+    expect(statusRegion!.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
+    const liveFilterRegion = statusRegions.find((el) => el.getAttribute('aria-busy') !== 'true');
+    expect(liveFilterRegion).toHaveTextContent('');
 
     rerender(
       <ExecutionBatchesTab

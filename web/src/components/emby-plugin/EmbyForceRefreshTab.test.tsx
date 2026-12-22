@@ -142,4 +142,46 @@ describe('EmbyForceRefreshTab', () => {
     expect(okLine).toHaveClass('text-emerald-700');
     expect(failLine).toHaveClass('text-red-700');
   });
+
+  it('pre-mounts a role=log polite live region with aria-atomic=false and appends logs without moving focus', async () => {
+    const { container, rerender } = renderTab({ forceLogs: [] });
+
+    const logRegion = screen.getByRole('log');
+    expect(logRegion).toHaveAttribute('aria-live', 'polite');
+    expect(logRegion).toHaveAttribute('aria-atomic', 'false');
+    expect(logRegion).toHaveTextContent('');
+
+    const refreshBtn = screen.getByRole('button', { name: /立即刷新/ });
+    refreshBtn.focus();
+
+    rerender(
+      <EmbyForceRefreshTab
+        servers={[makeServer()]}
+        forceServerId=""
+        forcePath="/mnt/strm/Anime"
+        replaceAllMeta={false}
+        replaceAllImages={true}
+        syncExternalSubtitles={false}
+        extractMissingMediaInfo={false}
+        forcing={false}
+        forceLogs={['[OK] 主 Emby refreshed /mnt/strm/Anime']}
+        onChangeServerId={vi.fn()}
+        onChangePath={vi.fn()}
+        onChangeReplaceAllMeta={vi.fn()}
+        onChangeReplaceAllImages={vi.fn()}
+        onChangeSyncExternalSubtitles={vi.fn()}
+        onChangeExtractMissingMediaInfo={vi.fn()}
+        onForceRefresh={vi.fn(async () => {})}
+      />
+    );
+
+    expect(screen.getByRole('log')).toBe(logRegion);
+    expect(logRegion).toHaveTextContent('[OK] 主 Emby refreshed /mnt/strm/Anime');
+    expect(document.activeElement).toBe(refreshBtn);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });

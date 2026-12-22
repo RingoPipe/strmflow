@@ -590,15 +590,17 @@ async fn set_log_level(
     crate::logging::try_env_filter_from_log_level(&trimmed).map_err(bad_request_err)?;
 
     let level_to_save = trimmed.clone();
-    st.coord
+    let coord_for_db = st.coord.clone();
+    let (_, commit_seq) = st
+        .coord
         .db
         .update_config(move |cfg| {
             cfg.logging.log_level = level_to_save;
-            Ok(())
+            Ok(coord_for_db.next_config_commit_seq())
         })
         .await
         .map_err(internal_err)?;
-    st.coord.update_log_level_only(trimmed);
+    st.coord.apply_committed_log_level(commit_seq, trimmed);
 
     let (configured_level, effective_level, overridden) = st.coord.effective_log_level_info();
     if !overridden {

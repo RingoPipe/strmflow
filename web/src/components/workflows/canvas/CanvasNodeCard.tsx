@@ -62,13 +62,14 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   const isTrigger = isTriggerNode(node.kind);
   const isCond = node.kind === 'condition';
 
+  const isSkipped = run?.status === 'skipped';
   const runRing =
     run?.status === 'success'
       ? 'ring-2 ring-emerald-500/70'
       : run?.status === 'failed'
         ? 'ring-2 ring-rose-500/80'
-        : run?.status === 'skipped'
-          ? 'opacity-65'
+        : isSkipped
+          ? 'border-dashed'
           : '';
 
   const isPendingTarget = Boolean(
@@ -140,10 +141,12 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           onClearWiring();
         }
       }}
-      className={`group absolute rounded-xl border bg-surface-card transition-colors cursor-move ${
+      className={`group absolute rounded-xl border ${
+        isSkipped ? 'bg-surface-subtle' : 'bg-surface-card'
+      } transition-colors cursor-move ${
         isSelected
           ? 'border-ink-success ring-2 ring-emerald-500/20 shadow-sm'
-          : 'border-border-default hover:border-border-strong'
+          : 'border-workflow-node-border hover:border-workflow-node-border-hover'
       } ${runRing}`}
     >
       <button
@@ -218,8 +221,8 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             aria-hidden="true"
             className={`h-4 w-4 rounded-full border-2 border-surface-card flex items-center justify-center transition-transform ${
               (activeWire && activeWire.sourceId !== node.id) || isPendingTarget
-                ? 'bg-emerald-500 scale-125 ring-4 ring-emerald-500/25'
-                : 'bg-ink-faint group-hover:bg-emerald-500'
+                ? 'bg-indicator-good scale-125 ring-4 ring-indicator-good/25'
+                : 'bg-indicator-neutral group-hover:bg-indicator-good'
             }`}
           />
         </button>

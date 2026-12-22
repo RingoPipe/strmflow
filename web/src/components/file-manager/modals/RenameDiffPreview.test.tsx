@@ -111,6 +111,12 @@ describe('RenameDiffPreview', () => {
     expect(unchangedBadge.className).toContain('text-ink-muted');
     expect(unchangedBadge.className).not.toContain('dark:text-zinc-500');
 
+    const conflictDiffSpan = screen.getByText('Dup');
+    expect(conflictDiffSpan).toHaveClass('bg-surface-danger-hover', 'text-ink-danger');
+    expect(conflictDiffSpan.className).not.toContain('bg-rose-500/20');
+    expect(conflictDiffSpan.className).not.toContain('text-rose-700');
+    expect(conflictDiffSpan.className).not.toContain('dark:text-rose-300');
+
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
@@ -136,7 +142,9 @@ describe('RenameDiffPreview', () => {
       },
     ];
 
-    const { rerender } = render(<RenameDiffPreview rows={initialRows} loading={false} />);
+    const { container, rerender } = render(
+      <RenameDiffPreview rows={initialRows} loading={false} />
+    );
 
     const onlyChangedCheckbox = screen.getByRole('checkbox', { name: /仅看变更 \(1\)/ });
     await user.click(onlyChangedCheckbox);
@@ -165,7 +173,12 @@ describe('RenameDiffPreview', () => {
     const keptCheckbox = screen.getByRole('checkbox', { name: /仅看变更 \(0\)/ });
     expect(keptCheckbox).toBeChecked();
 
-    await user.click(screen.getByRole('button', { name: /显示全部项目 \(2\)/ }));
+    const resetFilterBtn = screen.getByRole('button', { name: /显示全部项目 \(2\)/ });
+    expect(resetFilterBtn).toHaveClass('bg-surface-subtle');
+    expect(resetFilterBtn.className).not.toContain('bg-surface-base');
+    expect(container.innerHTML).not.toContain('bg-surface-base');
+
+    await user.click(resetFilterBtn);
     expect(screen.getAllByText('a.mkv').length).toBeGreaterThan(0);
     expect(screen.getAllByText('b.mkv').length).toBeGreaterThan(0);
     expect(screen.queryByRole('checkbox', { name: /仅看变更/ })).not.toBeInTheDocument();

@@ -4,6 +4,7 @@ import type { PathRule, RegexMappingRule } from '../../types';
 import { integrationsApi } from '../../api/integrations';
 import { getErrorMessage } from '../../utils/error';
 import { AlertBanner } from '../ui/AlertBanner';
+import { LiveStatus } from '../ui/Status';
 import { btnDangerCls, btnSecondaryCls, inputCls } from '../ui/styles';
 
 export function PathRulesEditor({
@@ -161,7 +162,7 @@ export function RegexRulesEditor({
       </button>
 
       {showTester && (
-        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-surface-canvas/60 p-2.5 space-y-1.5 max-w-2xl">
+        <div className="relative rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-surface-canvas/60 p-2.5 space-y-1.5 max-w-2xl">
           <div className="flex flex-col sm:flex-row gap-1.5">
             <input
               value={samplePath}
@@ -179,20 +180,24 @@ export function RegexRulesEditor({
               {previewErr}
             </AlertBanner>
           )}
-          {previewOut && (
-            <div className="text-xs font-mono flex items-center gap-2">
-              <span
-                className={
-                  previewOut.matched
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-amber-700 dark:text-amber-400'
-                }
-              >
-                [{previewOut.matched ? '命中' : '未命中'}]
-              </span>
-              <span className="truncate">{previewOut.output_path}</span>
-            </div>
-          )}
+          <LiveStatus
+            className={previewOut ? 'text-xs font-mono flex items-center gap-2' : 'sr-only'}
+          >
+            {previewOut && (
+              <>
+                <span
+                  className={
+                    previewOut.matched
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }
+                >
+                  [{previewOut.matched ? '命中' : '未命中'}]
+                </span>
+                <span className="truncate">{previewOut.output_path}</span>
+              </>
+            )}
+          </LiveStatus>
         </div>
       )}
     </div>

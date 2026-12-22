@@ -383,7 +383,7 @@ impl SyncCoordinator {
             }
         };
         let total_existing_strms = disk_existing_strms.saturating_add(recent);
-        let Some(trigger) = Self::evaluate_circuit_breaker_with_window(
+        let Some(mut trigger) = Self::evaluate_circuit_breaker_with_window(
             scope.circuit_breaker_enabled,
             scope.max_delete_count,
             scope.max_delete_ratio,
@@ -394,6 +394,7 @@ impl SyncCoordinator {
         ) else {
             return Ok(None);
         };
+        trigger.meta.source = Some("emby_webhook".to_string());
 
         let batch = PendingApprovalBatch {
             id: Uuid::new_v4().to_string(),

@@ -8,6 +8,7 @@ pub(super) use super::bridge_upload::transfer_local_to_cloud;
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::models::{CloudNode, DriveRecord, GoogleAccount};
+use crate::path_utils::sanitize_local_segment;
 use crate::strm::ScopedRootValidator;
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
@@ -106,7 +107,8 @@ fn plan_folder_download_jobs(
     allowed_roots: &[PathBuf],
     plan: &mut DownloadPlan,
 ) -> Result<()> {
-    let folder_seg = Database::sanitize_drive_segment(&node.name);
+    let drive_folder_seg = Database::sanitize_drive_segment(&node.name);
+    let folder_seg = sanitize_local_segment(&drive_folder_seg);
     let Some(folder_dst) =
         resolve_safe_download_target(dst_validator, &folder_seg, "目录", &node.id, plan)
     else {
@@ -204,7 +206,8 @@ async fn plan_cloud_download_jobs(
                     )?;
                     continue;
                 }
-                let file_seg = Database::sanitize_drive_segment(&node.name);
+                let drive_file_seg = Database::sanitize_drive_segment(&node.name);
+                let file_seg = sanitize_local_segment(&drive_file_seg);
                 let Some(target) = resolve_safe_download_target(
                     &mut dst_validator,
                     &file_seg,

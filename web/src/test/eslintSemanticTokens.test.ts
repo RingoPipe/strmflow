@@ -97,7 +97,31 @@ describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () =
     ]);
   });
 
-  it('allows semantic tone props and bg-indicator-* tokens on ProgressBar and CapsuleBar', async () => {
+  it('flags raw bg-emerald-500 and bg-amber-500 classes on rounded-full indicator dots', async () => {
+    const code = `
+      export function BadIndicatorDots({ active }: { active: boolean }) {
+        return (
+          <div>
+            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+            <span className="status-pulse-ring rounded-full bg-emerald-500/50" />
+            <span className={\`h-2 w-2 rounded-full \${active ? 'bg-emerald-500' : 'bg-amber-500'}\`} />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(5);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+    ]);
+  });
+
+  it('allows semantic tone props and bg-indicator-* tokens on ProgressBar, CapsuleBar, and rounded-full indicator dots', async () => {
     const code = `
       import { ProgressBar, CapsuleBar } from './UiPrimitives';
       export function ValidIndicators({ paused }: { paused: boolean }) {
@@ -113,7 +137,9 @@ describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () =
               className="w-16"
               segments={[{ key: 'g', percent: 100, tone: 'good' }]}
             />
-            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span className="h-2 w-2 rounded-full bg-indicator-good" />
+            <span className="h-2 w-2 rounded-full bg-indicator-warn" />
+            <span className="rounded px-1 bg-emerald-500/15 text-ink-success">diff</span>
           </div>
         );
       }

@@ -158,7 +158,7 @@ export const TelegramRichPreview = memo(function TelegramRichPreview({
               className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
                 device === 'desktop'
                   ? isDark
-                    ? 'bg-white/15 text-white'
+                    ? 'bg-white/15 text-[#ebecf0]'
                     : 'bg-white text-slate-900 shadow-2xs'
                   : 'opacity-75 hover:opacity-100'
               }`}
@@ -173,7 +173,7 @@ export const TelegramRichPreview = memo(function TelegramRichPreview({
               className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
                 device === 'mobile'
                   ? isDark
-                    ? 'bg-white/15 text-white'
+                    ? 'bg-white/15 text-[#ebecf0]'
                     : 'bg-white text-slate-900 shadow-2xs'
                   : 'opacity-75 hover:opacity-100'
               }`}
@@ -200,7 +200,7 @@ export const TelegramRichPreview = memo(function TelegramRichPreview({
                   className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
                     isBackdrop
                       ? isDark
-                        ? 'bg-white/15 text-white'
+                        ? 'bg-white/15 text-[#ebecf0]'
                         : 'bg-white text-slate-900 shadow-2xs'
                       : 'opacity-75 hover:opacity-100'
                   }`}
@@ -215,7 +215,7 @@ export const TelegramRichPreview = memo(function TelegramRichPreview({
                   className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
                     !isBackdrop
                       ? isDark
-                        ? 'bg-white/15 text-white'
+                        ? 'bg-white/15 text-[#ebecf0]'
                         : 'bg-white text-slate-900 shadow-2xs'
                       : 'opacity-75 hover:opacity-100'
                   }`}

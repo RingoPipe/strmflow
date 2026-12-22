@@ -11,7 +11,7 @@ use crate::metadata_transfer::{
     MetaUploadItem, MetaUploadOptions, MetaWritePool, MetadataTransferPipeline,
 };
 use crate::models::*;
-use crate::path_utils::norm_slash_path;
+use crate::path_utils::{norm_slash_path, PathLookupSet};
 use crate::strm::*;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
@@ -115,8 +115,8 @@ struct FullSyncSnapshot {
 }
 
 struct RebuiltExpectedSets {
-    expected_strm_paths: HashSet<PathBuf>,
-    expected_meta_paths: HashSet<PathBuf>,
+    expected_strm_paths: PathLookupSet,
+    expected_meta_paths: PathLookupSet,
     folder_id_entries: HashMap<String, Option<String>>,
     cancelled: bool,
 }
@@ -126,8 +126,8 @@ struct FullSyncRunState {
     was_cancelled: bool,
     scanned_entries_total: usize,
     last_progress_report: Instant,
-    expected_strm_paths: HashSet<PathBuf>,
-    expected_meta_paths: HashSet<PathBuf>,
+    expected_strm_paths: PathLookupSet,
+    expected_meta_paths: PathLookupSet,
     downstream_events: Vec<DownstreamChangeEvent>,
     extra_broadcasts: Vec<PendingBroadcast>,
     scanned_roots: Vec<(PathBuf, String)>,
@@ -152,8 +152,8 @@ struct FullLocalScanOutcome {
     sample_actions: Vec<String>,
     errors: Vec<String>,
     downstream_events: Vec<DownstreamChangeEvent>,
-    expected_strm_paths: HashSet<PathBuf>,
-    expected_meta_paths: HashSet<PathBuf>,
+    expected_strm_paths: PathLookupSet,
+    expected_meta_paths: PathLookupSet,
 }
 
 struct SubtreeDuplicateIndex {
@@ -175,8 +175,8 @@ struct FullTreeReconcileOutcome {
     sample_actions: Vec<String>,
     errors: Vec<String>,
     downstream_events: Vec<DownstreamChangeEvent>,
-    expected_strm_paths: HashSet<PathBuf>,
-    expected_meta_paths: HashSet<PathBuf>,
+    expected_strm_paths: PathLookupSet,
+    expected_meta_paths: PathLookupSet,
     pending_meta_dls: Vec<PendingMetaDl>,
     pending_oversized_meta: Vec<PendingOversizedMetaItem>,
     pending_meta_ups: Vec<MetaUploadItem>,
@@ -355,8 +355,8 @@ impl SyncCoordinator {
             was_cancelled: false,
             scanned_entries_total: 0,
             last_progress_report: Instant::now(),
-            expected_strm_paths: HashSet::new(),
-            expected_meta_paths: HashSet::new(),
+            expected_strm_paths: PathLookupSet::new(),
+            expected_meta_paths: PathLookupSet::new(),
             downstream_events: Vec::new(),
             extra_broadcasts: Vec::new(),
             scanned_roots: Vec::new(),
@@ -921,8 +921,8 @@ impl SyncCoordinator {
         skip_bdmv_fragments: bool,
         ctrl: &JobControl,
     ) -> Result<RebuiltExpectedSets> {
-        let mut expected_strm_paths = HashSet::new();
-        let mut expected_meta_paths = HashSet::new();
+        let mut expected_strm_paths = PathLookupSet::new();
+        let mut expected_meta_paths = PathLookupSet::new();
         let mut folder_id_entries: HashMap<String, Option<String>> = HashMap::new();
         let mut cancelled = false;
 
@@ -1133,10 +1133,10 @@ impl SyncCoordinator {
         state.downstream_events.extend(scan_res.downstream_events);
         state
             .expected_strm_paths
-            .extend(scan_res.expected_strm_paths);
+            .extend_from(scan_res.expected_strm_paths);
         state
             .expected_meta_paths
-            .extend(scan_res.expected_meta_paths);
+            .extend_from(scan_res.expected_meta_paths);
         Ok(())
     }
 
@@ -1154,8 +1154,8 @@ impl SyncCoordinator {
         let mut local_sample_actions: Vec<String> = Vec::new();
         let mut local_errors: Vec<String> = Vec::new();
         let mut local_downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
-        let mut local_expected_strm_paths: HashSet<PathBuf> = HashSet::new();
-        let mut local_expected_meta_paths: HashSet<PathBuf> = HashSet::new();
+        let mut local_expected_strm_paths = PathLookupSet::new();
+        let mut local_expected_meta_paths = PathLookupSet::new();
 
         for entry in WalkDir::new(&ctx.mount_root).into_iter().flatten() {
             if ctx.ctrl.is_cancelled() {
@@ -1215,7 +1215,7 @@ impl SyncCoordinator {
                         continue;
                     }
                 };
-                local_expected_strm_paths.insert(sp.clone());
+                local_expected_strm_paths.insert(&sp);
                 let link =
                     build_strm_content(&ctx.scoped_task, &full_src.to_string_lossy(), &rel_path);
                 match write_strm_if_changed(
@@ -1289,7 +1289,7 @@ impl SyncCoordinator {
         rel_path: &str,
         entry: &walkdir::DirEntry,
         fsize: i64,
-        expected_meta_paths: &mut HashSet<PathBuf>,
+        expected_meta_paths: &mut PathLookupSet,
         meta_oversize_skipped: &mut usize,
         oversized_meta_items: &mut Vec<OversizedMetaSummary>,
         pending_oversized_meta: &mut Vec<PendingOversizedMetaItem>,
@@ -1304,7 +1304,7 @@ impl SyncCoordinator {
                 return Ok(false);
             }
         };
-        expected_meta_paths.insert(dst_meta.clone());
+        expected_meta_paths.insert(&dst_meta);
         let dst_exists = dst_meta.exists();
         let same =
             dst_exists && dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1) == fsize;
@@ -1566,8 +1566,8 @@ impl SyncCoordinator {
         ctx: TreeReconcileCtx,
         subtree_items: Vec<(CloudNode, String)>,
         dup_index: SubtreeDuplicateIndex,
-        exp_strms: HashSet<PathBuf>,
-        exp_metas: HashSet<PathBuf>,
+        exp_strms: PathLookupSet,
+        exp_metas: PathLookupSet,
     ) -> Result<FullTreeReconcileOutcome> {
         let subtree_total = subtree_items.len();
         let mut strm_validator = ScopedRootValidator::new(&ctx.m_strm_root)?;
@@ -1629,7 +1629,7 @@ impl SyncCoordinator {
                         continue;
                     }
                 };
-                if !out.expected_strm_paths.insert(sp.clone()) {
+                if !out.expected_strm_paths.insert(&sp) {
                     continue;
                 }
                 if Self::should_skip_duplicate_conflict(
@@ -1740,7 +1740,7 @@ impl SyncCoordinator {
                 return;
             }
         };
-        if !out.expected_meta_paths.insert(dst_meta.clone()) {
+        if !out.expected_meta_paths.insert(&dst_meta) {
             return;
         }
         let can_upload = ctx.rules.upload_exts.contains(ext) && !is_stream_tech_cache(&node.name);
@@ -1985,8 +1985,8 @@ impl SyncCoordinator {
 
     pub(super) fn scan_orphan_files_blocking(
         roots: &[(PathBuf, String)],
-        expected_strms: &HashSet<PathBuf>,
-        expected_metas: &HashSet<PathBuf>,
+        expected_strms: &PathLookupSet,
+        expected_metas: &PathLookupSet,
         meta_exts: &HashSet<String>,
         ctrl: &JobControl,
     ) -> (OrphanScanResult, bool) {
@@ -2705,8 +2705,8 @@ mod tests {
 
     fn make_run_state(
         strm_root: &Path,
-        expected_strm_paths: HashSet<PathBuf>,
-        expected_meta_paths: HashSet<PathBuf>,
+        expected_strm_paths: PathLookupSet,
+        expected_meta_paths: PathLookupSet,
     ) -> FullSyncRunState {
         FullSyncRunState {
             stats: SyncExecutionStats::default(),
@@ -2740,7 +2740,7 @@ mod tests {
         // If expected_strm_count were lost after std::mem::take, total_existing would drop to 55 and falsely trigger.
         let root_a = tmp.path().join("case_a");
         std::fs::create_dir_all(&root_a).unwrap();
-        let mut expected_strms_a = HashSet::new();
+        let mut expected_strms_a = PathLookupSet::new();
         for i in 0..95 {
             let p = root_a.join(format!("keep_{:03}.strm", i));
             std::fs::write(&p, b"/mnt/keep.mkv").unwrap();
@@ -2754,7 +2754,7 @@ mod tests {
         let local_only_meta_a = root_a.join("extra_local.nfo");
         std::fs::write(&expected_meta_a, b"<movie/>").unwrap();
         std::fs::write(&local_only_meta_a, b"<movie/>").unwrap();
-        let mut expected_metas_a = HashSet::new();
+        let mut expected_metas_a = PathLookupSet::new();
         expected_metas_a.insert(expected_meta_a);
 
         let task_a = make_orphan_test_task(&root_a);
@@ -2807,7 +2807,7 @@ mod tests {
         // Circuit breaker must trigger and leave all stale STRMs untouched.
         let root_b = tmp.path().join("case_b");
         std::fs::create_dir_all(&root_b).unwrap();
-        let mut expected_strms_b = HashSet::new();
+        let mut expected_strms_b = PathLookupSet::new();
         for i in 0..45 {
             let p = root_b.join(format!("keep_{:03}.strm", i));
             std::fs::write(&p, b"/mnt/keep.mkv").unwrap();
@@ -2822,7 +2822,7 @@ mod tests {
 
         let task_b = make_orphan_test_task(&root_b);
         let rules_b = FullSyncRules::from_task(&task_b);
-        let mut state_b = make_run_state(&root_b, expected_strms_b, HashSet::new());
+        let mut state_b = make_run_state(&root_b, expected_strms_b, PathLookupSet::new());
         let orphans_b = coord
             .scan_orphan_files(&task_b, &rules_b, &ctrl, &mut state_b)
             .await
@@ -3195,5 +3195,146 @@ mod tests {
                 .as_str()
         ));
         coord.shutdown_log_writer().await;
+    }
+
+    #[test]
+    fn test_scan_orphan_files_blocking_case_modes_verbatim_and_trailing_dots() {
+        use crate::path_utils::PathLookupMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let show_dir = root.join("anime").join("season 1");
+        std::fs::create_dir_all(&show_dir).unwrap();
+
+        let live_strm = show_dir.join("ep01.strm");
+        let live_meta = show_dir.join("ep01.nfo");
+        let trailing_strm = show_dir.join("ep02.strm");
+        let orphan_strm = show_dir.join("stale.strm");
+        let orphan_meta = show_dir.join("stale.nfo");
+        for (p, content) in [
+            (&live_strm, b"/mnt/ep01.mkv".as_slice()),
+            (&live_meta, b"<episodedetails/>".as_slice()),
+            (&trailing_strm, b"/mnt/ep02.mkv".as_slice()),
+            (&orphan_strm, b"/mnt/stale.mkv".as_slice()),
+            (&orphan_meta, b"<episodedetails/>".as_slice()),
+        ] {
+            std::fs::write(p, content).unwrap();
+        }
+
+        let roots = vec![(root.clone(), "/Drive/Library".to_string())];
+        let meta_exts: HashSet<String> = [".nfo".to_string()].into_iter().collect();
+        let ctrl = JobControl::new();
+
+        let verbatim_expected_strm = PathBuf::from(format!(
+            r"\\?\{}",
+            root.join("Anime")
+                .join("Season 1")
+                .join("EP01.strm")
+                .display()
+        ));
+        let trailing_expected_strm = root.join("Anime. ").join("Season 1").join("EP02.strm ");
+        let case_expected_meta = root.join("Anime").join("Season 1").join("EP01.NFO");
+
+        // Windows mode matches case mismatches, verbatim prefixes, and trailing dots/spaces.
+        let mut win_strms = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        win_strms.insert(&verbatim_expected_strm);
+        win_strms.insert(&trailing_expected_strm);
+        let mut win_metas = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        win_metas.insert(&case_expected_meta);
+        let (win_res, win_cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+            &roots, &win_strms, &win_metas, &meta_exts, &ctrl,
+        );
+        assert!(!win_cancelled);
+        assert_eq!(win_res.expected_strm_count, 2);
+        assert_eq!(win_res.stale_strms.len(), 1);
+        assert_eq!(win_res.stale_strms[0].0, orphan_strm);
+        assert_eq!(win_res.local_only_metas.len(), 1);
+        assert_eq!(win_res.local_only_metas[0].local_path, orphan_meta);
+
+        // macOS mode matches case mismatches and verbatim prefixes, but keeps trailing dots/spaces distinct.
+        let mut mac_strms = PathLookupSet::with_mode(PathLookupMode::CaseInsensitive);
+        mac_strms.insert(&verbatim_expected_strm);
+        mac_strms.insert(&trailing_expected_strm);
+        let mut mac_metas = PathLookupSet::with_mode(PathLookupMode::CaseInsensitive);
+        mac_metas.insert(&case_expected_meta);
+        let (mac_res, mac_cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+            &roots, &mac_strms, &mac_metas, &meta_exts, &ctrl,
+        );
+        assert!(!mac_cancelled);
+        let mac_stale: HashSet<PathBuf> = mac_res.stale_strms.into_iter().map(|(p, _)| p).collect();
+        assert_eq!(
+            mac_stale,
+            [trailing_strm.clone(), orphan_strm.clone()]
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(mac_res.local_only_metas.len(), 1);
+        assert_eq!(mac_res.local_only_metas[0].local_path, orphan_meta);
+
+        // Linux/Unix mode keeps strict case sensitivity so case-mismatched paths remain orphans.
+        let mut unix_strms = PathLookupSet::with_mode(PathLookupMode::CaseSensitive);
+        unix_strms.insert(&verbatim_expected_strm);
+        unix_strms.insert(&trailing_expected_strm);
+        let mut unix_metas = PathLookupSet::with_mode(PathLookupMode::CaseSensitive);
+        unix_metas.insert(&case_expected_meta);
+        let (unix_res, unix_cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+            &roots,
+            &unix_strms,
+            &unix_metas,
+            &meta_exts,
+            &ctrl,
+        );
+        assert!(!unix_cancelled);
+        assert_eq!(unix_res.stale_strms.len(), 3);
+        assert_eq!(unix_res.local_only_metas.len(), 2);
+    }
+
+    #[test]
+    fn test_scan_orphan_files_blocking_windows_sanitized_trailing_entries_zero_churn() {
+        use crate::path_utils::PathLookupMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("win_library");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut validator = ScopedRootValidator::new(&root).unwrap();
+        let strm_rel = "Mission: Impossible/Mr./Title /CON.mkv";
+        let meta_rel = "Mission: Impossible/Mr./Title /NUL.nfo";
+        let expected_strm = validator
+            .target_strm_path_with_mode(strm_rel, true)
+            .unwrap();
+        let expected_meta = validator.safe_join_with_mode(meta_rel, true).unwrap();
+
+        std::fs::create_dir_all(expected_strm.parent().unwrap()).unwrap();
+        std::fs::write(
+            &expected_strm,
+            b"http://example.com/d/Mission%3A%20Impossible/Mr./Title%20/CON.mkv",
+        )
+        .unwrap();
+        std::fs::write(&expected_meta, b"<movie/>").unwrap();
+
+        let mut expected_strms = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        expected_strms.insert(&expected_strm);
+        let mut expected_metas = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        expected_metas.insert(&expected_meta);
+
+        let roots = vec![(root.clone(), "/Drive/Library".to_string())];
+        let meta_exts: HashSet<String> = [".nfo".to_string()].into_iter().collect();
+        let ctrl = JobControl::new();
+
+        // Repeated orphan scans against Windows-sanitized disk entries report zero stale removals.
+        for _ in 0..2 {
+            let (res, cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+                &roots,
+                &expected_strms,
+                &expected_metas,
+                &meta_exts,
+                &ctrl,
+            );
+            assert!(!cancelled);
+            assert_eq!(res.expected_strm_count, 1);
+            assert!(res.stale_strms.is_empty());
+            assert!(res.local_only_metas.is_empty());
+        }
     }
 }

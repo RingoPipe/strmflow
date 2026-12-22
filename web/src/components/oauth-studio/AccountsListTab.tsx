@@ -277,6 +277,7 @@ export function AccountsListTab({
 
       <AccountListFilters
         totalAccountsCount={accounts.length}
+        filteredCount={listState.filteredAccounts.length}
         oauthAccountsCount={listState.oauthAccountsCount}
         saAccountsCount={listState.saAccountsCount}
         pools={pools}

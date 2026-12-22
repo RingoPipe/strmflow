@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, Film, Star } from 'lucide-react';
 import type { DashboardMediaResp, ModuleTabKey } from '../../types';
-import { Skeleton, btnSecondaryCls } from '../UiPrimitives';
+import { Skeleton, ToggleButton, ToggleButtonGroup, btnSecondaryCls } from '../UiPrimitives';
 import { filterVisibleWall } from './dashboardHelpers';
 
 interface MediaPosterWallProps {
@@ -22,9 +22,12 @@ export const MediaPosterWall = memo(function MediaPosterWall({
   const [posterErrIds, setPosterErrIds] = useState<Record<string, boolean>>({});
   const stripRef = useRef<HTMLDivElement>(null);
 
+  const activeLib =
+    selectedLib === 'ALL' || allLibraries.includes(selectedLib) ? selectedLib : 'ALL';
+
   const visibleWall = useMemo(
-    () => filterVisibleWall(mediaData, selectedLib),
-    [mediaData, selectedLib]
+    () => filterVisibleWall(mediaData, activeLib),
+    [mediaData, activeLib]
   );
   const canExpand = visibleWall.length > 8;
   const isExpanded = wallExpanded && canExpand;
@@ -33,7 +36,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
     if (stripRef.current) {
       stripRef.current.scrollLeft = 0;
     }
-  }, [selectedLib]);
+  }, [activeLib]);
 
   useEffect(() => {
     const el = stripRef.current;
@@ -51,6 +54,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
   const expandButton = canExpand ? (
     <button
       type="button"
+      aria-expanded={isExpanded}
       onClick={() => setWallExpanded((v) => !v)}
       className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-border-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors tabular-nums shrink-0"
     >
@@ -94,33 +98,36 @@ export const MediaPosterWall = memo(function MediaPosterWall({
           data-testid="poster-wall-toolbar"
           className="flex flex-wrap items-center justify-between gap-2 min-h-[34px]"
         >
-          <div className="inline-flex flex-wrap items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs">
-            <button
-              type="button"
+          <ToggleButtonGroup
+            ariaLabel="按媒体库筛选"
+            className="inline-flex flex-wrap items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs"
+          >
+            <ToggleButton
+              pressed={activeLib === 'ALL'}
               onClick={() => setSelectedLib('ALL')}
               className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
-                selectedLib === 'ALL'
+                activeLib === 'ALL'
                   ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary border border-border-default'
                   : 'border border-transparent text-ink-muted hover:text-ink-primary'
               }`}
             >
               全部
-            </button>
+            </ToggleButton>
             {allLibraries.map((lib) => (
-              <button
+              <ToggleButton
                 key={lib}
-                type="button"
+                pressed={activeLib === lib}
                 onClick={() => setSelectedLib(lib)}
                 className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
-                  selectedLib === lib
+                  activeLib === lib
                     ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary border border-border-default'
                     : 'border border-transparent text-ink-muted hover:text-ink-primary'
                 }`}
               >
                 {lib}
-              </button>
+              </ToggleButton>
             ))}
-          </div>
+          </ToggleButtonGroup>
 
           <div className="shrink-0">{expandButton}</div>
         </div>
@@ -187,7 +194,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
                       <div className="h-full w-full flex flex-col items-center justify-center p-2.5 text-center bg-surface-subtle">
                         <Film className="h-5 w-5 text-ink-muted/60 mb-1.5" aria-hidden="true" />
                         {item.library_name && (
-                          <span className="text-[10.5px] text-ink-muted/80 truncate max-w-full">
+                          <span className="text-[10.5px] text-ink-muted truncate max-w-full">
                             {item.library_name}
                           </span>
                         )}

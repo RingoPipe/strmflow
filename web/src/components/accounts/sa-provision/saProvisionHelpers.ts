@@ -1,4 +1,4 @@
-import type { SaProvisionAuthMode, SaProvisionRunReq } from '../../../types';
+import type { SaProvisionAuthMode, SaProvisionRunReport, SaProvisionRunReq } from '../../../types';
 import type { SaDriveRoleOption } from '../SaAuthModeConfigurator';
 
 export type SaProvisionSourceMode = 'generate' | 'existing_pool';
@@ -143,4 +143,29 @@ export function formatRunButtonLabel({
       : `${prefix} + 生成 10 个一批复制清单（手动加群）`;
   }
   return `${prefix} + 管理员直加到 ${selectedDriveCount} 个共享盘`;
+}
+
+export function formatSaProvisionReceiptSummary(report: SaProvisionRunReport | null): string {
+  if (!report) return '';
+  const parts: string[] = [
+    report.cancelled ? '执行回执：已手动停止' : '执行回执已完成',
+    `耗时 ${(report.duration_ms / 1000).toFixed(1)}s`,
+  ];
+  if (report.created_sa_count > 0) {
+    parts.push(`新签发 SA ${report.created_sa_count} 个`);
+  }
+  parts.push(`目标 SA 共 ${report.target_sa_emails.length} 个`);
+  if (report.group_members_added > 0 || report.group_members_skipped > 0) {
+    parts.push(`群组拉人新增 ${report.group_members_added}、跳过 ${report.group_members_skipped}`);
+  }
+  if (
+    report.drive_perms_created > 0 ||
+    report.drive_perms_updated > 0 ||
+    report.drive_perms_skipped > 0
+  ) {
+    parts.push(
+      `网盘权限新增 ${report.drive_perms_created}、更新 ${report.drive_perms_updated}、跳过 ${report.drive_perms_skipped}`
+    );
+  }
+  return parts.join('，');
 }

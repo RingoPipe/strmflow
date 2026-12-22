@@ -1,6 +1,7 @@
 import type { DriveRecord, SyncTask } from '../../../types';
 import {
   FilterSelect,
+  LiveStatus,
   SearchField,
   ToggleButton,
   ToggleButtonGroup,
@@ -11,6 +12,7 @@ import type { TaskStatusFilter } from './tasksListTypes';
 
 export function TasksListToolbar({
   tasks,
+  filteredCount,
   drives,
   kw,
   statusFilter,
@@ -20,6 +22,7 @@ export function TasksListToolbar({
   onDriveFilterChange,
 }: {
   tasks: SyncTask[];
+  filteredCount?: number;
   drives: DriveRecord[];
   kw: string;
   statusFilter: TaskStatusFilter;
@@ -29,9 +32,16 @@ export function TasksListToolbar({
   onDriveFilterChange: (value: string) => void;
 }) {
   const statusOptions = buildStatusFilterOptions(tasks);
+  const statusMessage =
+    filteredCount === undefined
+      ? ''
+      : filteredCount === 0
+        ? '暂无匹配的同步任务'
+        : `当前显示 ${filteredCount} 个同步任务`;
 
   return (
-    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
+    <div className="relative flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
+      <LiveStatus visuallyHidden debounceMs={250} message={statusMessage} />
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
         <ToggleButtonGroup
           ariaLabel="按任务状态筛选"

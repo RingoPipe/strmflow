@@ -1,8 +1,10 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { SaProvisionRunReport } from '../../types';
 import { SaProvisionReceipt } from './SaProvisionReceipt';
+import { formatSaProvisionReceiptSummary } from './sa-provision/saProvisionHelpers';
 
 function makeReport(overrides: Partial<SaProvisionRunReport> = {}): SaProvisionRunReport {
   return {
@@ -85,5 +87,37 @@ describe('SaProvisionReceipt', () => {
     expect(screen.queryByText('执行步骤明细')).not.toBeInTheDocument();
     expect(screen.queryByText('错误与跳过的条目')).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /打开 Google Groups/ })).not.toBeInTheDocument();
+  });
+
+  it('formats concise polite receipt summaries without duplicating alert errors and passes axe-core', async () => {
+    expect(formatSaProvisionReceiptSummary(null)).toBe('');
+
+    const report = makeReport({
+      created_sa_count: 3,
+      target_sa_emails: ['sa-1@proj.iam.gserviceaccount.com'],
+      group_members_added: 1,
+      group_members_skipped: 0,
+      drive_perms_created: 2,
+      drive_perms_updated: 1,
+      drive_perms_skipped: 0,
+      cancelled: true,
+      duration_ms: 4200,
+      errors: ['sa-1 写入失败'],
+    });
+    const summary = formatSaProvisionReceiptSummary(report);
+    expect(summary).toContain('执行回执：已手动停止');
+    expect(summary).toContain('耗时 4.2s');
+    expect(summary).toContain('新签发 SA 3 个');
+    expect(summary).toContain('目标 SA 共 1 个');
+    expect(summary).toContain('群组拉人新增 1、跳过 0');
+    expect(summary).toContain('网盘权限新增 2、更新 1、跳过 0');
+    expect(summary).not.toContain('sa-1 写入失败');
+
+    const { container } = render(<SaProvisionReceipt report={report} notify={vi.fn()} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('sa-1 写入失败');
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

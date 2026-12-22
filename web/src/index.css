@@ -108,15 +108,18 @@
     --focus-ring-color: #18181b;
     --focus-ring-danger: 220 38 38;
 
-    /* Workflow canvas edge strokes & markers */
-    --edge-default: #8ba399;
-    --edge-active: #059669;
-    --edge-active-glow: #10b981;
-    --edge-true: #10b981;
-    --edge-false: #f59e0b;
+    /* Workflow canvas edge strokes & markers (WCAG 2.2 SC 1.4.11 >= 3:1 vs #f5faf7) */
+    --edge-default: #5b7368;
+    --edge-active: #047857;
+    --edge-active-glow: #059669;
+    --edge-true: #059669;
+    --edge-false: #b45309;
+    --workflow-node-border: #76827c;
+    --workflow-node-border-hover: #525d58;
 
-    /* Scroll padding offset to clear sticky UnsavedChangesBar + focus ring + mobile safe area (WCAG 2.2 SC 2.4.11) */
+    /* Scroll padding offsets to clear sticky bars/docks + focus ring + mobile safe area (WCAG 2.2 SC 2.4.11) */
     --scroll-pad-unsaved-bar: calc(7rem + env(safe-area-inset-bottom, 0px));
+    --scroll-pad-floating-dock: 0px;
   }
 
   :root[data-theme='mist-light'] {
@@ -148,6 +151,8 @@
     --surface-terminal: 241 246 243;
     --indicator-neutral: 102 112 107;
     --focus-ring-color: #141816;
+    --workflow-node-border: #76827c;
+    --workflow-node-border-hover: #525d58;
   }
 
   .dark,
@@ -249,6 +254,8 @@
     --edge-active-glow: #10b981;
     --edge-true: #66bf96;
     --edge-false: #e0b05e;
+    --workflow-node-border: #6e7582;
+    --workflow-node-border-hover: #8f97a6;
   }
 
   .dark[data-theme='soft-graphite'] {
@@ -287,6 +294,8 @@
     --control-track-off: 132 138 152;
     --indicator-neutral: 148 156 172;
     --focus-ring-color: #eaedf2;
+    --workflow-node-border: #788090;
+    --workflow-node-border-hover: #98a1b3;
   }
 
   html,
@@ -538,7 +547,11 @@
     box-shadow: var(--shadow-popover);
   }
   .scroll-pb-unsaved-bar {
-    scroll-padding-bottom: var(--scroll-pad-unsaved-bar);
+    scroll-padding-bottom: max(var(--scroll-pad-unsaved-bar), var(--scroll-pad-floating-dock, 0px));
+  }
+  .scroll-pb-floating-dock {
+    scroll-padding-bottom: var(--scroll-pad-floating-dock, 0px);
+    padding-bottom: var(--scroll-pad-floating-dock, 0px);
   }
   .sf-app-shell {
     height: 100vh;

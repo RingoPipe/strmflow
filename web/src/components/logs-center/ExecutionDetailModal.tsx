@@ -22,7 +22,9 @@ export function ExecutionDetailModal({
     detail.st.meta_downloaded +
     detail.st.meta_uploaded +
     detail.st.meta_deleted_or_gc +
-    oversizedCount;
+    oversizedCount +
+    (detail.st.duplicate_conflicts_skipped ?? 0) +
+    (detail.st.wash_upgrades_refreshed ?? 0);
   const sampleHeaderCount =
     sampleActions.length > 0 && totalTrackedOps > sampleActions.length
       ? `${sampleActions.length} / ${totalTrackedOps}`

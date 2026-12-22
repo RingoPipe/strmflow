@@ -27,17 +27,17 @@ export function MetaTag({ children, className = '', title }: MetaTagProps) {
 export type StatusTone = 'good' | 'warn' | 'bad' | 'neutral';
 
 const DOT_TONE_CLS: Record<StatusTone, string> = {
-  good: 'bg-emerald-600 dark:bg-emerald-400',
-  warn: 'bg-amber-600 dark:bg-amber-400',
-  bad: 'bg-red-600 dark:bg-red-400',
-  neutral: 'bg-ink-subtle',
+  good: 'bg-indicator-good',
+  warn: 'bg-indicator-warn',
+  bad: 'bg-indicator-bad',
+  neutral: 'bg-indicator-neutral',
 };
 
 const PULSE_TONE_CLS: Record<StatusTone, string> = {
-  good: 'border-emerald-600/60 dark:border-emerald-400/60',
-  warn: 'border-amber-600/60 dark:border-amber-400/60',
-  bad: 'border-red-600/60 dark:border-red-400/60',
-  neutral: 'border-ink-subtle/50',
+  good: 'border-indicator-good/60',
+  warn: 'border-indicator-warn/60',
+  bad: 'border-indicator-bad/60',
+  neutral: 'border-indicator-neutral/50',
 };
 
 export interface StatusDotLabelProps {
@@ -348,25 +348,32 @@ export function DeliveryDotMatrix({
   states: Array<'ok' | 'fail' | 'idle'>;
   label?: string;
 }) {
+  const okCount = states.filter((st) => st === 'ok').length;
+  const failCount = states.filter((st) => st === 'fail').length;
+  const idleCount = states.filter((st) => st === 'idle').length;
+  const summary = `正常 ${okCount}，异常 ${failCount}，空闲 ${idleCount}`;
+  const accessibleLabel = label ? `${label}：${summary}` : `投递状态：${summary}`;
+
   return (
     <span
-      title={label}
-      role={label ? 'img' : undefined}
-      aria-label={label}
-      className="inline-flex items-center gap-1"
+      title={accessibleLabel}
+      role="img"
+      aria-label={accessibleLabel}
+      className="inline-flex items-center gap-1.5"
       data-testid="delivery-dot-matrix"
     >
       {states.map((st, idx) => (
         <span
           key={idx}
           aria-hidden="true"
-          className={`h-1.5 w-1.5 rounded-full ${
+          data-state={st}
+          className={
             st === 'ok'
-              ? 'bg-emerald-600/85 dark:bg-emerald-400/85'
+              ? 'h-2 w-2 rounded-full bg-indicator-good shrink-0'
               : st === 'fail'
-                ? 'bg-red-600/85 dark:bg-red-400/85'
-                : 'bg-border-strong/70'
-          }`}
+                ? 'h-2 w-2 rotate-45 rounded-[1px] bg-indicator-bad shrink-0'
+                : 'h-2 w-2 rounded-full border-[1.5px] border-indicator-neutral bg-transparent shrink-0'
+          }
         />
       ))}
     </span>
@@ -381,29 +388,44 @@ export function ActivityPulseStrip({
   label?: string;
 }) {
   const max = Math.max(...buckets.map((b) => b.count), 1);
+  const activeCount = buckets.filter((b) => b.count > 0 || b.hasError).length;
+  const errorCount = buckets.filter((b) => Boolean(b.hasError)).length;
+  const summary = `共 ${buckets.length} 个时段，活跃 ${activeCount}，异常 ${errorCount}`;
+  const accessibleLabel = label ? `${label}：${summary}` : `同步活动节拍：${summary}`;
+
   return (
     <div
-      title={label}
-      role={label ? 'img' : undefined}
-      aria-label={label}
+      title={accessibleLabel}
+      role="img"
+      aria-label={accessibleLabel}
       className="inline-flex items-end gap-[2px] h-4"
       data-testid="activity-pulse-strip"
     >
       {buckets.map((bucket, idx) => {
-        const pct = bucket.count === 0 ? 15 : Math.max(25, Math.round((bucket.count / max) * 100));
+        const isError = Boolean(bucket.hasError);
+        const isEmpty = bucket.count === 0 && !isError;
+        const rawPct = isEmpty ? 18 : Math.max(25, Math.round((bucket.count / max) * 100));
+        const pct = isError ? Math.min(rawPct, 75) : rawPct;
         return (
           <span
             key={idx}
             aria-hidden="true"
-            className={`w-[2.5px] rounded-[1px] transition-all duration-200 ${
-              bucket.count === 0
-                ? 'bg-border-default'
-                : bucket.hasError
-                  ? 'bg-red-500/85 dark:bg-red-400/85'
-                  : 'bg-ink-secondary/75'
-            }`}
-            style={{ height: `${pct}%` }}
-          />
+            data-bucket-state={isEmpty ? 'empty' : isError ? 'error' : 'active'}
+            className="inline-flex h-full flex-col items-center justify-end gap-[1px]"
+          >
+            {isError && (
+              <span
+                data-error-cue="true"
+                className="h-[3px] w-[3px] rotate-45 bg-indicator-bad shrink-0"
+              />
+            )}
+            <span
+              className={`w-[2.5px] rounded-[1px] transition-all duration-200 ${
+                isEmpty ? 'bg-indicator-neutral' : isError ? 'bg-indicator-bad' : 'bg-ink-secondary'
+              }`}
+              style={{ height: `${pct}%` }}
+            />
+          </span>
         );
       })}
     </div>
@@ -512,6 +534,72 @@ export function SegmentedControl<T extends string>({
   );
 }
 
+const FLOATING_DOCK_SCROLL_VAR = '--scroll-pad-floating-dock';
+const FLOATING_DOCK_GAP_AND_BUFFER_REM = 2;
+const FLOATING_DOCK_GAP_AND_BUFFER_PX = 32;
+const FLOATING_DOCK_SMALL_VIEWPORT_PX = 640;
+
+interface FloatingDockMeasurement {
+  rankPx: number;
+  cssValue: string;
+}
+
+const activeFloatingDocks = new Map<symbol, FloatingDockMeasurement>();
+
+function getStaticFloatingDockFallback(): FloatingDockMeasurement {
+  const isSmallViewport =
+    typeof window !== 'undefined' && window.innerWidth < FLOATING_DOCK_SMALL_VIEWPORT_PX;
+  if (isSmallViewport) {
+    return {
+      rankPx: 168,
+      cssValue: 'calc(10.5rem + env(safe-area-inset-bottom, 0px))',
+    };
+  }
+  return {
+    rankPx: 112,
+    cssValue: 'calc(7rem + env(safe-area-inset-bottom, 0px))',
+  };
+}
+
+function buildMeasuredFloatingDockPadding(height: number): FloatingDockMeasurement {
+  const roundedPx = Math.ceil(height);
+  return {
+    rankPx: roundedPx + FLOATING_DOCK_GAP_AND_BUFFER_PX,
+    cssValue: `calc(${roundedPx}px + ${FLOATING_DOCK_GAP_AND_BUFFER_REM}rem + env(safe-area-inset-bottom, 0px))`,
+  };
+}
+
+function readFloatingDockHeight(node: HTMLElement, entry?: ResizeObserverEntry): number {
+  if (entry) {
+    const borderBox = Array.isArray(entry.borderBoxSize)
+      ? entry.borderBoxSize[0]
+      : entry.borderBoxSize;
+    if (borderBox && typeof borderBox.blockSize === 'number' && borderBox.blockSize > 0) {
+      return borderBox.blockSize;
+    }
+    if (entry.contentRect && entry.contentRect.height > 0) {
+      return entry.contentRect.height;
+    }
+  }
+  const rectHeight = node.getBoundingClientRect().height;
+  if (rectHeight > 0) return rectHeight;
+  return node.offsetHeight;
+}
+
+function syncFloatingDockScrollPadding(): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  let best: FloatingDockMeasurement | null = null;
+  for (const entry of activeFloatingDocks.values()) {
+    if (!best || entry.rankPx > best.rankPx) {
+      best = entry;
+    }
+  }
+  document.documentElement.style.setProperty(
+    FLOATING_DOCK_SCROLL_VAR,
+    best ? best.cssValue : '0px'
+  );
+}
+
 export function FloatingActionDock({
   visible,
   label,
@@ -526,6 +614,11 @@ export function FloatingActionDock({
   const { mounted, state, onAnimationEnd } = useAnimatedPresence(visible);
   const lastChildrenRef = useRef<React.ReactNode>(children);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const dockIdRef = useRef<symbol | null>(null);
+  if (!dockIdRef.current) {
+    dockIdRef.current = Symbol('FloatingActionDock');
+  }
   const isClosing = state === 'closed';
 
   if (visible) {
@@ -546,6 +639,53 @@ export function FloatingActionDock({
     }
   }, [isClosing]);
 
+  useLayoutEffect(() => {
+    const dockId = dockIdRef.current!;
+    const dockNode = dockRef.current;
+    if (!visible || !mounted || !dockNode || typeof document === 'undefined') {
+      return;
+    }
+
+    const publishHeight = (height: number) => {
+      activeFloatingDocks.set(
+        dockId,
+        height > 0 ? buildMeasuredFloatingDockPadding(height) : getStaticFloatingDockFallback()
+      );
+      syncFloatingDockScrollPadding();
+    };
+
+    if (typeof ResizeObserver === 'function') {
+      publishHeight(readFloatingDockHeight(dockNode));
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        publishHeight(readFloatingDockHeight(dockNode, entry));
+      });
+      observer.observe(dockNode);
+      return () => {
+        observer.disconnect();
+        activeFloatingDocks.delete(dockId);
+        syncFloatingDockScrollPadding();
+      };
+    }
+
+    const publishFallback = () => {
+      activeFloatingDocks.set(dockId, getStaticFloatingDockFallback());
+      syncFloatingDockScrollPadding();
+    };
+
+    publishFallback();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', publishFallback);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', publishFallback);
+      }
+      activeFloatingDocks.delete(dockId);
+      syncFloatingDockScrollPadding();
+    };
+  }, [visible, mounted]);
+
   if (!mounted || typeof document === 'undefined' || !document.body) return null;
 
   const renderedChildren = visible ? children : lastChildrenRef.current;
@@ -557,6 +697,7 @@ export function FloatingActionDock({
       className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-40 flex justify-center px-3 sm:px-4 pointer-events-none"
     >
       <div
+        ref={dockRef}
         role="region"
         aria-label={label}
         data-state={state}

@@ -143,7 +143,7 @@ fn test_batch_path_resolver_caches_shared_ancestors_under_single_lock() {
     let matched: Vec<CloudNode> = nodes.iter().filter(|n| !n.is_dir).cloned().collect();
     let mut fetch_counts: HashMap<String, usize> = HashMap::new();
     {
-        let conn = db.read_conn();
+        let conn = db.read_conn().unwrap();
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
@@ -198,7 +198,7 @@ fn test_batch_path_resolver_caches_shared_ancestors_under_single_lock() {
     // Verify search_drive_nodes holds at most ONE reader connection from the pool:
     // hold READER_POOL_SIZE - 1 connections so only 1 remains; nested acquire would deadlock.
     let _held_readers: Vec<_> = (0..(READER_POOL_SIZE - 1))
-        .map(|_| db.read_conn())
+        .map(|_| db.read_conn().unwrap())
         .collect();
     let results = db.search_drive_nodes("drv1", "Episode", "all", 50).unwrap();
     assert_eq!(results.len(), 30);
@@ -711,7 +711,7 @@ fn test_find_folder_lookup_uses_four_column_seek_and_slash_fallback_parity() {
 
     // Verify exact lookup fast path seeks all four leading index columns.
     {
-        let conn = db.read_conn();
+        let conn = db.read_conn().unwrap();
         let plan: String = conn
             .query_row(
                 "EXPLAIN QUERY PLAN
@@ -1424,7 +1424,7 @@ fn test_list_active_descendants_for_dirs_nested_trashed_cycles_and_single_reader
 
     // Hold READER_POOL_SIZE - 1 connections so only one reader remains available.
     let _held_readers: Vec<_> = (0..(READER_POOL_SIZE - 1))
-        .map(|_| db.read_conn())
+        .map(|_| db.read_conn().unwrap())
         .collect();
 
     let desc_ids: HashSet<String> = db
@@ -1464,4 +1464,89 @@ fn test_list_active_descendants_for_dirs_nested_trashed_cycles_and_single_reader
         .collect();
     assert_eq!(first_direct, HashSet::from(["dir_a1".to_string()]));
     assert_eq!(second_direct, first_direct);
+}
+
+#[test]
+fn test_find_folder_id_by_path_windows_sanitized_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let db_handle = Database::open(&tmp.path().join("win_folder_lookup.db")).unwrap();
+    let db = db_handle.blocking();
+
+    let make_dir = |id: &str, parent_id: &str, name: &str| CloudNode {
+        id: id.into(),
+        drive_id: "drv_win".into(),
+        parent_id: parent_id.into(),
+        name: name.into(),
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 0,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    db.upsert_nodes_batch(&[
+        make_dir("drv_win", "", "MediaRoot"),
+        make_dir("dir_colon", "drv_win", "Mission: Impossible"),
+        make_dir("dir_dot", "dir_colon", "Mr."),
+        make_dir("dir_space", "dir_dot", "Title "),
+        make_dir("dir_con", "dir_space", "CON"),
+        make_dir("dir_q", "drv_win", "Who?"),
+    ])
+    .unwrap();
+
+    let win_nested = "/MediaRoot/Mission\u{FF1A} Impossible/Mr\u{FF0E}/Title\u{2420}/_CON";
+    let win_question = "/MediaRoot/Who\u{FF1F}";
+
+    // Windows fallback resolves sanitized NTFS folder segments back to original Drive nodes.
+    assert_eq!(
+        db.find_folder_id_by_path_with_mode("drv_win", win_nested, true)
+            .unwrap()
+            .as_deref(),
+        Some("dir_con")
+    );
+    assert_eq!(
+        db.find_folder_id_by_path_with_mode("drv_win", win_question, true)
+            .unwrap()
+            .as_deref(),
+        Some("dir_q")
+    );
+
+    let batch = db
+        .find_folder_ids_by_paths_with_mode(
+            "drv_win",
+            &[
+                win_nested.to_string(),
+                win_question.to_string(),
+                "/MediaRoot/Missing".to_string(),
+            ],
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        batch.get(win_nested).and_then(|v| v.as_deref()),
+        Some("dir_con")
+    );
+    assert_eq!(
+        batch.get(win_question).and_then(|v| v.as_deref()),
+        Some("dir_q")
+    );
+    assert_eq!(
+        batch.get("/MediaRoot/Missing").and_then(|v| v.as_deref()),
+        None
+    );
+
+    // Unix mode does not match Windows-sanitized segments against unsanitized Drive names.
+    assert_eq!(
+        db.find_folder_id_by_path_with_mode("drv_win", win_nested, false)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        db.find_folder_id_by_path_with_mode("drv_win", win_question, false)
+            .unwrap(),
+        None
+    );
 }

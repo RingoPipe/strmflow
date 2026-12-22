@@ -932,3 +932,137 @@ fn test_write_strm_if_changed_atomic_overwrite_and_no_leftover_tmp_files() {
         leftover_tmps
     );
 }
+
+#[test]
+fn test_windows_local_sanitization_before_validation_and_url_separation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("strm_win");
+    std::fs::create_dir_all(&base).unwrap();
+
+    let mut validator = ScopedRootValidator::new(&base).unwrap();
+
+    // Windows mode transforms prefix-like colons, NTFS-illegal chars, trailing dots/spaces, and DOS names.
+    let strm_path = validator
+        .target_strm_path_with_mode("A: Movie/Who?/Mr./Title /CON.mkv", true)
+        .unwrap();
+    assert_eq!(
+        strm_path,
+        base.join("A\u{FF1A} Movie")
+            .join("Who\u{FF1F}")
+            .join("Mr\u{FF0E}")
+            .join("Title\u{2420}")
+            .join("_CON.strm")
+    );
+
+    let meta_path = validator
+        .safe_join_with_mode(r#"Mission: Impossible/NUL.txt"#, true)
+        .unwrap();
+    assert_eq!(
+        meta_path,
+        base.join("Mission\u{FF1A} Impossible").join("_NUL.txt")
+    );
+
+    let lpt_strm = validator
+        .target_strm_path_with_mode("Show/lpt1.mkv", true)
+        .unwrap();
+    assert_eq!(lpt_strm, base.join("Show").join("_lpt1.strm"));
+
+    // Traversal, absolute, NUL, and empty paths remain rejected in Windows mode.
+    for bad in [
+        r"..\canary.mkv",
+        "../canary.mkv",
+        "..",
+        ".",
+        "a/../../b.mkv",
+        "a/./b.mkv",
+        "/etc/passwd",
+        r"\windows\system32",
+        "good/bad\0name.mkv",
+        "",
+    ] {
+        assert!(
+            validator.safe_join_with_mode(bad, true).is_err(),
+            "Windows safe_join must reject '{}'",
+            bad
+        );
+        assert!(
+            validator.target_strm_path_with_mode(bad, true).is_err(),
+            "Windows target_strm_path must reject '{}'",
+            bad
+        );
+    }
+
+    // Cloud mode keeps canonical Drive paths untouched even when Windows local sanitization is enabled.
+    let cloud_task = sample_task(StrmMode::Cloud, CloudLinkType::Alist);
+    let cloud_url = build_strm_content_with_windows_local(
+        &cloud_task,
+        "/pilipili/Mission: Impossible/Who?/Mr./CON.mkv",
+        "Mission: Impossible/Who?/Mr./CON.mkv",
+        true,
+    );
+    assert_eq!(
+        cloud_url,
+        "http://192.168.1.10:5244/d/pilipili/Mission:%20Impossible/Who%3F/Mr./CON.mkv"
+    );
+
+    // Local mode on Windows aligns local mount segments with Rclone Windows encoding.
+    let mut local_task = sample_task(StrmMode::Local, CloudLinkType::Alist);
+    local_task.local_mount_root = r"Z:\rclone\pilipili".into();
+    let local_win = build_strm_content_with_windows_local(
+        &local_task,
+        "/pilipili/Mission: Impossible/Who?/Mr./CON.mkv",
+        "Mission: Impossible/Who?/Mr./CON.mkv",
+        true,
+    );
+    assert_eq!(
+        local_win,
+        r"Z:\rclone\pilipili\Mission： Impossible\Who？\Mr．\_CON.mkv"
+    );
+
+    // Unix mode leaves local mount segments untouched.
+    let mut unix_local_task = sample_task(StrmMode::Local, CloudLinkType::Alist);
+    unix_local_task.local_mount_root = "/mnt/rclone/pilipili".into();
+    let local_unix = build_strm_content_with_windows_local(
+        &unix_local_task,
+        "/pilipili/Mission: Impossible/CON.mkv",
+        "Mission: Impossible/CON.mkv",
+        false,
+    );
+    assert_eq!(
+        local_unix,
+        "/mnt/rclone/pilipili/Mission: Impossible/CON.mkv"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn test_windows_long_path_write_strm_if_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut deep = tmp.path().to_path_buf();
+    for i in 0..6 {
+        deep.push(format!("anime_season_{}_{}", i, "s".repeat(42)));
+    }
+    let strm_path = deep.join("episode_01_long_path.strm");
+    assert!(
+        strm_path.to_string_lossy().encode_utf16().count() > 260,
+        "target STRM path must exceed MAX_PATH: {}",
+        strm_path.display()
+    );
+
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/ep01.mkv", false, false).unwrap(),
+        StrmWriteOutcome::Created
+    );
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/ep01.mkv", false, false).unwrap(),
+        StrmWriteOutcome::Unchanged
+    );
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/ep01_v2.mkv", false, false).unwrap(),
+        StrmWriteOutcome::Updated
+    );
+    assert_eq!(
+        std::fs::read_to_string(crate::path_utils::to_windows_io_path(&strm_path)).unwrap(),
+        "http://example.com/ep01_v2.mkv"
+    );
+}

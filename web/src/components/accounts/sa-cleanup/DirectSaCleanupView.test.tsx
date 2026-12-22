@@ -181,7 +181,9 @@ describe('DirectSaCleanupView', () => {
     );
 
     // Quick-fill free group button
-    await user.click(screen.getByRole('button', { name: 'team@googlegroups.com' }));
+    const freeGroupChip = screen.getByRole('button', { name: 'team@googlegroups.com' });
+    expect(freeGroupChip).toHaveClass('inline-flex', 'items-center', 'min-h-6', 'min-w-6');
+    await user.click(freeGroupChip);
     expect(ctrl.setGroupEmail).toHaveBeenCalledWith('team@googlegroups.com');
     expect(ctrl.setReport).toHaveBeenCalledWith(null);
 

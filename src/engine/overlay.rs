@@ -600,6 +600,28 @@ impl StagedTreeOverlay {
         drive_id: &str,
         cloud_path: &str,
     ) -> Result<Option<String>> {
+        self.find_folder_id_by_path_with_mode(db, drive_id, cloud_path, cfg!(windows))
+    }
+
+    pub(crate) fn find_folder_id_by_path_with_mode(
+        &self,
+        db: &BlockingReadDb,
+        drive_id: &str,
+        cloud_path: &str,
+        windows_fallback: bool,
+    ) -> Result<Option<String>> {
+        fn segment_matches(node_name: &str, seg: &str, windows_fallback: bool) -> bool {
+            if node_name == seg {
+                return true;
+            }
+            let drive_sanitized = Database::sanitize_drive_segment(node_name);
+            if drive_sanitized == seg {
+                return true;
+            }
+            windows_fallback
+                && crate::path_utils::sanitize_windows_local_segment(&drive_sanitized) == seg
+        }
+
         let trimmed = cloud_path.trim().trim_matches('/');
         if trimmed.is_empty() {
             return Ok(Some(drive_id.to_string()));
@@ -609,7 +631,7 @@ impl StagedTreeOverlay {
             return Ok(None);
         };
         let mut idx = 0;
-        if !segments.is_empty() && segments[0] == root_node.name {
+        if !segments.is_empty() && segment_matches(&root_node.name, segments[0], windows_fallback) {
             idx = 1;
         }
         let mut cur_id = drive_id.to_string();
@@ -626,8 +648,7 @@ impl StagedTreeOverlay {
                     if let Some(ov) = self.upserted.get(child_id) {
                         if ov.is_dir
                             && !ov.trashed
-                            && (ov.name == *seg
-                                || Database::sanitize_drive_segment(&ov.name) == *seg)
+                            && segment_matches(&ov.name, seg, windows_fallback)
                         {
                             found = Some(ov.id.clone());
                             break;
@@ -644,13 +665,12 @@ impl StagedTreeOverlay {
                         if ov.trashed || ov.parent_id != cur_id || !ov.is_dir {
                             continue;
                         }
-                        if ov.name == *seg || Database::sanitize_drive_segment(&ov.name) == *seg {
+                        if segment_matches(&ov.name, seg, windows_fallback) {
                             found = Some(ov.id.clone());
                             break;
                         }
                     } else if db_child.is_dir
-                        && (db_child.name == *seg
-                            || Database::sanitize_drive_segment(&db_child.name) == *seg)
+                        && segment_matches(&db_child.name, seg, windows_fallback)
                     {
                         found = Some(db_child.id);
                         break;

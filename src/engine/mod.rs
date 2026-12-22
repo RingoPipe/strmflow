@@ -83,6 +83,12 @@ pub enum ShutdownReason {
     UpdateRestart,
 }
 
+#[derive(Debug, Default)]
+struct RuntimePolicyApplyState {
+    last_full_seq: u64,
+    last_log_level_seq: u64,
+}
+
 #[derive(Clone)]
 pub struct SyncCoordinator {
     pub db: Database,
@@ -92,6 +98,8 @@ pub struct SyncCoordinator {
     pub log_tx: broadcast::Sender<RealtimeLogEvent>,
     pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
     log_seq: Arc<AtomicU64>,
+    config_commit_seq: Arc<AtomicU64>,
+    runtime_policy_apply_state: Arc<Mutex<RuntimePolicyApplyState>>,
     log_writer: AsyncLogWriter,
     logging_state: Arc<RwLock<LoggingRuntimeState>>,
     log_dir_warning_emitted: Arc<AtomicBool>,
@@ -164,6 +172,8 @@ impl SyncCoordinator {
             log_tx,
             log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             log_seq: Arc::new(AtomicU64::new(1)),
+            config_commit_seq: Arc::new(AtomicU64::new(0)),
+            runtime_policy_apply_state: Arc::new(Mutex::new(RuntimePolicyApplyState::default())),
             log_writer,
             logging_state: Arc::new(RwLock::new(LoggingRuntimeState {
                 config: initial_logging,
@@ -200,6 +210,53 @@ impl SyncCoordinator {
         };
         coord.refresh_validated_log_dir();
         coord
+    }
+
+    pub fn next_config_commit_seq(&self) -> u64 {
+        self.config_commit_seq
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_committed_runtime_policies(
+        &self,
+        commit_seq: u64,
+        prepared_gdrive: Option<crate::gdrive::PreparedGDriveReconfigure>,
+        list_delay_ms: u64,
+        block_private_outbound: bool,
+        outbound_allowlist: &[String],
+        mut logging: LoggingConfig,
+        validated_log_dir: Result<PathBuf, String>,
+    ) -> bool {
+        let mut state = self.runtime_policy_apply_state.lock();
+        if commit_seq <= state.last_full_seq {
+            return false;
+        }
+        if let Some(prepared) = prepared_gdrive {
+            self.gdrive.apply_reconfigured(prepared);
+        }
+        self.gdrive.set_list_delay_ms(list_delay_ms);
+        self.dispatcher
+            .update_outbound_policy(block_private_outbound, outbound_allowlist);
+        if commit_seq <= state.last_log_level_seq {
+            logging.log_level = self.logging_state.read().config.log_level.clone();
+        } else {
+            state.last_log_level_seq = commit_seq;
+        }
+        self.update_logging_config_with_validated(logging, validated_log_dir);
+        state.last_full_seq = commit_seq;
+        true
+    }
+
+    pub fn apply_committed_log_level(&self, commit_seq: u64, new_level: String) -> bool {
+        let mut state = self.runtime_policy_apply_state.lock();
+        if commit_seq <= state.last_log_level_seq {
+            return false;
+        }
+        self.update_log_level_only(new_level);
+        state.last_log_level_seq = commit_seq;
+        true
     }
 
     pub fn with_shutdown_rx(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
@@ -250,7 +307,7 @@ impl SyncCoordinator {
         if self.is_shutting_down() {
             return false;
         }
-        while tasks.try_join_next().is_some() {}
+        crate::metrics::reap_join_set_finished(&mut tasks, "background", Some(self));
         tasks.spawn(fut);
         true
     }

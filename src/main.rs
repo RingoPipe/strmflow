@@ -150,7 +150,18 @@ async fn checkpoint_wal_for_shutdown(
     db: &Database,
     timeout: Duration,
 ) -> (bool, Option<(i64, i64, i64)>) {
-    match db.checkpoint_wal_with_timeout(timeout).await {
+    let deadline = Instant::now() + timeout;
+    let reader_drain_budget = timeout / 2;
+    let readers_drained = db.drain_and_close_readers(reader_drain_budget).await;
+    if !readers_drained {
+        tracing::warn!(
+            "Timed out draining active SQLite readers after {:?}; proceeding with shutdown WAL checkpoint",
+            reader_drain_budget
+        );
+    }
+
+    let checkpoint_budget = deadline.saturating_duration_since(Instant::now());
+    match db.checkpoint_wal_with_timeout(checkpoint_budget).await {
         Ok((busy, log_frames, checkpointed_frames)) => {
             if busy != 0 {
                 tracing::warn!(
@@ -191,16 +202,18 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
     let mut pending_webhook_tasks = std::mem::take(&mut *ctx.webhook_tasks.lock());
 
     let scheduler_fut = async {
-        if tokio::time::timeout(bg_budget, &mut scheduler_handle)
-            .await
-            .is_err()
-        {
-            tracing::warn!("Timed out waiting for background scheduler task; aborting");
-            scheduler_handle.abort();
-            let _ = scheduler_handle.await;
-            false
-        } else {
-            true
+        match tokio::time::timeout(bg_budget, &mut scheduler_handle).await {
+            Ok(res) => {
+                strmflow::metrics::record_join_result("scheduler", res, Some(&ctx.coord));
+                true
+            }
+            Err(_) => {
+                tracing::warn!("Timed out waiting for background scheduler task; aborting");
+                scheduler_handle.abort();
+                let res = scheduler_handle.await;
+                strmflow::metrics::record_join_result("scheduler", res, Some(&ctx.coord));
+                false
+            }
         }
     };
     let webhook_fut = strmflow::metrics::drain_join_set(
@@ -406,17 +419,48 @@ fn main() -> Result<()> {
             &sock, cid, img,
         ));
         let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
-        if let Err(err) = res {
-            tracing::error!(
-                component = "docker_updater",
-                stage = "helper_failed",
-                container_id = %cid,
-                target_image = %img,
-                error = %err,
-                "StrmFlow docker self-update helper failed"
-            );
-            eprintln!("StrmFlow docker self-update helper failed: {}", err);
-            std::process::exit(1);
+        let exit_code = strmflow::updater::docker::HelperOutcome::process_exit_code(&res);
+        match res {
+            Ok(strmflow::updater::docker::HelperOutcome::Completed) => {}
+            Ok(strmflow::updater::docker::HelperOutcome::RecoveredRollback(reason)) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "helper_recovered_rollback",
+                    container_id = %cid,
+                    target_image = %img,
+                    reason = %reason,
+                    "StrmFlow docker self-update failed; original container recovered"
+                );
+                eprintln!(
+                    "StrmFlow docker self-update failed (original container recovered): {}",
+                    reason
+                );
+            }
+            Ok(strmflow::updater::docker::HelperOutcome::Aborted(reason)) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "helper_aborted",
+                    container_id = %cid,
+                    target_image = %img,
+                    reason = %reason,
+                    "StrmFlow docker self-update aborted before cutover"
+                );
+                eprintln!("StrmFlow docker self-update aborted: {}", reason);
+            }
+            Err(err) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "helper_failed",
+                    container_id = %cid,
+                    target_image = %img,
+                    error = %err,
+                    "StrmFlow docker self-update helper failed"
+                );
+                eprintln!("StrmFlow docker self-update helper failed: {}", err);
+            }
+        }
+        if exit_code != 0 {
+            std::process::exit(exit_code);
         }
         return Ok(());
     }
@@ -1025,7 +1069,16 @@ fn spawn_background_schedulers(
                                 }
                             }
                             Err(err) => {
-                                tracing::debug!("Scheduled update check failed: {}", err);
+                                tracing::warn!(
+                                    component = "updater",
+                                    kind = "scheduled_check",
+                                    error = %err,
+                                    "Scheduled update check failed"
+                                );
+                                strmflow::metrics::record_background_error(
+                                    "updater",
+                                    "scheduled_check",
+                                );
                             }
                         }
                     }) {

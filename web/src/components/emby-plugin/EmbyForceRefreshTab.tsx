@@ -4,6 +4,7 @@ import {
   FieldInput,
   FieldSelect,
   FormRow,
+  LiveStatus,
   Panel,
   Switch,
   btnPrimaryCls,
@@ -55,7 +56,7 @@ export function EmbyForceRefreshTab({
 
   return (
     <Panel title="指定路径强制刷新">
-      <div className="max-w-2xl space-y-1">
+      <div className="relative max-w-2xl space-y-1">
         <FormRow
           label="目标服务器"
           error={
@@ -133,25 +134,31 @@ export function EmbyForceRefreshTab({
             立即刷新
           </button>
         </FormRow>
-        {forceLogs.length > 0 && (
-          <div className="mt-2 rounded-lg border border-border-default bg-surface-terminal p-2.5 font-mono text-xs space-y-1">
-            {forceLogs.map((l, i) => {
-              const isFailure = l.includes('刷新失败');
-              return (
-                <div
-                  key={i}
-                  className={
-                    isFailure
-                      ? 'text-red-700 dark:text-red-400'
-                      : 'text-emerald-700 dark:text-emerald-400'
-                  }
-                >
-                  {l}
-                </div>
-              );
-            })}
-          </div>
-        )}
+        <LiveStatus
+          role="log"
+          atomic={false}
+          className={
+            forceLogs.length > 0
+              ? 'mt-2 rounded-lg border border-border-default bg-surface-terminal p-2.5 font-mono text-xs space-y-1'
+              : 'sr-only'
+          }
+        >
+          {forceLogs.map((l, i) => {
+            const isFailure = l.includes('刷新失败');
+            return (
+              <div
+                key={i}
+                className={
+                  isFailure
+                    ? 'text-red-700 dark:text-red-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                }
+              >
+                {l}
+              </div>
+            );
+          })}
+        </LiveStatus>
       </div>
     </Panel>
   );

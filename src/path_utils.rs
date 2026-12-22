@@ -2,6 +2,7 @@ use crate::job_control::JobControl;
 use anyhow::Result;
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
@@ -44,10 +45,166 @@ pub fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
     }
 }
 
+#[cfg(any(windows, test))]
+const WINDOWS_LONG_PATH_THRESHOLD_UTF16: usize = 240;
+
+#[cfg(any(windows, test))]
+fn is_windows_drive_absolute(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_rel_segments(rest: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in rest.split(['\\', '/']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_drive_path(raw: &str) -> String {
+    let drive = &raw[..2];
+    let parts = normalize_windows_rel_segments(&raw[3..]);
+    if parts.is_empty() {
+        format!(r"{}\", drive)
+    } else {
+        format!(r"{}\{}", drive, parts.join(r"\"))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_unc_body(raw_after_prefix: &str) -> Option<String> {
+    let mut iter = raw_after_prefix
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty());
+    let server = iter.next()?;
+    let share = iter.next()?;
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in iter {
+        match seg {
+            "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        Some(format!(r"{}\{}", server, share))
+    } else {
+        Some(format!(r"{}\{}\{}", server, share, parts.join(r"\")))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn format_windows_io_path_str(raw: &str) -> Cow<'_, str> {
+    if raw.is_empty() || raw.starts_with(r"\\.\") || raw.starts_with("//./") {
+        return Cow::Borrowed(raw);
+    }
+
+    if raw
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\") || p.eq_ignore_ascii_case("//?/UNC/"))
+    {
+        if let Some(body) = normalize_windows_unc_body(&raw[8..]) {
+            let formatted = format!(r"\\?\UNC\{}", body);
+            return if formatted == raw {
+                Cow::Borrowed(raw)
+            } else {
+                Cow::Owned(formatted)
+            };
+        }
+        return Cow::Borrowed(raw);
+    }
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+    {
+        let formatted = if is_windows_drive_absolute(rest) {
+            format!(r"\\?\{}", normalize_windows_drive_path(rest))
+        } else {
+            let parts = normalize_windows_rel_segments(rest);
+            format!(r"\\?\{}", parts.join(r"\"))
+        };
+        return if formatted == raw {
+            Cow::Borrowed(raw)
+        } else {
+            Cow::Owned(formatted)
+        };
+    }
+
+    if is_windows_drive_absolute(raw) {
+        let normalized = normalize_windows_drive_path(raw);
+        if normalized.encode_utf16().count() >= WINDOWS_LONG_PATH_THRESHOLD_UTF16 {
+            return Cow::Owned(format!(r"\\?\{}", normalized));
+        }
+        return Cow::Borrowed(raw);
+    }
+
+    if let Some(rest) = raw.strip_prefix(r"\\").or_else(|| raw.strip_prefix("//")) {
+        if let Some(body) = normalize_windows_unc_body(rest) {
+            if 2 + body.encode_utf16().count() >= WINDOWS_LONG_PATH_THRESHOLD_UTF16 {
+                return Cow::Owned(format!(r"\\?\UNC\{}", body));
+            }
+        }
+        return Cow::Borrowed(raw);
+    }
+
+    Cow::Borrowed(raw)
+}
+
+/// Converts an absolute Windows drive or UNC path at or above 240 UTF-16 code units
+/// (or an existing verbatim path) into a normalized Win32 extended-length path (`\\?\` or
+/// `\\?\UNC\`) for filesystem I/O. Zero-cost pass-through on non-Windows targets.
+pub fn to_windows_io_path(path: &Path) -> Cow<'_, Path> {
+    #[cfg(not(windows))]
+    {
+        Cow::Borrowed(path)
+    }
+    #[cfg(windows)]
+    {
+        let Some(raw) = path.to_str() else {
+            return Cow::Borrowed(path);
+        };
+        if raw.is_empty() || raw.starts_with(r"\\.\") || raw.starts_with("//./") {
+            return Cow::Borrowed(path);
+        }
+        let is_rooted_or_verbatim = raw.starts_with(r"\\?\")
+            || raw.starts_with("//?/")
+            || is_windows_drive_absolute(raw)
+            || raw.starts_with(r"\\")
+            || raw.starts_with("//");
+        if is_rooted_or_verbatim {
+            return match format_windows_io_path_str(raw) {
+                Cow::Borrowed(_) => Cow::Borrowed(path),
+                Cow::Owned(formatted) => Cow::Owned(PathBuf::from(formatted)),
+            };
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            let joined = strip_windows_verbatim_prefix(&cwd).join(path);
+            if let Some(joined_str) = joined.to_str() {
+                if let Cow::Owned(formatted) = format_windows_io_path_str(joined_str) {
+                    return Cow::Owned(PathBuf::from(formatted));
+                }
+            }
+        }
+        Cow::Borrowed(path)
+    }
+}
+
 /// Canonicalizes `p` and strips any Windows verbatim or device prefix from the result.
 #[allow(clippy::disallowed_methods)]
 pub fn canonicalize_clean(p: &Path) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(p).map(|c| strip_windows_verbatim_prefix(&c))
+    let io_path = to_windows_io_path(p);
+    std::fs::canonicalize(io_path.as_ref()).map(|c| strip_windows_verbatim_prefix(&c))
 }
 
 /// Compares two OS path components case-insensitively, optionally stripping Windows trailing dots
@@ -206,6 +363,295 @@ pub fn path_strictly_within(candidate: &Path, ancestor: &Path) -> bool {
             && clean_candidate.starts_with(&clean_ancestor)
             && clean_candidate != clean_ancestor
     }
+}
+
+/// Platform path comparison rules used when building lookup keys for hash-based sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathLookupMode {
+    CaseSensitive,
+    CaseInsensitive,
+    WindowsCaseInsensitive,
+}
+
+impl PathLookupMode {
+    /// Returns the lookup mode matching `path_eq` semantics for the current target platform.
+    pub const fn platform_default() -> Self {
+        #[cfg(windows)]
+        {
+            Self::WindowsCaseInsensitive
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self::CaseInsensitive
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            Self::CaseSensitive
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum PathLookupComponent {
+    Prefix(OsString),
+    RootDir,
+    CurDir,
+    ParentDir,
+    Normal(OsString),
+}
+
+/// Normalized path key for hash-based membership checks under a specific `PathLookupMode`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PathLookupKey(Vec<PathLookupComponent>);
+
+/// Builds a normalized lookup key for `path` under the specified `mode`, matching `path_eq` rules:
+/// strips Windows verbatim/device prefixes on all modes, folds case on Windows/macOS, and trims
+/// trailing dots and spaces on Windows path components.
+pub fn path_lookup_key_for_mode(path: &Path, mode: PathLookupMode) -> PathLookupKey {
+    let clean = strip_windows_verbatim_prefix(path);
+    let normalized_path = if matches!(mode, PathLookupMode::WindowsCaseInsensitive) {
+        #[cfg(windows)]
+        {
+            clean
+        }
+        #[cfg(not(windows))]
+        {
+            let raw = clean.to_string_lossy();
+            if raw.contains('\\') {
+                PathBuf::from(raw.replace('\\', "/"))
+            } else {
+                clean
+            }
+        }
+    } else {
+        clean
+    };
+
+    let components = normalized_path
+        .components()
+        .map(|comp| match comp {
+            Component::RootDir => PathLookupComponent::RootDir,
+            Component::CurDir => PathLookupComponent::CurDir,
+            Component::ParentDir => PathLookupComponent::ParentDir,
+            Component::Prefix(p) => match mode {
+                PathLookupMode::CaseSensitive => {
+                    PathLookupComponent::Prefix(p.as_os_str().to_os_string())
+                }
+                PathLookupMode::CaseInsensitive => PathLookupComponent::Prefix(OsString::from(
+                    p.as_os_str().to_string_lossy().to_lowercase(),
+                )),
+                PathLookupMode::WindowsCaseInsensitive => {
+                    PathLookupComponent::Prefix(OsString::from(
+                        p.as_os_str()
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .to_lowercase(),
+                    ))
+                }
+            },
+            Component::Normal(n) => match mode {
+                PathLookupMode::CaseSensitive => PathLookupComponent::Normal(n.to_os_string()),
+                PathLookupMode::CaseInsensitive => {
+                    PathLookupComponent::Normal(OsString::from(n.to_string_lossy().to_lowercase()))
+                }
+                PathLookupMode::WindowsCaseInsensitive => {
+                    let s = n.to_string_lossy();
+                    let trimmed = s.trim_end_matches(['.', ' ']);
+                    PathLookupComponent::Normal(OsString::from(trimmed.to_lowercase()))
+                }
+            },
+        })
+        .collect();
+
+    PathLookupKey(components)
+}
+
+/// Builds a normalized lookup key for `path` using the current platform's `PathLookupMode`.
+pub fn path_lookup_key(path: &Path) -> PathLookupKey {
+    path_lookup_key_for_mode(path, PathLookupMode::platform_default())
+}
+
+/// Hash-backed path membership set using platform-aware normalization keys.
+#[derive(Debug, Clone)]
+pub struct PathLookupSet {
+    mode: PathLookupMode,
+    keys: HashSet<PathLookupKey>,
+}
+
+impl Default for PathLookupSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PathLookupSet {
+    /// Creates an empty lookup set using the current platform's default path lookup mode.
+    pub fn new() -> Self {
+        Self::with_mode(PathLookupMode::platform_default())
+    }
+
+    /// Creates an empty lookup set using an explicit `PathLookupMode`.
+    pub fn with_mode(mode: PathLookupMode) -> Self {
+        Self {
+            mode,
+            keys: HashSet::new(),
+        }
+    }
+
+    /// Returns the normalization mode active on this lookup set.
+    pub fn mode(&self) -> PathLookupMode {
+        self.mode
+    }
+
+    /// Inserts a path into the set, returning `true` if its normalized key was not present.
+    pub fn insert(&mut self, path: impl AsRef<Path>) -> bool {
+        self.keys
+            .insert(path_lookup_key_for_mode(path.as_ref(), self.mode))
+    }
+
+    /// Returns `true` if the set contains a path with the same normalized key.
+    pub fn contains(&self, path: impl AsRef<Path>) -> bool {
+        self.keys
+            .contains(&path_lookup_key_for_mode(path.as_ref(), self.mode))
+    }
+
+    /// Returns the number of distinct normalized path keys in the set.
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Returns `true` if the set contains no keys.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// Merges all normalized keys from another set created with the same mode.
+    pub fn extend_from(&mut self, other: Self) {
+        debug_assert_eq!(self.mode, other.mode);
+        self.keys.extend(other.keys);
+    }
+}
+
+impl<P: AsRef<Path>> FromIterator<P> for PathLookupSet {
+    fn from_iter<T: IntoIterator<Item = P>>(iter: T) -> Self {
+        let mut set = Self::new();
+        for item in iter {
+            set.insert(item);
+        }
+        set
+    }
+}
+
+impl<P: AsRef<Path>> Extend<P> for PathLookupSet {
+    fn extend<T: IntoIterator<Item = P>>(&mut self, iter: T) {
+        for item in iter {
+            self.insert(item);
+        }
+    }
+}
+
+/// Returns `true` if `seg` is a Windows reserved DOS device name
+/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`), case-insensitively,
+/// either bare or followed by an extension (e.g. `CON`, `NUL.txt`, `lpt1.mkv`).
+pub fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or("").trim_end_matches(' ');
+    if stem.is_empty() || stem.len() > 4 {
+        return false;
+    }
+    let bytes = stem.as_bytes();
+    match bytes.len() {
+        3 => {
+            stem.eq_ignore_ascii_case("CON")
+                || stem.eq_ignore_ascii_case("PRN")
+                || stem.eq_ignore_ascii_case("AUX")
+                || stem.eq_ignore_ascii_case("NUL")
+        }
+        4 => {
+            (b'1'..=b'9').contains(&bytes[3])
+                && (stem[..3].eq_ignore_ascii_case("COM") || stem[..3].eq_ignore_ascii_case("LPT"))
+        }
+        _ => false,
+    }
+}
+
+/// Sanitizes a single path segment for Windows NTFS local filesystems:
+/// - Maps NTFS-illegal characters (`:*?"<>|`) to Rclone-compatible full-width Unicode equivalents
+/// - Replaces trailing `.` with `\u{FF0E}` and trailing `' '` with `\u{2420}` so Win32 never strips them
+/// - Neutralizes Windows reserved DOS device names by prefixing `_`
+pub fn sanitize_windows_local_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for ch in seg.chars() {
+        match ch {
+            ':' => out.push('\u{FF1A}'),
+            '*' => out.push('\u{FF0A}'),
+            '?' => out.push('\u{FF1F}'),
+            '"' => out.push('\u{FF02}'),
+            '<' => out.push('\u{FF1C}'),
+            '>' => out.push('\u{FF1E}'),
+            '|' => out.push('\u{FF5C}'),
+            c => out.push(c),
+        }
+    }
+
+    let trimmed_len = out.trim_end_matches(['.', ' ']).len();
+    if trimmed_len < out.len() {
+        let trailing: String = out[trimmed_len..]
+            .chars()
+            .map(|c| if c == '.' { '\u{FF0E}' } else { '\u{2420}' })
+            .collect();
+        out.truncate(trimmed_len);
+        out.push_str(&trailing);
+    }
+
+    if is_windows_reserved_device_name(&out) {
+        out.insert(0, '_');
+    }
+
+    out
+}
+
+/// Applies platform-specific local filesystem segment sanitization.
+/// On Windows, transforms NTFS-illegal characters, trailing dots/spaces, and reserved DOS device names.
+/// On Linux and macOS, returns `seg` unchanged.
+pub fn sanitize_local_segment(seg: &str) -> Cow<'_, str> {
+    #[cfg(windows)]
+    {
+        let sanitized = sanitize_windows_local_segment(seg);
+        if sanitized == seg {
+            Cow::Borrowed(seg)
+        } else {
+            Cow::Owned(sanitized)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Cow::Borrowed(seg)
+    }
+}
+
+/// Sanitizes each slash-separated segment of a relative path for Windows NTFS local filesystems.
+pub fn sanitize_windows_local_rel_path(rel: &str) -> String {
+    rel.split(['/', '\\'])
+        .map(|seg| {
+            if seg.is_empty() {
+                String::new()
+            } else {
+                sanitize_windows_local_segment(seg)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Returns `true` if `seg` could be the output of Windows local-segment sanitization
+/// and therefore needs fallback matching against unsanitized Drive node names.
+pub fn segment_needs_windows_sanitize_fallback(seg: &str) -> bool {
+    seg.contains([
+        '\u{FF1A}', '\u{FF0A}', '\u{FF1F}', '\u{FF02}', '\u{FF1C}', '\u{FF1E}', '\u{FF5C}',
+        '\u{FF0E}', '\u{2420}',
+    ]) || seg
+        .strip_prefix('_')
+        .is_some_and(is_windows_reserved_device_name)
 }
 
 /// Safely joins a relative path under `base`, rejecting traversal (`..`), current-dir (`.`),
@@ -414,9 +860,20 @@ impl AncestorPrefixSet {
     }
 }
 
-pub const ATOMIC_TMP_FILE_PREFIX: &str = ".strmflow_meta_";
+pub const ATOMIC_TMP_FILE_PREFIX: &str = ".sfm_";
+pub const LEGACY_ATOMIC_TMP_FILE_PREFIX: &str = ".strmflow_meta_";
 pub const ATOMIC_TMP_FILE_SUFFIX: &str = ".tmp";
 pub(crate) const ATOMIC_COPY_CHUNK_BYTES: usize = 256 * 1024;
+
+/// Generates a compact 10-hex-character lowercase token from a fresh v4 UUID
+/// to keep temporary and staging filenames short on Windows MAX_PATH / NTFS.
+pub fn compact_temp_token() -> String {
+    let bytes = Uuid::new_v4().into_bytes();
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]
+    )
+}
 
 fn non_empty_parent(path: &Path) -> Option<&Path> {
     path.parent().filter(|p| !p.as_os_str().is_empty())
@@ -444,29 +901,31 @@ pub fn unique_sibling_tmp_path(dst: &Path) -> PathBuf {
     parent.join(format!(
         "{}{}{}",
         ATOMIC_TMP_FILE_PREFIX,
-        Uuid::new_v4().simple(),
+        compact_temp_token(),
         ATOMIC_TMP_FILE_SUFFIX
     ))
 }
 
 pub fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
-    match std::fs::rename(tmp_path, dst) {
+    let io_tmp = to_windows_io_path(tmp_path);
+    let io_dst = to_windows_io_path(dst);
+    match std::fs::rename(io_tmp.as_ref(), io_dst.as_ref()) {
         Ok(()) => Ok(()),
         Err(first_err) => {
             #[cfg(windows)]
             {
                 let mut last_err = first_err;
                 let retryable = is_windows_retryable_rename_err(&last_err)
-                    || std::fs::symlink_metadata(dst).is_ok();
+                    || std::fs::symlink_metadata(io_dst.as_ref()).is_ok();
                 if retryable {
                     for delay_ms in [10u64, 20, 40, 80, 100] {
                         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                        match std::fs::rename(tmp_path, dst) {
+                        match std::fs::rename(io_tmp.as_ref(), io_dst.as_ref()) {
                             Ok(()) => return Ok(()),
                             Err(err) => {
                                 last_err = err;
                                 if !is_windows_retryable_rename_err(&last_err)
-                                    && std::fs::symlink_metadata(dst).is_err()
+                                    && std::fs::symlink_metadata(io_dst.as_ref()).is_err()
                                 {
                                     break;
                                 }
@@ -486,14 +945,15 @@ pub fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<(
 
 fn atomic_write_file_inner(dst: &Path, bytes: &[u8], sync: bool) -> Result<()> {
     if let Some(p) = non_empty_parent(dst) {
-        std::fs::create_dir_all(p)?;
+        std::fs::create_dir_all(to_windows_io_path(p))?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
+    let io_tmp = to_windows_io_path(&tmp_path);
     let res = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)?;
+            .open(io_tmp.as_ref())?;
         file.write_all(bytes)?;
         file.flush()?;
         if sync {
@@ -507,7 +967,7 @@ fn atomic_write_file_inner(dst: &Path, bytes: &[u8], sync: bool) -> Result<()> {
         Ok(())
     })();
     if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        let _ = std::fs::remove_file(io_tmp.as_ref());
     }
     res?;
     Ok(())
@@ -528,15 +988,17 @@ pub fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Re
         anyhow::bail!("任务已取消");
     }
     if let Some(p) = non_empty_parent(dst) {
-        std::fs::create_dir_all(p)?;
+        std::fs::create_dir_all(to_windows_io_path(p))?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
+    let io_src = to_windows_io_path(src);
+    let io_tmp = to_windows_io_path(&tmp_path);
     let res = (|| -> std::io::Result<()> {
-        let mut reader = std::fs::File::open(src)?;
+        let mut reader = std::fs::File::open(io_src.as_ref())?;
         let mut writer = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)?;
+            .open(io_tmp.as_ref())?;
         let mut buf = vec![0u8; ATOMIC_COPY_CHUNK_BYTES];
         loop {
             if ctrl.is_some_and(JobControl::is_cancelled) {
@@ -562,7 +1024,7 @@ pub fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Re
         replace_file_atomically(&tmp_path, dst)
     })();
     if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        let _ = std::fs::remove_file(io_tmp.as_ref());
     }
     res?;
     Ok(())
@@ -590,22 +1052,24 @@ where
             "operation cancelled",
         ));
     }
-    if std::fs::symlink_metadata(dst).is_ok() {
+    if std::fs::symlink_metadata(to_windows_io_path(dst)).is_ok() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "destination already exists",
         ));
     }
     if let Some(p) = non_empty_parent(dst) {
-        std::fs::create_dir_all(p)?;
+        std::fs::create_dir_all(to_windows_io_path(p))?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
+    let io_src = to_windows_io_path(src);
+    let io_tmp = to_windows_io_path(&tmp_path);
     let res = (|| -> std::io::Result<()> {
-        let mut reader = std::fs::File::open(src)?;
+        let mut reader = std::fs::File::open(io_src.as_ref())?;
         let mut writer = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)?;
+            .open(io_tmp.as_ref())?;
         let mut buf = vec![0u8; ATOMIC_COPY_CHUNK_BYTES];
         loop {
             if is_cancelled() {
@@ -635,40 +1099,42 @@ where
         promote_temp_file_no_clobber(&tmp_path, dst)
     })();
     if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        let _ = std::fs::remove_file(io_tmp.as_ref());
     }
     res
 }
 
 fn promote_temp_file_no_clobber(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
+    let io_tmp = to_windows_io_path(tmp_path);
+    let io_dst = to_windows_io_path(dst);
     #[cfg(unix)]
     {
-        match std::fs::hard_link(tmp_path, dst) {
+        match std::fs::hard_link(io_tmp.as_ref(), io_dst.as_ref()) {
             Ok(()) => {
-                let _ = std::fs::remove_file(tmp_path);
+                let _ = std::fs::remove_file(io_tmp.as_ref());
                 Ok(())
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(err),
             Err(_) => {
-                if std::fs::symlink_metadata(dst).is_ok() {
+                if std::fs::symlink_metadata(io_dst.as_ref()).is_ok() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::AlreadyExists,
                         "destination already exists",
                     ));
                 }
-                std::fs::rename(tmp_path, dst)
+                std::fs::rename(io_tmp.as_ref(), io_dst.as_ref())
             }
         }
     }
     #[cfg(not(unix))]
     {
-        if std::fs::symlink_metadata(dst).is_ok() {
+        if std::fs::symlink_metadata(io_dst.as_ref()).is_ok() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 "destination already exists",
             ));
         }
-        std::fs::rename(tmp_path, dst)
+        std::fs::rename(io_tmp.as_ref(), io_dst.as_ref())
     }
 }
 
@@ -1056,6 +1522,158 @@ mod tests {
         let name = tmp.file_name().unwrap().to_string_lossy();
         assert!(name.starts_with(ATOMIC_TMP_FILE_PREFIX));
         assert!(name.ends_with(ATOMIC_TMP_FILE_SUFFIX));
+        assert_eq!(name.len(), 19, "compact temp filename must be 19 chars");
+    }
+
+    #[test]
+    fn test_format_windows_io_path_str_drive_unc_mixed_and_verbatim() {
+        // Short drive and UNC paths below 240 UTF-16 code units stay unchanged.
+        let short_drive = r"C:\Media\Anime\Episode 01.strm";
+        assert!(matches!(
+            format_windows_io_path_str(short_drive),
+            Cow::Borrowed(s) if s == short_drive
+        ));
+        let short_unc = r"\\nas\media\Anime\Episode 01.strm";
+        assert!(matches!(
+            format_windows_io_path_str(short_unc),
+            Cow::Borrowed(s) if s == short_unc
+        ));
+
+        // Drive path at or above 240 UTF-16 code units gets normalized and prefixed with `\\?\`.
+        let deep_seg = "a".repeat(60);
+        let long_drive = format!(
+            "D:/Media/{}/{}/{}/{}/Episode.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert!(long_drive.encode_utf16().count() >= WINDOWS_LONG_PATH_THRESHOLD_UTF16);
+        assert_eq!(
+            format_windows_io_path_str(&long_drive),
+            format!(
+                r"\\?\D:\Media\{}\{}\{}\{}\Episode.strm",
+                deep_seg, deep_seg, deep_seg, deep_seg
+            )
+        );
+
+        // Mixed slashes and `.` / `..` segments are normalized before prepending `\\?\`.
+        let mixed_long = format!(
+            r"D:\Media/{}/./skip\../{}/{}/{}/Ep.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert_eq!(
+            format_windows_io_path_str(&mixed_long),
+            format!(
+                r"\\?\D:\Media\{}\{}\{}\{}\Ep.strm",
+                deep_seg, deep_seg, deep_seg, deep_seg
+            )
+        );
+
+        // UNC path at or above 240 UTF-16 code units converts to `\\?\UNC\server\share\...`.
+        let long_unc = format!(
+            r"\\nas-host\media-share\{}/{}/{}/{}/Show.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert!(long_unc.encode_utf16().count() >= WINDOWS_LONG_PATH_THRESHOLD_UTF16);
+        assert_eq!(
+            format_windows_io_path_str(&long_unc),
+            format!(
+                r"\\?\UNC\nas-host\media-share\{}\{}\{}\{}\Show.strm",
+                deep_seg, deep_seg, deep_seg, deep_seg
+            )
+        );
+
+        let slash_unc = format!(
+            "//nas-host/media-share/{}/{}/{}/{}/Show.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert_eq!(
+            format_windows_io_path_str(&slash_unc),
+            format!(
+                r"\\?\UNC\nas-host\media-share\{}\{}\{}\{}\Show.strm",
+                deep_seg, deep_seg, deep_seg, deep_seg
+            )
+        );
+
+        // Already-verbatim paths preserve their verbatim root and normalize mixed slashes.
+        let verbatim_clean = r"\\?\C:\Short\Path.strm";
+        assert!(matches!(
+            format_windows_io_path_str(verbatim_clean),
+            Cow::Borrowed(s) if s == verbatim_clean
+        ));
+        assert_eq!(
+            format_windows_io_path_str("//?/C:/Short/Sub/../Path.strm"),
+            r"\\?\C:\Short\Path.strm"
+        );
+        assert_eq!(
+            format_windows_io_path_str("//?/unc/nas/share/dir/file.strm"),
+            r"\\?\UNC\nas\share\dir\file.strm"
+        );
+
+        // Win32 device paths and Unix paths are left untouched.
+        assert!(matches!(
+            format_windows_io_path_str(r"\\.\pipe\strmflow"),
+            Cow::Borrowed(r"\\.\pipe\strmflow")
+        ));
+        let unix_long = format!(
+            "/media/{}/{}/{}/{}/ep.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert!(matches!(
+            format_windows_io_path_str(&unix_long),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn test_to_windows_io_path_platform_behavior_and_compact_token() {
+        let token = compact_temp_token();
+        assert_eq!(token.len(), 10);
+        assert!(token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+        let deep_seg = "s".repeat(65);
+        let long_drive = PathBuf::from(format!(
+            r"C:\Media\{}\{}\{}\{}\Ep.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        ));
+        #[cfg(not(windows))]
+        assert!(matches!(to_windows_io_path(&long_drive), Cow::Borrowed(_)));
+        #[cfg(windows)]
+        assert!(to_windows_io_path(&long_drive)
+            .to_string_lossy()
+            .starts_with(r"\\?\C:\"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_long_path_atomic_write_copy_and_canonicalize() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deep = dir.path().to_path_buf();
+        for i in 0..6 {
+            deep.push(format!("segment_{}_{}", i, "x".repeat(42)));
+        }
+        let target = deep.join("episode_long_path_test.nfo");
+        assert!(
+            target.to_string_lossy().encode_utf16().count() > 260,
+            "target path must exceed MAX_PATH: {}",
+            target.display()
+        );
+
+        atomic_write_file(&target, b"<nfo>long-path</nfo>").unwrap();
+        assert_eq!(
+            std::fs::read(to_windows_io_path(&target)).unwrap(),
+            b"<nfo>long-path</nfo>"
+        );
+
+        let canon = canonicalize_clean(&target).unwrap();
+        assert!(!canon.to_string_lossy().starts_with(r"\\?\"));
+
+        let copied = deep.join("episode_long_path_copy.nfo");
+        atomic_copy_file(&target, &copied, None).unwrap();
+        assert_eq!(
+            std::fs::read(to_windows_io_path(&copied)).unwrap(),
+            b"<nfo>long-path</nfo>"
+        );
     }
 
     #[test]
@@ -1079,5 +1697,194 @@ mod tests {
             })
             .collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn test_path_lookup_key_for_mode_rules() {
+        // Case-insensitive modes fold folder and filename case; Unix mode stays case-sensitive.
+        let upper = Path::new("/Media/Anime/Season 1/Episode 01.STRM");
+        let lower = Path::new("/media/anime/season 1/episode 01.strm");
+        assert_eq!(
+            path_lookup_key_for_mode(upper, PathLookupMode::WindowsCaseInsensitive),
+            path_lookup_key_for_mode(lower, PathLookupMode::WindowsCaseInsensitive)
+        );
+        assert_eq!(
+            path_lookup_key_for_mode(upper, PathLookupMode::CaseInsensitive),
+            path_lookup_key_for_mode(lower, PathLookupMode::CaseInsensitive)
+        );
+        assert_ne!(
+            path_lookup_key_for_mode(upper, PathLookupMode::CaseSensitive),
+            path_lookup_key_for_mode(lower, PathLookupMode::CaseSensitive)
+        );
+
+        // Windows verbatim and UNC prefixes are normalized away across all modes.
+        assert_eq!(
+            path_lookup_key_for_mode(
+                Path::new(r"\\?\C:\Media\Show\Ep1.strm"),
+                PathLookupMode::WindowsCaseInsensitive
+            ),
+            path_lookup_key_for_mode(
+                Path::new("c:/media/show/ep1.strm"),
+                PathLookupMode::WindowsCaseInsensitive
+            )
+        );
+        assert_eq!(
+            path_lookup_key_for_mode(
+                Path::new(r"\\?\UNC\NAS\Media\Show\Ep1.strm"),
+                PathLookupMode::WindowsCaseInsensitive
+            ),
+            path_lookup_key_for_mode(
+                Path::new("//nas/media/show/ep1.strm"),
+                PathLookupMode::WindowsCaseInsensitive
+            )
+        );
+        assert_eq!(
+            path_lookup_key_for_mode(
+                Path::new(r"\\?\/media/Show/Ep1.strm"),
+                PathLookupMode::CaseSensitive
+            ),
+            path_lookup_key_for_mode(
+                Path::new("/media/Show/Ep1.strm"),
+                PathLookupMode::CaseSensitive
+            )
+        );
+
+        // Trailing dots and spaces on path segments are trimmed only in Windows mode.
+        let trailing = Path::new("/Media/Show. /Ep1.strm ");
+        let clean = Path::new("/media/show/ep1.strm");
+        assert_eq!(
+            path_lookup_key_for_mode(trailing, PathLookupMode::WindowsCaseInsensitive),
+            path_lookup_key_for_mode(clean, PathLookupMode::WindowsCaseInsensitive)
+        );
+        assert_ne!(
+            path_lookup_key_for_mode(trailing, PathLookupMode::CaseInsensitive),
+            path_lookup_key_for_mode(clean, PathLookupMode::CaseInsensitive)
+        );
+        assert_ne!(
+            path_lookup_key_for_mode(trailing, PathLookupMode::CaseSensitive),
+            path_lookup_key_for_mode(clean, PathLookupMode::CaseSensitive)
+        );
+    }
+
+    #[test]
+    fn test_path_lookup_set_membership_and_platform_default() {
+        let mut win_set = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        assert!(win_set.is_empty());
+        assert!(win_set.insert(r"\\?\C:\Library\Movies. \Inception.strm"));
+        assert!(!win_set.insert("c:/library/movies/inception.strm"));
+        assert_eq!(win_set.len(), 1);
+        assert!(win_set.contains(r"C:\LIBRARY\MOVIES\INCEPTION.STRM"));
+        assert!(win_set.contains("c:/library/movies. /inception.strm "));
+        assert!(!win_set.contains("c:/library/movies/interstellar.strm"));
+
+        let mut win_extra = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        win_extra.insert("C:/Library/TV/Pilot.strm");
+        win_set.extend_from(win_extra);
+        assert_eq!(win_set.len(), 2);
+        assert!(win_set.contains(r"c:\library\tv\pilot.strm"));
+
+        let mut mac_set = PathLookupSet::with_mode(PathLookupMode::CaseInsensitive);
+        assert!(mac_set.insert("/Volumes/Media/Show/Ep1.strm"));
+        assert!(mac_set.contains("/volumes/media/show/ep1.strm"));
+        assert!(!mac_set.contains("/volumes/media/show. /ep1.strm"));
+
+        let mut unix_set = PathLookupSet::with_mode(PathLookupMode::CaseSensitive);
+        assert!(unix_set.insert("/srv/Media/Show/Ep1.strm"));
+        assert!(unix_set.contains("/srv/Media/Show/Ep1.strm"));
+        assert!(!unix_set.contains("/srv/media/show/ep1.strm"));
+
+        let default_key_a = path_lookup_key(Path::new("/App/Data/Show.strm"));
+        let default_key_b = path_lookup_key(Path::new("/app/data/show.strm"));
+        #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(default_key_a, default_key_b);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        assert_ne!(default_key_a, default_key_b);
+    }
+
+    #[test]
+    fn test_sanitize_windows_local_segment_ntfs_chars_trailing_and_dos_names() {
+        assert_eq!(
+            sanitize_windows_local_segment(r#"A:B*C?D"E<F>G|H"#),
+            "A\u{FF1A}B\u{FF0A}C\u{FF1F}D\u{FF02}E\u{FF1C}F\u{FF1E}G\u{FF5C}H"
+        );
+        assert_eq!(
+            sanitize_windows_local_segment("A: Movie"),
+            "A\u{FF1A} Movie"
+        );
+        assert_eq!(
+            sanitize_windows_local_segment("Mission: Impossible"),
+            "Mission\u{FF1A} Impossible"
+        );
+        assert_eq!(sanitize_windows_local_segment("Who?"), "Who\u{FF1F}");
+        assert_eq!(sanitize_windows_local_segment("Mr."), "Mr\u{FF0E}");
+        assert_eq!(
+            sanitize_windows_local_segment("Mr..."),
+            "Mr\u{FF0E}\u{FF0E}\u{FF0E}"
+        );
+        assert_eq!(sanitize_windows_local_segment("Title "), "Title\u{2420}");
+        assert_eq!(
+            sanitize_windows_local_segment("Title. "),
+            "Title\u{FF0E}\u{2420}"
+        );
+        assert_eq!(
+            sanitize_windows_local_segment("Title ."),
+            "Title\u{2420}\u{FF0E}"
+        );
+
+        let reserved_bases = [
+            "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+            "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        ];
+        for base in reserved_bases {
+            assert!(is_windows_reserved_device_name(base));
+            assert_eq!(sanitize_windows_local_segment(base), format!("_{}", base));
+
+            let lower_ext = format!("{}.mkv", base.to_ascii_lowercase());
+            assert!(is_windows_reserved_device_name(&lower_ext));
+            assert_eq!(
+                sanitize_windows_local_segment(&lower_ext),
+                format!("_{}", lower_ext)
+            );
+        }
+        assert_eq!(sanitize_windows_local_segment("NUL.txt"), "_NUL.txt");
+        assert_eq!(sanitize_windows_local_segment("lpt1.mkv"), "_lpt1.mkv");
+        assert_eq!(sanitize_windows_local_segment("CON .mkv"), "_CON .mkv");
+        assert_eq!(sanitize_windows_local_segment("COM0"), "COM0");
+        assert_eq!(sanitize_windows_local_segment("COM10"), "COM10");
+        assert_eq!(sanitize_windows_local_segment("CONSOLE"), "CONSOLE");
+
+        // Idempotency: sanitizing an already-sanitized segment yields the exact same output.
+        for sample in [
+            "A: Movie",
+            "Mission: Impossible?",
+            "Mr.",
+            "Title ",
+            "CON",
+            "NUL.txt",
+            "lpt1.mkv",
+        ] {
+            let once = sanitize_windows_local_segment(sample);
+            let twice = sanitize_windows_local_segment(&once);
+            assert_eq!(once, twice, "must be idempotent for '{}'", sample);
+            assert!(
+                segment_needs_windows_sanitize_fallback(&once),
+                "fallback detector must flag '{}'",
+                once
+            );
+        }
+        assert!(!segment_needs_windows_sanitize_fallback("NormalFolder"));
+        assert!(!segment_needs_windows_sanitize_fallback("_NormalFolder"));
+
+        // Platform-dispatched helper leaves Unix/macOS segments unchanged.
+        #[cfg(not(windows))]
+        {
+            assert_eq!(sanitize_local_segment("A: Movie"), "A: Movie");
+            assert_eq!(sanitize_local_segment("CON.mkv"), "CON.mkv");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(sanitize_local_segment("A: Movie"), "A\u{FF1A} Movie");
+            assert_eq!(sanitize_local_segment("CON.mkv"), "_CON.mkv");
+        }
     }
 }
