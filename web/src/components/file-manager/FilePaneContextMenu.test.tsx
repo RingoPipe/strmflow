@@ -1,10 +1,18 @@
 import { createRef } from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
-import { makeFmEntry } from '../../test/fixtures';
+import {
+  installFetchRouter,
+  makeDrive,
+  makeFmEntry,
+  makeMedium,
+  makeTask,
+} from '../../test/fixtures';
+import { FileManagerPanel } from '../FileManagerPanel';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import type { ContextMenuState, PaneLocation } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import { FilePaneContextMenu } from './FilePaneContextMenu';
@@ -272,5 +280,197 @@ describe('FilePaneContextMenu', () => {
       [fileEntry],
       FM_ARCHIVE_FORMATS[0].value
     );
+  });
+});
+
+describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => {
+  function setupFileManagerWithEntries() {
+    const notify = vi.fn();
+    const localMedium = makeMedium({
+      id: 'local:/data/strm',
+      medium: 'local',
+      group: 'local',
+      drive_id: '',
+      label: '本地 STRM',
+      subtitle: '/data/strm',
+      root_path: '/data/strm',
+    });
+    const entryA = makeFmEntry({
+      id: 'local-file-1',
+      name: 'Inception.mkv',
+      path: '/data/strm/Inception.mkv',
+    });
+
+    installFetchRouter({
+      'GET /api/fm/media': () => [localMedium],
+      'GET /api/fm/list': () => ({
+        medium: 'local',
+        drive_id: '',
+        current_path: '/data/strm',
+        current_id: '/data/strm',
+        source: 'local',
+        read_only: false,
+        breadcrumbs: [{ name: '本地 STRM', path: '/data/strm', id: '/data/strm' }],
+        entries: [entryA],
+      }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+      </ConfirmProvider>
+    );
+
+    return { notify, entryA };
+  }
+
+  it('opens from per-row More actions button with ARIA roles, supports roving focus, and restores focus on Escape without clearing selection', async () => {
+    const user = userEvent.setup();
+    setupFileManagerWithEntries();
+
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    const moreBtn = screen.getByRole('button', { name: '更多操作 Inception.mkv' });
+    expect(moreBtn).toHaveAttribute('aria-haspopup', 'menu');
+    expect(moreBtn).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(moreBtn);
+
+    const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
+    expect(menu).toHaveClass(
+      'data-[state=open]:animate-popover-in',
+      'data-[state=closed]:animate-popover-out'
+    );
+    expect(moreBtn).toHaveAttribute('aria-expanded', 'true');
+
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items.length).toBeGreaterThanOrEqual(6);
+    expect(items[0]).toHaveAttribute('tabindex', '0');
+    items.slice(1).forEach((item) => {
+      expect(item).toHaveAttribute('tabindex', '-1');
+    });
+    expect(within(menu).getAllByRole('separator').length).toBeGreaterThanOrEqual(2);
+
+    // Focus moves to first menuitem on open
+    expect(items[0]).toHaveFocus();
+
+    // ArrowDown moves to second item
+    await user.keyboard('{ArrowDown}');
+    expect(items[1]).toHaveFocus();
+    expect(items[1]).toHaveAttribute('tabindex', '0');
+    expect(items[0]).toHaveAttribute('tabindex', '-1');
+
+    // End moves to last item
+    await user.keyboard('{End}');
+    expect(items[items.length - 1]).toHaveFocus();
+
+    // ArrowDown from last wraps to first
+    await user.keyboard('{ArrowDown}');
+    expect(items[0]).toHaveFocus();
+
+    // ArrowUp from first wraps to last
+    await user.keyboard('{ArrowUp}');
+    expect(items[items.length - 1]).toHaveFocus();
+
+    // Home moves to first
+    await user.keyboard('{Home}');
+    expect(items[0]).toHaveFocus();
+
+    // Escape closes menu, restores focus to trigger, and preserves row selection
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(moreBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(moreBtn).toHaveFocus();
+    expect(screen.getByRole('checkbox', { name: '选择 Inception.mkv' })).toBeChecked();
+  });
+
+  it('opens via Shift+F10 and invokes Copy Path from keyboard while restoring focus', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const { notify } = setupFileManagerWithEntries();
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    const rowCheckbox = screen.getByRole('checkbox', { name: '选择 Inception.mkv' });
+    rowCheckbox.focus();
+    expect(rowCheckbox).toHaveFocus();
+
+    fireEvent.keyDown(rowCheckbox, { key: 'F10', shiftKey: true });
+
+    const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items[0]).toHaveFocus();
+
+    // Navigate to Copy Path (second to last item before Delete) using End then ArrowUp
+    await user.keyboard('{End}');
+    await user.keyboard('{ArrowUp}');
+    const copyPathItem = within(menu).getByRole('menuitem', { name: '复制路径' });
+    expect(copyPathItem).toHaveFocus();
+
+    // Invoke Copy Path with Enter
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('/data/strm/Inception.mkv');
+      expect(notify).toHaveBeenCalledWith('info', '已复制路径：/data/strm/Inception.mkv');
+    });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(rowCheckbox).toHaveFocus();
+  });
+
+  it('opens blank-area menu via Shift+F10 on non-row table element and closes on Tab', async () => {
+    const user = userEvent.setup();
+    setupFileManagerWithEntries();
+
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    const selectAllCheckbox = screen.getByRole('checkbox', { name: '全选当前目录' });
+    selectAllCheckbox.focus();
+    fireEvent.keyDown(selectAllCheckbox, { key: 'F10', shiftKey: true });
+
+    const blankMenu = await screen.findByRole('menu', { name: '目录操作菜单' });
+    const blankItems = within(blankMenu).getAllByRole('menuitem');
+    expect(blankItems[0]).toHaveFocus();
+    expect(within(blankMenu).getByRole('menuitem', { name: '刷新列表' })).toBeInTheDocument();
+
+    await user.keyboard('{Tab}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('renders inline directory path input with accessible focus-visible ring and border styles', async () => {
+    const user = userEvent.setup();
+    setupFileManagerWithEntries();
+
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '跳转路径' }));
+    const pathInput = screen.getByRole('textbox', { name: '输入目录路径' });
+    expect(pathInput).toHaveClass('focus-visible:border-ink-success');
+    expect(pathInput).not.toHaveClass(
+      'focus:outline-none',
+      'focus-visible:outline-none',
+      'focus-visible:ring-blue-500/40'
+    );
+  });
+
+  it('lazy-loads AddCustomRootModal and BatchRenameModal on demand', async () => {
+    const user = userEvent.setup();
+    setupFileManagerWithEntries();
+
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    // Open lazy AddCustomRootModal from FileManagerPanel toolbar
+    await user.click(screen.getByRole('button', { name: /添加本地目录/ }));
+    expect(await screen.findByText(/添加本地常用目录/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+
+    // Select a file and open lazy BatchRenameModal from FilePaneModals
+    await user.click(screen.getByRole('checkbox', { name: '选择 Inception.mkv' }));
+    await user.click(screen.getByRole('button', { name: /批量重命名/ }));
+    expect(await screen.findByText(/批量重命名（已选/)).toBeInTheDocument();
   });
 });
