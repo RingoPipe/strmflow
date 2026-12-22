@@ -5,13 +5,11 @@ use crate::models::{CloudNode, DownstreamChangeEvent, GoogleAccount, PoolSchedul
 use crate::path_utils::join_rel_path;
 use anyhow::{anyhow, Result};
 use std::collections::HashSet;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
-use uuid::Uuid;
 
 #[derive(Clone)]
 pub(crate) struct AdaptiveSlotLimiter {
@@ -112,46 +110,9 @@ impl AdaptiveSlotLimiter {
     }
 }
 
-fn unique_sibling_tmp_path(dst: &Path) -> PathBuf {
-    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-    parent.join(format!(".strmflow_meta_{}.tmp", Uuid::new_v4().simple()))
-}
-
-fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
-    match std::fs::rename(tmp_path, dst) {
-        Ok(()) => Ok(()),
-        Err(first_err) => {
-            #[cfg(windows)]
-            {
-                if dst.exists() {
-                    let _ = std::fs::remove_file(dst);
-                    if std::fs::rename(tmp_path, dst).is_ok() {
-                        return Ok(());
-                    }
-                }
-            }
-            Err(first_err)
-        }
-    }
-}
-
-pub(crate) fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(p) = dst.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    let tmp_path = unique_sibling_tmp_path(dst);
-    let res = (|| -> std::io::Result<()> {
-        std::fs::write(&tmp_path, bytes)?;
-        replace_file_atomically(&tmp_path, dst)
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-    }
-    res?;
-    Ok(())
-}
-
-const COPY_CHUNK_BYTES: usize = 256 * 1024;
+#[cfg(test)]
+use crate::path_utils::ATOMIC_COPY_CHUNK_BYTES as COPY_CHUNK_BYTES;
+pub use crate::path_utils::{atomic_copy_file, atomic_write_file, replace_file_atomically};
 
 pub(crate) struct CancelOnDrop {
     ctrl: Option<Arc<JobControl>>,
@@ -173,48 +134,6 @@ impl Drop for CancelOnDrop {
             ctrl.cancel();
         }
     }
-}
-
-pub(crate) fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Result<()> {
-    if ctrl.is_some_and(JobControl::is_cancelled) {
-        anyhow::bail!("任务已取消");
-    }
-    if let Some(p) = dst.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    let tmp_path = unique_sibling_tmp_path(dst);
-    let res = (|| -> std::io::Result<()> {
-        let mut reader = std::fs::File::open(src)?;
-        let mut writer = std::fs::File::create(&tmp_path)?;
-        let mut buf = vec![0u8; COPY_CHUNK_BYTES];
-        loop {
-            if ctrl.is_some_and(JobControl::is_cancelled) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "任务已取消",
-                ));
-            }
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            writer.write_all(&buf[..n])?;
-        }
-        writer.flush()?;
-        drop(writer);
-        if ctrl.is_some_and(JobControl::is_cancelled) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "任务已取消",
-            ));
-        }
-        replace_file_atomically(&tmp_path, dst)
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-    }
-    res?;
-    Ok(())
 }
 
 #[derive(Clone)]

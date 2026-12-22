@@ -51,7 +51,7 @@ export function WeChatChannelTab({
 
   return (
     <div className="space-y-4">
-      <Panel>
+      <Panel title="企业微信基础配置">
         <div className="max-w-2xl space-y-1">
           <FormRow label="启用">
             <div className="pt-1">
@@ -163,7 +163,7 @@ export function WeChatChannelTab({
         </div>
       </Panel>
 
-      <Panel>
+      <Panel title="消息样式与图文预览">
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-5 items-start">
           <div className="space-y-3 min-w-0">
             <div className="flex items-center gap-2">

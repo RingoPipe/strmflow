@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, FlaskConical, Loader2, PlugZap } from 'lucide-react';
 import type { MoviePilotConfig, MpTemplateParseResult } from '../../types';
 import {
@@ -9,6 +9,7 @@ import {
   Panel,
   SegmentedControl,
   Switch,
+  btnDangerToolbarCls,
   btnSecondaryCls,
   inputCls,
 } from '../UiPrimitives';
@@ -63,6 +64,11 @@ export function MoviePilotTab({
     '药屋少女的呢喃 S01E59 1080p.简日双语.喵萌奶茶屋.strm'
   );
   const [sampleKind, setSampleKind] = useState<'episode' | 'movie'>('episode');
+  const [timeoutText, setTimeoutText] = useState(() => String(mpCfg.timeout_seconds));
+
+  useEffect(() => {
+    setTimeoutText(String(mpCfg.timeout_seconds));
+  }, [mpCfg.timeout_seconds]);
 
   return (
     <div className="space-y-5">
@@ -217,7 +223,11 @@ export function MoviePilotTab({
           <FormRow
             label="API Key"
             tip="对应 MoviePilot 的 API_TOKEN（使用 X-API-KEY 请求头鉴权）"
-            extra="已保存的密钥不会回显，留空保存将保留原密钥。"
+            extra={
+              mpCfg.clear_api_key
+                ? '已标记为保存时清空已存密钥，重新输入新密钥可取消。'
+                : '已保存的密钥不会回显，留空保存将保留原密钥。'
+            }
           >
             <div className="flex flex-wrap gap-2">
               <FieldInput
@@ -233,6 +243,20 @@ export function MoviePilotTab({
                 placeholder="输入 API_TOKEN（留空保留已存密钥）"
                 className={`${inputCls} font-mono text-xs flex-1 min-w-0 sm:min-w-[200px]`}
               />
+              <button
+                type="button"
+                aria-pressed={Boolean(mpCfg.clear_api_key)}
+                onClick={() =>
+                  onChangeMpCfg({
+                    ...mpCfg,
+                    api_key: '',
+                    clear_api_key: !mpCfg.clear_api_key,
+                  })
+                }
+                className={mpCfg.clear_api_key ? btnDangerToolbarCls : btnSecondaryCls}
+              >
+                {mpCfg.clear_api_key ? '保存时清空' : '清空密钥'}
+              </button>
               <button
                 type="button"
                 disabled={testingMp || !mpCfg.host.trim()}
@@ -276,18 +300,39 @@ export function MoviePilotTab({
           </FormRow>
 
           {mpCfg.enable_recognize_fallback && (
-            <FormRow label="兜底超时 (秒)" tip="建议保持 2–5 秒，避免拖慢入库通知">
+            <FormRow label="兜底超时 (秒)" tip="建议保持 2–5 秒，支持 1–15 秒，避免拖慢入库通知">
               <FieldInput
-                type="number"
-                min={1}
-                max={10}
-                value={mpCfg.timeout_seconds}
+                type="text"
+                inputMode="numeric"
+                value={timeoutText}
                 onChange={(e) => {
-                  const n = Number.parseInt(e.target.value, 10);
-                  onChangeMpCfg({
-                    ...mpCfg,
-                    timeout_seconds: Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 3,
-                  });
+                  const raw = e.target.value;
+                  setTimeoutText(raw);
+                  const trimmed = raw.trim();
+                  if (!trimmed || !/^\d+$/.test(trimmed)) return;
+                  const n = Number.parseInt(trimmed, 10);
+                  if (Number.isFinite(n) && n >= 1 && n <= 15) {
+                    onChangeMpCfg({
+                      ...mpCfg,
+                      timeout_seconds: n,
+                    });
+                  }
+                }}
+                onBlur={() => {
+                  const trimmed = timeoutText.trim();
+                  if (!trimmed || !/^\d+$/.test(trimmed)) {
+                    setTimeoutText(String(mpCfg.timeout_seconds));
+                    return;
+                  }
+                  const n = Number.parseInt(trimmed, 10);
+                  const clamped = Number.isFinite(n) ? Math.min(15, Math.max(1, n)) : 3;
+                  setTimeoutText(String(clamped));
+                  if (clamped !== mpCfg.timeout_seconds) {
+                    onChangeMpCfg({
+                      ...mpCfg,
+                      timeout_seconds: clamped,
+                    });
+                  }
                 }}
                 className={`${inputCls} w-28 font-mono tabular-nums`}
               />

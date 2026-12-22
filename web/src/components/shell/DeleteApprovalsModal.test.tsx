@@ -77,7 +77,7 @@ describe('DeleteApprovalsModal', () => {
     expect(within(dialog).queryByRole('button', { name: '全部忽略' })).not.toBeInTheDocument();
 
     // Expand details and verify formatted entries and truncation indicator
-    const summary = within(dialog).getByText('查看拟删除路径明细 (103 项)');
+    const summary = within(dialog).getByText('本次待删路径 (1 目录 · 102 文件)');
     await user.click(summary);
     expect(within(dialog).getByText('[目录] /data/strm/Movies/OldDir')).toBeInTheDocument();
     expect(within(dialog).getByText('[STRM] /data/strm/Movies/File_0.strm')).toBeInTheDocument();
@@ -135,7 +135,7 @@ describe('DeleteApprovalsModal', () => {
     );
 
     const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (1)' });
-    const summary = within(dialog).getByText('查看拟删除路径明细 (5 项)');
+    const summary = within(dialog).getByText('本次待删路径 (5)');
     await user.click(summary);
     expect(within(dialog).getByText('[STRM] /data/strm/Anime/Ep01.strm')).toBeInTheDocument();
     expect(within(dialog).getByText('[元数据] /data/strm/Anime/Ep01.nfo')).toBeInTheDocument();
@@ -554,5 +554,86 @@ describe('DeleteApprovalsModal', () => {
     const onCompletedJobs = vi.fn();
     await pollActiveJobs({ onCompletedJobs });
     expect(onCompletedJobs).not.toHaveBeenCalled();
+  });
+
+  it('renders structured rule badge and telemetry metrics for sliding-window, ratio, and wipeout breaker metadata', async () => {
+    const approvals = [
+      makeApproval({
+        id: 'win-count',
+        task_name: '新番连载',
+        reason: 'fallback',
+        breaker_meta: {
+          rule: 'count',
+          current_net_deletes: 1,
+          recent_net_deletes: 200,
+          window_minutes: 15,
+          threshold_count: 200,
+          threshold_ratio: 0.15,
+          total_existing_strms: 0,
+        },
+        delete_folder_paths: [],
+        delete_strm_paths: ['/mnt2/strm/a.strm'],
+      }),
+      makeApproval({
+        id: 'ratio-hit',
+        task_name: '电影库',
+        reason: 'fallback',
+        breaker_meta: {
+          rule: 'ratio',
+          current_net_deletes: 180,
+          recent_net_deletes: 0,
+          window_minutes: 0,
+          threshold_count: 200,
+          threshold_ratio: 0.3,
+          total_existing_strms: 500,
+        },
+        delete_folder_paths: ['/mnt2/strm/old-dir'],
+        delete_strm_paths: [],
+      }),
+      makeApproval({
+        id: 'wipeout-hit',
+        task_name: '纪录片',
+        reason: 'fallback',
+        breaker_meta: {
+          rule: 'wipeout',
+          current_net_deletes: 120,
+          recent_net_deletes: 0,
+          window_minutes: 0,
+          threshold_count: 200,
+          threshold_ratio: 0.3,
+          total_existing_strms: 120,
+        },
+        delete_folder_paths: [],
+        delete_strm_paths: ['/mnt2/strm/doc.strm'],
+      }),
+    ];
+
+    render(
+      <DeleteApprovalsModal
+        open
+        approvals={approvals}
+        onClose={vi.fn()}
+        onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (3)' });
+    expect(within(dialog).getByText('15m 窗口超限')).toBeInTheDocument();
+    expect(within(dialog).getByText('15m 累计 201 / 200')).toBeInTheDocument();
+    expect(within(dialog).getByText('本次待删 1')).toBeInTheDocument();
+    expect(within(dialog).getByText('前序已删 200')).toBeInTheDocument();
+    expect(within(dialog).getAllByText('本次待删路径 (1)')).toHaveLength(2);
+
+    expect(within(dialog).getByText('比例超限')).toBeInTheDocument();
+    expect(within(dialog).getByText('净删 180 / 500 (36.0% > 30%)')).toBeInTheDocument();
+    expect(within(dialog).getByText('本次待删路径 (1 目录)')).toBeInTheDocument();
+
+    expect(within(dialog).getByText('清空保护')).toBeInTheDocument();
+    expect(within(dialog).getByText('拟清空 120 / 120')).toBeInTheDocument();
+
+    const axeResults = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
   });
 });

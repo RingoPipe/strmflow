@@ -35,6 +35,8 @@ const executionDetailModalLoader = createRetryableLazy(() =>
   import('./ExecutionDetailModal').then((m) => ({ default: m.ExecutionDetailModal }))
 );
 
+const MEDIA_ACTIVITY_LIMIT = 200;
+
 export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
   const [recordTab, setRecordTab] = useState<RecordTabKey>('batches');
   const recordsTabPrefix = useId();
@@ -91,8 +93,12 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
         });
 
       const fetchMedia = includeEmbyMedia
-        ? authApi.getDashboardMedia({ signal: controller.signal })
-        : authApi.getDashboardMedia({ includeEmby: false, signal: controller.signal });
+        ? authApi.getDashboardMedia({ limit: MEDIA_ACTIVITY_LIMIT, signal: controller.signal })
+        : authApi.getDashboardMedia({
+            includeEmby: false,
+            limit: MEDIA_ACTIVITY_LIMIT,
+            signal: controller.signal,
+          });
       if (!includeEmbyMedia) {
         mediaEnrichedRef.current = false;
       }
@@ -136,7 +142,7 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
     const enrichSeq = ++mediaSeqRef.current;
     let settled = false;
     void authApi
-      .getDashboardMedia({ signal: controller.signal })
+      .getDashboardMedia({ limit: MEDIA_ACTIVITY_LIMIT, signal: controller.signal })
       .then((media) => {
         settled = true;
         if (controller.signal.aborted || mediaSeqRef.current !== enrichSeq) return;

@@ -61,12 +61,17 @@ function installMatchMediaMock(initialMatches: boolean): MockMediaQueryControlle
 describe('useTheme', () => {
   const originalMatchMedia = window.matchMedia;
   let themeColorMeta: HTMLMetaElement;
+  let colorSchemeMeta: HTMLMetaElement;
 
   beforeEach(() => {
     themeColorMeta = document.createElement('meta');
     themeColorMeta.setAttribute('name', 'theme-color');
     themeColorMeta.setAttribute('content', '#fafafa');
     document.head.appendChild(themeColorMeta);
+    colorSchemeMeta = document.createElement('meta');
+    colorSchemeMeta.setAttribute('name', 'color-scheme');
+    colorSchemeMeta.setAttribute('content', 'light dark');
+    document.head.appendChild(colorSchemeMeta);
     installMatchMediaMock(false);
   });
 
@@ -75,7 +80,9 @@ describe('useTheme', () => {
     localStorage.clear();
     document.documentElement.classList.remove('dark');
     document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-theme-mode');
     themeColorMeta.remove();
+    colorSchemeMeta.remove();
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       writable: true,
@@ -464,5 +471,113 @@ describe('useTheme', () => {
     } finally {
       window.removeEventListener('strmflow:theme-change', onThemeChange);
     }
+  });
+
+  it('supports system mode with custom daytime/nighttime presets, switching back from fixed mode, and color-scheme meta sync', () => {
+    const media = installMatchMediaMock(false);
+    const { result } = renderHook(() => useTheme());
+
+    expect(result.current.mode).toBe('system');
+    expect(result.current.systemDark).toBe(false);
+    expect(result.current.lightTheme).toBe('fog-light');
+    expect(result.current.darkTheme).toBe('soft-graphite');
+    expect(result.current.theme).toBe('fog-light');
+    expect(colorSchemeMeta.getAttribute('content')).toBe('light dark');
+
+    // Configure custom daytime & nighttime presets while in system mode
+    act(() => {
+      result.current.setLightTheme('mist-light');
+    });
+    expect(result.current.mode).toBe('system');
+    expect(result.current.lightTheme).toBe('mist-light');
+    expect(result.current.theme).toBe('mist-light');
+    expect(localStorage.getItem('strmflow_theme_last_light')).toBe('mist-light');
+
+    // Pre-selecting nighttime preset during daytime persists without changing current active light theme
+    act(() => {
+      result.current.setDarkTheme('carbon-dark');
+    });
+    expect(result.current.mode).toBe('system');
+    expect(result.current.darkTheme).toBe('carbon-dark');
+    expect(result.current.theme).toBe('mist-light');
+    expect(localStorage.getItem('strmflow_theme_last_dark')).toBe('carbon-dark');
+
+    // OS switches to dark -> activates custom nighttime preset
+    act(() => {
+      media.dispatchChange(true);
+    });
+    expect(result.current.systemDark).toBe(true);
+    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.dark).toBe(true);
+    expect(document.documentElement.getAttribute('data-theme-mode')).toBe('system');
+
+    // Switch to fixed mode -> locks current resolved theme and sets explicit color-scheme
+    act(() => {
+      result.current.setMode('fixed');
+    });
+    expect(result.current.mode).toBe('fixed');
+    expect(result.current.theme).toBe('carbon-dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('carbon-dark');
+    expect(colorSchemeMeta.getAttribute('content')).toBe('dark');
+
+    // OS switches back to light while fixed -> theme stays locked
+    act(() => {
+      media.dispatchChange(false);
+    });
+    expect(result.current.systemDark).toBe(false);
+    expect(result.current.theme).toBe('carbon-dark');
+
+    // Switch back to system mode -> immediately resolves to custom daytime preset & restores live OS tracking
+    act(() => {
+      result.current.setMode('system');
+    });
+    expect(result.current.mode).toBe('system');
+    expect(result.current.theme).toBe('mist-light');
+    expect(localStorage.getItem('strmflow_theme')).toBe('system');
+    expect(colorSchemeMeta.getAttribute('content')).toBe('light dark');
+
+    act(() => {
+      media.dispatchChange(true);
+    });
+    expect(result.current.theme).toBe('carbon-dark');
+
+    // Changing nighttime preset while OS is dark updates active theme immediately
+    act(() => {
+      result.current.setDarkTheme('soft-graphite');
+    });
+    expect(result.current.theme).toBe('soft-graphite');
+  });
+
+  it('syncs theme preferences across browser tabs via storage events', () => {
+    installMatchMediaMock(true);
+    const { result } = renderHook(() => useTheme());
+    expect(result.current.mode).toBe('system');
+    expect(result.current.theme).toBe('soft-graphite');
+
+    // Unrelated storage keys are ignored
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated_key' }));
+    });
+    expect(result.current.theme).toBe('soft-graphite');
+
+    // Another tab switches to a fixed light theme
+    localStorage.setItem('strmflow_theme', 'mist-light');
+    localStorage.setItem('strmflow_theme_last_light', 'mist-light');
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'strmflow_theme' }));
+    });
+    expect(result.current.mode).toBe('fixed');
+    expect(result.current.theme).toBe('mist-light');
+    expect(colorSchemeMeta.getAttribute('content')).toBe('light');
+
+    // Another tab restores system mode with carbon-dark night preset
+    localStorage.setItem('strmflow_theme', 'system');
+    localStorage.setItem('strmflow_theme_last_dark', 'carbon-dark');
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'strmflow_theme' }));
+    });
+    expect(result.current.mode).toBe('system');
+    expect(result.current.darkTheme).toBe('carbon-dark');
+    expect(result.current.theme).toBe('carbon-dark');
   });
 });

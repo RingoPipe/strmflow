@@ -33,7 +33,7 @@ export function EmbyServersTable({
   const isMobile = useIsMobile();
 
   return (
-    <Panel noPad>
+    <Panel noPad title="Emby / Jellyfin 服务器" count={servers.length}>
       {isMobile ? (
         servers.length === 0 ? (
           <div className="py-10 text-center text-xs text-ink-muted">

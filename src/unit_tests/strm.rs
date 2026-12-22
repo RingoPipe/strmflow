@@ -881,3 +881,54 @@ fn test_cloud_url_codec_round_trip_all_link_types_and_boundaries() {
         None
     );
 }
+
+#[test]
+fn test_write_strm_if_changed_atomic_overwrite_and_no_leftover_tmp_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_dir = tmp.path().join("Movies");
+    let strm_path = strm_dir.join("Inception.strm");
+
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/v1.mkv", false, true).unwrap(),
+        StrmWriteOutcome::Created
+    );
+    assert!(!strm_path.exists());
+
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/v1.mkv", false, false).unwrap(),
+        StrmWriteOutcome::Created
+    );
+    assert_eq!(
+        std::fs::read_to_string(&strm_path).unwrap(),
+        "http://example.com/v1.mkv"
+    );
+
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/v1.mkv\n", false, false).unwrap(),
+        StrmWriteOutcome::Unchanged
+    );
+
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "http://example.com/v2.mkv", false, false).unwrap(),
+        StrmWriteOutcome::Updated
+    );
+    assert_eq!(
+        std::fs::read_to_string(&strm_path).unwrap(),
+        "http://example.com/v2.mkv"
+    );
+
+    let leftover_tmps: Vec<_> = std::fs::read_dir(&strm_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
+                && n.ends_with(crate::path_utils::ATOMIC_TMP_FILE_SUFFIX)
+        })
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "atomic STRM writes must not leave sibling temp files behind: {:?}",
+        leftover_tmps
+    );
+}

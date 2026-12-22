@@ -19,7 +19,7 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
-pub(crate) use emby::{parse_emby_media_card_from_payload, select_emby_public_link};
+pub(crate) use emby::{parse_emby_media_card_from_payload_with_mp, select_emby_public_link};
 pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};

@@ -674,10 +674,20 @@ pub(super) fn build_wechat_sync_payload(
     WeChatPayload::Markdown(lines.join("\n"))
 }
 
+#[cfg(test)]
 pub(super) fn build_wechat_emby_payload(
     wc: &WeChatChannelConfig,
     card: &EmbyMediaNotifyCard,
     plain_fallback: &str,
+) -> WeChatPayload {
+    build_wechat_emby_payload_with_mp(wc, card, plain_fallback, None)
+}
+
+pub(super) fn build_wechat_emby_payload_with_mp(
+    wc: &WeChatChannelConfig,
+    card: &EmbyMediaNotifyCard,
+    plain_fallback: &str,
+    mp: Option<&crate::models::MoviePilotConfig>,
 ) -> WeChatPayload {
     let kind = wechat_mode_kind(wc);
     if kind == "text" {
@@ -729,8 +739,20 @@ pub(super) fn build_wechat_emby_payload(
         release_group: card.release_group.trim().to_string(),
         language: card.language.trim().to_string(),
     };
-    if !card.item_path.trim().is_empty() {
-        specs.merge_fallback(crate::models::parse_media_specs(&card.item_path));
+    if !card.suppress_path_spec_fallback && !card.item_path.trim().is_empty() {
+        let parsed = match mp {
+            Some(cfg) => {
+                crate::models::parse_media_specs_with_templates(
+                    &card.item_path,
+                    &card.media_kind,
+                    &cfg.movie_rename_format,
+                    &cfg.tv_rename_format,
+                )
+                .specs
+            }
+            None => crate::models::parse_media_specs(&card.item_path),
+        };
+        specs.merge_fallback(parsed);
     }
     let quality_line = specs.quality_label();
     let spec_badge = match (quality_line.is_empty(), specs.release_group.is_empty()) {
@@ -890,5 +912,32 @@ mod tests {
         };
         let sync_p = build_wechat_sync_payload(&wc, "realtime_strm", &stats, &[], "plain");
         assert!(matches!(sync_p, WeChatPayload::Markdown(_)));
+    }
+
+    #[test]
+    fn test_wechat_emby_payload_uses_moviepilot_template_for_release_group() {
+        let wc = WeChatChannelConfig::default();
+        let mp = crate::models::MoviePilotConfig {
+            tv_rename_format: "{{title}} ({{year}})/Season {{season}}/{{title}} - {{season_episode}}{% if videoFormat %} - {{videoFormat}}{% endif %}{% if resourceTeam %} [{{resourceTeam}}]{% endif %}{{fileExt}}".into(),
+            ..Default::default()
+        };
+        let card = EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "葬送的芙莉莲".into(),
+            episode_label: "S01 E09".into(),
+            public_link: "https://emby.example.com".into(),
+            item_path:
+                "/strm/葬送的芙莉莲 (2023)/Season 1/葬送的芙莉莲 - S01E09 - 1080p [CustomTeam].strm"
+                    .into(),
+            ..Default::default()
+        };
+        let payload = build_wechat_emby_payload_with_mp(&wc, &card, "plain", Some(&mp));
+        match payload {
+            WeChatPayload::News { description, .. } => {
+                assert!(description.contains("1080p"));
+                assert!(description.contains("CustomTeam"));
+            }
+            _ => panic!("expected News payload"),
+        }
     }
 }

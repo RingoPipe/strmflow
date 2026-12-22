@@ -376,6 +376,7 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
         task_name: "Task 1".into(),
         created_at: Utc::now(),
         reason: "test".into(),
+        breaker_meta: None,
         delete_strm_paths: vec!["/tmp/a.strm".into()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
@@ -2106,6 +2107,7 @@ async fn test_get_overview_uses_aggregates_and_supports_summary_mode() {
             task_name: "Task task-ov-1".into(),
             created_at: Utc::now(),
             reason: "delete threshold".into(),
+            breaker_meta: None,
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
             delete_meta_paths: vec![],
@@ -2302,6 +2304,7 @@ async fn bench_get_overview_seeded_latency_and_bytes() {
                 task_name: format!("Task {}", i),
                 created_at: Utc::now(),
                 reason: "delete threshold exceeded".into(),
+                breaker_meta: None,
                 delete_strm_paths: (0..20)
                     .map(|j| format!("/tmp/strm/{}/Movie_{}.strm", i, j))
                     .collect(),
@@ -2836,4 +2839,300 @@ async fn test_reclassified_precondition_not_found_and_probe_handlers_avoid_5xx()
     );
 
     proxy_task.abort();
+}
+
+#[tokio::test]
+async fn test_log_level_api_auth_validation_persistence_and_log_dir_preservation() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let custom_log_dir = tmp.path().join("preserved_logs");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "log-level-api-token".to_string();
+    cfg.logging.log_level = "info".to_string();
+    cfg.logging.log_save_enabled = true;
+    cfg.logging.log_dir = custom_log_dir.to_string_lossy().to_string();
+
+    let reloaded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let reloaded_sink = Arc::clone(&reloaded);
+    let reloader: crate::logging::LogFilterReloader = Arc::new(move |filter| {
+        reloaded_sink.lock().push(filter.to_string());
+        Ok(())
+    });
+
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    state.coord = state.coord.with_log_filter_reloader(reloader);
+
+    let auth_header = format!("Bearer {}", cfg.auth.api_token);
+
+    // Unauthenticated GET and PUT are rejected by auth_guard_middleware with 401.
+    let unauth_get = Request::builder()
+        .method("GET")
+        .uri("/api/logs/level")
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, _) = call_router(state.clone(), unauth_get).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let unauth_put = Request::builder()
+        .method("PUT")
+        .uri("/api/logs/level")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"level":"debug"}"#))
+        .unwrap();
+    let (st, _, _) = call_router(state.clone(), unauth_put).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Authenticated GET reports initial configured and effective levels.
+    let auth_get = Request::builder()
+        .method("GET")
+        .uri("/api/logs/level")
+        .header(header::AUTHORIZATION, &auth_header)
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = call_router(state.clone(), auth_get).await;
+    assert_eq!(st, StatusCode::OK);
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed["configured_level"], "info");
+    assert_eq!(parsed["effective_level"], "info");
+    assert_eq!(parsed["overridden"], false);
+
+    // Invalid directives return 400 without mutating SQLite or invoking the reloader.
+    for invalid in [
+        "",
+        "   ",
+        "notalevel",
+        "strmflow=",
+        "=debug",
+        "info,,strmflow=debug",
+    ] {
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/api/logs/level")
+            .header(header::AUTHORIZATION, &auth_header)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "level": invalid }).to_string()))
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req).await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "invalid directive {:?} should return 400",
+            invalid
+        );
+    }
+    assert_eq!(
+        state.coord.db.load_config().unwrap().logging.log_level,
+        "info"
+    );
+    assert!(reloaded.lock().is_empty());
+
+    // Valid named and target=level directives persist trimmed values to SQLite and preserve log_dir.
+    for (input, expected) in [
+        ("  debug  ", "debug"),
+        ("warn,strmflow=debug", "warn,strmflow=debug"),
+    ] {
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/api/logs/level")
+            .header(header::AUTHORIZATION, &auth_header)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "level": input }).to_string()))
+            .unwrap();
+        let (st, _, body) = call_router(state.clone(), req).await;
+        assert_eq!(st, StatusCode::OK);
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["configured_level"], expected);
+        assert_eq!(parsed["effective_level"], expected);
+        assert_eq!(parsed["overridden"], false);
+        assert_eq!(
+            state.coord.db.load_config().unwrap().logging.log_level,
+            expected
+        );
+    }
+    assert_eq!(reloaded.lock().len(), 2);
+    assert_eq!(
+        state.coord.logging_config().log_dir,
+        custom_log_dir.to_string_lossy()
+    );
+    assert!(state.coord.logging_config().log_save_enabled);
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_log_level_api_confirmation_logs_and_override_suppression() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "log-level-confirm-token".to_string();
+    cfg.logging.log_level = "info".to_string();
+
+    let reloaded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let reloaded_sink = Arc::clone(&reloaded);
+    let reloader: crate::logging::LogFilterReloader = Arc::new(move |filter| {
+        reloaded_sink.lock().push(filter.to_string());
+        Ok(())
+    });
+
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    state.coord = state.coord.with_log_filter_reloader(reloader);
+    let auth_header = format!("Bearer {}", cfg.auth.api_token);
+
+    // Non-overridden PUT emits DEBUG confirmation logs for debug/trace and INFO for other levels.
+    for (level, expected_event_level) in [
+        ("debug", "DEBUG"),
+        ("trace", "DEBUG"),
+        ("info", "INFO"),
+        ("warn,strmflow=debug", "INFO"),
+    ] {
+        state.coord.clear_buffered_logs();
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/api/logs/level")
+            .header(header::AUTHORIZATION, &auth_header)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "level": level }).to_string()))
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let logs = state.coord.get_buffered_logs();
+        assert_eq!(
+            logs.len(),
+            1,
+            "expected exactly one confirmation log for level {}",
+            level
+        );
+        assert_eq!(logs[0].level, expected_event_level);
+        assert_eq!(logs[0].scope, "Logging");
+    }
+
+    // With a startup override active, GET/PUT report overridden=true, skip reload, and suppress confirmation logs.
+    let mut overridden_state = state.clone();
+    overridden_state.coord = overridden_state.coord.with_log_level_override("warn");
+    overridden_state.coord.clear_buffered_logs();
+    let reload_count_before = reloaded.lock().len();
+
+    let get_req = Request::builder()
+        .method("GET")
+        .uri("/api/logs/level")
+        .header(header::AUTHORIZATION, &auth_header)
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = call_router(overridden_state.clone(), get_req).await;
+    assert_eq!(st, StatusCode::OK);
+    let get_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(get_json["effective_level"], "warn");
+    assert_eq!(get_json["overridden"], true);
+
+    let put_req = Request::builder()
+        .method("PUT")
+        .uri("/api/logs/level")
+        .header(header::AUTHORIZATION, &auth_header)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "level": "debug" }).to_string()))
+        .unwrap();
+    let (st, _, body) = call_router(overridden_state.clone(), put_req).await;
+    assert_eq!(st, StatusCode::OK);
+    let put_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(put_json["configured_level"], "debug");
+    assert_eq!(put_json["effective_level"], "warn");
+    assert_eq!(put_json["overridden"], true);
+    assert_eq!(
+        overridden_state
+            .coord
+            .db
+            .load_config()
+            .unwrap()
+            .logging
+            .log_level,
+        "debug"
+    );
+    assert_eq!(reloaded.lock().len(), reload_count_before);
+    assert!(
+        overridden_state.coord.get_buffered_logs().is_empty(),
+        "confirmation logs must be suppressed when log_level_override is active"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_http_metrics_build_header_presence_and_metrics_omission() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "build-header-token".to_string();
+    cfg.server.metrics_enabled = true;
+    cfg.server.metrics_loopback_only = true;
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let auth_header = format!("Bearer {}", cfg.auth.api_token);
+    let expected_ver = env!("CARGO_PKG_VERSION");
+
+    // Non-/metrics routes include x-strmflow-build prefixed with CARGO_PKG_VERSION.
+    let health_req = Request::builder()
+        .method("GET")
+        .uri("/healthz")
+        .body(Body::empty())
+        .unwrap();
+    let (st, hdrs, _) = call_router(state.clone(), health_req).await;
+    assert_eq!(st, StatusCode::OK);
+    let health_build = hdrs
+        .get("x-strmflow-build")
+        .and_then(|v| v.to_str().ok())
+        .expect("x-strmflow-build header on /healthz");
+    assert!(
+        health_build == expected_ver
+            || health_build
+                .strip_prefix(expected_ver)
+                .is_some_and(|rest| rest.starts_with('-')),
+        "unexpected x-strmflow-build header on /healthz: {}",
+        health_build
+    );
+
+    let level_req = Request::builder()
+        .method("GET")
+        .uri("/api/logs/level")
+        .header(header::AUTHORIZATION, &auth_header)
+        .body(Body::empty())
+        .unwrap();
+    let (st, hdrs, _) = call_router(state.clone(), level_req).await;
+    assert_eq!(st, StatusCode::OK);
+    let level_build = hdrs
+        .get("x-strmflow-build")
+        .and_then(|v| v.to_str().ok())
+        .expect("x-strmflow-build header on /api/logs/level");
+    assert_eq!(level_build, health_build);
+
+    // /metrics omits x-strmflow-build for both authenticated and unauthenticated scrapes.
+    let mut metrics_ok_req = Request::builder()
+        .method("GET")
+        .uri("/metrics")
+        .header(header::AUTHORIZATION, &auth_header)
+        .body(Body::empty())
+        .unwrap();
+    metrics_ok_req
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45681))));
+    let (st, hdrs, _) = call_router(state.clone(), metrics_ok_req).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        hdrs.get("x-strmflow-build").is_none(),
+        "/metrics 200 response must omit x-strmflow-build"
+    );
+
+    let metrics_unauth_req = Request::builder()
+        .method("GET")
+        .uri("/metrics")
+        .body(Body::empty())
+        .unwrap();
+    let (st, hdrs, _) = call_router(state.clone(), metrics_unauth_req).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert!(
+        hdrs.get("x-strmflow-build").is_none(),
+        "/metrics 401 response must omit x-strmflow-build"
+    );
+
+    state.coord.shutdown_log_writer().await;
 }

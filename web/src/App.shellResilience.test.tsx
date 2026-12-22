@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { req, resetServerBuildTrackerForTest } from './api/client';
 import { ConfirmProvider } from './components/UiPrimitives';
 import {
   installFetchRouter,
@@ -292,6 +293,99 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
       expect(window.location.pathname).toBe('/');
     } finally {
       goSpy.mockRestore();
+    }
+  });
+
+  it('defers reload and shows update banner when dirty, and reloads once automatically when clean', async () => {
+    const user = userEvent.setup();
+    resetServerBuildTrackerForTest();
+    window.sessionStorage.clear();
+
+    const originalLocation = window.location;
+    const reloadSpy = vi.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    });
+
+    const wf = makeWorkflow({
+      id: 'wf-build-guard',
+      name: 'Build Guard Workflow',
+    });
+
+    let currentBuild = 'build-1';
+    const withBuildHeader = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-strmflow-build': currentBuild,
+        },
+      });
+
+    try {
+      installFetchRouter(
+        buildRoutes({
+          'GET /api/overview': () => withBuildHeader(makeOverview()),
+          'GET /api/workflows': () => withBuildHeader([wf]),
+          'GET /api/workflows/wf-build-guard/runs': () => withBuildHeader([]),
+        })
+      );
+
+      const { unmount } = render(
+        <ConfirmProvider>
+          <App />
+        </ConfirmProvider>
+      );
+
+      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+      const nav = screen.getByRole('navigation', { name: '主导航' });
+      await user.click(within(nav).getByRole('button', { name: /工作流编排/ }));
+
+      const nameInput = await screen.findByLabelText('工作流名称', {}, { timeout: 5000 });
+      await user.type(nameInput, ' unsaved');
+      expect(screen.getByText('未保存')).toBeInTheDocument();
+
+      // Server upgrades while form is dirty: must NOT reload automatically
+      currentBuild = 'build-2';
+      await act(async () => {
+        await req('/api/overview');
+      });
+
+      expect(reloadSpy).not.toHaveBeenCalled();
+      const banner = await screen.findByRole('status', { name: '版本更新提示' });
+      expect(within(banner).getByText(/服务端已更新至新版本/)).toBeInTheDocument();
+
+      // Clicking manual refresh triggers reload
+      await user.click(within(banner).getByRole('button', { name: '立即刷新' }));
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      unmount();
+
+      // When clean, a build change reloads once automatically
+      reloadSpy.mockClear();
+      resetServerBuildTrackerForTest();
+      window.sessionStorage.clear();
+      currentBuild = 'build-10';
+
+      render(
+        <ConfirmProvider>
+          <App />
+        </ConfirmProvider>
+      );
+      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+
+      currentBuild = 'build-11';
+      await act(async () => {
+        await req('/api/overview');
+      });
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+      resetServerBuildTrackerForTest();
+      window.sessionStorage.clear();
     }
   });
 });

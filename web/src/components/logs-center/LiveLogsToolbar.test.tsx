@@ -47,7 +47,7 @@ describe('LiveLogsToolbar', () => {
       onClearBuffer,
     } = renderToolbar();
 
-    expect(screen.getByRole('heading', { level: 2, name: '运行日志' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: '运行日志' })).toBeInTheDocument();
     expect(screen.getByText('10 条')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /锁定滚动/ })).not.toBeInTheDocument();
 
@@ -333,7 +333,7 @@ describe('LiveLogsToolbar', () => {
       onChangeRuntimeLogLevel: vi.fn(),
     });
 
-    const heading = screen.getByRole('heading', { level: 2, name: '运行日志' });
+    const heading = screen.getByRole('heading', { level: 1, name: '运行日志' });
     expect(heading.parentElement).toHaveClass('flex-wrap');
 
     const reconnectBtn = screen.getByRole('button', { name: /重新连接/ });
