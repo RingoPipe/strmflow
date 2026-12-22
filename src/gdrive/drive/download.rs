@@ -111,6 +111,16 @@ impl Drop for PartFileGuard {
 
 impl GoogleDriveHub {
     pub async fn download_file_bytes(&self, acc: &GoogleAccount, file_id: &str) -> Result<Vec<u8>> {
+        self.download_file_bytes_with_limit(acc, file_id, MAX_DOWNLOAD_FILE_BYTES)
+            .await
+    }
+
+    pub(in crate::gdrive) async fn download_file_bytes_with_limit(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>> {
         let client = self.get_client();
         let file_url = self.drive_v3_url(&format!("/files/{}", file_id));
         let mut refreshed_auth = false;
@@ -205,25 +215,25 @@ impl GoogleDriveHub {
             }
 
             if let Some(len) = resp.content_length() {
-                if len > MAX_DOWNLOAD_FILE_BYTES as u64 {
+                if len > max_bytes as u64 {
                     crate::metrics::record_gdrive_download_size_limit_rejection("content_length");
                     tracing::warn!(
                         file_id = %file_id,
                         content_length = len,
-                        max_bytes = MAX_DOWNLOAD_FILE_BYTES,
+                        max_bytes,
                         stage = "content_length",
                         "Rejected in-memory Google Drive download exceeding size ceiling"
                     );
                     bail!(
                         "文件体积 ({} 字节) 超过内存下载安全上限 ({} MiB)，请改用流式落盘下载",
                         len,
-                        MAX_DOWNLOAD_FILE_BYTES / (1024 * 1024)
+                        max_bytes / (1024 * 1024)
                     );
                 }
             }
             let mut buf = Vec::with_capacity(
                 resp.content_length()
-                    .map(|n| (n as usize).min(MAX_DOWNLOAD_FILE_BYTES))
+                    .map(|n| (n as usize).min(max_bytes))
                     .unwrap_or(0),
             );
             let mut stream = resp.bytes_stream();
@@ -232,18 +242,18 @@ impl GoogleDriveHub {
                 match chunk {
                     Ok(bytes) => {
                         let received_bytes = buf.len().saturating_add(bytes.len());
-                        if received_bytes > MAX_DOWNLOAD_FILE_BYTES {
+                        if received_bytes > max_bytes {
                             crate::metrics::record_gdrive_download_size_limit_rejection("stream");
                             tracing::warn!(
                                 file_id = %file_id,
                                 received_bytes,
-                                max_bytes = MAX_DOWNLOAD_FILE_BYTES,
+                                max_bytes,
                                 stage = "stream",
                                 "Aborted in-memory Google Drive download exceeding size ceiling during stream"
                             );
                             bail!(
                                 "文件下载体积超过内存安全上限 ({} MiB)，已中断以防止内存溢出",
-                                MAX_DOWNLOAD_FILE_BYTES / (1024 * 1024)
+                                max_bytes / (1024 * 1024)
                             );
                         }
                         buf.extend_from_slice(&bytes);
