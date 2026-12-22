@@ -665,5 +665,5 @@ async fn fm_local_organize(
 }
 
 #[cfg(test)]
-#[path = "tests/filemanager.rs"]
+#[path = "tests/filemanager/mod.rs"]
 mod tests;

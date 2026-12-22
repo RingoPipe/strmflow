@@ -1802,5 +1802,5 @@ mod moviepilot_parse_tests {
 }
 
 #[cfg(test)]
-#[path = "tests/integrations.rs"]
+#[path = "tests/integrations/mod.rs"]
 mod tests;

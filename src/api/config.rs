@@ -1992,5 +1992,5 @@ async fn put_config_with_query(
 }
 
 #[cfg(test)]
-#[path = "tests/config.rs"]
+#[path = "tests/config/mod.rs"]
 mod tests;

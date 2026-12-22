@@ -830,5 +830,5 @@ async fn apply_system_update(
 }
 
 #[cfg(test)]
-#[path = "tests/system.rs"]
+#[path = "tests/system/mod.rs"]
 mod tests;

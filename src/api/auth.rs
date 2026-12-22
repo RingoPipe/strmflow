@@ -763,5 +763,5 @@ async fn auth_logout(State(st): State<ApiState>, headers: HeaderMap, uri: Uri) -
 }
 
 #[cfg(test)]
-#[path = "tests/auth.rs"]
+#[path = "tests/auth/mod.rs"]
 mod tests;
