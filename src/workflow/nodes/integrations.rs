@@ -18,10 +18,10 @@ pub(crate) async fn exec_rclone_refresh(
         .trim()
         .to_string();
 
-    let logs = if path.is_empty() {
+    let report = if path.is_empty() {
         coord
             .dispatcher
-            .full_refresh_rclone_targets(&cfg_app.rclone_targets)
+            .full_refresh_rclone_targets_report(&cfg_app.rclone_targets)
             .await
     } else {
         let hints = vec![RcloneRefreshHint {
@@ -31,7 +31,7 @@ pub(crate) async fn exec_rclone_refresh(
         }];
         coord
             .dispatcher
-            .notify_rclone(
+            .notify_rclone_report(
                 &cfg_app.rclone_shared_mappings,
                 &cfg_app.rclone_targets,
                 &hints,
@@ -40,10 +40,13 @@ pub(crate) async fn exec_rclone_refresh(
             .await
     };
 
-    let summary = if logs.is_empty() {
+    if report.has_failures() {
+        bail!("{}", report.failed.join("；"));
+    }
+    let summary = if report.is_empty() {
         "未配置已启用的 Rclone 目标".to_string()
     } else {
-        logs.join("；")
+        report.into_logs().join("；")
     };
     Ok(NodeExecOutput::with_summary(summary))
 }
@@ -112,9 +115,9 @@ pub(crate) async fn exec_notify_message(
         .unwrap_or("工作流「{{workflow_name}}」执行摘要：{{summary}}");
     let title = render_template(raw_title, wf_name, trigger_source, ctx);
     let body = render_template(raw_body, wf_name, trigger_source, ctx);
-    let res_logs = coord
+    let report = coord
         .dispatcher
-        .broadcast_notification(
+        .broadcast_notification_report(
             &cfg_app,
             &coord.gdrive.get_client(),
             "sync_task",
@@ -122,10 +125,13 @@ pub(crate) async fn exec_notify_message(
             &body,
         )
         .await;
-    let summary = if res_logs.is_empty() {
+    if report.has_failures() {
+        bail!("{}", report.failed.join("；"));
+    }
+    let summary = if report.is_empty() {
         format!("已发送通知（无启用推送渠道）：{}", title)
     } else {
-        res_logs.join("；")
+        report.into_logs().join("；")
     };
     Ok(NodeExecOutput::with_summary(summary))
 }

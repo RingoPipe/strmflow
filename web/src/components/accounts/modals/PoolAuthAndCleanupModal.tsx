@@ -1,6 +1,7 @@
 import { useId, useMemo, useState } from 'react';
 import { Check, KeyRound, Loader2, X } from 'lucide-react';
 import { accountsApi } from '../../../api/accounts';
+import { useFieldErrors } from '../../../hooks/useFieldErrors';
 import type {
   AccountPool,
   ActiveJob,
@@ -68,24 +69,39 @@ export function PoolAuthAndCleanupModal({
   const [grantBusy, setGrantBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [authRunReport, setAuthRunReport] = useState<SaProvisionRunReport | null>(null);
+  const [grantSubmitError, setGrantSubmitError] = useState('');
+  const grantFieldErrors = useFieldErrors<
+    'orgGroupAccountId' | 'groupEmail' | 'driveAdminAccountId' | 'selectedDriveIds'
+  >();
 
   const busy = grantBusy || cleanupBusy;
 
   const handleRunPoolGrant = async () => {
-    if (authMode === 'direct_sa') {
-      if (!authDriveAdminId) {
+    const ok = grantFieldErrors.validate(() => ({
+      driveAdminAccountId:
+        authMode === 'direct_sa' && !authDriveAdminId
+          ? '直加 SA 模式请选择共享盘管理员 OAuth 账号'
+          : undefined,
+      selectedDriveIds:
+        authMode === 'direct_sa' && authDriveIds.length === 0
+          ? '请至少勾选 1 个目标共享盘'
+          : undefined,
+      orgGroupAccountId:
+        authMode === 'org_group' && !authOrgAccId ? '请选择域名群组管理员 OAuth 账号' : undefined,
+      groupEmail:
+        authMode === 'org_group' && !authGroupEmail.trim() ? '请填写组织群组邮箱' : undefined,
+    }));
+    if (!ok) {
+      if (authMode === 'direct_sa' && !authDriveAdminId) {
         notify('error', '直加 SA 模式请选择共享盘管理员 OAuth 账号');
-        return;
-      }
-      if (authDriveIds.length === 0) {
+      } else if (authMode === 'direct_sa' && authDriveIds.length === 0) {
         notify('error', '请至少勾选 1 个目标共享盘');
-        return;
+      } else if (authMode === 'org_group' && (!authOrgAccId || !authGroupEmail.trim())) {
+        notify('error', '域名组织群组模式请选择域名群组管理员并填写群组邮箱');
       }
-    }
-    if (authMode === 'org_group' && (!authOrgAccId || !authGroupEmail.trim())) {
-      notify('error', '域名组织群组模式请选择域名群组管理员并填写群组邮箱');
       return;
     }
+    setGrantSubmitError('');
     setGrantBusy(true);
     setAuthRunReport(null);
     try {
@@ -110,7 +126,9 @@ export function PoolAuthAndCleanupModal({
           : `操作结束，含 ${res.errors.length} 条告警或错误`
       );
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      const msg = getErrorMessage(e);
+      setGrantSubmitError(msg);
+      notify('error', msg);
     } finally {
       setGrantBusy(false);
     }
@@ -123,7 +141,8 @@ export function PoolAuthAndCleanupModal({
       open={open}
       title={`号池授权与全链路清理 · ${pool.name}`}
       widthCls="max-w-5xl"
-      heightCls="sm:h-[min(640px,82dvh)]"
+      heightCls="sm:sf-modal-h-640"
+      error={tab === 'grant' && grantSubmitError ? grantSubmitError : undefined}
       subheader={
         <UnderlineTabs
           ariaLabel="号池授权与清理视图"
@@ -154,17 +173,34 @@ export function PoolAuthAndCleanupModal({
                 oauthAccounts={oauthAccounts}
                 teamDrives={teamDrives}
                 authMode={authMode}
-                onAuthModeChange={setAuthMode}
+                onAuthModeChange={(next) => {
+                  setAuthMode(next);
+                  grantFieldErrors.clearAll();
+                  setGrantSubmitError('');
+                }}
                 orgGroupAccountId={authOrgAccId}
-                onOrgGroupAccountIdChange={setAuthOrgAccId}
+                onOrgGroupAccountIdChange={(v) => {
+                  setAuthOrgAccId(v);
+                  grantFieldErrors.clearField('orgGroupAccountId');
+                }}
                 groupEmail={authGroupEmail}
-                onGroupEmailChange={setAuthGroupEmail}
+                onGroupEmailChange={(v) => {
+                  setAuthGroupEmail(v);
+                  grantFieldErrors.clearField('groupEmail');
+                }}
                 driveAdminAccountId={authDriveAdminId}
-                onDriveAdminAccountIdChange={setAuthDriveAdminId}
+                onDriveAdminAccountIdChange={(v) => {
+                  setAuthDriveAdminId(v);
+                  grantFieldErrors.clearField('driveAdminAccountId');
+                }}
                 driveRole={authDriveRole}
                 onDriveRoleChange={setAuthDriveRole}
                 selectedDriveIds={authDriveIds}
-                onSelectedDriveIdsChange={setAuthDriveIds}
+                onSelectedDriveIdsChange={(ids) => {
+                  setAuthDriveIds(ids);
+                  grantFieldErrors.clearField('selectedDriveIds');
+                }}
+                fieldErrors={grantFieldErrors.errors}
                 notify={notify}
               />
 

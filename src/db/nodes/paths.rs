@@ -14,7 +14,7 @@ impl BlockingReadDb {
             .query_stats
             .get_node_calls
             .fetch_add(1, Ordering::Relaxed);
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         Self::get_node_on_conn(&conn, id)
     }
 
@@ -31,7 +31,7 @@ impl BlockingReadDb {
     }
 
     pub fn resolve_node_path(&self, id: &str) -> Result<Option<String>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         Self::resolve_node_path_on_conn(&conn, id)
     }
 
@@ -243,7 +243,7 @@ impl BlockingReadDb {
             .get_nodes_with_paths_batch_calls
             .fetch_add(1, Ordering::Relaxed);
 
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut nodes_by_id: HashMap<String, CloudNode> = HashMap::with_capacity(unique_ids.len());
         for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
             let placeholders = (1..=chunk.len())

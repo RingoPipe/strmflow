@@ -770,4 +770,240 @@ describe('useSaCleanupState', () => {
     expect(result.current.busy).toBe('');
     expect(result.current.activeJob).toBeNull();
   });
+
+  it('uses auto scrollIntoView behavior under prefers-reduced-motion: reduce and smooth otherwise', async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    const scrollIntoView = vi.fn();
+    vi.spyOn(accountsApi, 'cleanupSaProvision').mockResolvedValue(
+      makeCleanupReport({ dry_run: true, total_matched: 2 })
+    );
+
+    try {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockReturnValue({ matches: true }),
+      });
+
+      const { result } = renderHook(() => useSaCleanupState(makePoolProps()), {
+        wrapper: Wrapper,
+      });
+      const resultNode = document.createElement('div');
+      resultNode.scrollIntoView = scrollIntoView;
+      (result.current.resultRef as { current: HTMLDivElement | null }).current = resultNode;
+
+      await act(async () => {
+        await result.current.handlePreview();
+      });
+      act(() => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'auto', block: 'nearest' });
+
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockReturnValue({ matches: false }),
+      });
+
+      await act(async () => {
+        await result.current.handlePreview();
+      });
+      act(() => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'nearest' });
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it('cancels in-flight listOrgGroups calls when handleOrgGroupAdminChange switches admin', async () => {
+    let resolveGroups!: (
+      list: { email: string; name: string; direct_members_count?: number }[]
+    ) => void;
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(accountsApi, 'listOrgGroups').mockImplementation((_accId, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise((resolve) => {
+        resolveGroups = resolve;
+      });
+    });
+
+    const notify = vi.fn();
+    const { result } = renderHook(() => useSaCleanupState(makePoolProps({ notify })), {
+      wrapper: Wrapper,
+    });
+
+    let loadPromise!: Promise<void>;
+    act(() => {
+      loadPromise = result.current.handleLoadOrgGroups('acc-org');
+    });
+    expect(result.current.loadingOrgGroups).toBe(true);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    act(() => {
+      result.current.handleOrgGroupAdminChange('acc-drive');
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(result.current.orgGroupAdminId).toBe('acc-drive');
+    expect(result.current.orgGroups).toEqual([]);
+    expect(result.current.loadingOrgGroups).toBe(false);
+
+    await act(async () => {
+      resolveGroups([{ email: 'stale-group@example.com', name: 'Stale Group' }]);
+      await loadPromise;
+    });
+
+    expect(result.current.orgGroups).toEqual([]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('reconciles driveAdminId, selectedDriveIds, orgGroupAdminId, and gcpAccountId when props change while preserving valid choices', () => {
+    const fallbackAdmin = makeAccount({
+      id: 'acc-fallback',
+      name: 'Fallback Admin',
+      email: 'fallback@example.com',
+      auth_type: 'oauth',
+      oauth_scopes:
+        'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/admin.directory.group',
+    });
+    const extraDrive = makeDrive({
+      drive_id: 'drv-extra',
+      drive_name: 'Extra TD',
+      is_team_drive: true,
+      pool_id: 'pool-2',
+    });
+
+    const { result, rerender } = renderHook(
+      (props: SaCleanupFlowProps) => useSaCleanupState(props),
+      {
+        wrapper: Wrapper,
+        initialProps: makePoolProps({
+          accounts: [gcpAdmin, driveAdmin, orgAdmin, fallbackAdmin, sa1, sa2],
+          drives: [boundDrive, unboundDrive, extraDrive],
+        }),
+      }
+    );
+
+    // User makes explicit valid choices
+    act(() => {
+      result.current.setDriveAdminId('acc-fallback');
+      result.current.setOrgGroupAdminId('acc-org');
+      result.current.setGcpAccountId('acc-gcp');
+      result.current.setSelectedDriveIds(['drv-bound', 'drv-other']);
+    });
+
+    // Adding/reordering props without removing chosen items keeps valid choices intact
+    rerender(
+      makePoolProps({
+        accounts: [fallbackAdmin, gcpAdmin, driveAdmin, orgAdmin, sa1, sa2],
+        drives: [boundDrive, unboundDrive, extraDrive],
+      })
+    );
+    expect(result.current.driveAdminId).toBe('acc-fallback');
+    expect(result.current.orgGroupAdminId).toBe('acc-org');
+    expect(result.current.gcpAccountId).toBe('acc-gcp');
+    expect(result.current.selectedDriveIds).toEqual(['drv-bound', 'drv-other']);
+
+    // Removing selected accounts and one selected drive reconciles cleanly
+    rerender(
+      makePoolProps({
+        accounts: [driveAdmin, sa1, sa2],
+        drives: [unboundDrive, extraDrive],
+      })
+    );
+    expect(result.current.driveAdminId).toBe('acc-drive');
+    expect(result.current.orgGroupAdminId).toBe('');
+    expect(result.current.gcpAccountId).toBe('');
+    expect(result.current.selectedDriveIds).toEqual(['drv-other']);
+
+    // Removing all remaining selected drives falls back to remaining shared drives
+    rerender(
+      makePoolProps({
+        accounts: [driveAdmin, sa1, sa2],
+        drives: [extraDrive],
+      })
+    );
+    expect(result.current.selectedDriveIds).toEqual(['drv-extra']);
+
+    // Switching pool resets selectedDriveIds to the new pool's bound drives
+    rerender(
+      makePoolProps({
+        pool: secondPool,
+        accounts: [driveAdmin, sa1, sa2],
+        drives: [unboundDrive, extraDrive],
+      })
+    );
+    expect(result.current.selectedDriveIds).toEqual(['drv-extra']);
+  });
+
+  it('cancels in-flight org group loading and clears orgGroups cleanly under React.StrictMode when selected admin is removed', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let resolveGroups!: (
+      list: { email: string; name: string; direct_members_count?: number }[]
+    ) => void;
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(accountsApi, 'listOrgGroups').mockImplementation((_accId, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise((resolve) => {
+        resolveGroups = resolve;
+      });
+    });
+
+    function StrictWrapper({ children }: { children: React.ReactNode }) {
+      return (
+        <React.StrictMode>
+          <ConfirmProvider>{children}</ConfirmProvider>
+        </React.StrictMode>
+      );
+    }
+
+    const notify = vi.fn();
+    const { result, rerender } = renderHook(
+      (props: SaCleanupFlowProps) => useSaCleanupState(props),
+      {
+        wrapper: StrictWrapper,
+        initialProps: makePoolProps({ notify }),
+      }
+    );
+
+    act(() => {
+      result.current.setOrgGroups([{ email: 'existing@example.com', name: 'Existing' }]);
+    });
+
+    let loadPromise!: Promise<void>;
+    act(() => {
+      loadPromise = result.current.handleLoadOrgGroups('acc-org');
+    });
+    expect(result.current.loadingOrgGroups).toBe(true);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Removing the currently selected org group admin cancels the request and clears groups
+    rerender(
+      makePoolProps({
+        notify,
+        accounts: [driveAdmin, gcpAdmin, sa1, sa2],
+      })
+    );
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(result.current.orgGroupAdminId).toBe('');
+    expect(result.current.orgGroups).toEqual([]);
+    expect(result.current.loadingOrgGroups).toBe(false);
+
+    await act(async () => {
+      resolveGroups([{ email: 'stale@example.com', name: 'Stale' }]);
+      await loadPromise;
+    });
+
+    expect(result.current.orgGroups).toEqual([]);
+    expect(notify).not.toHaveBeenCalled();
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
 });

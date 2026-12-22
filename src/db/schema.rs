@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::collections::HashSet;
 
-pub(super) const SCHEMA_VERSION: i32 = 3;
+pub(super) const SCHEMA_VERSION: i32 = 5;
 
 pub(super) struct SchemaMigration {
     pub(super) version: i32,
@@ -52,8 +52,16 @@ const SCHEMA_MIGRATIONS: &[SchemaMigration] = &[
         apply: Database::apply_incremental_column_migrations,
     },
     SchemaMigration {
-        version: SCHEMA_VERSION,
+        version: 3,
         apply: Database::backfill_media_activity,
+    },
+    SchemaMigration {
+        version: 4,
+        apply: Database::apply_task_delete_events_migration,
+    },
+    SchemaMigration {
+        version: SCHEMA_VERSION,
+        apply: Database::apply_ignored_oversized_meta_migration,
     },
 ];
 
@@ -78,6 +86,7 @@ pub(super) const DROP_GD_NODES_FTS5_TRIGGERS_SQL: &str = "
             DROP TRIGGER IF EXISTS gd_nodes_fts_au;";
 
 const FTS5_BULK_REBUILD_MIN_ROWS: usize = 256;
+pub(super) const GD_NODES_FTS5_DIRTY_KV_KEY: &str = "gd_nodes_fts5_dirty";
 
 pub(super) fn should_use_bulk_fts5_rebuild_for_replace(
     existing_drive_nodes: usize,
@@ -118,6 +127,18 @@ impl Database {
         migrations: &[SchemaMigration],
     ) -> Result<()> {
         let current_version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let max_supported_version = migrations
+            .iter()
+            .map(|step| step.version)
+            .max()
+            .unwrap_or(0);
+        if current_version > max_supported_version {
+            anyhow::bail!(
+                "Database schema version {} is newer than this StrmFlow binary supports (max supported version: {}). Upgrade StrmFlow or restore a compatible database backup.",
+                current_version,
+                max_supported_version
+            );
+        }
         for step in migrations {
             if current_version < step.version {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -312,11 +333,16 @@ impl Database {
             return Ok(());
         }
 
-        let rows: Vec<(String, String)> = {
+        let rows: Vec<(i64, String, String)> = {
             let mut stmt =
-                tx.prepare("SELECT created_at, json FROM sync_history ORDER BY id ASC")?;
-            let mapped =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                tx.prepare("SELECT id, created_at, json FROM sync_history ORDER BY id ASC")?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         };
 
@@ -333,8 +359,11 @@ impl Database {
         }
 
         let mut pending: Vec<BackfillRow> = Vec::new();
-        for (ts, js) in rows {
-            if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
+        for (id, ts, js) in rows {
+            let id_str = id.to_string();
+            if let Some(st) =
+                super::deserialize_json_row::<SyncExecutionStats>("sync_history", &id_str, &js)
+            {
                 if st.dry_run {
                     continue;
                 }
@@ -398,9 +427,40 @@ impl Database {
         Ok(())
     }
 
-    fn drop_gd_nodes_fts5_triggers(conn: &mut Connection) -> Result<()> {
+    fn apply_task_delete_events_migration(tx: &Transaction<'_>) -> Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_delete_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                net_deletes INTEGER NOT NULL,
+                recorded_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_delete_events_task_recorded
+                ON task_delete_events(task_id, recorded_at);",
+        )?;
+        Ok(())
+    }
+
+    fn apply_ignored_oversized_meta_migration(tx: &Transaction<'_>) -> Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ignored_oversized_meta (
+                task_id TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                ignored_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, item_key)
+            );",
+        )?;
+        Ok(())
+    }
+
+    fn mark_gd_nodes_fts5_fallback(conn: &mut Connection) -> Result<()> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(DROP_GD_NODES_FTS5_TRIGGERS_SQL)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO app_kv (key, val) VALUES (?1, '1')",
+            params![GD_NODES_FTS5_DIRTY_KV_KEY],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -413,6 +473,19 @@ impl Database {
                 [],
                 |r| r.get::<_, i64>(0),
             )? != 0;
+            let trigger_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'trigger'
+                   AND name IN ('gd_nodes_fts_ai', 'gd_nodes_fts_ad', 'gd_nodes_fts_au')",
+                [],
+                |r| r.get(0),
+            )?;
+            let all_triggers_existed = trigger_count == 3;
+            let fts_dirty: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM app_kv WHERE key = ?1)",
+                params![GD_NODES_FTS5_DIRTY_KV_KEY],
+                |r| r.get::<_, i64>(0),
+            )? != 0;
 
             tx.execute_batch(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS gd_nodes_fts USING fts5(
@@ -423,7 +496,7 @@ impl Database {
                 );",
             )?;
 
-            // Backfill once if gd_nodes already has rows and the FTS5 index is empty.
+            // Rebuild whenever the index was missing, empty, had missing triggers, or ran in fallback mode.
             let has_nodes: bool =
                 tx.query_row("SELECT EXISTS(SELECT 1 FROM gd_nodes LIMIT 1)", [], |r| {
                     r.get::<_, i64>(0)
@@ -436,8 +509,12 @@ impl Database {
                 )
                 .unwrap_or(0)
                 != 0;
+            let stale_after_fallback = !all_triggers_existed || fts_dirty;
+            let needs_rebuild = (has_nodes
+                && (!fts_existed || !fts_has_docs || stale_after_fallback))
+                || (fts_has_docs && stale_after_fallback);
 
-            if has_nodes && (!fts_existed || !fts_has_docs) {
+            if needs_rebuild {
                 tx.execute(
                     "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')",
                     [],
@@ -445,6 +522,12 @@ impl Database {
             }
 
             tx.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL)?;
+            if fts_dirty {
+                tx.execute(
+                    "DELETE FROM app_kv WHERE key = ?1",
+                    params![GD_NODES_FTS5_DIRTY_KV_KEY],
+                )?;
+            }
             tx.commit()?;
             Ok(())
         })();
@@ -454,9 +537,9 @@ impl Database {
                 "SQLite FTS5 trigram index unavailable; falling back to covering-index LIKE search: {}",
                 err
             );
-            if let Err(drop_err) = Self::drop_gd_nodes_fts5_triggers(conn) {
+            if let Err(drop_err) = Self::mark_gd_nodes_fts5_fallback(conn) {
                 tracing::warn!(
-                    "Failed to drop stale gd_nodes_fts triggers during LIKE fallback: {}",
+                    "Failed to drop stale gd_nodes_fts triggers or mark fallback dirty state: {}",
                     drop_err
                 );
             }

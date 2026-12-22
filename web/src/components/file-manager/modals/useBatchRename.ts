@@ -5,6 +5,7 @@ import type {
   FmEntry,
   FmRenameTemplateToken,
 } from '../../../types';
+import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
 import { getErrorMessage } from '../../../utils/error';
 import { DEFAULT_TEMPLATE_TOKENS } from './renameTemplateHelpers';
@@ -89,6 +90,37 @@ const initialBatchRenameState: BatchRenameState = {
   executing: false,
 };
 
+function isBatchRenameRuleDirty(rule: BatchRenameRuleState): boolean {
+  const defaults = initialBatchRenameState.rule;
+  if (
+    rule.mode !== defaults.mode ||
+    rule.find !== defaults.find ||
+    rule.replace !== defaults.replace ||
+    rule.useRegex !== defaults.useRegex ||
+    rule.caseSensitive !== defaults.caseSensitive ||
+    rule.includeExt !== defaults.includeExt ||
+    rule.prefix !== defaults.prefix ||
+    rule.suffix !== defaults.suffix ||
+    rule.trimStart !== defaults.trimStart ||
+    rule.trimEnd !== defaults.trimEnd ||
+    rule.title !== defaults.title ||
+    rule.season !== defaults.season ||
+    rule.epOffset !== defaults.epOffset ||
+    rule.epPad !== defaults.epPad ||
+    rule.keepTags !== defaults.keepTags ||
+    rule.episodeTpl !== defaults.episodeTpl ||
+    rule.startNum !== defaults.startNum ||
+    rule.step !== defaults.step ||
+    rule.seqTpl !== defaults.seqTpl
+  ) {
+    return true;
+  }
+  if (Object.values(rule.fieldOverrides).some((value) => value !== '')) {
+    return true;
+  }
+  return JSON.stringify(rule.templateTokens) !== JSON.stringify(defaults.templateTokens);
+}
+
 function batchRenameReducer(state: BatchRenameState, action: BatchRenameAction): BatchRenameState {
   switch (action.type) {
     case 'SET_RULE_FIELD':
@@ -112,6 +144,26 @@ function batchRenameReducer(state: BatchRenameState, action: BatchRenameAction):
     case 'EXECUTE_END':
       return { ...state, executing: false };
   }
+}
+
+function sanitizeNonNegativeInt(value: number | string, fallback: number, min = 0): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.trunc(n));
+}
+
+function sanitizeSignedInt(value: number | string, fallback: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.trunc(n);
+}
+
+function parseOptionalNonNegativeInt(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.trunc(n));
 }
 
 export function useBatchRename({
@@ -139,8 +191,16 @@ export function useBatchRename({
     dispatch({ type: 'SET_RULE_FIELD', field, value } as SetRuleFieldAction);
   };
 
-  const rule: FmBatchRenameRule = useMemo(
-    () => ({
+  const rule: FmBatchRenameRule = useMemo(() => {
+    const templateSeasonOverride = (ruleState.fieldOverrides.season ?? '')
+      .trim()
+      .replace(/^[sS]/, '');
+    const season =
+      ruleState.mode === 'template'
+        ? parseOptionalNonNegativeInt(templateSeasonOverride)
+        : parseOptionalNonNegativeInt(ruleState.season);
+
+    return {
       mode: ruleState.mode,
       find: ruleState.find,
       replace: ruleState.replace,
@@ -149,51 +209,59 @@ export function useBatchRename({
       include_ext: ruleState.includeExt,
       prefix: ruleState.prefix,
       suffix: ruleState.suffix,
-      trim_start: Number(ruleState.trimStart) || 0,
-      trim_end: Number(ruleState.trimEnd) || 0,
+      trim_start: sanitizeNonNegativeInt(ruleState.trimStart, 0),
+      trim_end: sanitizeNonNegativeInt(ruleState.trimEnd, 0),
       title: ruleState.title,
-      season: ruleState.season.trim() ? Number(ruleState.season) : null,
-      ep_offset: Number(ruleState.epOffset) || 0,
-      ep_pad: Number(ruleState.epPad) || 2,
+      season,
+      ep_offset: sanitizeSignedInt(ruleState.epOffset, 0),
+      ep_pad: sanitizeNonNegativeInt(ruleState.epPad, 2, 1),
       keep_tags: ruleState.keepTags,
-      start_num: Number(ruleState.startNum) || 1,
-      step: Math.max(1, Number(ruleState.step) || 1),
+      start_num: sanitizeNonNegativeInt(ruleState.startNum, 1, 0),
+      step: sanitizeNonNegativeInt(ruleState.step, 1, 1),
       template: ruleState.mode === 'episode' ? ruleState.episodeTpl : ruleState.seqTpl,
       template_tokens: ruleState.mode === 'template' ? ruleState.templateTokens : undefined,
       field_overrides: ruleState.mode === 'template' ? ruleState.fieldOverrides : undefined,
-    }),
-    [ruleState]
-  );
+    };
+  }, [ruleState]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     dispatch({ type: 'PREVIEW_START' });
     const timer = setTimeout(async () => {
+      if (controller.signal.aborted) return;
       try {
-        const res = await fileManagerApi.fmBatchRenamePreview({
-          medium,
-          drive_id: driveId,
-          items: items.map((it) => ({
-            id: it.id,
-            name: it.name,
-            is_dir: it.is_dir,
-            parent_id: it.parent_id,
-          })),
-          rule,
-        });
-        if (!cancelled) dispatch({ type: 'PREVIEW_SUCCESS', rows: res });
+        const res = await fileManagerApi.fmBatchRenamePreview(
+          {
+            medium,
+            drive_id: driveId,
+            items: items.map((it) => ({
+              id: it.id,
+              name: it.name,
+              is_dir: it.is_dir,
+              parent_id: it.parent_id,
+            })),
+            rule,
+          },
+          { signal: controller.signal }
+        );
+        if (!controller.signal.aborted) {
+          dispatch({ type: 'PREVIEW_SUCCESS', rows: res });
+        }
       } catch (e: unknown) {
-        if (!cancelled) dispatch({ type: 'PREVIEW_ERROR', error: getErrorMessage(e, '预览失败') });
+        if (!controller.signal.aborted && !isAbortError(e)) {
+          dispatch({ type: 'PREVIEW_ERROR', error: getErrorMessage(e, '预览失败') });
+        }
       }
     }, 180);
     return () => {
-      cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [medium, driveId, items, rule]);
 
   const conflictCount = rows.filter((r) => Boolean(r.conflict)).length;
   const changedCount = rows.filter((r) => r.changed).length;
+  const isDirty = useMemo(() => isBatchRenameRuleDirty(ruleState), [ruleState]);
 
   const handleExecute = async () => {
     if (executing || loading || Boolean(previewErr) || conflictCount > 0 || changedCount === 0) {
@@ -229,6 +297,7 @@ export function useBatchRename({
     loading,
     previewErr,
     executing,
+    isDirty,
     conflictCount,
     changedCount,
     setRuleField,

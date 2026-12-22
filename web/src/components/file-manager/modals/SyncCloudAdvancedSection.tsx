@@ -1,8 +1,10 @@
 import { useId } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { ArrowDown, ArrowUp, SlidersHorizontal } from 'lucide-react';
 import type { CloudLinkType, StrmMode } from '../../../types';
 import {
+  CollapsiblePanel,
   DisclosureButton,
+  DisclosureChevron,
   FieldInput,
   FieldSelect,
   FormField,
@@ -35,18 +37,11 @@ export function SyncCloudAdvancedSection({
             <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
             高级 STRM 与过滤参数（模式、链接格式、扩展名、最小体积、排除词）
           </span>
-          {state.showAdvanced ? (
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          )}
+          <DisclosureChevron expanded={state.showAdvanced} />
         </DisclosureButton>
 
-        {state.showAdvanced && (
-          <div
-            id={advancedPanelId}
-            className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800"
-          >
+        <CollapsiblePanel open={state.showAdvanced} id={advancedPanelId}>
+          <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800">
             <FormField label="STRM 模式">
               <FieldSelect
                 value={state.strmMode}
@@ -141,7 +136,7 @@ export function SyncCloudAdvancedSection({
               </label>
             </div>
           </div>
-        )}
+        </CollapsiblePanel>
       </div>
 
       {state.result && (
@@ -152,14 +147,14 @@ export function SyncCloudAdvancedSection({
             className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium border-b border-slate-200 dark:border-zinc-800 ${
               state.result.dry_run
                 ? 'bg-surface-subtle text-ink-primary font-medium'
-                : 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                : 'bg-surface-success/70 text-ink-success'
             }`}
           >
             <span>
               {state.result.dry_run ? '预演结果（未写入磁盘）' : '同步执行完成'} · 目标：
               {state.result.output_dir}
             </span>
-            <span className="inline-flex items-center gap-1 font-mono">
+            <span className="inline-flex items-center gap-1 font-mono tabular-nums">
               <span>
                 STRM +{state.result.strm_created}/~{state.result.strm_updated} · 元数据
               </span>

@@ -6,15 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### 修复
+- 为应用内更新管理器（`UpdateManager`）补充 RAII 运行态守卫与重启租约，避免并发更新或异常退出时状态残留。
+- 修正增量同步熔断阈值计算逻辑并加固本地挂载点探测，降低异常场景下的误熔断与漏检风险。
+- 统一云盘直链 URL 编解码实现并引入路径段安全前缀映射，修复同步与下游集成中的编码与路径边界不一致问题。
+
 ## [v0.3.3] - 2026-12-15
 
 ### 新增
-- **Telegram Rich Message 模板工作台全面升级**：支持 Bot API 10.1+ 富卡片（双列紧凑表、折叠 `<details>`、`language-diff` 变更块、`tg-time` 与内联封面图）、自定义模板库（新建/保存/复制/删除/切换）、全事件「底部按钮」可视化编辑器（含 Bot API 9.4 按钮配色与变量插值）、桌面/手机 360px 双端实时预览与标准 HTML 一键转译 Rich HTML。
-- **Emby 16:9 横版背景图与四级独立封面管线**：支持在「横版背景图 (16:9)」与「竖版海报 (2:3)」间切换；封面获取按本地 STRM 根目录邻近图 → 可选 TMDB API（v3 Key / v4 Token）→ Emby `Backdrop/Thumb/Primary` → Webhook 附件四级降级，降低对 Emby 刮削进度的依赖，并同步修复工作台实时测试无封面的问题。
-- **媒体规格与制作组自动解析**：从文件名与剧集目录提取画质、来源、视频编码、HDR/DoVi、音频（含 `TrueHD 7.1 Atmos`）、制作组（含 `@` 联合制作组与 `&` 字幕组）及中文字幕语言标签。
-- **文件管理流式下载与多格式打包**：支持单文件与多选直接下载、以及 `ZIP 无压缩归档`（自动启用 ZIP64 突破 4 GiB 限制并输出精确大小）、`TAR 原始归档`（支持 HTTP `Range 206` 多线程分片与断点续传）、`ZIP 标准压缩` 与 `TAR.GZ` 四种打包格式。
-- **企业微信通知升级**：重构自建应用与群机器人推送，支持自动选择图文卡片 / 彩色 Markdown / 纯文本模式、UTF-8 字节安全分段截断与实时预览。
-- **品牌图标重设计与 Debug 日志模式**：新增全新 StrmFlow 流光播放棱镜品牌图标与浏览器 Favicon；后端 `emit_log` 按 `off / error / warn / quiet / info / debug / trace` 及模块级 `EnvFilter` 精确过滤，新增 `GET/PUT /api/logs/level` 接口与「运行日志」一键 Debug 开关，并补齐全部 14 种同步触发模式的徽章与批次筛选。
+- 升级 Telegram Rich Message 模板工作台，支持 Bot API 10.1+ 富卡片（双列紧凑表、折叠 `<details>`、`language-diff` 变更块、`tg-time` 与内联封面图）、自定义模板库（新建/保存/复制/删除/切换）、全事件底部按钮可视化编辑器（含 Bot API 9.4 按钮配色与变量插值）、桌面与手机 360px 双端实时预览以及标准 HTML 一键转译 Rich HTML。
+- 新增 Emby 16:9 横版背景图与 2:3 竖版海报切换能力，并实现本地 STRM 根目录邻近图 → 可选 TMDB API（v3 Key / v4 Token）→ Emby `Backdrop/Thumb/Primary` → Webhook 附件四级封面降级管线，同时修复工作台实时测试无封面的问题。
+- 新增媒体规格与制作组自动解析，从文件名与剧集目录提取画质、来源、视频编码、HDR/DoVi、音频（含 `TrueHD 7.1 Atmos`）、制作组（含 `@` 联合制作组与 `&` 字幕组）及中文字幕语言标签。
+- 新增文件管理流式下载与多格式打包，支持单文件与多选直接下载，以及 `ZIP 无压缩归档`（自动启用 ZIP64 突破 4 GiB 限制并输出精确大小）、`TAR 原始归档`（支持 HTTP `Range 206` 多线程分片与断点续传）、`ZIP 标准压缩` 与 `TAR.GZ` 四种打包格式。
+- 重构企业微信自建应用与群机器人通知推送，支持自动选择图文卡片、彩色 Markdown 或纯文本模式、UTF-8 字节安全分段截断与实时预览。
+- 更新品牌图标与浏览器 Favicon；后端 `emit_log` 支持按 `off / error / warn / quiet / info / debug / trace` 与模块级 `EnvFilter` 精确过滤，新增 `GET/PUT /api/logs/level` 接口与「运行日志」一键 Debug 开关，并补齐全部 14 种同步触发模式的徽章与批次筛选。
 
 ### 修复
 - 修复文件下载与 `Range 206` 响应被全局 HTTP gzip 中间件二次压缩导致客户端大小未知或续传失败的问题，并放宽文件管理操作列宽度与右键菜单防重入。

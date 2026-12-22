@@ -955,7 +955,7 @@ async fn test_coordinator_workflow_semaphore_caps_event_and_cron_fanout() {
                 if db
                     .list_workflow_runs(&format!("wf_ev_cap_{}", i), 5)
                     .await
-                    .map(|r| !r.is_empty())
+                    .map(|r| r.iter().any(|run| run.status != "running"))
                     .unwrap_or(false)
                 {
                     done += 1;
@@ -1622,4 +1622,1028 @@ async fn test_dispatch_internal_event_gates_on_shutdown_and_drains_in_flight() {
         1,
         "dispatch_internal_event must not spawn workflows after shutdown"
     );
+}
+
+#[tokio::test]
+async fn test_workflow_sync_mount_drop_respects_stop_policy() {
+    use crate::models::{DriveRecord, SyncTask};
+
+    let (tmp_dir, db, coord) = make_test_coord("wf_sync_stop");
+    let mount_dir = tmp_dir.join("mount");
+    let strm_dir = tmp_dir.join("strm");
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_wf_stop".into(),
+        account_id: "acc_unused".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "WfStopDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let task: SyncTask = serde_json::from_value(json!({
+        "id": "task_wf_stop",
+        "name": "StopMountTask",
+        "enabled": true,
+        "drive_id": "drv_wf_stop",
+        "cloud_monitor_path": "/",
+        "cloud_monitor_folder_id": "",
+        "local_mount_root": mount_dir.to_string_lossy(),
+        "strm_output_dir": strm_dir.to_string_lossy(),
+        "strm_mode": "local",
+        "cloud_link_type": "custom",
+        "meta_download_source": "local_mount",
+        "conflict_policy": "keep_local",
+        "local_only_policy": "keep_local",
+        "mount_check_group_id": "missing_rule_stop",
+        "last_run_at": null,
+        "last_status": ""
+    }))
+    .unwrap();
+    db.upsert_task(&task).await.unwrap();
+
+    let mut sync_node = mk_node(
+        "inc",
+        "drive_incremental",
+        "Drive Sync",
+        json!({"drive_id": "drv_wf_stop", "dry_run": false}),
+    );
+    sync_node.on_error = WorkflowErrorPolicy::Stop;
+
+    let wf = WorkflowDefinition {
+        id: "wf_sync_stop_policy".into(),
+        name: "SyncStopPolicy".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            sync_node,
+            mk_node("downstream", "delay", "Downstream", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "inc"),
+            mk_edge("e2", "inc", "out", "downstream"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+
+    assert!(
+        rec.status == "partial" || rec.status == "failed",
+        "expected partial or failed run status, got {}",
+        rec.status
+    );
+    let inc_run = rec.node_runs.iter().find(|r| r.node_id == "inc").unwrap();
+    assert_eq!(inc_run.status, "failed");
+    assert!(inc_run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("掉盘检测规则"));
+    let ds_run = rec
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "downstream")
+        .unwrap();
+    assert_eq!(ds_run.status, "skipped");
+
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_workflow_sync_failure_respects_continue_policy_and_prev_errors_empty() {
+    use crate::models::SyncTask;
+
+    let (tmp_dir, db, coord) = make_test_coord("wf_sync_continue");
+    let media_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_sync_cont_media_{}",
+        Uuid::new_v4().simple()
+    ));
+    let mount_dir = media_dir.join("mount");
+    let strm_dir = media_dir.join("strm");
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::write(strm_dir.join("stale1.strm"), "/mount/stale1.mkv").unwrap();
+    std::fs::write(strm_dir.join("stale2.strm"), "/mount/stale2.mkv").unwrap();
+
+    let task: SyncTask = serde_json::from_value(json!({
+        "id": "task_wf_cont",
+        "name": "ContinueCircuitTask",
+        "enabled": true,
+        "drive_id": "",
+        "cloud_monitor_path": "/",
+        "cloud_monitor_folder_id": "",
+        "local_mount_root": mount_dir.to_string_lossy(),
+        "strm_output_dir": strm_dir.to_string_lossy(),
+        "strm_mode": "local",
+        "cloud_link_type": "custom",
+        "meta_download_source": "local_mount",
+        "conflict_policy": "keep_local",
+        "local_only_policy": "keep_local",
+        "circuit_breaker_enabled": true,
+        "max_delete_count": 1,
+        "max_delete_ratio": 0.5,
+        "last_run_at": null,
+        "last_status": ""
+    }))
+    .unwrap();
+    db.upsert_task(&task).await.unwrap();
+
+    let mut sync_node = mk_node(
+        "sync",
+        "task_sync",
+        "Full Local Sync",
+        json!({"task_id": "task_wf_cont", "mode": "full_local", "dry_run": false}),
+    );
+    sync_node.on_error = WorkflowErrorPolicy::Continue;
+
+    let wf = WorkflowDefinition {
+        id: "wf_sync_continue_policy".into(),
+        name: "SyncContinuePolicy".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            sync_node,
+            mk_node(
+                "cond",
+                "condition",
+                "Check Prev Ok",
+                json!({"rule": "prev_errors_empty"}),
+            ),
+            mk_node("on_ok", "delay", "On Ok", json!({"seconds": 0})),
+            mk_node("on_err", "delay", "On Err", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "sync"),
+            mk_edge("e2", "sync", "out", "cond"),
+            mk_edge("e3", "cond", "true", "on_ok"),
+            mk_edge("e4", "cond", "false", "on_err"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+
+    assert_eq!(rec.status, "partial");
+    let sync_run = rec.node_runs.iter().find(|r| r.node_id == "sync").unwrap();
+    assert_eq!(sync_run.status, "failed");
+    assert!(sync_run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("触发删除熔断保护"));
+
+    let cond_run = rec.node_runs.iter().find(|r| r.node_id == "cond").unwrap();
+    assert_eq!(cond_run.status, "success");
+    assert_eq!(cond_run.branch_taken.as_deref(), Some("false"));
+
+    let on_ok_run = rec.node_runs.iter().find(|r| r.node_id == "on_ok").unwrap();
+    assert_eq!(on_ok_run.status, "skipped");
+    let on_err_run = rec
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "on_err")
+        .unwrap();
+    assert_eq!(on_err_run.status, "success");
+
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&media_dir);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_dag_rclone_refresh_failure_respects_stop_and_continue_policies() {
+    use axum::{http::StatusCode, routing::post, Router};
+
+    let downstream_hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/vfs/refresh",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "rclone failed") }),
+        )
+        .route(
+            "/downstream",
+            post({
+                let hits = downstream_hits.clone();
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_rclone_dag_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let mut app_cfg = db.load_config().unwrap();
+    app_cfg.rclone_targets.push(crate::models::RcloneTarget {
+        id: "rc_dag".into(),
+        name: "DagRC".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 10,
+        wait_sync: true,
+        mappings: vec![],
+        regex_mappings: vec![],
+    });
+    db.save_config(&app_cfg).await.unwrap();
+
+    let downstream_url = format!("http://{}/downstream", addr);
+    let build_wf = |id: &str, policy: WorkflowErrorPolicy| {
+        let mut rc_node = mk_node("rc", "rclone_refresh", "Refresh Rclone", json!({}));
+        rc_node.on_error = policy;
+        WorkflowDefinition {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes: vec![
+                mk_node("trig", "trigger_manual", "Manual", json!({})),
+                rc_node,
+                mk_node(
+                    "down",
+                    "http_request",
+                    "Downstream",
+                    json!({"url": downstream_url, "method": "POST"}),
+                ),
+            ],
+            edges: vec![
+                mk_edge("e1", "trig", "out", "rc"),
+                mk_edge("e2", "rc", "out", "down"),
+            ],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    };
+
+    let wf_stop = build_wf("wf_rc_stop", WorkflowErrorPolicy::Stop);
+    db.upsert_workflow(&wf_stop).await.unwrap();
+    let rec_stop = execute_workflow(&coord, &wf_stop, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_stop.status, "partial");
+    let rc_stop = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "rc")
+        .unwrap();
+    assert_eq!(rc_stop.status, "failed");
+    assert!(rc_stop.error.as_deref().unwrap_or("").contains("DagRC"));
+    let down_stop = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "down")
+        .unwrap();
+    assert_eq!(down_stop.status, "skipped");
+    assert_eq!(downstream_hits.load(Ordering::SeqCst), 0);
+
+    let wf_cont = build_wf("wf_rc_continue", WorkflowErrorPolicy::Continue);
+    db.upsert_workflow(&wf_cont).await.unwrap();
+    let rec_cont = execute_workflow(&coord, &wf_cont, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_cont.status, "partial");
+    let down_cont = rec_cont
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "down")
+        .unwrap();
+    assert_eq!(down_cont.status, "success");
+    assert_eq!(downstream_hits.load(Ordering::SeqCst), 1);
+
+    let wf_only_rc = WorkflowDefinition {
+        id: "wf_rc_only".into(),
+        name: "Only RC".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![mk_node("rc", "rclone_refresh", "Refresh Rclone", json!({}))],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf_only_rc).await.unwrap();
+    let rec_failed = execute_workflow(&coord, &wf_only_rc, "Manual", vec!["rc".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_failed.status, "failed");
+
+    server.abort();
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_dag_notify_message_failure_respects_stop_and_continue_policies() {
+    use axum::{http::StatusCode, routing::post, Router};
+
+    let downstream_hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/notify-fail",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "notify failed") }),
+        )
+        .route(
+            "/downstream",
+            post({
+                let hits = downstream_hits.clone();
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_notify_dag_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let mut app_cfg = db.load_config().unwrap();
+    app_cfg.custom_notify.enabled = true;
+    app_cfg.custom_notify.url = format!("http://{}/notify-fail", addr);
+    db.save_config(&app_cfg).await.unwrap();
+
+    let downstream_url = format!("http://{}/downstream", addr);
+    let build_wf = |id: &str, policy: WorkflowErrorPolicy| {
+        let mut nt_node = mk_node(
+            "nt",
+            "notify_message",
+            "Notify",
+            json!({"title": "WF Alert", "body": "Done"}),
+        );
+        nt_node.on_error = policy;
+        WorkflowDefinition {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes: vec![
+                mk_node("trig", "trigger_manual", "Manual", json!({})),
+                nt_node,
+                mk_node(
+                    "down",
+                    "http_request",
+                    "Downstream",
+                    json!({"url": downstream_url, "method": "POST"}),
+                ),
+            ],
+            edges: vec![
+                mk_edge("e1", "trig", "out", "nt"),
+                mk_edge("e2", "nt", "out", "down"),
+            ],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    };
+
+    let wf_stop = build_wf("wf_nt_stop", WorkflowErrorPolicy::Stop);
+    db.upsert_workflow(&wf_stop).await.unwrap();
+    let rec_stop = execute_workflow(&coord, &wf_stop, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_stop.status, "partial");
+    let nt_stop = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "nt")
+        .unwrap();
+    assert_eq!(nt_stop.status, "failed");
+    assert!(nt_stop
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("自定义通知发送失败"));
+    let down_stop = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "down")
+        .unwrap();
+    assert_eq!(down_stop.status, "skipped");
+    assert_eq!(downstream_hits.load(Ordering::SeqCst), 0);
+
+    let wf_cont = build_wf("wf_nt_continue", WorkflowErrorPolicy::Continue);
+    db.upsert_workflow(&wf_cont).await.unwrap();
+    let rec_cont = execute_workflow(&coord, &wf_cont, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_cont.status, "partial");
+    let down_cont = rec_cont
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "down")
+        .unwrap();
+    assert_eq!(down_cont.status, "success");
+    assert_eq!(downstream_hits.load(Ordering::SeqCst), 1);
+
+    let wf_only_nt = WorkflowDefinition {
+        id: "wf_nt_only".into(),
+        name: "Only Notify".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![mk_node(
+            "nt",
+            "notify_message",
+            "Notify",
+            json!({"title": "WF Alert", "body": "Done"}),
+        )],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf_only_nt).await.unwrap();
+    let rec_failed = execute_workflow(&coord, &wf_only_nt, "Manual", vec!["nt".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_failed.status, "failed");
+
+    server.abort();
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_workflow_concurrent_shutdown_drain_cancels_long_delay() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("shutdown_drain_race.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx);
+
+    let wf = WorkflowDefinition {
+        id: "wf_shutdown_long_delay".into(),
+        name: "ShutdownLongDelay".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            mk_node("wait", "delay", "HourDelay", json!({"seconds": 3600})),
+            mk_node("after", "delay", "AfterDelay", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "wait"),
+            mk_edge("e2", "wait", "out", "after"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    // Race workflow startup directly against shutdown broadcast and drain.
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let coord_run = coord.clone();
+    let wf_run = wf.clone();
+    let barrier_run = Arc::clone(&barrier);
+    let wf_handle = tokio::spawn(async move {
+        barrier_run.wait().await;
+        execute_workflow(
+            &coord_run,
+            &wf_run,
+            "Manual",
+            vec!["trig".into()],
+            json!({}),
+        )
+        .await
+    });
+
+    barrier.wait().await;
+    let t_shutdown = Instant::now();
+    shutdown_tx.send(true).unwrap();
+    let drained = coord.shutdown_drain(Duration::from_secs(1)).await;
+    let wf_res = tokio::time::timeout(Duration::from_secs(1), wf_handle)
+        .await
+        .expect("workflow racing with shutdown_drain must finish within 1 second")
+        .unwrap();
+
+    assert!(drained, "shutdown_drain must complete within 1 second");
+    assert!(t_shutdown.elapsed() < Duration::from_secs(1));
+    match wf_res {
+        Ok(rec) => assert_eq!(rec.status, "cancelled"),
+        Err(err) => assert!(
+            err.to_string().contains("服务正在关闭"),
+            "unexpected error during shutdown race: {}",
+            err
+        ),
+    }
+    assert!(!coord.has_active_work());
+    assert!(coord.try_mark_workflow_running(&wf.id));
+    coord.unmark_workflow_running(&wf.id);
+
+    // Starting a workflow after shutdown must be rejected atomically without registering a job.
+    let post_shutdown_err = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .expect_err("workflow must be rejected after shutdown");
+    assert!(post_shutdown_err.to_string().contains("服务正在关闭"));
+    assert!(!coord.has_active_work());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_finalize_run_record_logs_sqlite_write_failure_and_downgrades_success() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("finalize_write_fail.db");
+    let db = Database::open(&db_path).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let wf = WorkflowDefinition {
+        id: "wf_sqlite_fail".into(),
+        name: "FinalizeWriteFail".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            mk_node("ok", "delay", "QuickDelay", json!({"seconds": 0})),
+        ],
+        edges: vec![mk_edge("e1", "trig", "out", "ok")],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    // Inject a deterministic SQLite write failure on workflow_runs inserts.
+    let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+    raw_conn
+        .execute_batch(
+            "CREATE TRIGGER fail_workflow_runs_insert
+             BEFORE INSERT ON workflow_runs
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected sqlite write failure');
+             END;",
+        )
+        .unwrap();
+    drop(raw_conn);
+
+    coord.clear_buffered_logs();
+    let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec.status, "success");
+
+    let logs = coord.get_buffered_logs();
+    let persist_err_log = logs.iter().find(|ev| {
+        ev.level == "ERROR"
+            && ev.scope == "Workflow"
+            && ev.message.contains(&wf.name)
+            && ev.message.contains(&rec.id)
+            && ev.message.contains("injected sqlite write failure")
+    });
+    assert!(
+        persist_err_log.is_some(),
+        "expected ERROR log naming workflow, run_id, and SQLite error; got: {:?}",
+        logs
+    );
+    assert!(
+        !logs
+            .iter()
+            .any(|ev| ev.level == "SUCCESS" && ev.message.contains(&wf.name)),
+        "must not emit SUCCESS completion log when persistence failed; got: {:?}",
+        logs
+    );
+    assert!(
+        logs.iter().any(|ev| {
+            ev.level == "WARN"
+                && ev.scope == "Workflow"
+                && ev.message.contains(&wf.name)
+                && ev.message.contains("执行结束")
+        }),
+        "expected downgraded WARN completion log; got: {:?}",
+        logs
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_dispatchers_silence_duplicate_skips_and_log_invalid_dag() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("dispatch_dag_faults.db")).unwrap();
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx.clone());
+
+    let valid_wf = WorkflowDefinition {
+        id: "wf_dup_skip".into(),
+        name: "DuplicateSkipWF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node(
+                "ev",
+                "trigger_event",
+                "Event",
+                json!({ "event_type": "task_completed" }),
+            ),
+            mk_node("cr", "trigger_cron", "Cron", json!({ "cron": "* * * * *" })),
+        ],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&valid_wf).await.unwrap();
+
+    // Reserve the workflow run lock so both dispatchers encounter an expected duplicate-run skip.
+    let run_guard = coord
+        .try_reserve_workflow_run(&valid_wf.id)
+        .expect("workflow run guard should be available");
+    coord.clear_buffered_logs();
+
+    dispatch_internal_event(
+        coord.clone(),
+        "task_completed",
+        None,
+        None,
+        json!({ "source": "dup_test" }),
+    );
+    assert!(coord.drain_background_tasks(Duration::from_secs(2)).await);
+
+    let mut fired_minutes = HashMap::new();
+    let mut cron_tasks = tokio::task::JoinSet::new();
+    tick_cron_workflows(&coord, &mut fired_minutes, &shutdown_rx, &mut cron_tasks).await;
+    while cron_tasks.join_next().await.is_some() {}
+
+    let dup_logs = coord.get_buffered_logs();
+    assert!(
+        !dup_logs.iter().any(|ev| ev.level == "ERROR"),
+        "duplicate-run skips must remain quiet; got: {:?}",
+        dup_logs
+    );
+    drop(run_guard);
+
+    // Replace with a cyclic DAG so both dispatchers encounter an unexpected validation failure.
+    db.delete_workflow(&valid_wf.id).await.unwrap();
+    let cyclic_wf = WorkflowDefinition {
+        id: "wf_cyclic_dispatch".into(),
+        name: "CyclicDispatchWF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node(
+                "ev",
+                "trigger_event",
+                "Event",
+                json!({ "event_type": "task_completed" }),
+            ),
+            mk_node("cr", "trigger_cron", "Cron", json!({ "cron": "* * * * *" })),
+        ],
+        edges: vec![
+            mk_edge("e1", "ev", "out", "cr"),
+            mk_edge("e2", "cr", "out", "ev"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&cyclic_wf).await.unwrap();
+
+    coord.clear_buffered_logs();
+    dispatch_internal_event(coord.clone(), "task_completed", None, None, json!({}));
+    assert!(coord.drain_background_tasks(Duration::from_secs(2)).await);
+    let event_dag_logs = coord.get_buffered_logs();
+    assert!(
+        event_dag_logs.iter().any(|ev| {
+            ev.level == "ERROR"
+                && ev.scope == "Workflow"
+                && ev.message.contains("CyclicDispatchWF")
+                && ev.message.contains("循环连线")
+        }),
+        "expected event dispatcher ERROR log for cyclic DAG; got: {:?}",
+        event_dag_logs
+    );
+
+    coord.clear_buffered_logs();
+    fired_minutes.clear();
+    tick_cron_workflows(&coord, &mut fired_minutes, &shutdown_rx, &mut cron_tasks).await;
+    while cron_tasks.join_next().await.is_some() {}
+    let cron_dag_logs = coord.get_buffered_logs();
+    assert!(
+        cron_dag_logs.iter().any(|ev| {
+            ev.level == "ERROR"
+                && ev.scope == "Workflow"
+                && ev.message.contains("CyclicDispatchWF")
+                && ev.message.contains("循环连线")
+        }),
+        "expected cron dispatcher ERROR log for cyclic DAG; got: {:?}",
+        cron_dag_logs
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_dispatchers_log_sqlite_read_failures() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("dispatch_db_read_fault.db");
+    let db = Database::open(&db_path).unwrap();
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx.clone());
+
+    // Drop the workflows table to inject a SQLite read failure into list_workflows().
+    let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+    raw_conn.execute_batch("DROP TABLE workflows;").unwrap();
+    drop(raw_conn);
+
+    coord.clear_buffered_logs();
+    dispatch_internal_event(coord.clone(), "task_completed", None, None, json!({}));
+    assert!(coord.drain_background_tasks(Duration::from_secs(2)).await);
+    let event_db_logs = coord.get_buffered_logs();
+    assert!(
+        event_db_logs.iter().any(|ev| {
+            ev.level == "ERROR"
+                && ev.scope == "Workflow"
+                && ev.message.contains("加载工作流列表失败")
+        }),
+        "expected event dispatcher ERROR log for SQLite read failure; got: {:?}",
+        event_db_logs
+    );
+
+    coord.clear_buffered_logs();
+    let mut fired_minutes = HashMap::new();
+    let mut cron_tasks = tokio::task::JoinSet::new();
+    tick_cron_workflows(&coord, &mut fired_minutes, &shutdown_rx, &mut cron_tasks).await;
+    while cron_tasks.join_next().await.is_some() {}
+    let cron_db_logs = coord.get_buffered_logs();
+    assert!(
+        cron_db_logs.iter().any(|ev| {
+            ev.level == "ERROR"
+                && ev.scope == "Workflow"
+                && ev.message.contains("定时调度加载工作流列表失败")
+        }),
+        "expected cron dispatcher ERROR log for SQLite read failure; got: {:?}",
+        cron_db_logs
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_workflow_checkpointing_and_startup_recovery_preserves_node_runs() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("wf_crash_recovery.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let wf = WorkflowDefinition {
+        id: "wf_crash_recovery".into(),
+        name: "Crash Recovery WF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            mk_node("slow", "delay", "LongDelay", json!({"seconds": 60})),
+        ],
+        edges: vec![mk_edge("e1", "trig", "out", "slow")],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    let coord_run = coord.clone();
+    let wf_run = wf.clone();
+    let handle = tokio::spawn(async move {
+        execute_workflow(
+            &coord_run,
+            &wf_run,
+            "Manual",
+            vec!["trig".into()],
+            json!({}),
+        )
+        .await
+    });
+
+    // Wait until the trigger node finishes and is checkpointed to SQLite while the delay node is still running.
+    let checkpointed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let runs = db.list_workflow_runs(&wf.id, 5).await.unwrap();
+            if let Some(run) = runs.first() {
+                if run.status == "running"
+                    && run
+                        .node_runs
+                        .iter()
+                        .any(|nr| nr.node_id == "trig" && nr.status == "success")
+                {
+                    return run.clone();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("expected running checkpoint with completed trigger node before crash");
+
+    // Simulate an abrupt process kill by aborting the executor task.
+    handle.abort();
+    let _ = handle.await;
+
+    let before_recovery = db.list_workflow_runs(&wf.id, 5).await.unwrap();
+    assert_eq!(before_recovery.len(), 1);
+    assert_eq!(before_recovery[0].id, checkpointed.id);
+    assert_eq!(before_recovery[0].status, "running");
+    assert!(before_recovery[0]
+        .node_runs
+        .iter()
+        .any(|nr| nr.node_id == "trig" && nr.status == "success"));
+
+    let report = db.recover_interrupted_workflow_runs().await.unwrap();
+    assert_eq!(report.interrupted_runs, 1);
+    assert_eq!(report.updated_workflows, 1);
+
+    let after_recovery = db.list_workflow_runs(&wf.id, 5).await.unwrap();
+    assert_eq!(after_recovery.len(), 1);
+    assert_eq!(after_recovery[0].id, checkpointed.id);
+    assert_eq!(after_recovery[0].status, "interrupted");
+    assert!(after_recovery[0]
+        .node_runs
+        .iter()
+        .any(|nr| nr.node_id == "trig" && nr.status == "success"));
+
+    let saved_wf = db.get_workflow(&wf.id).await.unwrap().unwrap();
+    assert!(saved_wf.last_run_at.is_some());
+    assert!(
+        saved_wf.last_status.starts_with("interrupted:"),
+        "expected interrupted parent last_status, got: {}",
+        saved_wf.last_status
+    );
+
+    // Repeating startup recovery must be idempotent.
+    let second_report = db.recover_interrupted_workflow_runs().await.unwrap();
+    assert_eq!(second_report.interrupted_runs, 0);
+    assert_eq!(second_report.updated_workflows, 0);
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_finalize_workflow_run_rolls_back_atomically_on_workflow_update_failure() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("finalize_atomic_rollback.db");
+    let db = Database::open(&db_path).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let wf = WorkflowDefinition {
+        id: "wf_atomic_rollback".into(),
+        name: "AtomicRollbackWF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            mk_node("ok", "delay", "QuickDelay", json!({"seconds": 0})),
+        ],
+        edges: vec![mk_edge("e1", "trig", "out", "ok")],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    // Fail the parent workflow UPDATE inside finalize_workflow_run while allowing workflow_runs writes.
+    let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+    raw_conn
+        .execute_batch(
+            "CREATE TRIGGER fail_workflows_update
+             BEFORE UPDATE ON workflows
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected workflows update failure');
+             END;",
+        )
+        .unwrap();
+    drop(raw_conn);
+
+    coord.clear_buffered_logs();
+    let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec.status, "success");
+
+    let logs = coord.get_buffered_logs();
+    assert!(
+        logs.iter().any(|ev| {
+            ev.level == "ERROR"
+                && ev.scope == "Workflow"
+                && ev.message.contains(&rec.id)
+                && ev.message.contains("injected workflows update failure")
+        }),
+        "expected ERROR log on atomic finalization rollback; got: {:?}",
+        logs
+    );
+
+    // Because finalize_workflow_run ran in one immediate transaction, the run row must remain at its prior checkpointed status rather than committing success without updating workflows.
+    let runs = db.list_workflow_runs(&wf.id, 5).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "running");
+
+    coord.shutdown_log_writer().await;
 }

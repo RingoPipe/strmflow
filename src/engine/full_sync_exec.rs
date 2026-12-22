@@ -11,7 +11,7 @@ use crate::metadata_transfer::{
     MetaUploadItem, MetaUploadOptions, MetaWritePool, MetadataTransferPipeline,
 };
 use crate::models::*;
-use crate::path_utils::norm_slash_path;
+use crate::path_utils::{norm_slash_path, PathLookupSet};
 use crate::strm::*;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
@@ -110,7 +110,15 @@ pub(super) struct PreloadedSubtree {
 struct FullSyncSnapshot {
     maybe_drive: Option<DriveRecord>,
     maybe_acc: Option<GoogleAccount>,
+    snapshot_start_page_token: Option<String>,
     preloaded_subtrees: Vec<Option<PreloadedSubtree>>,
+}
+
+struct RebuiltExpectedSets {
+    expected_strm_paths: PathLookupSet,
+    expected_meta_paths: PathLookupSet,
+    folder_id_entries: HashMap<String, Option<String>>,
+    cancelled: bool,
 }
 
 struct FullSyncRunState {
@@ -118,8 +126,8 @@ struct FullSyncRunState {
     was_cancelled: bool,
     scanned_entries_total: usize,
     last_progress_report: Instant,
-    expected_strm_paths: HashSet<PathBuf>,
-    expected_meta_paths: HashSet<PathBuf>,
+    expected_strm_paths: PathLookupSet,
+    expected_meta_paths: PathLookupSet,
     downstream_events: Vec<DownstreamChangeEvent>,
     extra_broadcasts: Vec<PendingBroadcast>,
     scanned_roots: Vec<(PathBuf, String)>,
@@ -144,8 +152,8 @@ struct FullLocalScanOutcome {
     sample_actions: Vec<String>,
     errors: Vec<String>,
     downstream_events: Vec<DownstreamChangeEvent>,
-    expected_strm_paths: HashSet<PathBuf>,
-    expected_meta_paths: HashSet<PathBuf>,
+    expected_strm_paths: PathLookupSet,
+    expected_meta_paths: PathLookupSet,
 }
 
 struct SubtreeDuplicateIndex {
@@ -167,24 +175,24 @@ struct FullTreeReconcileOutcome {
     sample_actions: Vec<String>,
     errors: Vec<String>,
     downstream_events: Vec<DownstreamChangeEvent>,
-    expected_strm_paths: HashSet<PathBuf>,
-    expected_meta_paths: HashSet<PathBuf>,
+    expected_strm_paths: PathLookupSet,
+    expected_meta_paths: PathLookupSet,
     pending_meta_dls: Vec<PendingMetaDl>,
     pending_oversized_meta: Vec<PendingOversizedMetaItem>,
     pending_meta_ups: Vec<MetaUploadItem>,
 }
 
-struct LocalOnlyMetaItem {
-    local_path: PathBuf,
-    rel_path: String,
-    ext: String,
-    cloud_path: String,
+pub(super) struct LocalOnlyMetaItem {
+    pub(super) local_path: PathBuf,
+    pub(super) rel_path: String,
+    pub(super) ext: String,
+    pub(super) cloud_path: String,
 }
 
-struct OrphanScanResult {
-    expected_strm_count: usize,
-    stale_strms: Vec<(PathBuf, PathBuf)>,
-    local_only_metas: Vec<LocalOnlyMetaItem>,
+pub(super) struct OrphanScanResult {
+    pub(super) expected_strm_count: usize,
+    pub(super) stale_strms: Vec<(PathBuf, PathBuf)>,
+    pub(super) local_only_metas: Vec<LocalOnlyMetaItem>,
 }
 
 struct FullSyncRunCtx<'a> {
@@ -347,8 +355,8 @@ impl SyncCoordinator {
             was_cancelled: false,
             scanned_entries_total: 0,
             last_progress_report: Instant::now(),
-            expected_strm_paths: HashSet::new(),
-            expected_meta_paths: HashSet::new(),
+            expected_strm_paths: PathLookupSet::new(),
+            expected_meta_paths: PathLookupSet::new(),
             downstream_events: Vec::new(),
             extra_broadcasts: Vec::new(),
             scanned_roots: Vec::new(),
@@ -389,7 +397,7 @@ impl SyncCoordinator {
             None
         };
         if !dry_run {
-            tokio::fs::create_dir_all(&base_strm_root).await?;
+            crate::path_utils::create_dir_all_inheriting_perms_async(&base_strm_root).await?;
         }
 
         let rules = FullSyncRules::from_task(&task);
@@ -427,63 +435,93 @@ impl SyncCoordinator {
         )
         .await?;
 
-        // Release `strm_dir_locks` before slow mapping metadata transfers, and execute them
-        // before orphan cleanup so cancelling mid-transfer skips orphan deletion and circuit breaker.
-        drop(fs_guard.take());
+        // Keep `strm_dir_locks` held when no mapping metadata transfers are queued so routine
+        // runs enter orphan cleanup without an unnecessary lock release and re-acquisition gap.
+        let has_deferred_meta_transfers =
+            !state.pending_meta_dls.is_empty() || !state.pending_overwrite_meta_ups.is_empty();
+        let mut released_fs_guard = false;
+        if has_deferred_meta_transfers && !dry_run && !state.was_cancelled {
+            // Release `strm_dir_locks` before slow mapping metadata transfers, and execute them
+            // before orphan cleanup so cancelling mid-transfer skips orphan deletion and circuit breaker.
+            released_fs_guard = fs_guard.take().is_some();
 
-        self.execute_deferred_full_sync_mapping_meta_transfers(
-            &task,
-            &run_ctx,
-            &base_strm_root,
-            &task_strm_roots,
-            &snapshot,
-            &mut state,
-        )
-        .await?;
+            self.execute_deferred_full_sync_mapping_meta_transfers(
+                &task,
+                &run_ctx,
+                &base_strm_root,
+                &task_strm_roots,
+                &snapshot,
+                &mut state,
+            )
+            .await?;
+        }
 
         if task_ctrl.is_cancelled() {
             state.was_cancelled = true;
         }
 
-        let mut fs_guard = if !dry_run
-            && !drive_lock_held
-            && !state.was_cancelled
-            && !task_strm_roots.is_empty()
-        {
+        if released_fs_guard && !state.was_cancelled {
             match self
                 .lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&task_ctrl))
                 .await
             {
-                Ok(guard) => Some(guard),
+                Ok(guard) => {
+                    fs_guard = Some(guard);
+                }
                 Err(_) if task_ctrl.is_cancelled() => {
                     state.was_cancelled = true;
-                    None
                 }
                 Err(e) => return Err(e),
             }
-        } else {
-            None
-        };
+        }
+
+        if released_fs_guard
+            && !dry_run
+            && !state.was_cancelled
+            && mode != SyncTriggerMode::FullLocal
+        {
+            self.refresh_expected_sets_if_token_drifted(
+                &task,
+                &run_ctx,
+                &base_strm_root,
+                &mappings,
+                &mut snapshot,
+                &mut state,
+            )
+            .await?;
+        }
 
         let orphans = self
             .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
             .await?;
-        self.execute_or_guard_orphan_strms(
-            &task,
-            &run_ctx,
-            orphans.expected_strm_count,
-            orphans.stale_strms,
-            &mut state,
-        )
-        .await?;
+        let mut pending_approval = self
+            .execute_or_guard_orphan_strms(
+                &task,
+                &run_ctx,
+                orphans.expected_strm_count,
+                orphans.stale_strms,
+                &mut state,
+            )
+            .await?;
         self.reconcile_local_only_metadata(
             &task,
             &run_ctx,
             &snapshot,
             orphans.local_only_metas,
+            &mut pending_approval,
             &mut state,
         )
         .await?;
+        if let Some((batch, trigger_reason)) = pending_approval {
+            self.persist_full_sync_pending_approval(
+                &task,
+                &run_ctx,
+                batch,
+                trigger_reason,
+                &mut state,
+            )
+            .await?;
+        }
 
         // Release `strm_dir_locks` before uploading local-only metadata.
         drop(fs_guard.take());
@@ -707,6 +745,7 @@ impl SyncCoordinator {
         } else {
             None
         };
+        let mut snapshot_start_page_token = None;
         let mut preloaded_subtrees: Vec<Option<PreloadedSubtree>> =
             Vec::with_capacity(mappings.len());
         if !is_full_local {
@@ -722,6 +761,7 @@ impl SyncCoordinator {
                     drive.drive_name
                 );
             }
+            snapshot_start_page_token = Some(drive.start_page_token.clone());
             let active_overlay = window_overlay.and_then(|(exp_tok, ov)| {
                 if drive.start_page_token == *exp_tok {
                     Some(ov)
@@ -746,7 +786,190 @@ impl SyncCoordinator {
         Ok(FullSyncSnapshot {
             maybe_drive,
             maybe_acc,
+            snapshot_start_page_token,
             preloaded_subtrees,
+        })
+    }
+
+    /// Re-verifies `gd_drives.start_page_token` after re-acquiring `strm_dir_locks` following
+    /// deferred metadata transfers. Preserves strict `strm_dir_locks -> drive_locks` ordering and
+    /// reads only local SQLite state to rebuild expected STRM/metadata sets on token drift.
+    async fn refresh_expected_sets_if_token_drifted(
+        &self,
+        task: &SyncTask,
+        ctx: &FullSyncRunCtx<'_>,
+        base_strm_root: &Path,
+        mappings: &[TaskFolderMapping],
+        snapshot: &mut FullSyncSnapshot,
+        state: &mut FullSyncRunState,
+    ) -> Result<()> {
+        if ctx.drive_lock_held || task.drive_id.is_empty() {
+            return Ok(());
+        }
+        let Some(snapshot_token) = snapshot.snapshot_start_page_token.clone() else {
+            return Ok(());
+        };
+
+        let drive_lock = self.lock_for_drive(&task.drive_id);
+        let refreshed = {
+            let _drive_guard = match lock_mutex_cancellable(&drive_lock, Some(ctx.task_ctrl)).await
+            {
+                Ok(guard) => guard,
+                Err(_) if ctx.task_ctrl.is_cancelled() => {
+                    state.was_cancelled = true;
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            let did = task.drive_id.clone();
+            let snap_tok = snapshot_token.clone();
+            let mappings_owned = mappings.to_vec();
+            self.db
+                .run_blocking(move |db| {
+                    Self::reload_subtrees_on_token_drift_blocking(
+                        &db,
+                        &did,
+                        &snap_tok,
+                        &mappings_owned,
+                    )
+                })
+                .await?
+        };
+
+        let Some((current_drive, reloaded_subtrees)) = refreshed else {
+            return Ok(());
+        };
+
+        let new_token = current_drive.start_page_token.clone();
+        tracing::info!(
+            task_id = %task.id,
+            drive_id = %current_drive.drive_id,
+            snapshot_token = %snapshot_token,
+            current_token = %new_token,
+            "Drive start_page_token drifted during full sync metadata transfer; rebuilding expected path sets from SQLite"
+        );
+
+        let base_root_owned = base_strm_root.to_path_buf();
+        let mappings_owned = mappings.to_vec();
+        let rules_owned = ctx.rules.clone();
+        let skip_bdmv = task.skip_bdmv_fragments;
+        let ctrl_owned = ctx.task_ctrl.clone();
+        let rebuilt = tokio::task::spawn_blocking(move || {
+            Self::rebuild_expected_sets_blocking(
+                &base_root_owned,
+                &mappings_owned,
+                &reloaded_subtrees,
+                &rules_owned,
+                skip_bdmv,
+                &ctrl_owned,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("重建期望路径集合任务异常: {}", e))??;
+
+        if rebuilt.cancelled {
+            state.was_cancelled = true;
+            return Ok(());
+        }
+
+        state.expected_strm_paths = rebuilt.expected_strm_paths;
+        state.expected_meta_paths = rebuilt.expected_meta_paths;
+        for (cloud_dir, folder_id) in rebuilt.folder_id_entries {
+            state.folder_id_cache.entry(cloud_dir).or_insert(folder_id);
+        }
+        snapshot.snapshot_start_page_token = Some(new_token);
+        snapshot.maybe_drive = Some(current_drive);
+        Ok(())
+    }
+
+    fn reload_subtrees_on_token_drift_blocking(
+        db: &BlockingReadDb,
+        did: &str,
+        snapshot_token: &str,
+        mappings: &[TaskFolderMapping],
+    ) -> Result<Option<(DriveRecord, Vec<PreloadedSubtree>)>> {
+        let Some(current_drive) = db.get_drive(did)? else {
+            return Ok(None);
+        };
+        if current_drive.start_page_token == snapshot_token {
+            return Ok(None);
+        }
+        if current_drive.total_nodes == 0 {
+            bail!(
+                "网盘 '{}' 本地目录树已被清空，已中止孤儿清理以防止误删",
+                current_drive.drive_name
+            );
+        }
+        let mut subtrees = Vec::with_capacity(mappings.len());
+        for m in mappings {
+            let root_folder_id = Self::resolve_mapping_root_folder_id(db, &current_drive, m, None)?;
+            let items =
+                db.list_subtree_files_with_rel_path(&current_drive.drive_id, &root_folder_id)?;
+            subtrees.push(PreloadedSubtree {
+                root_folder_id,
+                items,
+            });
+        }
+        Ok(Some((current_drive, subtrees)))
+    }
+
+    fn rebuild_expected_sets_blocking(
+        base_strm_root: &Path,
+        mappings: &[TaskFolderMapping],
+        subtrees: &[PreloadedSubtree],
+        rules: &FullSyncRules,
+        skip_bdmv_fragments: bool,
+        ctrl: &JobControl,
+    ) -> Result<RebuiltExpectedSets> {
+        let mut expected_strm_paths = PathLookupSet::new();
+        let mut expected_meta_paths = PathLookupSet::new();
+        let mut folder_id_entries: HashMap<String, Option<String>> = HashMap::new();
+        let mut cancelled = false;
+
+        for (m, preloaded) in mappings.iter().zip(subtrees.iter()) {
+            if ctrl.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            let m_strm_root = Self::resolve_mapping_strm_root(base_strm_root, &m.strm_sub_dir);
+            let mut strm_validator = ScopedRootValidator::new(&m_strm_root)?;
+            Self::populate_folder_id_cache(&mut folder_id_entries, &m.cloud_path, preloaded);
+
+            for (node, rel_path) in &preloaded.items {
+                if ctrl.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                if node.is_dir
+                    || is_excluded_by_keywords(rel_path, &rules.exclude_kws)
+                    || (skip_bdmv_fragments && is_bdmv_or_dvd_fragment(rel_path))
+                {
+                    continue;
+                }
+                let ext = file_ext_lower(&node.name);
+                if rules.strm_exts.contains(&ext) {
+                    if node.size > 0 && node.size < rules.min_bytes {
+                        continue;
+                    }
+                    if let Ok(sp) = strm_validator.target_strm_path(rel_path) {
+                        expected_strm_paths.insert(sp);
+                    }
+                } else if rules.meta_exts.contains(&ext) {
+                    if let Ok(dst_meta) = Self::join_rel(&m_strm_root, rel_path) {
+                        expected_meta_paths.insert(dst_meta);
+                    }
+                }
+            }
+            if cancelled {
+                break;
+            }
+        }
+
+        Ok(RebuiltExpectedSets {
+            expected_strm_paths,
+            expected_meta_paths,
+            folder_id_entries,
+            cancelled,
         })
     }
 
@@ -796,9 +1019,11 @@ impl SyncCoordinator {
             let m_strm_root = Self::resolve_mapping_strm_root(base_strm_root, &m.strm_sub_dir);
             if !ctx.dry_run {
                 let root_to_create = m_strm_root.clone();
-                tokio::task::spawn_blocking(move || std::fs::create_dir_all(&root_to_create))
-                    .await
-                    .map_err(|e| anyhow!("创建输出目录任务异常: {}", e))??;
+                tokio::task::spawn_blocking(move || {
+                    crate::path_utils::create_dir_all_inheriting_perms(&root_to_create)
+                })
+                .await
+                .map_err(|e| anyhow!("创建输出目录任务异常: {}", e))??;
             }
             if !state.scanned_roots.iter().any(|(r, _)| r == &m_strm_root) {
                 state
@@ -876,7 +1101,7 @@ impl SyncCoordinator {
             cur_scanned: state.scanned_entries_total,
             cur_last_report: state.last_progress_report,
             base_strm_created: state.stats.strm_created,
-            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+            sample_room: super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len()),
         };
 
         let scan_res =
@@ -910,10 +1135,10 @@ impl SyncCoordinator {
         state.downstream_events.extend(scan_res.downstream_events);
         state
             .expected_strm_paths
-            .extend(scan_res.expected_strm_paths);
+            .extend_from(scan_res.expected_strm_paths);
         state
             .expected_meta_paths
-            .extend(scan_res.expected_meta_paths);
+            .extend_from(scan_res.expected_meta_paths);
         Ok(())
     }
 
@@ -931,8 +1156,8 @@ impl SyncCoordinator {
         let mut local_sample_actions: Vec<String> = Vec::new();
         let mut local_errors: Vec<String> = Vec::new();
         let mut local_downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
-        let mut local_expected_strm_paths: HashSet<PathBuf> = HashSet::new();
-        let mut local_expected_meta_paths: HashSet<PathBuf> = HashSet::new();
+        let mut local_expected_strm_paths = PathLookupSet::new();
+        let mut local_expected_meta_paths = PathLookupSet::new();
 
         for entry in WalkDir::new(&ctx.mount_root).into_iter().flatten() {
             if ctx.ctrl.is_cancelled() {
@@ -992,7 +1217,7 @@ impl SyncCoordinator {
                         continue;
                     }
                 };
-                local_expected_strm_paths.insert(sp.clone());
+                local_expected_strm_paths.insert(&sp);
                 let link =
                     build_strm_content(&ctx.scoped_task, &full_src.to_string_lossy(), &rel_path);
                 match write_strm_if_changed(
@@ -1015,7 +1240,12 @@ impl SyncCoordinator {
                             file_size: fsize,
                         });
                     }
-                    StrmWriteOutcome::Updated => local_strm_updated += 1,
+                    StrmWriteOutcome::Updated => {
+                        local_strm_updated += 1;
+                        if local_sample_actions.len() < ctx.sample_room {
+                            local_sample_actions.push(format!("[~STRM] {}", rel_path));
+                        }
+                    }
                     StrmWriteOutcome::Unchanged => {}
                 }
             } else if ctx.rules.meta_exts.contains(&ext) {
@@ -1061,7 +1291,7 @@ impl SyncCoordinator {
         rel_path: &str,
         entry: &walkdir::DirEntry,
         fsize: i64,
-        expected_meta_paths: &mut HashSet<PathBuf>,
+        expected_meta_paths: &mut PathLookupSet,
         meta_oversize_skipped: &mut usize,
         oversized_meta_items: &mut Vec<OversizedMetaSummary>,
         pending_oversized_meta: &mut Vec<PendingOversizedMetaItem>,
@@ -1076,7 +1306,7 @@ impl SyncCoordinator {
                 return Ok(false);
             }
         };
-        expected_meta_paths.insert(dst_meta.clone());
+        expected_meta_paths.insert(&dst_meta);
         let dst_exists = dst_meta.exists();
         let same =
             dst_exists && dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1) == fsize;
@@ -1113,6 +1343,18 @@ impl SyncCoordinator {
         ) {
             if let Some(max_bytes) = ctx.rules.max_meta_bytes {
                 if fsize > max_bytes {
+                    if !ctx.dry_run {
+                        crate::metrics::record_oversized_meta_skipped("full", "local_mount");
+                        tracing::warn!(
+                            task_id = %ctx.scoped_task.id,
+                            rel_path = %rel_path,
+                            file_size = fsize,
+                            limit_mb = ctx.scoped_task.max_meta_size_mb,
+                            mode = "full",
+                            source = "local_mount",
+                            "Skipped oversized metadata file"
+                        );
+                    }
                     *meta_oversize_skipped += 1;
                     if oversized_meta_items.len() < 200 {
                         oversized_meta_items.push(OversizedMetaSummary {
@@ -1133,7 +1375,10 @@ impl SyncCoordinator {
                         && pending_oversized_meta.len() < 200
                     {
                         pending_oversized_meta.push(PendingOversizedMetaItem {
-                            item_key: rel_path.to_string(),
+                            item_key: build_full_local_oversized_meta_item_key(
+                                &ctx.scoped_task.local_mount_root,
+                                rel_path,
+                            ),
                             drive_id: ctx.scoped_task.drive_id.clone(),
                             file_id: String::new(),
                             rel_path: rel_path.to_string(),
@@ -1149,10 +1394,7 @@ impl SyncCoordinator {
                 }
             }
             if !ctx.dry_run {
-                if let Some(p) = dst_meta.parent() {
-                    std::fs::create_dir_all(p)?;
-                }
-                std::fs::copy(entry.path(), &dst_meta)?;
+                crate::path_utils::atomic_copy_file(entry.path(), &dst_meta, None)?;
             }
             return Ok(true);
         }
@@ -1256,7 +1498,7 @@ impl SyncCoordinator {
             dry_run: ctx.dry_run,
             duplicate_policy: ctx.duplicate_policy,
             base_strm_created: state.stats.strm_created,
-            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+            sample_room: super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len()),
             conflict_room: 200usize.saturating_sub(state.stats.duplicate_conflicts.len()),
         };
         let exp_strms_bg = std::mem::take(&mut state.expected_strm_paths);
@@ -1323,8 +1565,8 @@ impl SyncCoordinator {
         ctx: TreeReconcileCtx,
         subtree_items: Vec<(CloudNode, String)>,
         dup_index: SubtreeDuplicateIndex,
-        exp_strms: HashSet<PathBuf>,
-        exp_metas: HashSet<PathBuf>,
+        exp_strms: PathLookupSet,
+        exp_metas: PathLookupSet,
     ) -> Result<FullTreeReconcileOutcome> {
         let subtree_total = subtree_items.len();
         let mut strm_validator = ScopedRootValidator::new(&ctx.m_strm_root)?;
@@ -1386,7 +1628,7 @@ impl SyncCoordinator {
                         continue;
                     }
                 };
-                if !out.expected_strm_paths.insert(sp.clone()) {
+                if !out.expected_strm_paths.insert(&sp) {
                     continue;
                 }
                 if Self::should_skip_duplicate_conflict(
@@ -1416,7 +1658,12 @@ impl SyncCoordinator {
                             file_size: node.size,
                         });
                     }
-                    StrmWriteOutcome::Updated => out.strm_updated += 1,
+                    StrmWriteOutcome::Updated => {
+                        out.strm_updated += 1;
+                        if out.sample_actions.len() < ctx.sample_room {
+                            out.sample_actions.push(format!("[~STRM] {}", rel_path));
+                        }
+                    }
                     StrmWriteOutcome::Unchanged => {}
                 }
             } else if ctx.rules.meta_exts.contains(&ext) {
@@ -1492,7 +1739,7 @@ impl SyncCoordinator {
                 return;
             }
         };
-        if !out.expected_meta_paths.insert(dst_meta.clone()) {
+        if !out.expected_meta_paths.insert(&dst_meta) {
             return;
         }
         let can_upload = ctx.rules.upload_exts.contains(ext) && !is_stream_tech_cache(&node.name);
@@ -1510,6 +1757,27 @@ impl SyncCoordinator {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
                 if let Some(max_bytes) = ctx.rules.max_meta_bytes {
                     if node.size > max_bytes {
+                        let use_local_mount = ctx.scoped_task.meta_download_source
+                            == MetaDownloadSource::LocalMount
+                            && !ctx.scoped_task.local_mount_root.trim().is_empty();
+                        if !ctx.dry_run {
+                            let source = if use_local_mount {
+                                "local_mount"
+                            } else {
+                                "cloud"
+                            };
+                            crate::metrics::record_oversized_meta_skipped("full", source);
+                            tracing::warn!(
+                                task_id = %ctx.scoped_task.id,
+                                rel_path = %rel_path,
+                                file_id = %node.id,
+                                file_size = node.size,
+                                limit_mb = ctx.scoped_task.max_meta_size_mb,
+                                mode = "full",
+                                source = source,
+                                "Skipped oversized metadata file"
+                            );
+                        }
                         out.meta_oversize_skipped += 1;
                         if out.oversized_meta_items.len() < 200 {
                             out.oversized_meta_items.push(OversizedMetaSummary {
@@ -1529,9 +1797,6 @@ impl SyncCoordinator {
                             && ctx.scoped_task.oversized_meta_approval_enabled
                             && out.pending_oversized_meta.len() < 200
                         {
-                            let use_local_mount = ctx.scoped_task.meta_download_source
-                                == MetaDownloadSource::LocalMount
-                                && !ctx.scoped_task.local_mount_root.trim().is_empty();
                             out.pending_oversized_meta.push(PendingOversizedMetaItem {
                                 item_key: if !node.id.is_empty() {
                                     node.id.clone()
@@ -1640,7 +1905,7 @@ impl SyncCoordinator {
         let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
         for (rel_s, up_node) in up_outcome.uploaded_items {
             stats.meta_uploaded += 1;
-            if cfg.record_sample_actions && stats.sample_actions.len() < 40 {
+            if cfg.record_sample_actions && stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                 stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
             }
             uploaded_nodes.push(up_node);
@@ -1713,17 +1978,34 @@ impl SyncCoordinator {
         Ok(scan_result)
     }
 
-    fn scan_orphan_files_blocking(
+    fn normalized_path_depth(norm_key: &str) -> usize {
+        norm_key.split('/').filter(|seg| !seg.is_empty()).count()
+    }
+
+    pub(super) fn scan_orphan_files_blocking(
         roots: &[(PathBuf, String)],
-        expected_strms: &HashSet<PathBuf>,
-        expected_metas: &HashSet<PathBuf>,
+        expected_strms: &PathLookupSet,
+        expected_metas: &PathLookupSet,
         meta_exts: &HashSet<String>,
         ctrl: &JobControl,
     ) -> (OrphanScanResult, bool) {
+        // Walk deepest mapping roots first and track visited normalized paths so overlapping
+        // parent/child roots record each file once and attribute nested metadata to the deepest root.
+        let mut ordered_roots: Vec<(&PathBuf, &String, usize, usize)> = roots
+            .iter()
+            .map(|(root, cloud_path)| {
+                let norm_key = Self::normalize_strm_dir_key(root);
+                let depth = Self::normalized_path_depth(&norm_key);
+                (root, cloud_path, depth, norm_key.len())
+            })
+            .collect();
+        ordered_roots.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
+
+        let mut visited_files: HashSet<String> = HashSet::new();
         let mut stale_strms: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut local_only_metas: Vec<LocalOnlyMetaItem> = Vec::new();
         let mut cancelled = false;
-        for (m_strm_root, m_cloud_path) in roots {
+        for (m_strm_root, m_cloud_path, _, _) in ordered_roots {
             if ctrl.is_cancelled() {
                 cancelled = true;
                 break;
@@ -1749,6 +2031,10 @@ impl SyncCoordinator {
                     continue;
                 }
                 let p = entry.path().to_path_buf();
+                let visited_key = Self::normalize_strm_dir_key(&p);
+                if !visited_files.insert(visited_key) {
+                    continue;
+                }
                 let fname = entry.file_name().to_string_lossy();
                 let ext = file_ext_lower(&fname);
                 if ext == ".strm" {
@@ -1802,20 +2088,22 @@ impl SyncCoordinator {
         expected_strm_count: usize,
         stale_strms: Vec<(PathBuf, PathBuf)>,
         state: &mut FullSyncRunState,
-    ) -> Result<()> {
+    ) -> Result<Option<(PendingApprovalBatch, crate::engine::CircuitBreakerReason)>> {
         let dry_run = ctx.dry_run;
-        let drive_lock_held = ctx.drive_lock_held;
-        let task_ctrl = ctx.task_ctrl;
-        let total_existing = expected_strm_count + stale_strms.len();
-        let cb_reason = if dry_run || state.was_cancelled {
+        let current_net_deletes = stale_strms.len().saturating_sub(state.stats.strm_created);
+        let cb_reason = if dry_run || state.was_cancelled || current_net_deletes == 0 {
             None
         } else {
-            Self::should_trigger_circuit_breaker(
+            let recent_net_deletes = self.recent_task_delete_count(&task.id).await?;
+            let total_existing =
+                (expected_strm_count + stale_strms.len()).saturating_add(recent_net_deletes);
+            Self::evaluate_circuit_breaker_with_window(
                 task.circuit_breaker_enabled,
                 task.max_delete_count,
                 task.max_delete_ratio,
-                stale_strms.len(),
-                state.stats.strm_created,
+                current_net_deletes,
+                recent_net_deletes,
+                super::INCREMENTAL_DELETE_WINDOW_MINS,
                 total_existing,
             )
         };
@@ -1828,40 +2116,29 @@ impl SyncCoordinator {
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
                 reason: trigger.message,
+                breaker_meta: Some(trigger.meta),
                 delete_strm_paths: stale_strms
                     .iter()
                     .map(|(p, _)| p.to_string_lossy().to_string())
                     .collect(),
                 delete_folder_paths: Vec::new(),
+                delete_meta_paths: Vec::new(),
                 oversized_meta_items: Vec::new(),
             };
-            if !task.drive_id.is_empty() && !drive_lock_held {
-                let lock = self.lock_for_drive(&task.drive_id);
-                let _guard = lock_mutex_cancellable(&lock, Some(task_ctrl)).await?;
-                self.db.save_pending_approval(&batch).await?;
-            } else {
-                self.db.save_pending_approval(&batch).await?;
-            }
             state.stats.circuit_breaker_triggered = true;
-            crate::metrics::record_circuit_breaker_trigger("full_sync", trigger.reason.as_str());
-            state.stats.pending_approval_id = Some(batch.id);
-            self.emit_log("WARN", "DeleteGuard", &batch.reason);
-            state.extra_broadcasts.push(PendingBroadcast {
-                event_kind: "circuit_breaker".into(),
-                title: "StrmFlow 全量同步删除阈值告警".into(),
-                body: batch.reason.clone(),
-            });
-            return Ok(());
+            state.stats.pending_approval_id = Some(batch.id.clone());
+            return Ok(Some((batch, trigger.reason)));
         }
 
         if stale_strms.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
 
         let enable_gc = task.enable_paired_orphan_gc;
         let protect_subs = task.protect_subtitles_on_delete;
         let clean_empty = task.clean_empty_folders;
-        let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
+        let sample_room =
+            super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
         let (deleted_cnt, gc_cnt, sample_actions, del_events) =
             tokio::task::spawn_blocking(move || {
                 let mut del_cnt = 0usize;
@@ -1912,6 +2189,37 @@ impl SyncCoordinator {
         state.stats.meta_deleted_or_gc += gc_cnt;
         state.stats.sample_actions.extend(sample_actions);
         state.downstream_events.extend(del_events);
+        if !dry_run {
+            let actual_net_deletes = deleted_cnt.saturating_sub(state.stats.strm_created);
+            self.record_task_deletes(&task.id, actual_net_deletes)
+                .await?;
+        }
+        Ok(None)
+    }
+
+    async fn persist_full_sync_pending_approval(
+        &self,
+        task: &SyncTask,
+        ctx: &FullSyncRunCtx<'_>,
+        batch: PendingApprovalBatch,
+        trigger_reason: crate::engine::CircuitBreakerReason,
+        state: &mut FullSyncRunState,
+    ) -> Result<()> {
+        if !task.drive_id.is_empty() && !ctx.drive_lock_held {
+            let lock = self.lock_for_drive(&task.drive_id);
+            let _guard = lock_mutex_cancellable(&lock, Some(ctx.task_ctrl)).await?;
+            self.db.save_pending_approval(&batch).await?;
+        } else {
+            self.db.save_pending_approval(&batch).await?;
+        }
+        crate::metrics::record_circuit_breaker_trigger("full_sync", trigger_reason.as_str());
+        state.stats.pending_approval_id = Some(batch.id);
+        self.emit_log("WARN", "DeleteGuard", &batch.reason);
+        state.extra_broadcasts.push(PendingBroadcast {
+            event_kind: "circuit_breaker".into(),
+            title: "StrmFlow 全量同步删除阈值告警".into(),
+            body: batch.reason.clone(),
+        });
         Ok(())
     }
 
@@ -1941,6 +2249,7 @@ impl SyncCoordinator {
         ctx: &FullSyncRunCtx<'_>,
         snapshot: &FullSyncSnapshot,
         local_only_metas: Vec<LocalOnlyMetaItem>,
+        pending_approval: &mut Option<(PendingApprovalBatch, crate::engine::CircuitBreakerReason)>,
         state: &mut FullSyncRunState,
     ) -> Result<()> {
         let mut pending_local_uploads: Vec<MetaUploadItem> = Vec::new();
@@ -2029,7 +2338,7 @@ impl SyncCoordinator {
                     };
                     if ctx.dry_run {
                         state.stats.meta_uploaded += 1;
-                        if state.stats.sample_actions.len() < 40 {
+                        if state.stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                             state
                                 .stats
                                 .sample_actions
@@ -2055,26 +2364,37 @@ impl SyncCoordinator {
         }
 
         if !local_metas_to_delete.is_empty() {
-            let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
-            let dry_run = ctx.dry_run;
-            let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
-                let mut cnt = 0usize;
-                let mut samples = Vec::new();
-                for (lp, rel_s) in local_metas_to_delete {
-                    if !dry_run {
-                        let _ = std::fs::remove_file(&lp);
-                    }
-                    cnt += 1;
-                    if samples.len() < sample_room {
-                        samples.push(format!("[-多余元数据] {}", rel_s));
-                    }
+            if state.stats.circuit_breaker_triggered {
+                if let Some((ref mut batch, _)) = pending_approval {
+                    batch.delete_meta_paths.extend(
+                        local_metas_to_delete
+                            .into_iter()
+                            .map(|(lp, _)| lp.to_string_lossy().to_string()),
+                    );
                 }
-                (cnt, samples)
-            })
-            .await
-            .map_err(|e| anyhow!("清理多余元数据任务异常: {}", e))?;
-            state.stats.meta_deleted_or_gc += deleted_cnt;
-            state.stats.sample_actions.extend(samples);
+            } else {
+                let sample_room =
+                    super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
+                let dry_run = ctx.dry_run;
+                let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
+                    let mut cnt = 0usize;
+                    let mut samples = Vec::new();
+                    for (lp, rel_s) in local_metas_to_delete {
+                        if !dry_run {
+                            let _ = std::fs::remove_file(&lp);
+                        }
+                        cnt += 1;
+                        if samples.len() < sample_room {
+                            samples.push(format!("[-多余元数据] {}", rel_s));
+                        }
+                    }
+                    (cnt, samples)
+                })
+                .await
+                .map_err(|e| anyhow!("清理多余元数据任务异常: {}", e))?;
+                state.stats.meta_deleted_or_gc += deleted_cnt;
+                state.stats.sample_actions.extend(samples);
+            }
         }
 
         if !state.was_cancelled && !pending_local_uploads.is_empty() {
@@ -2110,6 +2430,13 @@ impl SyncCoordinator {
         let stats = state.stats;
         if !ctx.dry_run && stats.meta_oversize_skipped > 0 && !task.oversized_meta_approval_enabled
         {
+            crate::metrics::record_oversized_meta_action("silent_ignored");
+            tracing::info!(
+                task_id = %task.id,
+                skipped = stats.meta_oversize_skipped,
+                limit_mb = task.max_meta_size_mb,
+                "Silently ignored oversized metadata files because approval reminders are disabled"
+            );
             self.emit_log(
                 "INFO",
                 "OversizedMetaGuard",
@@ -2205,12 +2532,14 @@ impl SyncCoordinator {
             } else {
                 None
             };
-            let task_to_save = task.clone();
+            let task_id = task.id.clone();
+            let last_run_at = task.last_run_at;
+            let last_status = task.last_status.clone();
             let stats_to_save = stats.clone();
             let _ = self
                 .db
                 .run_blocking_write(move |db| {
-                    let _ = db.upsert_task(&task_to_save);
+                    let _ = db.update_task_run_status(&task_id, last_run_at, &last_status);
                     let _ = db.append_history(&stats_to_save);
                     Ok(())
                 })
@@ -2300,6 +2629,24 @@ impl SyncCoordinator {
     }
 }
 
+pub(super) fn build_full_local_oversized_meta_item_key(
+    mapping_root: &str,
+    rel_path: &str,
+) -> String {
+    let mut norm_root = mapping_root.trim().replace('\\', "/");
+    if let Some(stripped) = norm_root.strip_prefix("//?/") {
+        norm_root = stripped.to_string();
+    }
+    let norm_root = norm_root.trim_end_matches('/');
+    let norm_rel = rel_path.trim().replace('\\', "/");
+    let norm_rel = norm_rel.trim_start_matches('/');
+    if norm_root.is_empty() {
+        norm_rel.to_string()
+    } else {
+        format!("{}/{}", norm_root, norm_rel)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2357,8 +2704,8 @@ mod tests {
 
     fn make_run_state(
         strm_root: &Path,
-        expected_strm_paths: HashSet<PathBuf>,
-        expected_meta_paths: HashSet<PathBuf>,
+        expected_strm_paths: PathLookupSet,
+        expected_meta_paths: PathLookupSet,
     ) -> FullSyncRunState {
         FullSyncRunState {
             stats: SyncExecutionStats::default(),
@@ -2392,7 +2739,7 @@ mod tests {
         // If expected_strm_count were lost after std::mem::take, total_existing would drop to 55 and falsely trigger.
         let root_a = tmp.path().join("case_a");
         std::fs::create_dir_all(&root_a).unwrap();
-        let mut expected_strms_a = HashSet::new();
+        let mut expected_strms_a = PathLookupSet::new();
         for i in 0..95 {
             let p = root_a.join(format!("keep_{:03}.strm", i));
             std::fs::write(&p, b"/mnt/keep.mkv").unwrap();
@@ -2406,7 +2753,7 @@ mod tests {
         let local_only_meta_a = root_a.join("extra_local.nfo");
         std::fs::write(&expected_meta_a, b"<movie/>").unwrap();
         std::fs::write(&local_only_meta_a, b"<movie/>").unwrap();
-        let mut expected_metas_a = HashSet::new();
+        let mut expected_metas_a = PathLookupSet::new();
         expected_metas_a.insert(expected_meta_a);
 
         let task_a = make_orphan_test_task(&root_a);
@@ -2459,7 +2806,7 @@ mod tests {
         // Circuit breaker must trigger and leave all stale STRMs untouched.
         let root_b = tmp.path().join("case_b");
         std::fs::create_dir_all(&root_b).unwrap();
-        let mut expected_strms_b = HashSet::new();
+        let mut expected_strms_b = PathLookupSet::new();
         for i in 0..45 {
             let p = root_b.join(format!("keep_{:03}.strm", i));
             std::fs::write(&p, b"/mnt/keep.mkv").unwrap();
@@ -2474,7 +2821,7 @@ mod tests {
 
         let task_b = make_orphan_test_task(&root_b);
         let rules_b = FullSyncRules::from_task(&task_b);
-        let mut state_b = make_run_state(&root_b, expected_strms_b, HashSet::new());
+        let mut state_b = make_run_state(&root_b, expected_strms_b, PathLookupSet::new());
         let orphans_b = coord
             .scan_orphan_files(&task_b, &rules_b, &ctrl, &mut state_b)
             .await
@@ -2560,9 +2907,15 @@ mod tests {
         assert_eq!(batch.kind, ApprovalBatchKind::OversizedMeta);
         assert_eq!(batch.oversized_meta_items.len(), 2);
 
-        // Select only big1.nfo to pull; big2.nfo should be remembered as ignored
+        let big1_key = batch
+            .oversized_meta_items
+            .iter()
+            .find(|i| i.rel_path == "big1.nfo")
+            .expect("big1.nfo item should exist")
+            .item_key
+            .clone();
         let approved = coord
-            .approve_pending_batch_with_selection(&batch.id, Some(vec!["big1.nfo".into()]))
+            .approve_pending_batch_with_selection(&batch.id, Some(vec![big1_key]))
             .await
             .unwrap();
         assert_eq!(approved.meta_downloaded, 1);
@@ -2591,7 +2944,10 @@ mod tests {
         let approvals3 = db.list_pending_approvals().await.unwrap();
         assert_eq!(approvals3.len(), 1);
         assert_eq!(approvals3[0].oversized_meta_items.len(), 1);
-        assert_eq!(approvals3[0].oversized_meta_items[0].item_key, "big3.nfo");
+        assert_eq!(
+            approvals3[0].oversized_meta_items[0].item_key,
+            build_full_local_oversized_meta_item_key(&mount_root.to_string_lossy(), "big3.nfo")
+        );
 
         coord
             .reject_pending_batch(&approvals3[0].id, true)
@@ -2600,5 +2956,384 @@ mod tests {
         assert!(db.list_pending_approvals().await.unwrap().is_empty());
         let updated_task = db.get_task(&task.id).await.unwrap().unwrap();
         assert!(!updated_task.oversized_meta_approval_enabled);
+    }
+
+    #[tokio::test]
+    async fn test_reject_pending_batch_returns_conflict_while_claimed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        let db = Database::open(&data_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+            .with_allowed_local_roots(vec![strm_root.clone()]);
+
+        let mut task = make_orphan_test_task(&strm_root);
+        task.id = "task-oversize-conflict".into();
+        task.name = "Oversized Conflict Test".into();
+        task.oversized_meta_approval_enabled = true;
+        db.upsert_task(&task).await.unwrap();
+
+        let oversized_batch = PendingApprovalBatch {
+            id: "batch-oversized-conflict".into(),
+            kind: ApprovalBatchKind::OversizedMeta,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "oversized meta awaiting approval".into(),
+            breaker_meta: None,
+            delete_strm_paths: Vec::new(),
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: vec![PendingOversizedMetaItem {
+                item_key: "big.nfo".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "file-big-1".into(),
+                rel_path: "big.nfo".into(),
+                full_cloud_path: "/big.nfo".into(),
+                dst_path: strm_root.join("big.nfo").to_string_lossy().to_string(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: 2 * 1024 * 1024,
+                limit_mb: 1,
+            }],
+        };
+        db.save_pending_approval(&oversized_batch).await.unwrap();
+
+        let delete_batch = PendingApprovalBatch {
+            id: "batch-delete-conflict".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "delete circuit breaker awaiting approval".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec![strm_root.join("movie.strm").to_string_lossy().to_string()],
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        db.save_pending_approval(&delete_batch).await.unwrap();
+
+        let oversized_guard = coord
+            .try_claim_pending_approval(&oversized_batch.id)
+            .expect("claim guard for oversized batch");
+        let delete_guard = coord
+            .try_claim_pending_approval(&delete_batch.id)
+            .expect("claim guard for delete batch");
+
+        let oversized_err = coord
+            .reject_pending_batch(&oversized_batch.id, true)
+            .await
+            .expect_err("rejecting claimed oversized batch must fail");
+        assert_eq!(
+            oversized_err.downcast_ref::<crate::engine::ApprovalBatchInFlightError>(),
+            Some(&crate::engine::ApprovalBatchInFlightError::new(
+                &oversized_batch.id
+            ))
+        );
+
+        let delete_err = coord
+            .reject_pending_batch(&delete_batch.id, false)
+            .await
+            .expect_err("rejecting claimed delete batch must fail");
+        assert_eq!(
+            delete_err.downcast_ref::<crate::engine::ApprovalBatchInFlightError>(),
+            Some(&crate::engine::ApprovalBatchInFlightError::new(
+                &delete_batch.id
+            ))
+        );
+
+        assert!(db
+            .get_pending_approval(&oversized_batch.id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(db
+            .get_pending_approval(&delete_batch.id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(db
+            .list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(
+            db.get_task(&task.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .oversized_meta_approval_enabled
+        );
+
+        drop(oversized_guard);
+        drop(delete_guard);
+
+        coord
+            .reject_pending_batch(&oversized_batch.id, true)
+            .await
+            .unwrap();
+        coord
+            .reject_pending_batch(&delete_batch.id, false)
+            .await
+            .unwrap();
+        assert!(db.list_pending_approvals().await.unwrap().is_empty());
+        assert_eq!(
+            db.list_ignored_oversized_meta(&task.id)
+                .await
+                .unwrap()
+                .get("big.nfo"),
+            Some(&(2 * 1024 * 1024))
+        );
+        assert!(
+            !db.get_task(&task.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .oversized_meta_approval_enabled
+        );
+    }
+
+    #[test]
+    fn test_build_full_local_oversized_meta_item_key_disambiguates_linux_and_windows_mappings() {
+        let linux_a = build_full_local_oversized_meta_item_key("/mnt/drive/Movies/", "poster.jpg");
+        let linux_b = build_full_local_oversized_meta_item_key("/mnt/drive/TV", "/poster.jpg");
+        assert_eq!(linux_a, "/mnt/drive/Movies/poster.jpg");
+        assert_eq!(linux_b, "/mnt/drive/TV/poster.jpg");
+        assert_ne!(linux_a, linux_b);
+
+        let win_a =
+            build_full_local_oversized_meta_item_key(r"\\?\D:\Mount\Movies\", r"Show\poster.jpg");
+        let win_b = build_full_local_oversized_meta_item_key(r"D:\Mount\TV", r"\Show\poster.jpg");
+        assert_eq!(win_a, "D:/Mount/Movies/Show/poster.jpg");
+        assert_eq!(win_b, "D:/Mount/TV/Show/poster.jpg");
+        assert_ne!(win_a, win_b);
+    }
+
+    #[tokio::test]
+    async fn test_full_local_multi_mapping_oversized_meta_produces_distinct_item_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mount_a = tmp.path().join("mount_movies");
+        let mount_b = tmp.path().join("mount_tv");
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&mount_a).unwrap();
+        std::fs::create_dir_all(&mount_b).unwrap();
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        let oversized_payload = vec![b'x'; 2 * 1024 * 1024];
+        std::fs::write(mount_a.join("poster.jpg"), &oversized_payload).unwrap();
+        std::fs::write(mount_b.join("poster.jpg"), &oversized_payload).unwrap();
+
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = crate::db::Database::open(&data_dir.join("test.db")).unwrap();
+        let mut task = make_orphan_test_task(&strm_root);
+        task.download_missing_meta = true;
+        task.meta_download_source = MetaDownloadSource::LocalMount;
+        task.meta_exts = ".jpg".into();
+        task.max_meta_size_mb = 1;
+        task.oversized_meta_approval_enabled = true;
+        task.folder_mappings = vec![
+            TaskFolderMapping {
+                cloud_path: "/Movies".into(),
+                strm_sub_dir: "Movies".into(),
+                local_mount_path: mount_a.to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            TaskFolderMapping {
+                cloud_path: "/TV".into(),
+                strm_sub_dir: "TV".into(),
+                local_mount_path: mount_b.to_string_lossy().to_string(),
+                ..Default::default()
+            },
+        ];
+        db.upsert_task(&task).await.unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![
+            mount_a.clone(),
+            mount_b.clone(),
+            strm_root.clone(),
+        ]);
+        let stats = coord
+            .run_task_full_sync_core(
+                &task.id,
+                SyncTriggerMode::FullLocal,
+                false,
+                false,
+                DuplicateStrmPolicy::default(),
+                None,
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats.meta_oversize_skipped, 2);
+
+        let batches = db.list_pending_approvals().await.unwrap();
+        assert_eq!(batches.len(), 1);
+        let items = &batches[0].oversized_meta_items;
+        assert_eq!(items.len(), 2);
+        let keys: HashSet<&str> = items.iter().map(|i| i.item_key.as_str()).collect();
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains(
+            build_full_local_oversized_meta_item_key(&mount_a.to_string_lossy(), "poster.jpg")
+                .as_str()
+        ));
+        assert!(keys.contains(
+            build_full_local_oversized_meta_item_key(&mount_b.to_string_lossy(), "poster.jpg")
+                .as_str()
+        ));
+        coord.shutdown_log_writer().await;
+    }
+
+    #[test]
+    fn test_scan_orphan_files_blocking_case_modes_verbatim_and_trailing_dots() {
+        use crate::path_utils::PathLookupMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let show_dir = root.join("anime").join("season 1");
+        std::fs::create_dir_all(&show_dir).unwrap();
+
+        let live_strm = show_dir.join("ep01.strm");
+        let live_meta = show_dir.join("ep01.nfo");
+        let trailing_strm = show_dir.join("ep02.strm");
+        let orphan_strm = show_dir.join("stale.strm");
+        let orphan_meta = show_dir.join("stale.nfo");
+        for (p, content) in [
+            (&live_strm, b"/mnt/ep01.mkv".as_slice()),
+            (&live_meta, b"<episodedetails/>".as_slice()),
+            (&trailing_strm, b"/mnt/ep02.mkv".as_slice()),
+            (&orphan_strm, b"/mnt/stale.mkv".as_slice()),
+            (&orphan_meta, b"<episodedetails/>".as_slice()),
+        ] {
+            std::fs::write(p, content).unwrap();
+        }
+
+        let roots = vec![(root.clone(), "/Drive/Library".to_string())];
+        let meta_exts: HashSet<String> = [".nfo".to_string()].into_iter().collect();
+        let ctrl = JobControl::new();
+
+        let verbatim_expected_strm = PathBuf::from(format!(
+            r"\\?\{}",
+            root.join("Anime")
+                .join("Season 1")
+                .join("EP01.strm")
+                .display()
+        ));
+        let trailing_expected_strm = root.join("Anime. ").join("Season 1").join("EP02.strm ");
+        let case_expected_meta = root.join("Anime").join("Season 1").join("EP01.NFO");
+
+        // Windows mode matches case mismatches, verbatim prefixes, and trailing dots/spaces.
+        let mut win_strms = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        win_strms.insert(&verbatim_expected_strm);
+        win_strms.insert(&trailing_expected_strm);
+        let mut win_metas = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        win_metas.insert(&case_expected_meta);
+        let (win_res, win_cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+            &roots, &win_strms, &win_metas, &meta_exts, &ctrl,
+        );
+        assert!(!win_cancelled);
+        assert_eq!(win_res.expected_strm_count, 2);
+        assert_eq!(win_res.stale_strms.len(), 1);
+        assert_eq!(win_res.stale_strms[0].0, orphan_strm);
+        assert_eq!(win_res.local_only_metas.len(), 1);
+        assert_eq!(win_res.local_only_metas[0].local_path, orphan_meta);
+
+        // macOS mode matches case mismatches and verbatim prefixes, but keeps trailing dots/spaces distinct.
+        let mut mac_strms = PathLookupSet::with_mode(PathLookupMode::CaseInsensitive);
+        mac_strms.insert(&verbatim_expected_strm);
+        mac_strms.insert(&trailing_expected_strm);
+        let mut mac_metas = PathLookupSet::with_mode(PathLookupMode::CaseInsensitive);
+        mac_metas.insert(&case_expected_meta);
+        let (mac_res, mac_cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+            &roots, &mac_strms, &mac_metas, &meta_exts, &ctrl,
+        );
+        assert!(!mac_cancelled);
+        let mac_stale: HashSet<PathBuf> = mac_res.stale_strms.into_iter().map(|(p, _)| p).collect();
+        assert_eq!(
+            mac_stale,
+            [trailing_strm.clone(), orphan_strm.clone()]
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(mac_res.local_only_metas.len(), 1);
+        assert_eq!(mac_res.local_only_metas[0].local_path, orphan_meta);
+
+        // Linux/Unix mode keeps strict case sensitivity so case-mismatched paths remain orphans.
+        let mut unix_strms = PathLookupSet::with_mode(PathLookupMode::CaseSensitive);
+        unix_strms.insert(&verbatim_expected_strm);
+        unix_strms.insert(&trailing_expected_strm);
+        let mut unix_metas = PathLookupSet::with_mode(PathLookupMode::CaseSensitive);
+        unix_metas.insert(&case_expected_meta);
+        let (unix_res, unix_cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+            &roots,
+            &unix_strms,
+            &unix_metas,
+            &meta_exts,
+            &ctrl,
+        );
+        assert!(!unix_cancelled);
+        assert_eq!(unix_res.stale_strms.len(), 3);
+        assert_eq!(unix_res.local_only_metas.len(), 2);
+    }
+
+    #[test]
+    fn test_scan_orphan_files_blocking_windows_sanitized_trailing_entries_zero_churn() {
+        use crate::path_utils::PathLookupMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("win_library");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut validator = ScopedRootValidator::new(&root).unwrap();
+        let strm_rel = "Mission: Impossible/Mr./Title /CON.mkv";
+        let meta_rel = "Mission: Impossible/Mr./Title /NUL.nfo";
+        let expected_strm = validator
+            .target_strm_path_with_mode(strm_rel, true)
+            .unwrap();
+        let expected_meta = validator.safe_join_with_mode(meta_rel, true).unwrap();
+
+        std::fs::create_dir_all(expected_strm.parent().unwrap()).unwrap();
+        std::fs::write(
+            &expected_strm,
+            b"http://example.com/d/Mission%3A%20Impossible/Mr./Title%20/CON.mkv",
+        )
+        .unwrap();
+        std::fs::write(&expected_meta, b"<movie/>").unwrap();
+
+        let mut expected_strms = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        expected_strms.insert(&expected_strm);
+        let mut expected_metas = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        expected_metas.insert(&expected_meta);
+
+        let roots = vec![(root.clone(), "/Drive/Library".to_string())];
+        let meta_exts: HashSet<String> = [".nfo".to_string()].into_iter().collect();
+        let ctrl = JobControl::new();
+
+        // Repeated orphan scans against Windows-sanitized disk entries report zero stale removals.
+        for _ in 0..2 {
+            let (res, cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+                &roots,
+                &expected_strms,
+                &expected_metas,
+                &meta_exts,
+                &ctrl,
+            );
+            assert!(!cancelled);
+            assert_eq!(res.expected_strm_count, 1);
+            assert!(res.stale_strms.is_empty());
+            assert!(res.local_only_metas.is_empty());
+        }
     }
 }

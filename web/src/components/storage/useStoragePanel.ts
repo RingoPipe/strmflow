@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types';
+import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget, SyncTask } from '../../types';
 import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
@@ -19,11 +19,12 @@ import {
 
 interface UseStoragePanelArgs {
   config: AppConfig;
+  tasks?: SyncTask[];
   onSaveConfig: (next: AppConfig) => Promise<void>;
   notify: StorageNotify;
 }
 
-export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePanelArgs) {
+export function useStoragePanel({ config, tasks = [], onSaveConfig, notify }: UseStoragePanelArgs) {
   const [tab, setTab] = useState<StorageTabKey>('rclone');
   const confirmDialog = useConfirm();
 
@@ -226,7 +227,30 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
     setEditMount({ idx, item: structuredClone(mount) });
   };
 
+  const getBoundTaskNames = (ruleId: string): string[] => {
+    const trimmedId = ruleId.trim();
+    if (!trimmedId) return [];
+    return tasks
+      .filter((task) => (task.mount_check_group_id || '').trim() === trimmedId)
+      .map((task) => task.name.trim() || task.id);
+  };
+
   const toggleMount = async (idx: number, enabled: boolean) => {
+    if (!enabled) {
+      const mount = config.mount_checks[idx];
+      const boundTaskNames = mount ? getBoundTaskNames(mount.id) : [];
+      if (boundTaskNames.length > 0) {
+        const label = mount?.name ? `「${mount.name}」` : '';
+        const confirmed = await confirmDialog({
+          title: '禁用掉盘检测',
+          message: `掉盘检测${label}当前正被以下同步任务绑定：${boundTaskNames.join('、')}。\n禁用后，这些任务的同步执行将被安全拦截并中止，确定要继续禁用吗？`,
+          confirmLabel: '确认禁用',
+        });
+        if (!confirmed) {
+          return;
+        }
+      }
+    }
     await runMutation(
       () =>
         onSaveConfig({
@@ -249,6 +273,14 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
   const deleteMount = async (idx: number) => {
     const mount = config.mount_checks[idx];
     const label = mount?.name ? `「${mount.name}」` : '';
+    const boundTaskNames = mount ? getBoundTaskNames(mount.id) : [];
+    if (boundTaskNames.length > 0) {
+      notify(
+        'error',
+        `无法删除掉盘检测${label}，当前仍被以下同步任务绑定：${boundTaskNames.join('、')}。请先在同步任务中解除绑定后再删除。`
+      );
+      return;
+    }
     if (
       !(await confirmDialog({
         title: '删除掉盘检测',

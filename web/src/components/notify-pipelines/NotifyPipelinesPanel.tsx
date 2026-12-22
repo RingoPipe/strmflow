@@ -4,16 +4,24 @@ import type { OutboundWebhookConfig } from '../../types';
 import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
+import {
+  type FieldErrors,
+  focusFirstInvalidControl,
+  useFieldErrors,
+} from '../../hooks/useFieldErrors';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
+import { createRetryableLazy } from '../shell/retryableLazy';
+import { LazyChunkBoundary } from '../ui/LazyChunkBoundary';
 import {
   DeliveryDotMatrix,
   LazyModalPresence,
   MetricStrip,
   MetricStripCell,
   PageHeader,
+  Skeleton,
   TabPanel,
   UnderlineTabs,
   btnPrimaryCls,
@@ -23,10 +31,13 @@ import {
 import { CustomNotifyTab } from './CustomNotifyTab';
 import { OutboundWebhookModal } from './OutboundWebhookModal';
 import { OutboundWebhooksTab } from './OutboundWebhooksTab';
-import { TelegramChannelTab } from './TelegramChannelTab';
 import { WeChatChannelTab } from './WeChatChannelTab';
 import { createDefaultOutboundWebhook, removeWebhookAt, toggleWebhookEnabledAt } from './helpers';
 import type { NotifyChannel, NotifyPipelinesPanelProps, NotifyTab } from './types';
+
+const telegramChannelTabLoader = createRetryableLazy(() =>
+  import('./TelegramChannelTab').then((m) => ({ default: m.TelegramChannelTab }))
+);
 
 export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPipelinesPanelProps) {
   const [tab, setTab] = useState<NotifyTab>('telegram');
@@ -46,6 +57,9 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   });
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState('');
+  const channelErrors = useFieldErrors<
+    'telegram.chat_id' | 'wechat.corpid' | 'wechat.agentid' | 'custom.url'
+  >();
   const tabsPrefix = useId();
   const tabLabels: Record<NotifyTab, string> = {
     telegram: 'Telegram',
@@ -76,7 +90,62 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
     successMessage: '下游 Webhook 已保存',
   });
 
+  const collectChannelErrors = (
+    channels: NotifyChannel[],
+    requireWhenDisabled: boolean
+  ): FieldErrors<'telegram.chat_id' | 'wechat.corpid' | 'wechat.agentid' | 'custom.url'> => {
+    const next: FieldErrors<
+      'telegram.chat_id' | 'wechat.corpid' | 'wechat.agentid' | 'custom.url'
+    > = {};
+    if (
+      channels.includes('telegram') &&
+      (requireWhenDisabled || channelDraft.telegram.enabled) &&
+      !channelDraft.telegram.chat_id.trim()
+    ) {
+      next['telegram.chat_id'] = '请填写 Chat ID';
+    }
+    if (
+      channels.includes('wechat') &&
+      (requireWhenDisabled || channelDraft.wechat.enabled) &&
+      channelDraft.wechat.mode !== 'webhook_bot'
+    ) {
+      if (!channelDraft.wechat.corpid.trim()) {
+        next['wechat.corpid'] = '请填写 CorpID';
+      }
+      if (!channelDraft.wechat.agentid.trim()) {
+        next['wechat.agentid'] = '请填写 AgentId';
+      }
+    }
+    if (
+      channels.includes('custom') &&
+      (requireWhenDisabled || channelDraft.custom_notify.enabled) &&
+      !channelDraft.custom_notify.url.trim()
+    ) {
+      next['custom.url'] = '请填写请求 URL';
+    }
+    return next;
+  };
+
   const saveAll = async () => {
+    const next = collectChannelErrors(['telegram', 'wechat', 'custom'], false);
+    const firstKey = Object.keys(next)[0] as
+      'telegram.chat_id' | 'wechat.corpid' | 'wechat.agentid' | 'custom.url' | undefined;
+    if (firstKey) {
+      channelErrors.setErrors(next);
+      const targetTab: NotifyTab = firstKey.startsWith('telegram.')
+        ? 'telegram'
+        : firstKey.startsWith('wechat.')
+          ? 'wechat'
+          : 'custom';
+      if (tab !== targetTab) setTab(targetTab);
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => focusFirstInvalidControl());
+      } else {
+        focusFirstInvalidControl();
+      }
+      return;
+    }
+    channelErrors.clearAll();
     setSaving(true);
     try {
       await runMutation(async () => {
@@ -96,6 +165,9 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   };
 
   const testChannel = async (ch: NotifyChannel) => {
+    if (!channelErrors.validate(() => collectChannelErrors([ch], true))) {
+      return;
+    }
     setTesting(ch);
     try {
       await runMutation(async () => {
@@ -195,7 +267,7 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
         />
         <MetricStripCell
           label="通道与端点就绪矩阵"
-          value={<DeliveryDotMatrix states={channelHealthStates} />}
+          value={<DeliveryDotMatrix states={channelHealthStates} label="通道与端点就绪状态" />}
           sub={`共 ${activeChannels + enabledWebhooks} 个活跃目标`}
         />
       </MetricStrip>
@@ -204,9 +276,23 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
         ariaLabel="消息与 Webhook 通道视图"
         idPrefix={tabsPrefix}
         tabs={[
-          { key: 'telegram', label: 'Telegram' },
-          { key: 'wechat', label: '企业微信' },
-          { key: 'custom', label: '自定义推送' },
+          {
+            key: 'telegram',
+            label: 'Telegram',
+            hasError: Boolean(channelErrors.errors['telegram.chat_id']),
+          },
+          {
+            key: 'wechat',
+            label: '企业微信',
+            hasError: Boolean(
+              channelErrors.errors['wechat.corpid'] || channelErrors.errors['wechat.agentid']
+            ),
+          },
+          {
+            key: 'custom',
+            label: '自定义推送',
+            hasError: Boolean(channelErrors.errors['custom.url']),
+          },
           {
             key: 'webhook',
             label: '下游业务 Webhook',
@@ -219,24 +305,74 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
 
       <TabPanel id={`${tabsPrefix}-panel-${tab}`} labelledBy={`${tabsPrefix}-tab-${tab}`}>
         {tab === 'telegram' && (
-          <TelegramChannelTab
-            value={channelDraft.telegram}
-            onChange={(telegram) => setChannelDraft((prev) => ({ ...prev, telegram }))}
-            notify={notify}
+          <LazyChunkBoundary
+            loader={telegramChannelTabLoader}
+            label="Telegram 通道配置"
+            fallback={
+              <div
+                className="space-y-3 py-2"
+                role="status"
+                aria-busy="true"
+                aria-label="正在加载 Telegram 通道配置"
+              >
+                <Skeleton className="h-24 w-full rounded-xl" />
+                <Skeleton className="h-48 w-full rounded-xl" />
+              </div>
+            }
+            resetKey={tab}
+            render={(TelegramChannelTab) => (
+              <TelegramChannelTab
+                value={channelDraft.telegram}
+                fieldErrors={{ chat_id: channelErrors.errors['telegram.chat_id'] }}
+                onChange={(telegram) => {
+                  if (telegram.chat_id !== channelDraft.telegram.chat_id || !telegram.enabled) {
+                    channelErrors.clearField('telegram.chat_id');
+                  }
+                  setChannelDraft((prev) => ({ ...prev, telegram }));
+                }}
+                notify={notify}
+              />
+            )}
           />
         )}
 
         {tab === 'wechat' && (
           <WeChatChannelTab
             value={channelDraft.wechat}
-            onChange={(wechat) => setChannelDraft((prev) => ({ ...prev, wechat }))}
+            fieldErrors={{
+              corpid: channelErrors.errors['wechat.corpid'],
+              agentid: channelErrors.errors['wechat.agentid'],
+            }}
+            onChange={(wechat) => {
+              if (
+                wechat.corpid !== channelDraft.wechat.corpid ||
+                !wechat.enabled ||
+                wechat.mode === 'webhook_bot'
+              ) {
+                channelErrors.clearField('wechat.corpid');
+              }
+              if (
+                wechat.agentid !== channelDraft.wechat.agentid ||
+                !wechat.enabled ||
+                wechat.mode === 'webhook_bot'
+              ) {
+                channelErrors.clearField('wechat.agentid');
+              }
+              setChannelDraft((prev) => ({ ...prev, wechat }));
+            }}
           />
         )}
 
         {tab === 'custom' && (
           <CustomNotifyTab
             value={channelDraft.custom_notify}
-            onChange={(custom_notify) => setChannelDraft((prev) => ({ ...prev, custom_notify }))}
+            fieldErrors={{ url: channelErrors.errors['custom.url'] }}
+            onChange={(custom_notify) => {
+              if (custom_notify.url !== channelDraft.custom_notify.url || !custom_notify.enabled) {
+                channelErrors.clearField('custom.url');
+              }
+              setChannelDraft((prev) => ({ ...prev, custom_notify }));
+            }}
           />
         )}
 
@@ -286,7 +422,10 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
       <UnsavedChangesBar
         dirty={isDirty}
         saving={saving}
-        onDiscard={reset}
+        onDiscard={() => {
+          channelErrors.clearAll();
+          reset();
+        }}
         onSave={saveAll}
         saveLabel="保存配置"
       />

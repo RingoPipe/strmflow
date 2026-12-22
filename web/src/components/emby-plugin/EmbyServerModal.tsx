@@ -20,6 +20,7 @@ interface EmbyServerModalProps {
   editing: ConfigArrayModalState<EmbyServerConfig>;
   dirty?: boolean;
   saving?: boolean;
+  testing?: boolean;
   fieldErrors?: Record<string, string>;
   tasks: SyncTask[];
   testInfo: EmbyTestResult | null;
@@ -35,6 +36,7 @@ export function EmbyServerModal({
   editing,
   dirty = false,
   saving = false,
+  testing = false,
   fieldErrors = {},
   tasks,
   testInfo,
@@ -79,11 +81,11 @@ export function EmbyServerModal({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || testing}
             onClick={onTestConnection}
             className={btnSecondaryCls}
           >
-            测试连接并获取媒体库
+            {testing ? '测试中...' : '测试连接并获取媒体库'}
           </button>
           <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
             {saving ? '保存中...' : '保存'}
@@ -205,18 +207,28 @@ export function EmbyServerModal({
       </FormRow>
 
       {testInfo && (
-        <div className="mt-3 rounded border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/30 p-3 text-xs space-y-1.5">
+        <div className="mt-3 rounded border border-border-success bg-surface-success/70 p-3 text-xs space-y-1.5">
           <div className="font-medium text-emerald-800 dark:text-emerald-300">
             {testInfo.server_name} · v{testInfo.version} ({testInfo.operating_system})
           </div>
+          {!isEditing && (
+            <div className="text-[11px] text-ink-muted">
+              请先保存服务器后再点击媒体库路径跳转强制刷新
+            </div>
+          )}
           <div className="flex flex-wrap gap-1.5">
             {testInfo.libraries.flatMap((lib) =>
               lib.locations.map((loc, idx) => (
                 <button
                   key={`${lib.item_id}-${idx}`}
                   type="button"
-                  onClick={() => onSelectLibraryLocation(item.id, loc)}
-                  className="rounded border border-border-default bg-surface-card px-2 py-0.5 font-mono text-[11px] hover:border-border-strong"
+                  disabled={!isEditing}
+                  onClick={() => {
+                    if (isEditing) {
+                      onSelectLibraryLocation(item.id, loc);
+                    }
+                  }}
+                  className="rounded border border-border-default bg-surface-card px-2 py-0.5 font-mono text-[11px] hover:border-border-strong disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-border-default"
                 >
                   {lib.name}: {loc}
                 </button>

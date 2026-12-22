@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Folder, Loader2 } from 'lucide-react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
+import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import {
+  AlertBanner,
   FieldSelect,
   FormField,
   Modal,
+  SkeletonListRows,
   btnPrimaryCls,
   btnSecondaryCls,
   selectCls,
@@ -48,27 +51,37 @@ export function TargetDirPickerModal({
   );
 
   const [listing, setListing] = useState<FmListResp | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { loading, run, cancel } = useAbortableRequest({ initialLoading: Boolean(activeMedium) });
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState('');
 
-  const loadDir = useCallback(async (m: FmStorageMedium, path?: string, folderId?: string) => {
-    setLoading(true);
-    setErr('');
-    try {
-      const res = await fileManagerApi.fmList({
-        medium: m.medium,
-        drive_id: m.drive_id,
-        path: m.medium === 'local' ? path || m.root_path : '',
-        folder_id: m.medium === 'gdrive' ? folderId || '' : '',
-      });
-      setListing(res);
-    } catch (e: unknown) {
-      setErr(getErrorMessage(e, '加载目标目录失败'));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadDir = useCallback(
+    (m: FmStorageMedium, path?: string, folderId?: string) => {
+      setListing(null);
+      setErr('');
+      return run(
+        (signal) =>
+          fileManagerApi.fmList(
+            {
+              medium: m.medium,
+              drive_id: m.drive_id,
+              path: m.medium === 'local' ? path || m.root_path : '',
+              folder_id: m.medium === 'gdrive' ? folderId || '' : '',
+            },
+            { signal }
+          ),
+        {
+          onSuccess: (res) => {
+            setListing(res);
+          },
+          onError: (e) => {
+            setErr(getErrorMessage(e, '加载目标目录失败'));
+          },
+        }
+      );
+    },
+    [run]
+  );
 
   const activeMediumId = activeMedium?.id;
   const activeMediumRef = useRef(activeMedium);
@@ -78,13 +91,23 @@ export function TargetDirPickerModal({
     const medium = activeMediumRef.current;
     if (activeMediumId && medium && medium.id === activeMediumId) {
       void loadDir(medium);
+    } else {
+      cancel();
+      setListing(null);
     }
-  }, [activeMediumId, loadDir]);
+  }, [activeMediumId, cancel, loadDir]);
+
+  const listingMatchesMedium = Boolean(
+    activeMedium &&
+    listing &&
+    listing.medium === activeMedium.medium &&
+    (listing.drive_id || '') === (activeMedium.drive_id || '')
+  );
 
   const dirs = (listing?.entries || []).filter((e) => e.is_dir);
 
   const handleConfirm = async () => {
-    if (!activeMedium || !listing) return;
+    if (!activeMedium || !listing || loading || !listingMatchesMedium) return;
     setSubmitting(true);
     try {
       await onConfirm({
@@ -108,7 +131,7 @@ export function TargetDirPickerModal({
       footer={
         <div className="flex w-full items-center justify-between gap-2">
           <div className="text-xs font-mono text-ink-muted truncate">
-            目标：{listing?.current_path || '-'}
+            目标：{listingMatchesMedium && listing ? listing.current_path : '-'}
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -121,7 +144,7 @@ export function TargetDirPickerModal({
             </button>
             <button
               type="button"
-              disabled={submitting || !listing || activeMedium?.read_only}
+              disabled={submitting || loading || !listingMatchesMedium || activeMedium?.read_only}
               onClick={() => void handleConfirm()}
               className={btnPrimaryCls}
             >
@@ -136,7 +159,11 @@ export function TargetDirPickerModal({
         <FormField label="目标存储介质">
           <FieldSelect
             value={selectedMediumId}
-            onChange={(e) => setSelectedMediumId(e.target.value)}
+            onChange={(e) => {
+              setListing(null);
+              setErr('');
+              setSelectedMediumId(e.target.value);
+            }}
             className={selectCls}
           >
             {media.map((m) => (
@@ -165,11 +192,15 @@ export function TargetDirPickerModal({
           </div>
         )}
 
-        {err && <div className="text-xs text-ink-danger">{err}</div>}
+        {err && (
+          <AlertBanner variant="danger" compact>
+            {err}
+          </AlertBanner>
+        )}
 
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
           {loading ? (
-            <div className="py-10 text-center text-xs text-ink-muted">加载目录中...</div>
+            <SkeletonListRows rows={5} label="加载目录中..." />
           ) : dirs.length === 0 ? (
             <div className="py-10 text-center text-xs text-ink-muted">
               当前目录下没有子文件夹，可直接放到这里

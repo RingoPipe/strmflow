@@ -117,13 +117,19 @@ describe('EmbyPluginPanel', () => {
       expect(notify).toHaveBeenCalledWith('success', 'Home Emby v4.8.10 (1 个媒体库)');
     });
 
-    // Toggle server enabled switch via accessible aria-label
+    // Toggle server enabled switch via accessible aria-label, then re-enable before force refresh
     const toggle = screen.getByRole('switch', { name: '启用服务器 主 Emby' });
     expect(toggle).toHaveAttribute('aria-checked', 'true');
     await user.click(toggle);
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await user.click(toggle);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(2);
+    });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
 
     // Open Edit modal, fetch libraries, and click library location to jump to refresh tab
     await user.click(screen.getByRole('button', { name: '编辑' }));
@@ -237,5 +243,58 @@ describe('EmbyPluginPanel', () => {
     expect(saved.emby_webhook.sync_delete_exclude_dirs).toBe('收藏;纪录片');
     expect(saved.emby_webhook.callback_secret).toMatch(/^[0-9a-f]{32}$/);
     expect(notify).toHaveBeenCalledWith('success', 'Emby Webhook 配置已保存');
+  });
+
+  it('keeps UnsavedChangesBar aligned across all four tabs when MoviePilot or Webhook drafts are dirty', async () => {
+    const user = userEvent.setup();
+    const { notify, onSaveConfig } = renderEmbyPanel({
+      config: makeConfig({ emby_servers: [makeEmbyServer()] }),
+    });
+
+    // Edit MoviePilot draft on the moviepilot tab
+    await user.click(screen.getByRole('tab', { name: '识别与 MP 联动' }));
+    const mpHostInput = screen.getByPlaceholderText('http://127.0.0.1:3000');
+    await user.type(mpHostInput, 'http://mp.lan:3000');
+
+    // Verify UnsavedChangesBar stays visible and labeled on all four tabs
+    for (const tabName of [
+      /服务器列表/,
+      '手动指定路径刷新',
+      'Webhook 回调与同步删除',
+      '识别与 MP 联动',
+    ]) {
+      await user.click(screen.getByRole('tab', { name: tabName }));
+      const bar = screen.getByRole('region', { name: '未保存修改操作栏' });
+      expect(within(bar).getByText('MoviePilot 联动配置有未保存的修改')).toBeInTheDocument();
+    }
+
+    // Also dirty Webhook draft and switch to servers tab
+    await user.click(screen.getByRole('tab', { name: 'Webhook 回调与同步删除' }));
+    await user.click(screen.getByRole('button', { name: '重置密钥' }));
+    await user.click(screen.getByRole('tab', { name: /服务器列表/ }));
+
+    const combinedBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    expect(
+      within(combinedBar).getByText('Webhook 与 MoviePilot 配置有未保存的修改')
+    ).toBeInTheDocument();
+
+    // Save both dirty drafts directly from the servers tab
+    await user.click(within(combinedBar).getByRole('button', { name: /保存配置/ }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    expect(saved.moviepilot?.host).toBe('http://mp.lan:3000');
+    expect(saved.emby_webhook.callback_secret).toMatch(/^[0-9a-f]{32}$/);
+    expect(notify).toHaveBeenCalledWith('success', 'Webhook 与 MoviePilot 配置已保存');
+    expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
+
+    // Dirty MoviePilot again, switch to refresh tab, and discard
+    await user.click(screen.getByRole('tab', { name: '识别与 MP 联动' }));
+    await user.type(screen.getByPlaceholderText('http://127.0.0.1:3000'), '/extra');
+    await user.click(screen.getByRole('tab', { name: '手动指定路径刷新' }));
+    const discardBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(discardBar).getByRole('button', { name: '放弃修改' }));
+    expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
   });
 });

@@ -15,6 +15,7 @@ import {
   Checkbox,
   MetricStrip,
   MetricStripCell,
+  Panel,
   RingGauge,
   ScrollableTable,
   btnGhostCls,
@@ -67,6 +68,10 @@ export function AccountsListTab({
   const [busyAccountId, setBusyAccountId] = useState('');
 
   const healthMap = useMemo(() => buildHealthMap(accountHealth), [accountHealth]);
+  const driveNamesById = useMemo(
+    () => new Map(drives.map((d) => [d.drive_id, d.drive_name])),
+    [drives]
+  );
 
   const handleScanDrives = useCallback(
     async (accId: string) => {
@@ -160,12 +165,21 @@ export function AccountsListTab({
 
   const healthStats = useMemo(() => {
     let healthy = 0;
+    let restricted = 0;
     let cooling = 0;
     let dead = 0;
+    let disabled = 0;
     for (const acc of accounts) {
-      const st = healthMap.get(acc.id)?.status ?? 'healthy';
-      if (st === 'dead') dead += 1;
+      const health = healthMap.get(acc.id);
+      const st = health?.status ?? (acc.enabled === false ? 'disabled' : 'healthy');
+      if (st === 'disabled' || acc.enabled === false) disabled += 1;
+      else if (st === 'dead') dead += 1;
       else if (st === 'cooling') cooling += 1;
+      else if (
+        st === 'restricted' ||
+        (st === 'healthy' && (health?.denied_drives?.length ?? 0) > 0)
+      )
+        restricted += 1;
       else healthy += 1;
     }
     const total = Math.max(accounts.length, 1);
@@ -173,7 +187,7 @@ export function AccountsListTab({
     const pooledIds = new Set(pools.flatMap((p) => p.account_ids));
     const pooledCount = accounts.filter((a) => pooledIds.has(a.id)).length;
     const pooledPct = accounts.length === 0 ? 0 : Math.round((pooledCount / total) * 100);
-    return { healthy, cooling, dead, healthyPct, pooledCount, pooledPct };
+    return { healthy, restricted, cooling, dead, disabled, healthyPct, pooledCount, pooledPct };
   }, [accounts, healthMap, pools]);
 
   const isMobile = useIsMobile();
@@ -201,7 +215,7 @@ export function AccountsListTab({
           }
           right={
             <CapsuleBar
-              title={`${healthStats.healthy} 健康 · ${healthStats.cooling} 冷却 · ${healthStats.dead} 失效`}
+              title={`${healthStats.healthy} 健康 · ${healthStats.restricted} 受限 · ${healthStats.cooling} 冷却 · ${healthStats.dead} 失效${healthStats.disabled > 0 ? ` · ${healthStats.disabled} 停用` : ''}`}
               segments={
                 accounts.length === 0
                   ? [{ key: 'empty', percent: 100, tone: 'neutral' }]
@@ -213,13 +227,19 @@ export function AccountsListTab({
                       },
                       {
                         key: 'warn',
-                        percent: (healthStats.cooling / accounts.length) * 100,
+                        percent:
+                          ((healthStats.cooling + healthStats.restricted) / accounts.length) * 100,
                         tone: 'warn',
                       },
                       {
                         key: 'bad',
                         percent: (healthStats.dead / accounts.length) * 100,
                         tone: 'bad',
+                      },
+                      {
+                        key: 'disabled',
+                        percent: (healthStats.disabled / accounts.length) * 100,
+                        tone: 'neutral',
                       },
                     ]
               }
@@ -249,14 +269,15 @@ export function AccountsListTab({
           }
         />
         <MetricStripCell
-          label="冷却 / 失效凭证"
-          value={healthStats.cooling + healthStats.dead}
-          sub={`冷却 ${healthStats.cooling} · 失效 ${healthStats.dead}`}
+          label="异常 / 受限凭证"
+          value={healthStats.cooling + healthStats.restricted + healthStats.dead}
+          sub={`冷却 ${healthStats.cooling} · 受限 ${healthStats.restricted} · 失效 ${healthStats.dead}`}
         />
       </MetricStrip>
 
       <AccountListFilters
         totalAccountsCount={accounts.length}
+        filteredCount={listState.filteredAccounts.length}
         oauthAccountsCount={listState.oauthAccountsCount}
         saAccountsCount={listState.saAccountsCount}
         pools={pools}
@@ -268,7 +289,7 @@ export function AccountsListTab({
         onSearchChange={listState.setSearch}
       />
 
-      <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
+      <Panel noPad title="已授权账号" count={listState.filteredAccounts.length}>
         {isMobile ? (
           <div>
             {listState.pagedSaIds.length > 0 && (
@@ -304,6 +325,7 @@ export function AccountsListTab({
                       key={acc.id}
                       account={acc}
                       health={healthMap.get(acc.id)}
+                      driveNamesById={driveNamesById}
                       personalDrive={isSa ? undefined : findPersonalDrive(drives, acc.id)}
                       saChecked={isSa && listState.selectedSaIds.includes(acc.id)}
                       isScanning={busyAccountId === acc.id}
@@ -386,6 +408,7 @@ export function AccountsListTab({
                       key={acc.id}
                       account={acc}
                       health={healthMap.get(acc.id)}
+                      driveNamesById={driveNamesById}
                       personalDrive={isSa ? undefined : findPersonalDrive(drives, acc.id)}
                       saChecked={isSa && listState.selectedSaIds.includes(acc.id)}
                       isScanning={busyAccountId === acc.id}
@@ -415,7 +438,7 @@ export function AccountsListTab({
           onPageChange={listState.setPage}
           onPageSizeChange={listState.setPageSize}
         />
-      </div>
+      </Panel>
 
       <SelectedSaBatchBar
         selectedCount={listState.liveSelectedSas.length}

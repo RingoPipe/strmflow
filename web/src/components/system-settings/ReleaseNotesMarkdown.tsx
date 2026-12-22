@@ -1,55 +1,114 @@
 import type { ReactNode } from 'react';
+import { ScrollableRegion } from '../UiPrimitives';
+
+interface ParsedInlineLink {
+  label: string;
+  href: string;
+  end: number;
+}
+
+function parseInlineLink(text: string, start: number): ParsedInlineLink | null {
+  const closeBracket = text.indexOf(']', start + 1);
+  if (closeBracket <= start + 1 || text[closeBracket + 1] !== '(') {
+    return null;
+  }
+  const label = text.slice(start + 1, closeBracket);
+  if (label.includes('[')) {
+    return null;
+  }
+  const urlStart = closeBracket + 2;
+  const rest = text.slice(urlStart);
+  if (!rest.startsWith('http://') && !rest.startsWith('https://')) {
+    return null;
+  }
+  let parenDepth = 0;
+  for (let i = urlStart; i < text.length; i += 1) {
+    const ch = text[i];
+    if (/\s/.test(ch)) {
+      return null;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')') {
+      if (parenDepth === 0) {
+        const href = text.slice(urlStart, i);
+        if (href === 'http://' || href === 'https://') {
+          return null;
+        }
+        return { label, href, end: i + 1 };
+      }
+      parenDepth -= 1;
+    }
+  }
+  return null;
+}
 
 function renderInlineMarkdown(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
-  let lastIdx = 0;
-  let match: RegExpExecArray | null = tokenRe.exec(text);
+  let plainStart = 0;
+  let pos = 0;
   let key = 0;
 
-  while (match !== null) {
-    if (match.index > lastIdx) {
-      nodes.push(text.slice(lastIdx, match.index));
+  const flushPlain = (end: number) => {
+    if (end > plainStart) {
+      nodes.push(text.slice(plainStart, end));
     }
-    const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
-      nodes.push(
-        <code
-          key={`c-${key++}`}
-          className="rounded bg-slate-200/80 dark:bg-zinc-800 px-1 py-0.5 font-mono text-[11px] text-slate-800 dark:text-zinc-200"
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      nodes.push(
-        <strong key={`b-${key++}`} className="font-semibold text-ink-primary">
-          {token.slice(2, -2)}
-        </strong>
-      );
-    } else if (token.startsWith('[')) {
-      const sep = token.indexOf('](');
-      const label = sep > 1 ? token.slice(1, sep) : token;
-      const href = match[2];
-      nodes.push(
-        <a
-          key={`a-${key++}`}
-          href={href}
-          target="_blank"
-          rel="noreferrer"
-          className="text-ink-info hover:underline"
-        >
-          {label}
-        </a>
-      );
+  };
+
+  while (pos < text.length) {
+    if (text[pos] === '`') {
+      const end = text.indexOf('`', pos + 1);
+      if (end > pos + 1) {
+        flushPlain(pos);
+        nodes.push(
+          <code
+            key={`c-${key++}`}
+            className="rounded bg-slate-200/80 dark:bg-zinc-800 px-1 py-0.5 font-mono text-[11px] text-slate-800 dark:text-zinc-200"
+          >
+            {text.slice(pos + 1, end)}
+          </code>
+        );
+        pos = end + 1;
+        plainStart = pos;
+        continue;
+      }
+    } else if (text.startsWith('**', pos)) {
+      const end = text.indexOf('**', pos + 2);
+      if (end > pos + 2) {
+        flushPlain(pos);
+        nodes.push(
+          <strong key={`b-${key++}`} className="font-semibold text-ink-primary">
+            {text.slice(pos + 2, end)}
+          </strong>
+        );
+        pos = end + 2;
+        plainStart = pos;
+        continue;
+      }
+    } else if (text[pos] === '[') {
+      const link = parseInlineLink(text, pos);
+      if (link) {
+        flushPlain(pos);
+        nodes.push(
+          <a
+            key={`a-${key++}`}
+            href={link.href}
+            target="_blank"
+            rel="noreferrer"
+            className="text-ink-info hover:underline"
+          >
+            {link.label}
+          </a>
+        );
+        pos = link.end;
+        plainStart = pos;
+        continue;
+      }
     }
-    lastIdx = match.index + token.length;
-    match = tokenRe.exec(text);
+    pos += 1;
   }
 
-  if (lastIdx < text.length) {
-    nodes.push(text.slice(lastIdx));
-  }
+  flushPlain(text.length);
   return nodes;
 }
 
@@ -77,12 +136,15 @@ export function ReleaseNotesMarkdown({ markdown }: { markdown: string }) {
       }
       if (i < lines.length) i += 1;
       blocks.push(
-        <pre
+        <ScrollableRegion
           key={`pre-${blockKey++}`}
-          className="overflow-x-auto rounded bg-slate-900/90 dark:bg-surface-canvas p-2 font-mono text-[11px] text-slate-100 leading-relaxed"
+          as="pre"
+          role="group"
+          label="版本更新代码块"
+          className="overflow-x-auto rounded border border-border-subtle bg-surface-terminal p-2 font-mono text-[11px] text-ink-primary leading-relaxed"
         >
           <code>{codeLines.join('\n')}</code>
-        </pre>
+        </ScrollableRegion>
       );
       continue;
     }
@@ -124,13 +186,33 @@ export function ReleaseNotesMarkdown({ markdown }: { markdown: string }) {
       continue;
     }
 
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ol
+          key={`ol-${blockKey++}`}
+          className="list-decimal pl-4 space-y-1 text-[11.5px] leading-relaxed text-ink-secondary"
+        >
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item)}</li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
     const paraLines: string[] = [];
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
       !lines[i].trim().startsWith('```') &&
       !/^#{1,4}\s+/.test(lines[i].trim()) &&
-      !/^[-*+]\s+/.test(lines[i].trim())
+      !/^[-*+]\s+/.test(lines[i].trim()) &&
+      !/^\d+\.\s+/.test(lines[i].trim())
     ) {
       paraLines.push(lines[i].trim());
       i += 1;
@@ -142,9 +224,16 @@ export function ReleaseNotesMarkdown({ markdown }: { markdown: string }) {
     );
   }
 
+  if (blocks.length === 0) {
+    return null;
+  }
+
   return (
-    <div className="max-h-52 overflow-y-auto rounded bg-slate-50 dark:bg-surface-canvas/60 p-3 space-y-2 break-words">
+    <ScrollableRegion
+      label="版本更新说明"
+      className="max-h-52 overflow-y-auto rounded bg-slate-50 dark:bg-surface-canvas/60 p-3 space-y-2 break-words"
+    >
       {blocks}
-    </div>
+    </ScrollableRegion>
   );
 }

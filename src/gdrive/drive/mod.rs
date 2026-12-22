@@ -4,6 +4,9 @@ mod files;
 mod upload;
 
 pub use changes::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
+pub(in crate::gdrive) use download::StreamDownloadRetryPolicy;
+#[cfg(test)]
+pub(in crate::gdrive) use download::MAX_DOWNLOAD_FILE_BYTES;
 #[cfg(test)]
 pub(in crate::gdrive) use upload::ResumableUploadRequest;
 #[allow(unused_imports)]

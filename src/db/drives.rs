@@ -48,6 +48,13 @@ pub struct ClearedWatchChannel {
 }
 
 #[derive(Debug, Clone)]
+pub struct ClearedWatchTarget {
+    pub drive_id: String,
+    pub watch: ClearedWatchChannel,
+    pub account: Option<GoogleAccount>,
+}
+
+#[derive(Debug, Clone)]
 pub struct DriveSettingsUpdateOutcome {
     pub drive: DriveRecord,
     pub cleared_watch: Option<ClearedWatchChannel>,
@@ -156,7 +163,7 @@ impl BlockingReadDb {
             .query_stats
             .list_drives_calls
             .fetch_add(1, Ordering::Relaxed);
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let sql = format!(
             "SELECT {} FROM gd_drives ORDER BY drive_name ASC",
             DRIVE_SELECT_COLS
@@ -176,7 +183,7 @@ impl BlockingReadDb {
             .query_stats
             .get_drive_calls
             .fetch_add(1, Ordering::Relaxed);
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let sql = format!(
             "SELECT {} FROM gd_drives WHERE drive_id = ?1",
             DRIVE_SELECT_COLS
@@ -191,7 +198,7 @@ impl BlockingReadDb {
         if channel_id.is_empty() {
             return Ok(None);
         }
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let sql = format!(
             "SELECT {} FROM gd_drives WHERE watch_channel_id = ?1 LIMIT 1",
             DRIVE_SELECT_COLS
@@ -203,43 +210,101 @@ impl BlockingReadDb {
     }
 }
 
+fn upsert_drive_row_on_tx(tx: &rusqlite::Transaction<'_>, d: &DriveRecord) -> rusqlite::Result<()> {
+    let mode = if d.pull_concurrency_mode == "manual" {
+        "manual"
+    } else {
+        "auto"
+    };
+    tx.execute(
+        "INSERT OR REPLACE INTO gd_drives (
+            drive_id, account_id, drive_name, is_team_drive, start_page_token,
+            watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
+            last_full_sync_at, last_inc_sync_at, remark, pool_id,
+            pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
+            pull_stream_cap
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+        params![
+            d.drive_id,
+            d.account_id,
+            d.drive_name,
+            if d.is_team_drive { 1 } else { 0 },
+            d.start_page_token,
+            d.watch_channel_id,
+            d.watch_resource_id,
+            d.watch_expiration,
+            d.total_nodes,
+            d.last_full_sync_at.map(|t| t.to_rfc3339()),
+            d.last_inc_sync_at.map(|t| t.to_rfc3339()),
+            d.remark,
+            d.pool_id,
+            mode,
+            d.pull_concurrency as i64,
+            d.pull_calibrated_at.map(|t| t.to_rfc3339()),
+            d.watch_account_id,
+            d.pull_stream_cap as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+fn replace_drive_nodes_on_tx(
+    tx: &rusqlite::Transaction<'_>,
+    drive: &DriveRecord,
+    nodes: &[CloudNode],
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM gd_nodes WHERE drive_id = ?1",
+        params![drive.drive_id],
+    )?;
+    tx.execute(
+        "INSERT INTO gd_nodes (
+            id, drive_id, parent_id, name, mime_type, is_dir, size,
+            md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+        ) VALUES (?1, ?1, '', ?2, 'application/vnd.google-apps.folder', 1, 0, '', 0, '', '', 0)",
+        params![drive.drive_id, drive.drive_name],
+    )?;
+    {
+        let mut stmt = tx.prepare_cached(UPSERT_GD_NODE_SQL)?;
+        for n in nodes {
+            stmt.execute(params![
+                n.id,
+                n.drive_id,
+                n.parent_id,
+                n.name,
+                n.mime_type,
+                if n.is_dir { 1 } else { 0 },
+                n.size,
+                n.md5_checksum,
+                n.modified_time,
+                n.shortcut_target_id,
+                n.shortcut_target_mime,
+                if n.trashed { 1 } else { 0 },
+            ])?;
+        }
+    }
+    let alive_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
+        params![drive.drive_id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE gd_drives SET start_page_token = ?2, total_nodes = ?3, last_full_sync_at = ?4
+         WHERE drive_id = ?1",
+        params![
+            drive.drive_id,
+            drive.start_page_token,
+            alive_count,
+            Utc::now().to_rfc3339()
+        ],
+    )?;
+    Ok(())
+}
+
 impl BlockingWriteDb {
     pub fn upsert_drive(&self, d: &DriveRecord) -> Result<()> {
-        let mode = if d.pull_concurrency_mode == "manual" {
-            "manual"
-        } else {
-            "auto"
-        };
         self.with_immediate_tx(|tx| {
-            tx.execute(
-                "INSERT OR REPLACE INTO gd_drives (
-                    drive_id, account_id, drive_name, is_team_drive, start_page_token,
-                    watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
-                    last_full_sync_at, last_inc_sync_at, remark, pool_id,
-                    pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
-                    pull_stream_cap
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                params![
-                    d.drive_id,
-                    d.account_id,
-                    d.drive_name,
-                    if d.is_team_drive { 1 } else { 0 },
-                    d.start_page_token,
-                    d.watch_channel_id,
-                    d.watch_resource_id,
-                    d.watch_expiration,
-                    d.total_nodes,
-                    d.last_full_sync_at.map(|t| t.to_rfc3339()),
-                    d.last_inc_sync_at.map(|t| t.to_rfc3339()),
-                    d.remark,
-                    d.pool_id,
-                    mode,
-                    d.pull_concurrency as i64,
-                    d.pull_calibrated_at.map(|t| t.to_rfc3339()),
-                    d.watch_account_id,
-                    d.pull_stream_cap as i64,
-                ],
-            )?;
+            upsert_drive_row_on_tx(tx, d)?;
             tx.execute(
                 UPSERT_GD_NODE_SQL,
                 params![
@@ -631,9 +696,96 @@ impl BlockingWriteDb {
         Ok(())
     }
 
-    pub fn delete_drive(&self, drive_id: &str) -> Result<()> {
+    pub fn delete_drive(&self, drive_id: &str) -> Result<Option<ClearedWatchTarget>> {
         let mut conn = self.lock_writer();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let cleared_watch = tx
+            .query_row(
+                "SELECT account_id, watch_account_id, watch_channel_id, watch_resource_id
+                 FROM gd_drives
+                 WHERE drive_id = ?1",
+                params![drive_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .and_then(|(account_id, watch_account_id, channel_id, resource_id)| {
+                if channel_id.is_empty() && resource_id.is_empty() {
+                    return None;
+                }
+                let effective_account_id = if watch_account_id.trim().is_empty() {
+                    account_id
+                } else {
+                    watch_account_id
+                };
+                let account = if effective_account_id.trim().is_empty() {
+                    None
+                } else {
+                    tx.query_row(
+                        "SELECT json FROM gd_accounts WHERE id = ?1",
+                        params![&effective_account_id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| {
+                        super::deserialize_json_row::<GoogleAccount>(
+                            "gd_accounts",
+                            &effective_account_id,
+                            &raw,
+                        )
+                    })
+                };
+                Some(ClearedWatchTarget {
+                    drive_id: drive_id.to_string(),
+                    watch: ClearedWatchChannel {
+                        account_id: effective_account_id,
+                        channel_id,
+                        resource_id,
+                    },
+                    account,
+                })
+            });
+
+        let task_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM sync_tasks
+                 WHERE json_valid(json) AND json_extract(json, '$.drive_id') = ?1",
+            )?;
+            let rows = stmt.query_map(params![drive_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let approval_counts = if !task_ids.is_empty() {
+            let mut del_task_stmt = tx.prepare("DELETE FROM sync_tasks WHERE id = ?1")?;
+            let mut del_ignored_stmt =
+                tx.prepare("DELETE FROM ignored_oversized_meta WHERE task_id = ?1")?;
+            let mut del_events_stmt =
+                tx.prepare("DELETE FROM task_delete_events WHERE task_id = ?1")?;
+            let mut del_approvals_stmt = tx.prepare(
+                "DELETE FROM pending_approvals
+                 WHERE json_valid(json) AND json_extract(json, '$.task_id') = ?1",
+            )?;
+            for task_id in &task_ids {
+                del_task_stmt.execute(params![task_id])?;
+                del_ignored_stmt.execute(params![task_id])?;
+                del_events_stmt.execute(params![task_id])?;
+                del_approvals_stmt.execute(params![task_id])?;
+            }
+            Some(super::tasks_logs::count_pending_approvals_by_kind_on_conn(
+                &tx,
+            ))
+        } else {
+            None
+        };
+
         let use_bulk_fts5_rebuild = if self.inner.fts5_trigram_enabled {
             let existing_drive_nodes: usize = tx
                 .query_row(
@@ -672,84 +824,97 @@ impl BlockingWriteDb {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        if let Some((delete_batches, oversized_batches)) = approval_counts {
+            crate::metrics::set_pending_approval_batches(delete_batches);
+            crate::metrics::set_pending_oversized_meta_batches(oversized_batches);
+        }
+        Ok(cleared_watch)
     }
 
     pub fn replace_drive_tree(&self, drive: &DriveRecord, nodes: &[CloudNode]) -> Result<()> {
-        let mut conn = self.lock_writer();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let use_bulk_fts5_rebuild = if self.inner.fts5_trigram_enabled {
-            let existing_drive_nodes: usize = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1",
-                    params![drive.drive_id],
-                    |r| r.get::<_, i64>(0),
-                )?
-                .max(0) as usize;
-            let total_nodes: usize = tx
-                .query_row("SELECT COUNT(*) FROM gd_nodes", [], |r| r.get::<_, i64>(0))?
-                .max(0) as usize;
-            should_use_bulk_fts5_rebuild_for_replace(existing_drive_nodes, nodes.len(), total_nodes)
-        } else {
-            false
-        };
-        if use_bulk_fts5_rebuild {
-            tx.execute_batch(DROP_GD_NODES_FTS5_TRIGGERS_SQL)?;
-        }
-        tx.execute(
-            "DELETE FROM gd_nodes WHERE drive_id = ?1",
-            params![drive.drive_id],
-        )?;
-        tx.execute(
-            "INSERT INTO gd_nodes (
-                id, drive_id, parent_id, name, mime_type, is_dir, size,
-                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-            ) VALUES (?1, ?1, '', ?2, 'application/vnd.google-apps.folder', 1, 0, '', 0, '', '', 0)",
-            params![drive.drive_id, drive.drive_name],
-        )?;
-        {
-            let mut stmt = tx.prepare_cached(UPSERT_GD_NODE_SQL)?;
-            for n in nodes {
-                stmt.execute(params![
-                    n.id,
-                    n.drive_id,
-                    n.parent_id,
-                    n.name,
-                    n.mime_type,
-                    if n.is_dir { 1 } else { 0 },
-                    n.size,
-                    n.md5_checksum,
-                    n.modified_time,
-                    n.shortcut_target_id,
-                    n.shortcut_target_mime,
-                    if n.trashed { 1 } else { 0 },
-                ])?;
+        self.with_immediate_tx(|tx| {
+            let use_bulk_fts5_rebuild = if self.inner.fts5_trigram_enabled {
+                let existing_drive_nodes: usize = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1",
+                        params![drive.drive_id],
+                        |r| r.get::<_, i64>(0),
+                    )?
+                    .max(0) as usize;
+                let total_nodes: usize = tx
+                    .query_row("SELECT COUNT(*) FROM gd_nodes", [], |r| r.get::<_, i64>(0))?
+                    .max(0) as usize;
+                should_use_bulk_fts5_rebuild_for_replace(
+                    existing_drive_nodes,
+                    nodes.len(),
+                    total_nodes,
+                )
+            } else {
+                false
+            };
+            if use_bulk_fts5_rebuild {
+                tx.execute_batch(DROP_GD_NODES_FTS5_TRIGGERS_SQL)?;
             }
+            replace_drive_nodes_on_tx(tx, drive, nodes)?;
+            if use_bulk_fts5_rebuild {
+                tx.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL)?;
+                tx.execute(
+                    "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')",
+                    [],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Atomically imports multiple drives, their node trees, and FTS5 index updates
+    /// inside a single IMMEDIATE transaction so a failure on any drive rolls back all.
+    pub fn import_drive_trees_atomic(&self, batch: &[(DriveRecord, Vec<CloudNode>)]) -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
         }
-        let alive_count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
-            params![drive.drive_id],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "UPDATE gd_drives SET start_page_token = ?2, total_nodes = ?3, last_full_sync_at = ?4
-             WHERE drive_id = ?1",
-            params![
-                drive.drive_id,
-                drive.start_page_token,
-                alive_count,
-                Utc::now().to_rfc3339()
-            ],
-        )?;
-        if use_bulk_fts5_rebuild {
-            tx.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL)?;
-            tx.execute(
-                "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')",
-                [],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.with_immediate_tx(|tx| {
+            let use_bulk_fts5_rebuild = if self.inner.fts5_trigram_enabled {
+                let mut existing_drive_nodes = 0usize;
+                let mut incoming_nodes = 0usize;
+                for (drive, nodes) in batch {
+                    let existing: usize = tx
+                        .query_row(
+                            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1",
+                            params![drive.drive_id],
+                            |r| r.get::<_, i64>(0),
+                        )?
+                        .max(0) as usize;
+                    existing_drive_nodes = existing_drive_nodes.saturating_add(existing);
+                    incoming_nodes = incoming_nodes.saturating_add(nodes.len());
+                }
+                let total_nodes: usize = tx
+                    .query_row("SELECT COUNT(*) FROM gd_nodes", [], |r| r.get::<_, i64>(0))?
+                    .max(0) as usize;
+                should_use_bulk_fts5_rebuild_for_replace(
+                    existing_drive_nodes,
+                    incoming_nodes,
+                    total_nodes,
+                )
+            } else {
+                false
+            };
+            if use_bulk_fts5_rebuild {
+                tx.execute_batch(DROP_GD_NODES_FTS5_TRIGGERS_SQL)?;
+            }
+            for (drive, nodes) in batch {
+                upsert_drive_row_on_tx(tx, drive)?;
+                replace_drive_nodes_on_tx(tx, drive, nodes)?;
+            }
+            if use_bulk_fts5_rebuild {
+                tx.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL)?;
+                tx.execute(
+                    "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')",
+                    [],
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -844,13 +1009,14 @@ impl Database {
         .await
     }
 
-    pub async fn delete_drive(&self, drive_id: &str) -> Result<()> {
+    pub async fn delete_drive(&self, drive_id: &str) -> Result<Option<ClearedWatchTarget>> {
         let drive_id = drive_id.to_string();
-        self.run_blocking_write(move |db| db.delete_drive(&drive_id))
+        let cleared_watch = self
+            .run_blocking_write(move |db| db.delete_drive(&drive_id))
             .await?;
         self.checkpoint_wal_best_effort("delete_drive", BULK_WAL_CHECKPOINT_TIMEOUT)
             .await;
-        Ok(())
+        Ok(cleared_watch)
     }
 
     #[allow(dead_code)]
@@ -968,7 +1134,7 @@ mod tests {
         );
 
         // Verify SQLite query planner uses primary-key SEARCH instead of full-table SCAN.
-        let conn = db.read_conn();
+        let conn = db.read_conn().unwrap();
         let plan: String = conn
             .query_row(
                 &format!(
@@ -1032,7 +1198,7 @@ mod tests {
             "get_drive and find_drive_by_channel must not call list_drives()"
         );
 
-        let conn = bdb.read_conn();
+        let conn = bdb.read_conn().unwrap();
         let mut stmt = conn
             .prepare(&format!(
                 "EXPLAIN QUERY PLAN SELECT {} FROM gd_drives WHERE watch_channel_id = ?1 LIMIT 1",
@@ -1085,6 +1251,7 @@ mod tests {
 
         let root_rowid_before: i64 = db
             .read_conn()
+            .unwrap()
             .query_row(
                 "SELECT rowid FROM gd_nodes WHERE id = 'drv_meta'",
                 [],
@@ -1212,6 +1379,7 @@ mod tests {
 
         let (root_rowid_after, root_name_after): (i64, String) = db
             .read_conn()
+            .unwrap()
             .query_row(
                 "SELECT rowid, name FROM gd_nodes WHERE id = 'drv_meta'",
                 [],
@@ -1335,5 +1503,271 @@ mod tests {
         assert_eq!(final_drive.watch_channel_id, "ch_3");
         assert_eq!(final_drive.watch_resource_id, "res_3");
         assert_eq!(final_drive.watch_expiration, Some(1_900_000_000_000));
+    }
+
+    #[test]
+    fn test_import_drive_trees_atomic_rolls_back_first_drive_on_second_drive_failure() {
+        for (label, node_count) in [
+            ("small_trigger_fts5", 2usize),
+            ("bulk_rebuild_fts5", 300usize),
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let db_handle = Database::open(&tmp.path().join(format!("{}.db", label))).unwrap();
+            let db = db_handle.blocking();
+
+            let existing = sample_drive("drv_existing", "ExistingDrive");
+            db.upsert_drive(&existing).unwrap();
+            db.replace_drive_tree(
+                &existing,
+                &[sample_node(
+                    "existing_file",
+                    "drv_existing",
+                    "drv_existing",
+                    "KeepMe.mkv",
+                    false,
+                )],
+            )
+            .unwrap();
+
+            // Inject a deterministic SQLite failure on the second imported drive.
+            {
+                let writer = db_handle.lock_writer_raw();
+                writer
+                    .execute_batch(
+                        "CREATE TRIGGER fail_second_drive_import
+                         BEFORE INSERT ON gd_nodes
+                         WHEN NEW.drive_id = 'drv_import_2' AND NEW.id != 'drv_import_2'
+                         BEGIN
+                             SELECT RAISE(ABORT, 'simulated second drive failure');
+                         END;",
+                    )
+                    .unwrap();
+            }
+
+            let d1 = sample_drive("drv_import_1", "ImportedDriveOne");
+            let d1_nodes: Vec<CloudNode> = (0..node_count)
+                .map(|i| {
+                    sample_node(
+                        &format!("imp1_n{}", i),
+                        "drv_import_1",
+                        "drv_import_1",
+                        &format!("RollbackTokenAlpha_{}.mkv", i),
+                        false,
+                    )
+                })
+                .collect();
+            let d2 = sample_drive("drv_import_2", "ImportedDriveTwo");
+            let d2_nodes = vec![sample_node(
+                "imp2_n0",
+                "drv_import_2",
+                "drv_import_2",
+                "FailingNode.mkv",
+                false,
+            )];
+
+            let err = db
+                .import_drive_trees_atomic(&[(d1, d1_nodes), (d2, d2_nodes)])
+                .expect_err("second drive failure must abort the atomic batch import");
+            assert!(
+                err.to_string().contains("simulated second drive failure"),
+                "unexpected error for {}: {}",
+                label,
+                err
+            );
+
+            assert!(
+                db.get_drive("drv_import_1").unwrap().is_none(),
+                "first drive must be rolled back on second drive failure ({})",
+                label
+            );
+            assert!(
+                db.get_drive("drv_import_2").unwrap().is_none(),
+                "second drive must be rolled back ({})",
+                label
+            );
+            assert!(
+                db.list_all_drive_nodes("drv_import_1").unwrap().is_empty(),
+                "first drive nodes must be rolled back ({})",
+                label
+            );
+            assert_eq!(
+                db.list_drives().unwrap().len(),
+                1,
+                "pre-existing drive must remain intact ({})",
+                label
+            );
+            assert_eq!(
+                db.list_all_drive_nodes("drv_existing").unwrap().len(),
+                2,
+                "pre-existing drive root and file must remain intact ({})",
+                label
+            );
+
+            // Verify FTS5 triggers and index survived rollback intact.
+            let rolled_back_hits = db
+                .search_drive_nodes("drv_import_1", "RollbackTokenAlpha", "all", 10)
+                .unwrap();
+            assert!(
+                rolled_back_hits.is_empty(),
+                "FTS5 index must not contain rolled-back nodes ({})",
+                label
+            );
+            let existing_hits = db
+                .search_drive_nodes("drv_existing", "KeepMe", "all", 10)
+                .unwrap();
+            assert_eq!(
+                existing_hits.len(),
+                1,
+                "FTS5 index must still find pre-existing nodes ({})",
+                label
+            );
+        }
+    }
+
+    #[test]
+    fn test_delete_drive_cleans_dependent_tasks_approvals_and_returns_watch_target() {
+        let tmp = TempDir::new().unwrap();
+        let db_handle = Database::open(&tmp.path().join("delete_drive_cleanup.db")).unwrap();
+        let db = db_handle.blocking();
+
+        let acc = GoogleAccount {
+            id: "acc_watch_owner".into(),
+            name: "Watch Owner".into(),
+            email: "owner@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rtok".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).unwrap();
+
+        let mut drv_del = sample_drive("drv_del", "DeleteDrive");
+        drv_del.account_id = "acc_watch_owner".into();
+        drv_del.watch_channel_id = "ch-del-1".into();
+        drv_del.watch_resource_id = "res-del-1".into();
+        drv_del.watch_expiration = Some(1_900_000_000_000);
+        db.upsert_drive(&drv_del).unwrap();
+
+        let mut drv_keep = sample_drive("drv_keep", "KeepDrive");
+        drv_keep.account_id = "acc_watch_owner".into();
+        db.upsert_drive(&drv_keep).unwrap();
+
+        let make_task = |id: &str, drive_id: &str| SyncTask {
+            id: id.into(),
+            name: format!("Task {}", id),
+            enabled: true,
+            drive_id: drive_id.into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: drive_id.into(),
+            local_mount_root: String::new(),
+            strm_output_dir: "/tmp/strm".into(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        let make_approval = |id: &str, task_id: &str| PendingApprovalBatch {
+            id: id.into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: task_id.into(),
+            task_name: format!("Task {}", task_id),
+            created_at: Utc::now(),
+            reason: "delete breaker".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec!["/tmp/strm/a.strm".into()],
+            delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
+            oversized_meta_items: Vec::new(),
+        };
+
+        db.upsert_task(&make_task("task_del_1", "drv_del")).unwrap();
+        db.upsert_task(&make_task("task_del_2", "drv_del")).unwrap();
+        db.upsert_task(&make_task("task_keep", "drv_keep")).unwrap();
+
+        db.save_pending_approval(&make_approval("appr_del_1", "task_del_1"))
+            .unwrap();
+        db.save_pending_approval(&make_approval("appr_del_2", "task_del_2"))
+            .unwrap();
+        db.save_pending_approval(&make_approval("appr_keep", "task_keep"))
+            .unwrap();
+        db.record_ignored_oversized_meta("task_del_1", &[("big.nfo".to_string(), 1024)])
+            .unwrap();
+        db.record_task_delete_event_at("task_del_1", 5, 1_700_000_000, 3600)
+            .unwrap();
+
+        assert_eq!(db.get_overview_counts().unwrap().pending_approvals, 3);
+
+        let cleared = db
+            .delete_drive("drv_del")
+            .unwrap()
+            .expect("active watch channel metadata must be returned");
+        assert_eq!(cleared.drive_id, "drv_del");
+        assert_eq!(cleared.watch.account_id, "acc_watch_owner");
+        assert_eq!(cleared.watch.channel_id, "ch-del-1");
+        assert_eq!(cleared.watch.resource_id, "res-del-1");
+        assert_eq!(
+            cleared.account.as_ref().map(|a| a.id.as_str()),
+            Some("acc_watch_owner")
+        );
+
+        assert!(db.get_drive("drv_del").unwrap().is_none());
+        assert!(db.get_task("task_del_1").unwrap().is_none());
+        assert!(db.get_task("task_del_2").unwrap().is_none());
+        assert!(db.get_task("task_keep").unwrap().is_some());
+
+        let remaining_approvals = db.list_pending_approvals().unwrap();
+        assert_eq!(remaining_approvals.len(), 1);
+        assert_eq!(remaining_approvals[0].id, "appr_keep");
+        assert_eq!(db.get_overview_counts().unwrap().pending_approvals, 1);
+
+        assert!(db
+            .list_ignored_oversized_meta("task_del_1")
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.sum_recent_task_deletes_at("task_del_1", 1_700_000_010, 3600)
+                .unwrap(),
+            0
+        );
     }
 }

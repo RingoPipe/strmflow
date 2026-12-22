@@ -139,4 +139,65 @@ describe('DiscoveredDrivesModal', () => {
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('disables single-row add while in flight and notifies on error', async () => {
+    const user = userEvent.setup();
+    let rejectSave!: (reason?: unknown) => void;
+    const calls = installFetchRouter({
+      'POST /api/drives': () =>
+        new Promise((_, reject) => {
+          rejectSave = reject;
+        }),
+    });
+    const { notify, onRefreshAll } = renderModal();
+
+    const addButtons = screen.getAllByRole('button', { name: '添加' });
+    await user.click(addButtons[0]);
+
+    const busyBtn = await screen.findByRole('button', { name: '添加中...' });
+    expect(busyBtn).toBeDisabled();
+    expect(screen.getByRole('button', { name: '一键添加全部' })).toBeDisabled();
+    expect(calls).toHaveLength(1);
+
+    rejectSave(new Error('permission denied'));
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', 'permission denied');
+    });
+    expect(onRefreshAll).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('button', { name: '添加' })).toHaveLength(2);
+  });
+
+  it('disables buttons during batch add, summarizes partial failures, and refreshes', async () => {
+    const user = userEvent.setup();
+    let resolveFirst!: (value: ReturnType<typeof makeDrive>) => void;
+    const calls = installFetchRouter({
+      'POST /api/drives': (req) => {
+        if (req.body.drive_id === 'drv-new-1') {
+          return new Promise((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return jsonResponse({ error: 'quota exceeded' }, 429);
+      },
+    });
+    const { notify, onRefreshAll } = renderModal();
+
+    await user.click(screen.getByRole('button', { name: '一键添加全部' }));
+
+    const busyBatchBtn = await screen.findByRole('button', { name: '添加中...' });
+    expect(busyBatchBtn).toBeDisabled();
+    for (const btn of screen.getAllByRole('button', { name: '添加' })) {
+      expect(btn).toBeDisabled();
+    }
+
+    resolveFirst(makeDrive({ drive_id: 'drv-new-1', drive_name: 'Anime Drive' }));
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(2);
+      expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    });
+    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('成功 1 个，失败 1 个'));
+    expect(screen.getByRole('button', { name: '一键添加全部' })).toBeEnabled();
+  });
 });

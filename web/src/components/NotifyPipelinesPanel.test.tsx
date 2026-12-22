@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { NotifyPipelinesPanel } from './notify-pipelines';
 import { ConfirmProvider } from './UiPrimitives';
 import type { AppConfig, OutboundWebhookConfig } from '../types';
@@ -56,6 +56,13 @@ function renderNotifyPanel(options?: {
 }
 
 describe('NotifyPipelinesPanel', () => {
+  beforeAll(async () => {
+    await Promise.all([
+      import('./notify-pipelines/TelegramChannelTab'),
+      import('./notify-pipelines/TelegramTemplateStudioModal'),
+    ]);
+  }, 30_000);
+
   it('edits Telegram settings, sends test notification, and saves configuration', async () => {
     const user = userEvent.setup();
     const calls = installFetchRouter({
@@ -67,7 +74,7 @@ describe('NotifyPipelinesPanel', () => {
     const saveBtn = screen.getByRole('button', { name: /保存配置/ });
     expect(saveBtn).toBeDisabled();
 
-    await user.type(screen.getByLabelText(/Chat ID/), '-100123456');
+    await user.type(await screen.findByRole('textbox', { name: /Chat ID/ }), '-100123456');
     await user.click(screen.getByRole('switch', { name: '增量变更' }));
 
     expect(saveBtn).toBeEnabled();
@@ -235,7 +242,7 @@ describe('NotifyPipelinesPanel', () => {
     const { notify } = renderNotifyPanel({ config: initialConfig, onSaveConfig });
 
     // Edit Telegram Chat ID without saving
-    const chatIdInput = screen.getByLabelText(/Chat ID/);
+    const chatIdInput = await screen.findByRole('textbox', { name: /Chat ID/ });
     await user.clear(chatIdInput);
     await user.type(chatIdInput, 'unsaved-draft-chat');
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
@@ -279,7 +286,9 @@ describe('NotifyPipelinesPanel', () => {
 
     // Switch back to Telegram tab: unsaved edit is still preserved
     await user.click(screen.getByRole('tab', { name: 'Telegram' }));
-    expect(screen.getByLabelText(/Chat ID/)).toHaveValue('unsaved-draft-chat');
+    expect(await screen.findByRole('textbox', { name: /Chat ID/ })).toHaveValue(
+      'unsaved-draft-chat'
+    );
 
     // Saving channel config merges onto live config (preserving deleted outbound_webhooks)
     await user.click(screen.getAllByRole('button', { name: /保存配置/ })[0]);
@@ -320,11 +329,13 @@ describe('NotifyPipelinesPanel', () => {
     const { onSaveConfig } = renderNotifyPanel();
 
     // Switch preset to detailed and open Template Studio modal
-    await user.click(screen.getByRole('button', { name: /完整详情/ }));
+    await user.click(await screen.findByRole('button', { name: /完整详情/ }));
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
-    const tplBox = screen.getByLabelText(/HTML 源码/);
-    await user.type(tplBox, '\n<p>custom-marker</p>');
-    expect((tplBox as HTMLTextAreaElement).value).toContain('custom-marker');
+    const tplBox = (await screen.findByLabelText(/HTML 源码/)) as HTMLTextAreaElement;
+    fireEvent.change(tplBox, {
+      target: { value: `${tplBox.value}\n<p>custom-marker</p>` },
+    });
+    expect(tplBox.value).toContain('custom-marker');
     const applyBtn = screen.getByRole('button', { name: '应用模板' });
     await waitFor(() => {
       expect(applyBtn).not.toBeDisabled();
@@ -367,13 +378,13 @@ describe('NotifyPipelinesPanel', () => {
     });
     const { onSaveConfig } = renderNotifyPanel();
 
-    await user.click(screen.getByRole('button', { name: 'Emby 入库' }));
+    await user.click(await screen.findByRole('tab', { name: 'Emby 入库' }));
     await user.click(screen.getByRole('button', { name: '竖版' }));
     await user.click(screen.getByRole('button', { name: '横版' }));
 
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
-    const studio = await screen.findByRole('dialog', { name: /通知模板工作台/ });
-    await user.click(within(studio).getByRole('button', { name: /底部按钮/ }));
+    const studio = await screen.findByRole('dialog', { name: '通知模板工作台' });
+    await user.click(within(studio).getByRole('tab', { name: /底部按钮/ }));
 
     await user.click(within(studio).getByRole('button', { name: /添加一行/ }));
     fireEvent.change(within(studio).getByLabelText('第 3 行按钮 1 文字'), {
@@ -419,5 +430,63 @@ describe('NotifyPipelinesPanel', () => {
     expect(saved.telegram.emby_poster_style).toBe('poster');
     expect(saved.telegram.clear_tmdb_api_key).toBe(true);
     expect(saved.telegram.custom_inline_buttons?.emby_event?.length).toBe(3);
-  }, 15000);
+  });
+
+  it('isolates TelegramChannelTab chunk failure inside LazyChunkBoundary, keeps sibling tabs interactive, and recovers on retry', async () => {
+    const user = userEvent.setup();
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let shouldFailTelegramTab = true;
+
+    try {
+      vi.resetModules();
+      vi.doMock('./notify-pipelines/TelegramChannelTab', () => ({
+        get TelegramChannelTab() {
+          if (shouldFailTelegramTab) {
+            throw new TypeError(
+              'Failed to fetch dynamically imported module: TelegramChannelTab-chunk.js'
+            );
+          }
+          return function MockTelegramChannelTab() {
+            return <div data-testid="recovered-telegram-tab">Telegram 通道已恢复</div>;
+          };
+        },
+      }));
+
+      const [
+        { NotifyPipelinesPanel: IsolatedPanel },
+        { ConfirmProvider: IsolatedConfirmProvider },
+      ] = await Promise.all([import('./notify-pipelines'), import('./UiPrimitives')]);
+
+      render(
+        <IsolatedConfirmProvider>
+          <IsolatedPanel
+            config={makeConfig()}
+            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+            notify={vi.fn()}
+          />
+        </IsolatedConfirmProvider>
+      );
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('Telegram 通道配置 加载失败');
+      expect(alert).toHaveTextContent(
+        'Failed to fetch dynamically imported module: TelegramChannelTab-chunk.js'
+      );
+
+      await user.click(screen.getByRole('tab', { name: '企业微信' }));
+      expect(screen.getByRole('textbox', { name: /CorpID/ })).toBeInTheDocument();
+      expect(screen.queryByText('Telegram 通道配置 加载失败')).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: 'Telegram' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Telegram 通道配置 加载失败');
+
+      shouldFailTelegramTab = false;
+      await user.click(screen.getByRole('button', { name: '重试加载' }));
+      expect(await screen.findByTestId('recovered-telegram-tab')).toBeInTheDocument();
+    } finally {
+      vi.doUnmock('./notify-pipelines/TelegramChannelTab');
+      vi.resetModules();
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });

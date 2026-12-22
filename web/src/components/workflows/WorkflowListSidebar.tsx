@@ -1,6 +1,7 @@
+import { useId } from 'react';
 import { LayoutTemplate, Plus } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
-import { SkeletonListRows, btnSecondaryCls } from '../UiPrimitives';
+import { SkeletonListRows, StatusDotLabel, btnSecondaryCls } from '../UiPrimitives';
 import { buildStarterTemplate } from './starterTemplates';
 
 export function WorkflowListSidebar({
@@ -24,13 +25,17 @@ export function WorkflowListSidebar({
   onSelectWorkflow: (wf: WorkflowDefinition) => void;
   onCreateWorkflow: (template?: Partial<WorkflowDefinition>) => void;
 }) {
+  const headingId = useId();
   const showSkeleton = loading && workflows.length === 0;
   return (
-    <div className="w-full lg:w-64 shrink-0 flex flex-col rounded-xl border border-border-subtle bg-surface-sidebar overflow-hidden">
+    <section
+      aria-labelledby={headingId}
+      className="w-full lg:w-64 flex-1 min-h-0 shrink-0 flex flex-col rounded-xl border border-border-subtle bg-surface-sidebar overflow-hidden"
+    >
       <div className="p-3 border-b border-border-subtle flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-ink-primary">
+        <h2 id={headingId} className="text-xs font-semibold text-ink-primary">
           {showSkeleton ? '工作流列表' : `工作流列表 (${workflows.length})`}
-        </span>
+        </h2>
         <div className="flex items-center gap-1.5 lg:gap-1">
           <button
             type="button"
@@ -118,10 +123,10 @@ export function WorkflowListSidebar({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-xs font-semibold text-ink-primary">{w.name}</span>
-                  <span
-                    className={`h-2 w-2 rounded-full shrink-0 ${
-                      w.enabled ? 'bg-emerald-500' : 'bg-ink-faint'
-                    }`}
+                  <StatusDotLabel
+                    tone={w.enabled ? 'good' : 'neutral'}
+                    label={w.enabled ? '已启用' : '已停用'}
+                    className="shrink-0"
                   />
                 </div>
                 <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted">
@@ -135,6 +140,6 @@ export function WorkflowListSidebar({
           })
         )}
       </div>
-    </div>
+    </section>
   );
 }

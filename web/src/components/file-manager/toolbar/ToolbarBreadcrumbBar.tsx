@@ -1,9 +1,12 @@
-import React from 'react';
-import { ChevronRight, CornerLeftUp, RefreshCw } from 'lucide-react';
+import type React from 'react';
+import { CornerLeftUp, RefreshCw } from 'lucide-react';
 import type { FmListResp } from '../../../types';
+import { BreadcrumbNav, FieldInput } from '../../UiPrimitives';
+import { inputCompactCls } from '../../ui/styles';
 import { buildBreadcrumbTargetKey } from './toolbarHelpers';
 
 interface ToolbarBreadcrumbBarProps {
+  paneLabel?: string;
   isGdrive: boolean;
   listing: FmListResp | null;
   loading: boolean;
@@ -28,6 +31,7 @@ interface ToolbarBreadcrumbBarProps {
 }
 
 export function ToolbarBreadcrumbBar({
+  paneLabel,
   isGdrive,
   listing,
   loading,
@@ -71,49 +75,43 @@ export function ToolbarBreadcrumbBar({
             }}
             className="flex items-center gap-1.5 flex-1 min-w-0"
           >
-            <input
+            <FieldInput
               value={pathDraft}
               onChange={(e) => onPathDraftChange(e.target.value)}
               aria-label="输入目录路径"
               autoFocus
               onBlur={() => onEditingPathChange(false)}
-              className="flex-1 h-11 lg:h-7 rounded-md border border-border-default bg-surface-card px-2 text-xs font-mono text-ink-primary focus-visible:border-ink-success"
+              className={`${inputCompactCls} flex-1 font-mono focus-visible:border-ink-success`}
             />
           </form>
         ) : (
-          <div className="flex items-center flex-wrap gap-0.5 text-xs min-w-0 overflow-hidden">
-            {(listing?.breadcrumbs || []).map((b, idx, arr) => {
+          <BreadcrumbNav
+            aria-label={paneLabel?.trim() ? `${paneLabel.trim()} 目录路径` : '目录路径'}
+            className="min-w-0 overflow-hidden"
+            listClassName="flex items-center flex-wrap gap-0.5 text-xs list-none m-0 p-0"
+            itemClassName="inline-flex items-center gap-0.5 min-w-0"
+            separatorClassName="h-3 w-3 text-ink-subtle/60 shrink-0"
+            items={(listing?.breadcrumbs || []).map((b, idx, arr) => {
               const bcKey = buildBreadcrumbTargetKey(b);
               const isDropOver = dropTargetKey === bcKey;
-              return (
-                <React.Fragment key={`${b.id}-${idx}`}>
-                  {idx > 0 && (
-                    <ChevronRight
-                      className="h-3 w-3 text-ink-subtle/60 shrink-0"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onSelectBreadcrumb(b.path, b.id)}
-                    onDragOver={(e) => onDragOverBreadcrumb(e, bcKey, b.path, b.id)}
-                    onDragLeave={() => onDragLeaveBreadcrumb(bcKey)}
-                    onDrop={(e) => onDropBreadcrumb(e, b.path, b.id)}
-                    className={`inline-flex items-center justify-center rounded px-2 lg:px-1.5 py-2.5 lg:py-0.5 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 truncate max-w-[180px] transition-colors ${
-                      isDropOver
-                        ? 'ring-2 ring-emerald-500/50 bg-surface-success text-ink-success font-semibold'
-                        : idx === arr.length - 1
-                          ? 'font-semibold text-ink-primary bg-surface-subtle'
-                          : 'text-ink-muted hover:text-ink-primary hover:bg-surface-subtle/60'
-                    }`}
-                    title={b.path}
-                  >
-                    {b.name}
-                  </button>
-                </React.Fragment>
-              );
+              return {
+                key: `${b.id}-${idx}`,
+                label: b.name,
+                title: b.path,
+                onClick: () => onSelectBreadcrumb(b.path, b.id),
+                onDragOver: (e) => onDragOverBreadcrumb(e, bcKey, b.path, b.id),
+                onDragLeave: () => onDragLeaveBreadcrumb(bcKey),
+                onDrop: (e) => onDropBreadcrumb(e, b.path, b.id),
+                className: `inline-flex items-center justify-center rounded px-2 lg:px-1.5 py-2.5 lg:py-0.5 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 truncate max-w-[180px] transition-colors ${
+                  isDropOver
+                    ? 'ring-2 ring-emerald-500/50 bg-surface-success text-ink-success font-semibold'
+                    : idx === arr.length - 1
+                      ? 'font-semibold text-ink-primary bg-surface-subtle'
+                      : 'text-ink-muted hover:text-ink-primary hover:bg-surface-subtle/60'
+                }`,
+              };
             })}
-          </div>
+          />
         )}
       </div>
 

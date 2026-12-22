@@ -1,4 +1,3 @@
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   Archive,
   ArrowLeftRight,
@@ -11,11 +10,19 @@ import {
   Wand2,
 } from 'lucide-react';
 import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
-import { FloatingActionDock, btnDangerCls, btnGhostCls } from '../UiPrimitives';
+import {
+  FloatingActionDock,
+  PopoverMenu,
+  PopoverMenuItem,
+  btnDangerCls,
+  btnGhostCls,
+} from '../UiPrimitives';
 import type { FilePaneController } from './hooks/useFilePaneState';
 
 export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
   const {
+    paneLabel,
+    isActivePane,
     compact,
     peerLocation,
     anchorIdxRef,
@@ -38,10 +45,11 @@ export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
 
   const canDirectDownload =
     selectedItems.length > 0 && selectedItems.length <= 5 && selectedItems.every((i) => !i.is_dir);
+  const dockLabel = paneLabel ? `${paneLabel}已选文件批量操作` : '已选文件批量操作';
 
   return (
     <>
-      <FloatingActionDock visible={selectedItems.length > 0} label="已选文件批量操作">
+      <FloatingActionDock visible={isActivePane && selectedItems.length > 0} label={dockLabel}>
         <div className="flex items-center gap-2 text-xs font-medium text-ink-primary tabular-nums">
           <span>已选 {selectedItems.length} 项</span>
           <button
@@ -68,40 +76,37 @@ export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
               {selectedItems.length === 1 ? '下载' : '直接下载'}
             </button>
           )}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild>
+          <PopoverMenu
+            side="top"
+            align="end"
+            sideOffset={6}
+            disabled={busyAction}
+            className="z-[95] w-56 rounded-xl border border-border-default surface-elevated shadow-popover p-1.5 text-xs text-ink-primary"
+            trigger={
               <button type="button" disabled={busyAction} className={btnGhostCls}>
                 <Archive className="h-3.5 w-3.5" aria-hidden="true" />
                 打包下载
                 <ChevronDown className="h-3 w-3 opacity-70" aria-hidden="true" />
               </button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content
-                side="top"
-                align="end"
-                sideOffset={6}
-                className="z-[95] w-56 rounded-xl border border-border-default surface-elevated shadow-popover p-1.5 text-xs text-ink-primary"
+            }
+          >
+            <div className="px-2.5 py-1 text-[10.5px] font-semibold text-ink-muted">
+              选择压缩打包格式（{selectedItems.length} 项）
+            </div>
+            {FM_ARCHIVE_FORMATS.map((fmt) => (
+              <PopoverMenuItem
+                key={fmt.value}
+                onSelect={() => void handleDownloadArchive(selectedItems, fmt.value)}
+                className="flex flex-col gap-0.5 rounded-lg px-2.5 py-1.5 hover:bg-surface-subtle focus:bg-surface-subtle"
               >
-                <div className="px-2.5 py-1 text-[10.5px] font-semibold text-ink-muted">
-                  选择压缩打包格式（{selectedItems.length} 项）
+                <div className="flex items-center justify-between gap-2 font-medium">
+                  <span>{fmt.label}</span>
+                  <code className="text-[10px] text-ink-muted">{fmt.ext}</code>
                 </div>
-                {FM_ARCHIVE_FORMATS.map((fmt) => (
-                  <DropdownMenu.Item
-                    key={fmt.value}
-                    onSelect={() => void handleDownloadArchive(selectedItems, fmt.value)}
-                    className="flex flex-col gap-0.5 rounded-lg px-2.5 py-1.5 cursor-pointer hover:bg-surface-subtle focus:bg-surface-subtle focus:outline-none"
-                  >
-                    <div className="flex items-center justify-between gap-2 font-medium">
-                      <span>{fmt.label}</span>
-                      <code className="text-[10px] text-ink-muted">{fmt.ext}</code>
-                    </div>
-                    <span className="text-[10.5px] text-ink-muted">{fmt.hint}</span>
-                  </DropdownMenu.Item>
-                ))}
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
+                <span className="text-[10.5px] text-ink-muted">{fmt.hint}</span>
+              </PopoverMenuItem>
+            ))}
+          </PopoverMenu>
           {isGdrive && (
             <button type="button" onClick={() => setShowSyncModal(true)} className={btnGhostCls}>
               <FolderSync className="h-3.5 w-3.5" aria-hidden="true" />

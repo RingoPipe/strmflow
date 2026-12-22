@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   EmbyServerConfig,
   EmbyTestResult,
@@ -6,14 +6,17 @@ import type {
   MpTemplateParseResult,
 } from '../../types';
 import { integrationsApi } from '../../api/integrations';
+import { useAbortableRequest } from '../../hooks/useAbortableRequest';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
+import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { useConfirm } from '../UiPrimitives';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
 import type { EmbyPluginPanelProps, EmbyPluginTab } from './embyPluginTypes';
 import {
+  buildEmbyServerWebhookUrls,
   buildEmbyWebhookUrl,
   createDefaultEmbyServer,
   generateRandomSecretHex,
@@ -57,10 +60,31 @@ export function useEmbyPluginState({
     successMessage: 'Emby 服务器已保存',
   });
   const [testInfo, setTestInfo] = useState<EmbyTestResult | null>(null);
+  const [testingServerId, setTestingServerId] = useState<string | null>(null);
+  const { run: runInlineServerTest } = useAbortableRequest();
+  const {
+    loading: testingEditingServer,
+    run: runEditingServerTest,
+    cancel: cancelEditingServerTest,
+  } = useAbortableRequest();
 
   // Force refresh form
-  const [forceServerId, setForceServerId] = useState('');
-  const [forcePath, setForcePath] = useState('');
+  const [rawForceServerId, setForceServerId] = useState('');
+  const forceServerId = useMemo(() => {
+    if (!rawForceServerId) return '';
+    return config.emby_servers.some((s) => s.id === rawForceServerId) ? rawForceServerId : '';
+  }, [config.emby_servers, rawForceServerId]);
+  useEffect(() => {
+    if (rawForceServerId && !config.emby_servers.some((s) => s.id === rawForceServerId)) {
+      setForceServerId('');
+    }
+  }, [config.emby_servers, rawForceServerId]);
+  const [forcePath, setForcePathState] = useState('');
+  const forceFieldErrors = useFieldErrors<'forcePath'>();
+  const setForcePath = (value: string) => {
+    setForcePathState(value);
+    forceFieldErrors.clearField('forcePath');
+  };
   const [replaceAllMeta, setReplaceAllMeta] = useState(false);
   const [replaceAllImages, setReplaceAllImages] = useState(true);
   const [syncExternalSubtitles, setSyncExternalSubtitles] = useState(false);
@@ -91,13 +115,23 @@ export function useEmbyPluginState({
   } = useConfigDraft(normalizedMp);
   const [savingMp, setSavingMp] = useState(false);
   const [testingMp, setTestingMp] = useState(false);
-  const [syncingMp, setSyncingMp] = useState(false);
+  const { loading: syncingMp, run: runSyncMpTemplates } = useAbortableRequest();
   const [testingParse, setTestingParse] = useState(false);
   const [parseResult, setParseResult] = useState<MpTemplateParseResult | null>(null);
 
-  useUnsavedChangesGuard(isDirty || isMpDirty, { label: '媒体服务器' });
+  const hasUnsavedChanges = isDirty || isMpDirty;
+  const savingUnsavedChanges = savingWebhook || savingMp;
+  const unsavedChangesMessage =
+    isDirty && isMpDirty
+      ? 'Webhook 与 MoviePilot 配置有未保存的修改'
+      : isMpDirty
+        ? 'MoviePilot 联动配置有未保存的修改'
+        : 'Webhook 回调配置有未保存的修改';
+
+  useUnsavedChangesGuard(hasUnsavedChanges, { label: '媒体服务器' });
 
   const openAddServer = () => {
+    cancelEditingServerTest();
     setTestInfo(null);
     setEditSrv({
       idx: -1,
@@ -106,11 +140,13 @@ export function useEmbyPluginState({
   };
 
   const openEditServer = (idx: number, srv: EmbyServerConfig) => {
+    cancelEditingServerTest();
     setTestInfo(null);
     setEditSrv({ idx, item: structuredClone(srv) });
   };
 
   const closeServerModal = () => {
+    cancelEditingServerTest();
     setEditSrv(null);
   };
 
@@ -120,6 +156,7 @@ export function useEmbyPluginState({
 
   const saveServer = async () => {
     if (await saveServerInternal()) {
+      cancelEditingServerTest();
       setTestInfo(null);
     }
   };
@@ -131,23 +168,32 @@ export function useEmbyPluginState({
   };
 
   const testServerInline = async (srv: EmbyServerConfig) => {
-    try {
-      const res = await integrationsApi.testEmbyServer(srv);
-      notify('success', `${res.server_name} v${res.version} (${res.libraries.length} 个媒体库)`);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    }
+    setTestingServerId(srv.id);
+    await runInlineServerTest((signal) => integrationsApi.testEmbyServer(srv, { signal }), {
+      onSuccess: (res) => {
+        notify('success', `${res.server_name} v${res.version} (${res.libraries.length} 个媒体库)`);
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e));
+      },
+      onFinally: () => {
+        setTestingServerId(null);
+      },
+    });
   };
 
   const testEditingServer = async () => {
     if (!editSrv) return;
-    try {
-      const res = await integrationsApi.testEmbyServer(editSrv.item);
-      setTestInfo(res);
-      notify('success', `连接成功: ${res.server_name} v${res.version}`);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    }
+    const target = editSrv.item;
+    await runEditingServerTest((signal) => integrationsApi.testEmbyServer(target, { signal }), {
+      onSuccess: (res) => {
+        setTestInfo(res);
+        notify('success', `连接成功: ${res.server_name} v${res.version}`);
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e));
+      },
+    });
   };
 
   const deleteServer = async (idx: number, srv: EmbyServerConfig) => {
@@ -160,17 +206,24 @@ export function useEmbyPluginState({
     ) {
       return;
     }
-    await runMutation(
-      () =>
-        onSaveConfig({
-          ...config,
-          emby_servers: config.emby_servers.filter((_, i) => i !== idx),
-        }),
-      notify
-    );
+    const deleted = await runMutation(async () => {
+      await onSaveConfig({
+        ...config,
+        emby_servers: config.emby_servers.filter((_, i) => i !== idx),
+      });
+      return true;
+    }, notify);
+    if (deleted) {
+      setForceServerId((cur) => (cur === srv.id ? '' : cur));
+    }
   };
 
   const jumpToForceRefresh = (serverId: string, location: string) => {
+    if (serverId && !config.emby_servers.some((s) => s.id === serverId)) {
+      notify('error', '请先保存该 Emby 服务器后再跳转强制刷新');
+      return;
+    }
+    cancelEditingServerTest();
     setForceServerId(serverId);
     setForcePath(location);
     setEditSrv(null);
@@ -178,9 +231,20 @@ export function useEmbyPluginState({
   };
 
   const runForceRefresh = async () => {
+    const selectedServer = forceServerId
+      ? config.emby_servers.find((s) => s.id === forceServerId)
+      : undefined;
+    if (selectedServer && !selectedServer.enabled) {
+      notify('error', `服务器「${selectedServer.name}」已禁用，请先启用或切换目标服务器`);
+      return;
+    }
     const pathError = validateForceRefreshPath(forcePath);
-    if (pathError) {
-      notify('error', pathError);
+    if (
+      !forceFieldErrors.validate(() => ({
+        forcePath: pathError || undefined,
+      }))
+    ) {
+      if (pathError) notify('error', pathError);
       return;
     }
     setForcing(true);
@@ -194,7 +258,12 @@ export function useEmbyPluginState({
         extract_missing_media_info: extractMissingMediaInfo,
       });
       setForceLogs(res.results);
-      notify('success', '已下发刷新指令');
+      if (res.partial_failure) {
+        const failedCount = res.failed_count ?? 1;
+        notify('error', `部分服务器刷新失败（${failedCount} 台失败），请查看下方日志`);
+      } else {
+        notify('success', '已下发刷新指令');
+      }
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {
@@ -246,22 +315,62 @@ export function useEmbyPluginState({
   };
 
   const syncMpTemplates = async () => {
-    setSyncingMp(true);
-    try {
-      const res = await integrationsApi.syncMoviePilotTemplates(mpCfg);
-      if (res.movie_rename_format || res.tv_rename_format) {
-        setMpCfg({
-          ...mpCfg,
-          movie_rename_format: res.movie_rename_format || mpCfg.movie_rename_format,
-          tv_rename_format: res.tv_rename_format || mpCfg.tv_rename_format,
-        });
+    const snapshot = mpCfg;
+    await runSyncMpTemplates(
+      (signal) => integrationsApi.syncMoviePilotTemplates(snapshot, { signal }),
+      {
+        onSuccess: (res) => {
+          if (res.movie_rename_format || res.tv_rename_format) {
+            setMpCfg((prev) => ({
+              ...prev,
+              movie_rename_format: res.movie_rename_format || prev.movie_rename_format,
+              tv_rename_format: res.tv_rename_format || prev.tv_rename_format,
+            }));
+          }
+          notify('success', `${res.message}（请点击保存使其生效）`);
+        },
+        onError: (e) => {
+          notify('error', getErrorMessage(e));
+        },
       }
-      notify('success', `${res.message}（请点击保存使其生效）`);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    } finally {
-      setSyncingMp(false);
+    );
+  };
+
+  const saveAllDirtyConfigs = async () => {
+    if (isDirty && isMpDirty) {
+      setSavingWebhook(true);
+      setSavingMp(true);
+      try {
+        await runSave(() =>
+          runSaveMp(() =>
+            onSaveConfig({
+              ...config,
+              emby_webhook: webhookCfg,
+              moviepilot: mpCfg,
+            })
+          )
+        );
+        notify('success', 'Webhook 与 MoviePilot 配置已保存');
+      } catch (e: unknown) {
+        notify('error', getErrorMessage(e));
+      } finally {
+        setSavingWebhook(false);
+        setSavingMp(false);
+      }
+      return;
     }
+    if (isMpDirty) {
+      await saveMpConfig();
+      return;
+    }
+    if (isDirty) {
+      await saveWebhookConfig();
+    }
+  };
+
+  const discardAllDirtyConfigs = () => {
+    if (isDirty) resetWebhookDraft();
+    if (isMpDirty) resetMpDraft();
   };
 
   const testMpParse = async (sample: string, mediaKind: string) => {
@@ -286,6 +395,12 @@ export function useEmbyPluginState({
     window.location.origin,
     webhookCfg.callback_secret
   );
+  const serverWebhookUrls = buildEmbyServerWebhookUrls(
+    config.server.public_url,
+    window.location.origin,
+    webhookCfg.callback_secret,
+    config.emby_servers
+  );
 
   return {
     tab,
@@ -295,6 +410,8 @@ export function useEmbyPluginState({
     savingServer,
     serverFieldErrors,
     testInfo,
+    testingServerId,
+    testingEditingServer,
     openAddServer,
     openEditServer,
     closeServerModal,
@@ -309,6 +426,7 @@ export function useEmbyPluginState({
     setForceServerId,
     forcePath,
     setForcePath,
+    forcePathError: forceFieldErrors.errors.forcePath,
     replaceAllMeta,
     setReplaceAllMeta,
     replaceAllImages,
@@ -323,6 +441,7 @@ export function useEmbyPluginState({
     webhookCfg,
     setWebhookCfg,
     webhookUrlInfo,
+    serverWebhookUrls,
     isWebhookDirty: isDirty,
     savingWebhook,
     resetWebhookDraft,
@@ -341,5 +460,10 @@ export function useEmbyPluginState({
     testMpConnection,
     syncMpTemplates,
     testMpParse,
+    hasUnsavedChanges,
+    savingUnsavedChanges,
+    unsavedChangesMessage,
+    saveAllDirtyConfigs,
+    discardAllDirtyConfigs,
   };
 }

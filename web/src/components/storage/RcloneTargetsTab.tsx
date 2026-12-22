@@ -30,7 +30,7 @@ export function RcloneTargetsTab({
   const isMobile = useIsMobile();
 
   return (
-    <Panel noPad>
+    <Panel noPad title="Rclone RC 实例" count={targets.length}>
       {isMobile ? (
         targets.length === 0 ? (
           <div className="py-10 text-center text-xs text-ink-muted">暂无 Rclone RC 实例</div>

@@ -7,6 +7,8 @@ import {
   Panel,
   SecretInput,
   Switch,
+  ToggleButton,
+  ToggleButtonGroup,
   inputCls,
   selectCls,
 } from '../UiPrimitives';
@@ -37,9 +39,11 @@ const WECHAT_MSG_TYPES = [
 
 export function WeChatChannelTab({
   value,
+  fieldErrors = {},
   onChange,
 }: {
   value: WeChatConfig;
+  fieldErrors?: Partial<Record<'corpid' | 'agentid', string>>;
   onChange: (next: WeChatConfig) => void;
 }) {
   const [previewTab, setPreviewTab] = useState<'emby' | 'sync'>('emby');
@@ -49,7 +53,7 @@ export function WeChatChannelTab({
 
   return (
     <div className="space-y-4">
-      <Panel>
+      <Panel title="企业微信基础配置">
         <div className="max-w-2xl space-y-1">
           <FormRow label="启用">
             <div className="pt-1">
@@ -71,7 +75,7 @@ export function WeChatChannelTab({
           </FormRow>
           {value.mode !== 'webhook_bot' ? (
             <>
-              <FormRow label="CorpID" required>
+              <FormRow label="CorpID" required error={fieldErrors.corpid}>
                 <FieldInput
                   value={value.corpid}
                   onChange={(e) => onChange({ ...value, corpid: e.target.value })}
@@ -85,7 +89,7 @@ export function WeChatChannelTab({
                   placeholder="留空保持不变"
                 />
               </FormRow>
-              <FormRow label="AgentId" required>
+              <FormRow label="AgentId" required error={fieldErrors.agentid}>
                 <FieldInput
                   value={value.agentid}
                   onChange={(e) => onChange({ ...value, agentid: e.target.value })}
@@ -161,7 +165,7 @@ export function WeChatChannelTab({
         </div>
       </Panel>
 
-      <Panel>
+      <Panel title="消息样式与图文预览">
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-5 items-start">
           <div className="space-y-3 min-w-0">
             <div className="flex items-center gap-2">
@@ -211,9 +215,12 @@ export function WeChatChannelTab({
                 <MessageSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                 企业微信效果预览
               </span>
-              <div className="inline-flex rounded-md border border-border-subtle bg-surface-canvas p-0.5">
-                <button
-                  type="button"
+              <ToggleButtonGroup
+                ariaLabel="企业微信预览场景"
+                className="inline-flex rounded-md border border-border-subtle bg-surface-canvas p-0.5"
+              >
+                <ToggleButton
+                  pressed={previewTab === 'emby'}
                   onClick={() => setPreviewTab('emby')}
                   className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
                     previewTab === 'emby'
@@ -222,9 +229,9 @@ export function WeChatChannelTab({
                   }`}
                 >
                   Emby 入库
-                </button>
-                <button
-                  type="button"
+                </ToggleButton>
+                <ToggleButton
+                  pressed={previewTab === 'sync'}
                   onClick={() => setPreviewTab('sync')}
                   className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
                     previewTab === 'sync'
@@ -233,8 +240,8 @@ export function WeChatChannelTab({
                   }`}
                 >
                   同步播报
-                </button>
-              </div>
+                </ToggleButton>
+              </ToggleButtonGroup>
             </div>
 
             <div className="rounded-xl border border-border-subtle bg-surface-canvas p-3.5">

@@ -529,3 +529,701 @@ async fn test_poster_webp_lru_and_dashboard_snapshot_cache() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn test_proxy_emby_poster_cached_coalesces_concurrent_requests() {
+    use axum::{http::header, routing::get, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::watch;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, mut entered_rx) = watch::channel(false);
+    let (release_tx, release_rx) = watch::channel(false);
+
+    let hits_srv = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/emby/Items/item-coalesce/Images/Primary",
+        get(move || {
+            let hits = Arc::clone(&hits_srv);
+            let entered_tx = entered_tx.clone();
+            let mut release_rx = release_rx.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let _ = entered_tx.send(true);
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    release_rx.wait_for(|&released| released),
+                )
+                .await;
+                (
+                    [(header::CONTENT_TYPE, "image/webp")],
+                    b"COALESCED_WEBP".to_vec(),
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let srv = EmbyServerConfig {
+        id: "emby-coalesce".into(),
+        name: "CoalesceEmby".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        time_delay: 0,
+        path_mappings: vec![],
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let mut joins = Vec::new();
+    for _ in 0..5 {
+        let disp = dispatcher.clone();
+        let srv_c = srv.clone();
+        joins.push(tokio::spawn(async move {
+            disp.proxy_emby_poster_cached(&srv_c, "item-coalesce", Some("tag-1"), true)
+                .await
+                .unwrap()
+        }));
+    }
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        entered_rx.wait_for(|&entered| entered),
+    )
+    .await
+    .expect("first upstream poster request should reach mock server")
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let _ = release_tx.send(true);
+
+    for j in joins {
+        let (bytes, ctype) = j.await.unwrap();
+        assert_eq!(bytes, b"COALESCED_WEBP");
+        assert_eq!(ctype, "image/webp");
+    }
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "concurrent identical poster proxy fetches must coalesce via single-flight lock"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_proxy_emby_poster_cached_enforces_remote_cover_semaphore_limit() {
+    use axum::{extract::Path as AxumPath, http::header, routing::get, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::watch;
+
+    struct InFlightGuard(Arc<AtomicUsize>);
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let total_hits = Arc::new(AtomicUsize::new(0));
+    let (saturated_tx, mut saturated_rx) = watch::channel(false);
+    let (release_tx, release_rx) = watch::channel(false);
+
+    let in_flight_srv = Arc::clone(&in_flight);
+    let max_in_flight_srv = Arc::clone(&max_in_flight);
+    let total_hits_srv = Arc::clone(&total_hits);
+    let app = Router::new().route(
+        "/emby/Items/:id/Images/Primary",
+        get(move |AxumPath(item_id): AxumPath<String>| {
+            let in_flight = Arc::clone(&in_flight_srv);
+            let max_in_flight = Arc::clone(&max_in_flight_srv);
+            let total_hits = Arc::clone(&total_hits_srv);
+            let saturated_tx = saturated_tx.clone();
+            let mut release_rx = release_rx.clone();
+            async move {
+                let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                let _guard = InFlightGuard(in_flight);
+                max_in_flight.fetch_max(current, Ordering::SeqCst);
+                total_hits.fetch_add(1, Ordering::SeqCst);
+                if current >= MAX_CONCURRENT_REMOTE_COVER_FETCHES {
+                    let _ = saturated_tx.send(true);
+                }
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    release_rx.wait_for(|&released| released),
+                )
+                .await;
+                (
+                    [(header::CONTENT_TYPE, "image/jpeg")],
+                    format!("poster-{}", item_id).into_bytes(),
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let srv = EmbyServerConfig {
+        id: "emby-sem".into(),
+        name: "SemEmby".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        time_delay: 0,
+        path_mappings: vec![],
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let total_requests = MAX_CONCURRENT_REMOTE_COVER_FETCHES + 4;
+    let mut joins = Vec::with_capacity(total_requests);
+    for idx in 0..total_requests {
+        let disp = dispatcher.clone();
+        let srv_c = srv.clone();
+        let item_id = format!("item-{}", idx);
+        joins.push(tokio::spawn(async move {
+            let res = disp
+                .proxy_emby_poster_cached(&srv_c, &item_id, None, false)
+                .await
+                .unwrap();
+            (item_id, res)
+        }));
+    }
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        saturated_rx.wait_for(|&saturated| saturated),
+    )
+    .await
+    .expect("upstream poster fetches should saturate the 6-permit semaphore")
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        in_flight.load(Ordering::SeqCst),
+        MAX_CONCURRENT_REMOTE_COVER_FETCHES,
+        "active upstream poster requests must not exceed MAX_CONCURRENT_REMOTE_COVER_FETCHES"
+    );
+    let _ = release_tx.send(true);
+
+    for j in joins {
+        let (item_id, (bytes, ctype)) = j.await.unwrap();
+        assert_eq!(bytes, format!("poster-{}", item_id).into_bytes());
+        assert_eq!(ctype, "image/jpeg");
+    }
+    assert_eq!(total_hits.load(Ordering::SeqCst), total_requests);
+    assert_eq!(
+        max_in_flight.load(Ordering::SeqCst),
+        MAX_CONCURRENT_REMOTE_COVER_FETCHES,
+        "peak concurrent upstream poster requests must be capped at MAX_CONCURRENT_REMOTE_COVER_FETCHES"
+    );
+
+    server.abort();
+}
+
+fn make_test_emby_server(id: &str, name: &str, host: String) -> EmbyServerConfig {
+    EmbyServerConfig {
+        id: id.into(),
+        name: name.into(),
+        enabled: true,
+        host,
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        time_delay: 0,
+        path_mappings: vec![],
+    }
+}
+
+#[tokio::test]
+async fn test_proxy_emby_poster_rejects_empty_200_and_recovers_on_retry() {
+    use axum::{http::header, response::IntoResponse, routing::get, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/emby/Items/empty-then-ok/Images/Primary",
+        get(move || {
+            let hits = Arc::clone(&hits_srv);
+            async move {
+                let attempt = hits.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    ([(header::CONTENT_TYPE, "image/jpeg")], Vec::<u8>::new()).into_response()
+                } else {
+                    (
+                        [(header::CONTENT_TYPE, "image/jpeg")],
+                        b"VALID_JPEG".to_vec(),
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let srv = make_test_emby_server("emby-empty", "EmptyPosterEmby", format!("http://{}", addr));
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    let first = dispatcher
+        .proxy_emby_poster_cached(&srv, "empty-then-ok", Some("tag-e"), false)
+        .await;
+    assert!(first.is_err(), "empty 200 poster body must be rejected");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let (bytes, ctype) = dispatcher
+        .proxy_emby_poster_cached(&srv, "empty-then-ok", Some("tag-e"), false)
+        .await
+        .expect("subsequent valid poster response should succeed");
+    assert_eq!(bytes, b"VALID_JPEG");
+    assert_eq!(ctype, "image/jpeg");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    let (cached_bytes, cached_ctype) = dispatcher
+        .proxy_emby_poster_cached(&srv, "empty-then-ok", Some("tag-e"), false)
+        .await
+        .expect("cached poster should be served without another upstream hit");
+    assert_eq!(cached_bytes, b"VALID_JPEG");
+    assert_eq!(cached_ctype, "image/jpeg");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_dashboard_snapshot_partial_subcall_failure_and_stale_fallback() {
+    use axum::{http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // Mode 0: healthy, 1: Counts 500, 2: VirtualFolders 500, 3: Items 500, 4: authentic empty library.
+    let mode = Arc::new(AtomicU8::new(1));
+    let counts_hits = Arc::new(AtomicUsize::new(0));
+
+    let m_counts = Arc::clone(&mode);
+    let c_hits = Arc::clone(&counts_hits);
+    let m_vf = Arc::clone(&mode);
+    let m_items = Arc::clone(&mode);
+
+    let app = Router::new()
+        .route(
+            "/emby/System/Info",
+            get(|| async { Json(json!({ "Id": "uid-partial", "ServerName": "PartialEmby" })) }),
+        )
+        .route(
+            "/emby/Items/Counts",
+            get(move || {
+                let m = Arc::clone(&m_counts);
+                let hits = Arc::clone(&c_hits);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    match m.load(Ordering::SeqCst) {
+                        1 => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                        4 => Json(json!({
+                            "MovieCount": 0,
+                            "SeriesCount": 0,
+                            "EpisodeCount": 0
+                        }))
+                        .into_response(),
+                        _ => Json(json!({
+                            "MovieCount": 7,
+                            "SeriesCount": 3,
+                            "EpisodeCount": 42
+                        }))
+                        .into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/VirtualFolders",
+            get(move || {
+                let m = Arc::clone(&m_vf);
+                async move {
+                    match m.load(Ordering::SeqCst) {
+                        2 => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                        4 => Json(json!([])).into_response(),
+                        _ => Json(json!([{
+                            "Name": "Movies",
+                            "ItemId": "lib-movies",
+                            "Locations": ["/media/movies"]
+                        }]))
+                        .into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/emby/Items",
+            get(move || {
+                let m = Arc::clone(&m_items);
+                async move {
+                    match m.load(Ordering::SeqCst) {
+                        3 => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                        4 => Json(json!({ "Items": [] })).into_response(),
+                        _ => Json(json!({
+                            "Items": [{
+                                "Id": "m-1",
+                                "Name": "Dune",
+                                "Type": "Movie",
+                                "ImageTags": { "Primary": "tag-dune" },
+                                "Path": "/media/movies/Dune/movie.strm"
+                            }]
+                        }))
+                        .into_response(),
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let servers = vec![make_test_emby_server(
+        "emby-partial",
+        "PartialEmby",
+        format!("http://{}", addr),
+    )];
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    dispatcher
+        .dashboard_snapshot_cache
+        .lock()
+        .set_ttls_for_test(Duration::from_millis(20), Duration::from_millis(200));
+
+    // Partial failure with cold cache must not populate dashboard_snapshot_cache.
+    let (s_cold, items_cold, _) = dispatcher
+        .fetch_emby_dashboard_snapshot_cached(&servers, 10, false)
+        .await;
+    assert_eq!(s_cold.len(), 1);
+    assert_eq!(s_cold[0].movie_count, 0);
+    assert_eq!(items_cold.len(), 1);
+    assert!(dispatcher
+        .peek_cached_emby_title_posters(&servers, 10)
+        .is_none());
+
+    // Prime cache with a complete healthy snapshot.
+    mode.store(0, Ordering::SeqCst);
+    let (s_ok, items_ok, _) = dispatcher
+        .fetch_emby_dashboard_snapshot_cached(&servers, 10, false)
+        .await;
+    assert_eq!(s_ok[0].movie_count, 7);
+    assert_eq!(s_ok[0].libraries.len(), 1);
+    assert_eq!(items_ok.len(), 1);
+
+    // Every partial sub-call failure past fresh TTL serves the prior complete snapshot within stale window.
+    for fail_mode in [1u8, 2u8, 3u8] {
+        mode.store(fail_mode, Ordering::SeqCst);
+        dispatcher
+            .dashboard_snapshot_cache
+            .lock()
+            .rewind_cached_at_for_test(Duration::from_millis(50));
+        let (s_fb, items_fb, posters_fb) = dispatcher
+            .fetch_emby_dashboard_snapshot_cached(&servers, 10, false)
+            .await;
+        assert_eq!(
+            s_fb[0].movie_count, 7,
+            "mode {} should fall back to stale counts",
+            fail_mode
+        );
+        assert_eq!(
+            s_fb[0].libraries.len(),
+            1,
+            "mode {} should preserve stale libraries",
+            fail_mode
+        );
+        assert_eq!(
+            items_fb.len(),
+            1,
+            "mode {} should preserve stale poster wall",
+            fail_mode
+        );
+        assert!(
+            !posters_fb.is_empty(),
+            "mode {} should preserve stale title posters",
+            fail_mode
+        );
+    }
+
+    // Past the bounded stale window, fallback stops and degraded snapshot is returned uncached.
+    mode.store(1, Ordering::SeqCst);
+    dispatcher
+        .dashboard_snapshot_cache
+        .lock()
+        .rewind_cached_at_for_test(Duration::from_millis(300));
+    let (s_expired, _, _) = dispatcher
+        .fetch_emby_dashboard_snapshot_cached(&servers, 10, false)
+        .await;
+    assert_eq!(s_expired[0].movie_count, 0);
+
+    // Authentic empty library (all 4 endpoints return valid 200 JSON) must still be cached.
+    mode.store(4, Ordering::SeqCst);
+    dispatcher.dashboard_snapshot_cache.lock().clear();
+    dispatcher
+        .dashboard_snapshot_cache
+        .lock()
+        .set_ttls_for_test(Duration::from_secs(20), Duration::from_secs(300));
+    let hits_before_empty = counts_hits.load(Ordering::SeqCst);
+    let (s_empty_1, items_empty_1, _) = dispatcher
+        .fetch_emby_dashboard_snapshot_cached(&servers, 10, false)
+        .await;
+    let (s_empty_2, items_empty_2, _) = dispatcher
+        .fetch_emby_dashboard_snapshot_cached(&servers, 10, false)
+        .await;
+    assert_eq!(s_empty_1.len(), 1);
+    assert_eq!(s_empty_1[0].movie_count, 0);
+    assert!(s_empty_1[0].libraries.is_empty());
+    assert!(items_empty_1.is_empty());
+    assert_eq!(s_empty_2.len(), 1);
+    assert!(items_empty_2.is_empty());
+    assert_eq!(
+        counts_hits.load(Ordering::SeqCst) - hits_before_empty,
+        1,
+        "authentic empty library snapshot must be cached"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_dashboard_snapshot_cached_coalesces_concurrent_misses() {
+    use axum::{routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::watch;
+
+    let info_hits = Arc::new(AtomicUsize::new(0));
+    let counts_hits = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, mut entered_rx) = watch::channel(false);
+    let (release_tx, release_rx) = watch::channel(false);
+
+    let info_hits_srv = Arc::clone(&info_hits);
+    let counts_hits_srv = Arc::clone(&counts_hits);
+    let app = Router::new()
+        .route(
+            "/emby/System/Info",
+            get(move || {
+                let hits = Arc::clone(&info_hits_srv);
+                let entered_tx = entered_tx.clone();
+                let mut release_rx = release_rx.clone();
+                async move {
+                    let call = hits.fetch_add(1, Ordering::SeqCst);
+                    if call >= 1 {
+                        let _ = entered_tx.send(true);
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            release_rx.wait_for(|&released| released),
+                        )
+                        .await;
+                    }
+                    Json(json!({ "Id": "uid-sf", "ServerName": "SingleflightEmby" }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/Counts",
+            get(move || {
+                let hits = Arc::clone(&counts_hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "MovieCount": 12, "SeriesCount": 4, "EpisodeCount": 88 }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/VirtualFolders",
+            get(|| async {
+                Json(json!([{ "Name": "Anime", "ItemId": "lib-1", "Locations": ["/media/anime"] }]))
+            }),
+        )
+        .route(
+            "/emby/Items",
+            get(|| async {
+                Json(json!({
+                    "Items": [{
+                        "Id": "sf-1",
+                        "Name": "Singleflight Show",
+                        "Type": "Series",
+                        "ImageTags": { "Primary": "sf-tag" }
+                    }]
+                }))
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let servers = vec![make_test_emby_server(
+        "emby-sf",
+        "SingleflightEmby",
+        format!("http://{}", addr),
+    )];
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    dispatcher
+        .dashboard_snapshot_cache
+        .lock()
+        .set_ttls_for_test(Duration::from_millis(20), Duration::from_secs(300));
+
+    // Prime then expire cache so concurrent callers race on an expired entry.
+    let _ = dispatcher
+        .fetch_emby_dashboard_snapshot_cached(&servers, 10, false)
+        .await;
+    assert_eq!(counts_hits.load(Ordering::SeqCst), 1);
+    dispatcher
+        .dashboard_snapshot_cache
+        .lock()
+        .rewind_cached_at_for_test(Duration::from_millis(50));
+
+    let mut joins = Vec::new();
+    for _ in 0..5 {
+        let disp = dispatcher.clone();
+        let srvs = servers.clone();
+        joins.push(tokio::spawn(async move {
+            disp.fetch_emby_dashboard_snapshot_cached(&srvs, 10, false)
+                .await
+        }));
+    }
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        entered_rx.wait_for(|&entered| entered),
+    )
+    .await
+    .expect("first refresh request should reach mock Emby")
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let _ = release_tx.send(true);
+
+    for j in joins {
+        let (summaries, items, _) = j.await.unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].movie_count, 12);
+        assert_eq!(items.len(), 1);
+    }
+    assert_eq!(
+        counts_hits.load(Ordering::SeqCst),
+        2,
+        "concurrent expired dashboard snapshot misses must coalesce into one upstream refresh"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_image_helpers_drain_non_2xx_and_classify_chunk_errors() {
+    use axum::{http::StatusCode, response::IntoResponse, routing::get, Router};
+    use tokio::io::AsyncWriteExt;
+
+    let err_app = Router::new()
+        .route(
+            "/emby/Items/:id/Images/Primary",
+            get(|| async { (StatusCode::BAD_GATEWAY, "upstream error body").into_response() }),
+        )
+        .route(
+            "/emby/Items/:id/Images/Thumb",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "thumb error body").into_response() }),
+        )
+        .route(
+            "/remote/fail.jpg",
+            get(|| async {
+                (StatusCode::INTERNAL_SERVER_ERROR, "remote error body").into_response()
+            }),
+        );
+
+    let err_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let err_addr = err_listener.local_addr().unwrap();
+    let err_server = tokio::spawn(async move {
+        let _ = axum::serve(err_listener, err_app).await;
+    });
+
+    // Raw TCP server that sends HTTP 200 headers with Content-Length: 1024 and drops mid-stream.
+    let trunc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trunc_addr = trunc_listener.local_addr().unwrap();
+    let trunc_server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = trunc_listener.accept().await {
+            let mut req_buf = [0u8; 1024];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut req_buf).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 1024\r\n\r\npartial",
+                )
+                .await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let srv = make_test_emby_server("emby-err", "ErrEmby", format!("http://{}", err_addr));
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    assert!(dispatcher
+        .proxy_emby_poster_cached(&srv, "bad-1", None, false)
+        .await
+        .is_err());
+    assert!(
+        emby_dashboard::proxy_emby_image_variant(&dispatcher, &srv, "bad-1", "Thumb", 320, 80)
+            .await
+            .is_err()
+    );
+    assert!(emby_dashboard::fetch_cached_image_url_unlocked(
+        &dispatcher,
+        &dispatcher.lan_client,
+        http::IntegrationTarget::Tmdb,
+        "non2xx-key",
+        &format!("http://{}/remote/fail.jpg", err_addr),
+    )
+    .await
+    .is_err());
+
+    let trunc_err = emby_dashboard::fetch_cached_image_url_unlocked(
+        &dispatcher,
+        &dispatcher.lan_client,
+        http::IntegrationTarget::Tmdb,
+        "trunc-key",
+        &format!("http://{}/truncated.jpg", trunc_addr),
+    )
+    .await
+    .expect_err("truncated image stream must fail");
+    let req_err = trunc_err
+        .downcast_ref::<reqwest::Error>()
+        .expect("mid-stream chunk failure should preserve reqwest::Error");
+    assert_eq!(
+        http::classify_reqwest_error(req_err),
+        http::IntegrationOutcome::Network
+    );
+
+    err_server.abort();
+    trunc_server.abort();
+}

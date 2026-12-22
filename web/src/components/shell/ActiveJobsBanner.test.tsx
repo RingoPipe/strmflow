@@ -1,8 +1,9 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../types';
+import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
 import { setActiveJobsSnapshot } from '../../stores/activeJobsStore';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
 import { ConfirmProvider } from '../UiPrimitives';
@@ -236,11 +237,75 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
     });
     expect(screen.getByText('15s')).toBeInTheDocument();
 
-    // Transition to completed announces completion and removes banner
+    // Transition to completed announces completion, retains snapshot while exiting, and unmounts after exit timer
     act(() => {
       setActiveJobsSnapshot([]);
     });
     expect(announcer).toHaveTextContent('后台任务「Movies Sync」全量同步已完成');
     expect(screen.queryByRole('region', { name: '后台运行任务' })).not.toBeInTheDocument();
+    const exitingSection = document.querySelector('section[data-state="closed"]');
+    expect(exitingSection).not.toBeNull();
+    expect(exitingSection).toHaveTextContent('Movies Sync');
+    expect(exitingSection).toHaveAttribute('aria-hidden', 'true');
+    expect(exitingSection?.className).toContain('pointer-events-none');
+
+    act(() => {
+      vi.advanceTimersByTime(MODAL_EXIT_DURATION_MS);
+    });
+    expect(document.querySelector('section[data-state]')).toBeNull();
+  });
+
+  it('unmounts on animationEnd during exit and immediately under prefers-reduced-motion: reduce', () => {
+    setActiveJobsSnapshot([makeActiveJob({ id: 'job-exit', target_name: 'Series Sync' })]);
+
+    const { container } = render(
+      <ConfirmProvider>
+        <ActiveJobsBanner onTriggerJobPoll={vi.fn()} />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByRole('region', { name: '后台运行任务' })).toHaveAttribute(
+      'data-state',
+      'open'
+    );
+
+    act(() => {
+      setActiveJobsSnapshot([]);
+    });
+
+    const closingSection = container.querySelector('section[data-state="closed"]');
+    expect(closingSection).not.toBeNull();
+    expect(closingSection).toHaveTextContent('Series Sync');
+    expect(screen.getByRole('button', { name: /暂停/, hidden: true })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /停止/, hidden: true })).toBeDisabled();
+
+    fireEvent.animationEnd(closingSection!);
+    expect(container.querySelector('section[data-state]')).toBeNull();
+
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    });
+
+    try {
+      act(() => {
+        setActiveJobsSnapshot([makeActiveJob({ id: 'job-rm', target_name: 'Reduced Sync' })]);
+      });
+      expect(screen.getByRole('region', { name: '后台运行任务' })).toBeInTheDocument();
+
+      act(() => {
+        setActiveJobsSnapshot([]);
+      });
+      expect(container.querySelector('section[data-state]')).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

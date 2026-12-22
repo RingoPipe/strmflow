@@ -79,24 +79,41 @@ describe('AppNavigation', () => {
     expect(groups).toHaveLength(5);
     expect(within(nav).getAllByRole('list')).toHaveLength(5);
 
-    const dashboardBtn = within(nav).getByRole('button', { name: '仪表盘' });
+    // Group labels use full-opacity text-ink-muted without attenuation for light-theme contrast
+    for (const group of groups) {
+      const labelId = group.getAttribute('aria-labelledby');
+      expect(labelId).toBeTruthy();
+      const labelEl = document.getElementById(labelId!);
+      expect(labelEl).toHaveClass('text-ink-muted');
+      expect(labelEl).not.toHaveClass('text-ink-muted/85');
+    }
+
+    // Version badge meets light-theme contrast and >=24px target height
+    const versionBadge = screen.getByTitle('查看版本与系统更新');
+    expect(versionBadge).toHaveClass('text-ink-secondary', 'min-h-6', 'px-2', 'py-1');
+
+    const dashboardBtn = within(nav).getByRole('button', { name: '仪表盘 （有未保存的修改）' });
     const workflowsBtn = within(nav).getByRole('button', { name: '工作流编排' });
     expect(dashboardBtn).toHaveAttribute('aria-current', 'page');
     expect(workflowsBtn).not.toHaveAttribute('aria-current');
 
-    // Unsaved dot appears only on the active tab and is decorative
+    // Unsaved dot is decorative while sr-only text exposes dirty state only on the active tab
     const unsavedDot = within(dashboardBtn).getByTestId('sidebar-unsaved-dot');
     expect(unsavedDot).toHaveAttribute('aria-hidden', 'true');
+    expect(within(dashboardBtn).getByText('（有未保存的修改）')).toHaveClass('sr-only');
     expect(within(workflowsBtn).queryByTestId('sidebar-unsaved-dot')).not.toBeInTheDocument();
+    expect(within(workflowsBtn).queryByText('（有未保存的修改）')).not.toBeInTheDocument();
 
     // Displays formatted indexed nodes count from overviewStore
     expect(screen.getByText('已索引 12,345 节点')).toBeInTheDocument();
 
-    // Selecting another tab calls onNavigate and moves aria-current="page"
+    // Selecting another tab calls onNavigate and moves aria-current="page" and unsaved status
     await user.click(workflowsBtn);
     expect(onNavigateSpy).toHaveBeenCalledWith('workflows');
     expect(workflowsBtn).toHaveAttribute('aria-current', 'page');
+    expect(workflowsBtn).toHaveAccessibleName('工作流编排 （有未保存的修改）');
     expect(dashboardBtn).not.toHaveAttribute('aria-current');
+    expect(dashboardBtn).toHaveAccessibleName('仪表盘');
     expect(within(workflowsBtn).getByTestId('sidebar-unsaved-dot')).toBeInTheDocument();
 
     const results = await axe.run(container, {

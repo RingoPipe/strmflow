@@ -1,8 +1,11 @@
 import { useId } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import {
+  AlertBanner,
+  CollapsiblePanel,
   CopyButton,
   DisclosureButton,
+  DisclosureChevron,
   Switch,
   ToggleButton,
   ToggleButtonGroup,
@@ -47,7 +50,7 @@ export function OAuthScopeReauthSection({
           </p>
         </div>
         {editPermsChanged && (
-          <span className="rounded-full bg-amber-100 dark:bg-amber-950/70 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+          <span className="rounded-full bg-surface-warning px-2 py-0.5 text-[11px] font-medium text-ink-warning">
             权限已变更 · 需重新授权
           </span>
         )}
@@ -115,9 +118,9 @@ export function OAuthScopeReauthSection({
       </div>
 
       {hasNoOAuthScopes && (
-        <div className="rounded-md bg-surface-danger px-2.5 py-1.5 text-[11px] text-ink-danger">
+        <AlertBanner variant="danger" compact>
           请至少保留一项授权权限，否则无法生成有效的 Google OAuth 链接。
-        </div>
+        </AlertBanner>
       )}
 
       {editingAcc.reauthUrl && (
@@ -159,23 +162,15 @@ export function OAuthScopeReauthSection({
           onClick={() => onPatch({ showAdvancedReauth: !editingAcc.showAdvancedReauth })}
           className="inline-flex items-center gap-1 rounded text-[11px] font-medium text-ink-muted hover:text-ink-primary transition-colors"
         >
-          {editingAcc.showAdvancedReauth ? (
-            <>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>收起自定义回调 / 桌面端手动换取</span>
-            </>
-          ) : (
-            <>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>桌面端 / rclone 客户端（localhost 回调）？展开手动回调设置</span>
-            </>
-          )}
+          <DisclosureChevron expanded={editingAcc.showAdvancedReauth} sizeCls="h-3.5 w-3.5" />
+          <span>
+            {editingAcc.showAdvancedReauth
+              ? '收起自定义回调 / 桌面端手动换取'
+              : '桌面端 / rclone 客户端（localhost 回调）？展开手动回调设置'}
+          </span>
         </DisclosureButton>
-        {editingAcc.showAdvancedReauth && (
-          <div
-            id={advancedReauthId}
-            className="mt-2 space-y-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card p-2.5"
-          >
+        <CollapsiblePanel open={editingAcc.showAdvancedReauth} id={advancedReauthId}>
+          <div className="mt-2 space-y-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card p-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-ink-muted">回调 URI：</span>
               <input
@@ -232,7 +227,7 @@ export function OAuthScopeReauthSection({
               </button>
             </div>
           </div>
-        )}
+        </CollapsiblePanel>
       </div>
     </div>
   );

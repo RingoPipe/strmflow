@@ -5,7 +5,7 @@ use crate::filemanager::{
 use crate::models::{CloudLinkType, StrmMode, SyncTask};
 use crate::path_utils::{
     canonicalize_clean, path_eq, path_eq_or_starts_with, path_strictly_within,
-    strip_windows_verbatim_prefix,
+    strip_windows_verbatim_prefix, to_windows_io_path,
 };
 use anyhow::{anyhow, bail, Result};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
@@ -248,10 +248,26 @@ pub fn build_strm_content(
     full_cloud_or_source_path: &str,
     rel_path: &str,
 ) -> String {
+    build_strm_content_with_windows_local(task, full_cloud_or_source_path, rel_path, cfg!(windows))
+}
+
+pub(crate) fn build_strm_content_with_windows_local(
+    task: &SyncTask,
+    full_cloud_or_source_path: &str,
+    rel_path: &str,
+    sanitize_windows_local: bool,
+) -> String {
     match task.strm_mode {
         StrmMode::Local => {
             let root = task.local_mount_root.trim_end_matches(['/', '\\']);
-            let rel = rel_path.trim_start_matches(['/', '\\']);
+            let trimmed_rel = rel_path.trim_start_matches(['/', '\\']);
+            let rel: Cow<'_, str> = if sanitize_windows_local {
+                Cow::Owned(crate::path_utils::sanitize_windows_local_rel_path(
+                    trimmed_rel,
+                ))
+            } else {
+                Cow::Borrowed(trimmed_rel)
+            };
             if root.contains('\\') {
                 format!("{}\\{}", root, rel.replace('/', "\\"))
             } else {
@@ -298,7 +314,7 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
         strip_windows_verbatim_prefix(&std::env::current_dir()?).join(clean)
     };
     let stripped_raw = strip_trailing_separators(&abs_raw);
-    if std::fs::symlink_metadata(&stripped_raw).is_ok() {
+    if std::fs::symlink_metadata(to_windows_io_path(&stripped_raw)).is_ok() {
         return canonicalize_clean(&stripped_raw).map_err(|e| {
             anyhow!(
                 "{}符号链接或路径 '{}' 无法解析: {}",
@@ -314,7 +330,7 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
     let mut cur = abs.as_path();
     loop {
         let cur_stripped = strip_trailing_separators(cur);
-        if std::fs::symlink_metadata(&cur_stripped).is_ok() {
+        if std::fs::symlink_metadata(to_windows_io_path(&cur_stripped)).is_ok() {
             let mut resolved = canonicalize_clean(&cur_stripped).map_err(|e| {
                 anyhow!(
                     "{}祖先路径或符号链接 '{}' 无法解析: {}",
@@ -336,6 +352,34 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
             _ => return Ok(abs),
         }
     }
+}
+
+fn sanitize_rel_for_windows(raw: &str) -> Result<String> {
+    if raw.contains('\0') {
+        bail!("relative path contains NUL byte");
+    }
+    if raw.starts_with('/') || raw.starts_with('\\') {
+        bail!("relative path must not be absolute: '{}'", raw);
+    }
+    let normalized: Cow<'_, str> = if raw.contains('\\') {
+        Cow::Owned(raw.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    let mut out = String::with_capacity(normalized.len());
+    for seg in normalized.split('/').filter(|s| !s.is_empty()) {
+        if seg == "." || seg == ".." {
+            bail!("relative path contains unsafe segment '{}': '{}'", seg, raw);
+        }
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(&crate::path_utils::sanitize_windows_local_segment(seg));
+    }
+    if out.is_empty() {
+        bail!("relative path is empty");
+    }
+    Ok(out)
 }
 
 fn validate_and_split_rel<'a>(raw: &'a str, normalized: &'a str) -> Result<Vec<&'a str>> {
@@ -536,7 +580,7 @@ impl ScopedRootValidator {
                         cur_resolved.push(seg);
                         continue;
                     }
-                    match std::fs::symlink_metadata(&cur) {
+                    match std::fs::symlink_metadata(to_windows_io_path(&cur)) {
                         Ok(meta) => {
                             if meta.file_type().is_symlink() {
                                 traversed_symlink = true;
@@ -555,7 +599,9 @@ impl ScopedRootValidator {
                                     );
                                 }
                                 self.check_guards(&canon, &cur, true)?;
-                                if self.allowed_roots.is_some() && !canon.is_dir() {
+                                if self.allowed_roots.is_some()
+                                    && !to_windows_io_path(&canon).is_dir()
+                                {
                                     bail!("父路径 '{}' 不是目录", canon.display());
                                 }
                                 cur_resolved = canon;
@@ -642,7 +688,7 @@ impl ScopedRootValidator {
         }
 
         // Always inspect the final leaf path and never cache leaf files or symlinks.
-        match std::fs::symlink_metadata(&candidate) {
+        match std::fs::symlink_metadata(to_windows_io_path(&candidate)) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
                     let canon = canonicalize_clean(&candidate).map_err(|e| {
@@ -711,12 +757,25 @@ impl ScopedRootValidator {
     /// Safely joins a relative path under `base`, rejecting traversal, root/prefix components,
     /// NUL bytes, symlink escapes, and any configured `allowed_roots`/`data_dir` violations.
     pub fn safe_join(&mut self, rel: &str) -> Result<PathBuf> {
-        let normalized: Cow<'_, str> = if rel.contains('\\') {
-            Cow::Owned(rel.replace('\\', "/"))
+        self.safe_join_with_mode(rel, cfg!(windows))
+    }
+
+    pub(crate) fn safe_join_with_mode(
+        &mut self,
+        rel: &str,
+        windows_local_sanitize: bool,
+    ) -> Result<PathBuf> {
+        let prepared: Cow<'_, str> = if windows_local_sanitize {
+            Cow::Owned(sanitize_rel_for_windows(rel)?)
         } else {
             Cow::Borrowed(rel)
         };
-        let segments = validate_and_split_rel(rel, &normalized)?;
+        let normalized: Cow<'_, str> = if prepared.contains('\\') {
+            Cow::Owned(prepared.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(prepared.as_ref())
+        };
+        let segments = validate_and_split_rel(prepared.as_ref(), &normalized)?;
         let (leaf, parent_segments) = segments
             .split_last()
             .ok_or_else(|| anyhow!("relative path is empty"))?;
@@ -726,12 +785,25 @@ impl ScopedRootValidator {
     /// Computes the target `.strm` filename lexically before touching the filesystem, then
     /// validates parent directories and the final `.strm` leaf in a single pass.
     pub fn target_strm_path(&mut self, rel_path: &str) -> Result<PathBuf> {
-        let normalized: Cow<'_, str> = if rel_path.contains('\\') {
-            Cow::Owned(rel_path.replace('\\', "/"))
+        self.target_strm_path_with_mode(rel_path, cfg!(windows))
+    }
+
+    pub(crate) fn target_strm_path_with_mode(
+        &mut self,
+        rel_path: &str,
+        windows_local_sanitize: bool,
+    ) -> Result<PathBuf> {
+        let prepared: Cow<'_, str> = if windows_local_sanitize {
+            Cow::Owned(sanitize_rel_for_windows(rel_path)?)
         } else {
             Cow::Borrowed(rel_path)
         };
-        let segments = validate_and_split_rel(rel_path, &normalized)?;
+        let normalized: Cow<'_, str> = if prepared.contains('\\') {
+            Cow::Owned(prepared.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(prepared.as_ref())
+        };
+        let segments = validate_and_split_rel(prepared.as_ref(), &normalized)?;
         let (last_seg, parent_segments) = segments
             .split_last()
             .ok_or_else(|| anyhow!("relative path is empty"))?;
@@ -808,19 +880,17 @@ pub fn write_strm_if_changed(
     force_overwrite: bool,
     dry_run: bool,
 ) -> Result<StrmWriteOutcome> {
-    let existed = strm_path.exists();
+    let io_strm = to_windows_io_path(strm_path);
+    let existed = io_strm.exists();
     if existed && !force_overwrite {
-        if let Ok(existing) = std::fs::read_to_string(strm_path) {
+        if let Ok(existing) = std::fs::read_to_string(io_strm.as_ref()) {
             if existing.trim() == content.trim() {
                 return Ok(StrmWriteOutcome::Unchanged);
             }
         }
     }
     if !dry_run {
-        if let Some(parent) = strm_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(strm_path, content.as_bytes())?;
+        crate::path_utils::atomic_write_file(strm_path, content.as_bytes())?;
     }
     Ok(if existed {
         StrmWriteOutcome::Updated

@@ -18,8 +18,8 @@ export function PoolTestReportBanner({ report }: PoolTestReportBannerProps) {
             title={r.message}
             className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] ${
               r.ok
-                ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-                : 'border-red-200 dark:border-red-800/70 bg-red-50/60 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                ? 'border-border-success bg-surface-success/70 text-ink-success'
+                : 'border-border-danger bg-surface-danger/70 text-ink-danger'
             }`}
           >
             {r.ok ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}

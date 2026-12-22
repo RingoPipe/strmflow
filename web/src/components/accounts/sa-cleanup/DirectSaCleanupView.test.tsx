@@ -90,6 +90,7 @@ function makeController(overrides: Partial<SaCleanupController> = {}): SaCleanup
     setGroupEmail: vi.fn(),
     orgGroupAdminId: '',
     setOrgGroupAdminId: vi.fn(),
+    handleOrgGroupAdminChange: vi.fn(),
     orgGroups: [],
     setOrgGroups: vi.fn(),
     loadingOrgGroups: false,
@@ -112,6 +113,7 @@ function makeController(overrides: Partial<SaCleanupController> = {}): SaCleanup
     isFreeGroupEmailInput: false,
     freeGroupManageUrl: 'https://groups.google.com/my-groups',
     saEmailsText: 'sf-sa-01@proj.iam.gserviceaccount.com\nsf-sa-02@proj.iam.gserviceaccount.com',
+    fieldErrors: {},
     handleLoadOrgGroups: vi.fn().mockResolvedValue(undefined),
     handlePreview: vi.fn().mockResolvedValue(undefined),
     handleExecute: vi.fn().mockResolvedValue(undefined),
@@ -179,7 +181,9 @@ describe('DirectSaCleanupView', () => {
     );
 
     // Quick-fill free group button
-    await user.click(screen.getByRole('button', { name: 'team@googlegroups.com' }));
+    const freeGroupChip = screen.getByRole('button', { name: 'team@googlegroups.com' });
+    expect(freeGroupChip).toHaveClass('inline-flex', 'items-center', 'min-h-6', 'min-w-6');
+    await user.click(freeGroupChip);
     expect(ctrl.setGroupEmail).toHaveBeenCalledWith('team@googlegroups.com');
     expect(ctrl.setReport).toHaveBeenCalledWith(null);
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { accountsApi } from '../../../../api/accounts';
+import { useFieldErrors } from '../../../../hooks/useFieldErrors';
 import { getErrorMessage } from '../../../../utils/error';
 import {
   filterOAuthAccounts,
@@ -72,6 +73,8 @@ export function useEditAccountForm({
   const driveRoleMap = useMemo(() => buildDriveRoleMap(accountDriveRoles), [accountDriveRoles]);
 
   const [busy, setBusy] = useState<EditAccountBusyAction>('');
+  const [submitError, setSubmitError] = useState('');
+  const fieldErrors = useFieldErrors<'name'>();
   const [editingAcc, setEditingAcc] = useState<EditingAccountState>(() => {
     const defaultAdmin = resolveDefaultRoleAdminId(account.id, rwAdminAccounts, oauthAccounts);
     return createInitialEditingAccountState(
@@ -179,6 +182,27 @@ export function useEditAccountForm({
 
   const editPermsChanged = hasOAuthPermsChanged(editingAcc);
   const isBusy = isEditModalBusy(busy);
+  const defaultRedirectUri =
+    defaultOAuthRedirectUri?.trim() || `${window.location.origin}/api/oauth/callback`;
+  const hasLiftedActiveReauth = Boolean(hasActiveReauth && onReauthSessionChange);
+  const hasLocalCredentialEdits =
+    editingAcc.name !== account.name ||
+    editingAcc.client_id !== '' ||
+    editingAcc.client_secret !== '' ||
+    editingAcc.refresh_token !== '' ||
+    editingAcc.sa_private_key !== '' ||
+    editingAcc.qps_limit !== (account.qps_limit ? String(account.qps_limit) : '') ||
+    editingAcc.enabled !== (account.enabled !== false) ||
+    (editingAcc.readOnlyLockTouched && editingAcc.read_only_lock !== account.read_only_lock);
+  const hasUnsavedReauthEdits =
+    editingAcc.auth_type === 'oauth' &&
+    !hasLiftedActiveReauth &&
+    (editPermsChanged ||
+      editingAcc.reauthRedirectUri !== defaultRedirectUri ||
+      editingAcc.reauthCallbackInput.trim() !== '');
+  const hasUnsavedRoleSelection =
+    editingAcc.roleSelectedDriveIds.length > 0 && editingAcc.roleResults.length === 0;
+  const isDirty = hasLocalCredentialEdits || hasUnsavedReauthEdits || hasUnsavedRoleSelection;
 
   const selectedScopes = useMemo(
     () =>
@@ -191,6 +215,10 @@ export function useEditAccountForm({
   );
 
   const patchEditingAcc = (patch: Partial<EditingAccountState>) => {
+    if (patch.name !== undefined) {
+      fieldErrors.clearField('name');
+    }
+    if (submitError) setSubmitError('');
     const normalizedPatch: Partial<EditingAccountState> = { ...patch };
     if ('read_only_lock' in patch && patch.readOnlyLockTouched === undefined) {
       normalizedPatch.readOnlyLockTouched = true;
@@ -236,10 +264,15 @@ export function useEditAccountForm({
   };
 
   const handleSaveEdit = async () => {
-    if (!editingAcc.name.trim()) {
+    if (
+      !fieldErrors.validate(() => ({
+        name: !editingAcc.name.trim() ? '请填写账号备注名称' : undefined,
+      }))
+    ) {
       notify('error', '请填写账号备注名称');
       return;
     }
+    setSubmitError('');
     setBusy('edit');
     try {
       await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
@@ -247,7 +280,9 @@ export function useEditAccountForm({
       notify('success', '账号凭证已更新');
       await onRefreshAll();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      const msg = getErrorMessage(e);
+      setSubmitError(msg);
+      notify('error', msg);
     } finally {
       setBusy('');
     }
@@ -255,7 +290,11 @@ export function useEditAccountForm({
 
   const handleSaveAndGenerateReauth = async () => {
     if (editingAcc.auth_type !== 'oauth') return;
-    if (!editingAcc.name.trim()) {
+    if (
+      !fieldErrors.validate(() => ({
+        name: !editingAcc.name.trim() ? '请填写账号备注名称' : undefined,
+      }))
+    ) {
       notify('error', '请填写账号备注名称');
       return;
     }
@@ -268,6 +307,7 @@ export function useEditAccountForm({
       notify('error', '请至少保留一项 OAuth 授权权限');
       return;
     }
+    setSubmitError('');
     setBusy('edit_reauth');
     try {
       await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
@@ -286,7 +326,9 @@ export function useEditAccountForm({
       notify('success', '已保存基础设置并生成重新授权链接，请点击下方链接完成 Google 授权');
       await onRefreshAll();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '生成重新授权链接失败'));
+      const msg = getErrorMessage(e, '生成重新授权链接失败');
+      setSubmitError(msg);
+      notify('error', msg);
     } finally {
       setBusy('');
     }
@@ -297,6 +339,7 @@ export function useEditAccountForm({
       notify('error', '请粘贴回调 URL 或授权码');
       return;
     }
+    setSubmitError('');
     setBusy('edit_exchange');
     try {
       const reauthDraft = buildEditReauthDraft(
@@ -316,7 +359,9 @@ export function useEditAccountForm({
       notify('success', `已原位更新账号「${updated.name}」的授权权限与令牌`);
       await onRefreshAll();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '回调换取令牌失败'));
+      const msg = getErrorMessage(e, '回调换取令牌失败');
+      setSubmitError(msg);
+      notify('error', msg);
     } finally {
       setBusy('');
     }
@@ -331,6 +376,7 @@ export function useEditAccountForm({
       notify('error', '请至少勾选一个目标共享盘');
       return;
     }
+    setSubmitError('');
     setBusy('edit_drive_roles');
     try {
       const res = await accountsApi.updateAccountDriveRoles(
@@ -349,7 +395,9 @@ export function useEditAccountForm({
       }
       await onRefreshAll();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '调整共享盘角色失败'));
+      const msg = getErrorMessage(e, '调整共享盘角色失败');
+      setSubmitError(msg);
+      notify('error', msg);
     } finally {
       setBusy('');
     }
@@ -361,6 +409,9 @@ export function useEditAccountForm({
     driveRoleMap,
     busy,
     isBusy,
+    isDirty,
+    submitError,
+    fieldErrors: fieldErrors.errors,
     editingAcc,
     editPermsChanged,
     hasNoOAuthScopes: selectedScopes.length === 0,

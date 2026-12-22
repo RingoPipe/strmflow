@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowEdge, WorkflowNode } from '../../../types';
 import { CanvasEdgesLayer } from './CanvasEdgesLayer';
@@ -90,14 +91,24 @@ describe('CanvasEdgesLayer', () => {
     expect(trueEdge).toHaveAttribute('aria-pressed', 'true');
     expect(falseEdge).toHaveAttribute('aria-pressed', 'false');
 
-    // Out edge uses slate stroke, selected true edge uses opaque high-contrast focus stroke, false edge uses amber
-    expect(outEdge.querySelector('path[marker-end="url(#wf-arrow-slate)"]')).toBeInTheDocument();
-    expect(trueEdge.querySelector('path[marker-end="url(#wf-arrow-blue)"]')).toBeInTheDocument();
+    // Out edge uses slate stroke, selected true edge uses opaque high-contrast focus stroke, false edge uses amber + dash pattern
+    const outPath = outEdge.querySelector('path[marker-end="url(#wf-arrow-slate)"]');
+    expect(outPath).toBeInTheDocument();
+    expect(outPath).not.toHaveAttribute('stroke-dasharray');
+
+    const truePath = trueEdge.querySelector('path[marker-end="url(#wf-arrow-blue)"]');
+    expect(truePath).toBeInTheDocument();
+    expect(truePath).not.toHaveAttribute('stroke-dasharray');
+
     const highlightPath = trueEdge.querySelector('path[stroke-width="4.5"]');
     expect(highlightPath).toBeInTheDocument();
     expect(highlightPath).toHaveAttribute('stroke', 'var(--focus-ring-color)');
     expect(highlightPath).not.toHaveAttribute('stroke-opacity');
-    expect(falseEdge.querySelector('path[marker-end="url(#wf-arrow-amber)"]')).toBeInTheDocument();
+
+    const falsePath = falseEdge.querySelector('path[marker-end="url(#wf-arrow-amber)"]');
+    expect(falsePath).toBeInTheDocument();
+    expect(falsePath).toHaveAttribute('stroke', 'var(--edge-false)');
+    expect(falsePath).toHaveAttribute('stroke-dasharray', '5 3');
 
     // Verify SVG defs markers exist
     expect(container.querySelector('#wf-arrow-green')).toBeInTheDocument();
@@ -171,5 +182,65 @@ describe('CanvasEdgesLayer', () => {
     expect(dashedPath).toBeInTheDocument();
     expect(dashedPath).toHaveAttribute('stroke', 'var(--edge-true)');
     expect(dashedPath?.getAttribute('d')).toMatch(/^M 588 122\.8 C /);
+  });
+
+  it('inverse-scales edge hit strokeWidth and selected-edge delete button across zoom levels with zero axe violations', async () => {
+    const baseProps = {
+      edges: EDGES,
+      nodeById: NODES,
+      selectedEdgeId: 'e-true',
+      focusedEdgeId: null,
+      wiring: null,
+      edgeRefs: { current: {} as Record<string, SVGGElement | null> },
+      onSelectNode: vi.fn(),
+      onSelectEdge: vi.fn(),
+      onFocusEdge: vi.fn(),
+      onDeleteEdge: vi.fn(),
+      announce: vi.fn(),
+    };
+
+    const { container, rerender } = render(<CanvasEdgesLayer {...baseProps} zoom={1} />);
+
+    const getHitPaths = () => Array.from(container.querySelectorAll('path[stroke="transparent"]'));
+    expect(getHitPaths()).toHaveLength(3);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '24');
+    }
+
+    const deleteBtn = screen.getByRole('button', { name: '删除连线：条件判断 到 成功通知' });
+    expect(deleteBtn.style.minWidth).toBe('max(24px, calc(24px / var(--canvas-zoom, 1)))');
+    expect(deleteBtn.style.minHeight).toBe('max(24px, calc(24px / var(--canvas-zoom, 1)))');
+    expect(deleteBtn.className.split(/\s+/)).toContain('z-10');
+    const visualCircle = deleteBtn.querySelector('span[aria-hidden="true"]');
+    expect(visualCircle).toBeInTheDocument();
+    expect(visualCircle?.className).toContain('h-6');
+    expect(visualCircle?.className).toContain('w-6');
+
+    rerender(<CanvasEdgesLayer {...baseProps} zoom={1.6} />);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '24');
+    }
+
+    rerender(<CanvasEdgesLayer {...baseProps} zoom={0.5} />);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '48');
+    }
+
+    rerender(<CanvasEdgesLayer {...baseProps} zoom={0.45} />);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '54');
+    }
+
+    rerender(<CanvasEdgesLayer {...baseProps} zoom={0} />);
+    for (const path of getHitPaths()) {
+      expect(path).toHaveAttribute('stroke-width', '24');
+    }
+
+    const results = await axe.run(container, {
+      rules: {
+        'color-contrast': { enabled: false },
+      },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

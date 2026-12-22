@@ -60,19 +60,25 @@ pub async fn notify_refresh_paths(
                 is_deleted: false,
             })
             .collect();
-        let logs = coord
+        let report = coord
             .dispatcher
-            .notify_rclone(
+            .notify_rclone_report(
                 &cfg.rclone_shared_mappings,
                 &cfg.rclone_targets,
                 &hints,
                 true,
             )
             .await;
-        for m in logs {
-            coord.emit_log("INFO", "Rclone", m.clone());
-            out.messages.push(m);
-            out.succeeded += 1;
+        for (is_failure, m) in report.into_classified_logs() {
+            if is_failure {
+                coord.emit_log("WARN", "Rclone", m.clone());
+                out.errors.push(m);
+                out.failed += 1;
+            } else {
+                coord.emit_log("INFO", "Rclone", m.clone());
+                out.messages.push(m);
+                out.succeeded += 1;
+            }
         }
     }
 
@@ -105,4 +111,108 @@ pub async fn notify_refresh_paths(
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::models::RcloneTarget;
+    use axum::{http::StatusCode, routing::post, Router};
+
+    #[tokio::test]
+    async fn test_notify_refresh_paths_logs_rclone_failures_at_warn_and_counts_failed() {
+        let app = Router::new()
+            .route("/ok/vfs/refresh", post(|| async { StatusCode::OK }))
+            .route(
+                "/fail/vfs/refresh",
+                post(|| async { StatusCode::FORBIDDEN }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!(
+            "strmflow_fm_notify_warn_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let db = Database::open(&tmp.join("test.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.rclone_targets = vec![
+            RcloneTarget {
+                id: "rc-ok".into(),
+                name: "RcloneOK".into(),
+                enabled: true,
+                host: format!("http://{}/ok", addr),
+                endpoint: "/vfs/refresh".into(),
+                username: String::new(),
+                password: String::new(),
+                clear_password: false,
+                timeout_seconds: 5,
+                wait_sync: true,
+                regex_mappings: vec![],
+                mappings: vec![],
+            },
+            RcloneTarget {
+                id: "rc-fail".into(),
+                name: "RcloneFail".into(),
+                enabled: true,
+                host: format!("http://{}/fail", addr),
+                endpoint: "/vfs/refresh".into(),
+                username: String::new(),
+                password: String::new(),
+                clear_password: false,
+                timeout_seconds: 5,
+                wait_sync: true,
+                regex_mappings: vec![],
+                mappings: vec![],
+            },
+        ];
+        db.save_config(&cfg).await.unwrap();
+
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        let res = notify_refresh_paths(
+            &coord,
+            &FmNotifyRefreshReq {
+                medium: "local".into(),
+                drive_id: String::new(),
+                paths: vec!["/Movies/Demo".into()],
+                refresh_rclone: true,
+                refresh_emby: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.succeeded, 2);
+        assert_eq!(res.failed, 2);
+        assert_eq!(res.messages.len(), 2);
+        assert_eq!(res.errors.len(), 2);
+        assert!(res.errors.iter().all(|e| e.contains("RcloneFail")));
+
+        let logs = coord.get_buffered_logs();
+        assert!(
+            logs.iter().any(|ev| ev.scope == "Rclone"
+                && ev.level == "WARN"
+                && ev.message.contains("RcloneFail")),
+            "expected WARN log for failed Rclone target, got: {:?}",
+            logs
+        );
+        assert!(
+            logs.iter().any(|ev| ev.scope == "Rclone"
+                && ev.level == "INFO"
+                && ev.message.contains("RcloneOK")),
+            "expected INFO log for succeeded Rclone target, got: {:?}",
+            logs
+        );
+
+        server.abort();
+        coord.shutdown_log_writer().await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

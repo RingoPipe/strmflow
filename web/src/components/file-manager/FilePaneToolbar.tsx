@@ -35,6 +35,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
     setShowCompareStrm,
     setShowLocalOrganize,
     busyAction,
+    entryCounts,
     loadDirectory,
     refreshCurrent,
     handleGlobalSearch,
@@ -81,6 +82,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
       )}
 
       <ToolbarBreadcrumbBar
+        paneLabel={paneLabel}
         isGdrive={isGdrive}
         listing={listing}
         loading={loading}
@@ -119,6 +121,9 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
           searchInput={searchInput}
           searchingGlobal={searchingGlobal}
           kindFilter={kindFilter}
+          filteredCount={listing ? entryCounts?.total : undefined}
+          loading={loading}
+          hasGlobalResults={Boolean(globalResults)}
           onSelectLocalMode={() => {
             setSearchMode('local');
             setGlobalResults(null);

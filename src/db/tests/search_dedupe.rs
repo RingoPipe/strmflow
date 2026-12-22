@@ -24,7 +24,7 @@ fn reference_baseline_search(
             .replace('_', "\\_")
     );
     let cap = limit.clamp(1, 500) as i64;
-    let conn = db.read_conn();
+    let conn = db.read_conn().unwrap();
     let nodes: Vec<CloudNode> = {
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
@@ -1009,7 +1009,7 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
     )
     .unwrap();
 
-    let conn = db.read_conn();
+    let conn = db.read_conn().unwrap();
 
     let explain = |sql: &str| -> Vec<String> {
         let mut stmt = conn
@@ -1122,22 +1122,24 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
     let mut subtree_stmt = conn
         .prepare(
             "EXPLAIN QUERY PLAN
-             WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
-                                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed) AS (
-                 SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                        g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+             WITH RECURSIVE sub(id, is_dir) AS (
+                 SELECT g.id, g.is_dir
                  FROM gd_nodes g
                  WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
                  UNION
-                 SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
-                        c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
-                 FROM gd_nodes c
-                 JOIN sub s ON c.parent_id = s.id
-                 WHERE c.trashed = 0
+                 SELECT c.id, c.is_dir
+                 FROM sub s
+                 CROSS JOIN gd_nodes c
+                 WHERE s.is_dir = 1
+                   AND c.drive_id = ?1
+                   AND c.parent_id = s.id
+                   AND c.trashed = 0
              )
-             SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
-                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-             FROM sub",
+             SELECT n.id, n.drive_id, n.parent_id, n.name, n.mime_type, n.is_dir, n.size,
+                    n.md5_checksum, n.modified_time, n.shortcut_target_id, n.shortcut_target_mime, n.trashed
+             FROM sub s
+             CROSS JOIN gd_nodes n
+             WHERE n.id = s.id",
         )
         .unwrap();
     let subtree_plan: Vec<String> = subtree_stmt
@@ -1146,9 +1148,48 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
         .map(|r| r.unwrap())
         .collect();
     let subtree_plan_joined = subtree_plan.join(" | ");
+    let setup_idx = subtree_plan
+        .iter()
+        .position(|line| line.contains("SETUP"))
+        .unwrap_or_else(|| panic!("expected SETUP in query plan: {}", subtree_plan_joined));
+    let recursive_idx = subtree_plan
+        .iter()
+        .position(|line| line.contains("RECURSIVE STEP"))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected RECURSIVE STEP in query plan: {}",
+                subtree_plan_joined
+            )
+        });
+    let setup_plan = subtree_plan[setup_idx + 1..recursive_idx].join(" | ");
+    let recursive_plan = subtree_plan[recursive_idx + 1..].join(" | ");
     assert!(
-        subtree_plan_joined.contains("USING INDEX idx_nodes_drive_parent_dir_name (drive_id=? AND parent_id=?)"),
-        "list_subtree_files_with_rel_path should use idx_nodes_drive_parent_dir_name with (drive_id=? AND parent_id=?); plan was: {}",
+        setup_plan.contains("idx_nodes_drive_active_parent_name_dir")
+            || setup_plan.contains("idx_nodes_drive_parent_dir_name"),
+        "SETUP must use covering/partial drive+parent index; setup plan was: {} (full: {})",
+        setup_plan,
+        subtree_plan_joined
+    );
+    assert!(
+        recursive_plan.contains("idx_nodes_drive_active_parent_name_dir")
+            || recursive_plan.contains("idx_nodes_drive_parent_dir_name"),
+        "RECURSIVE STEP must use covering/partial drive+parent index; recursive plan was: {} (full: {})",
+        recursive_plan,
+        subtree_plan_joined
+    );
+    assert!(
+        !subtree_plan_joined.contains("idx_nodes_parent"),
+        "list_subtree_files_with_rel_path must not fall back to idx_nodes_parent; plan was: {}",
+        subtree_plan_joined
+    );
+    assert!(
+        !subtree_plan_joined.contains("SCAN n"),
+        "list_subtree_files_with_rel_path outer join must not full-scan gd_nodes n; plan was: {}",
+        subtree_plan_joined
+    );
+    assert!(
+        !subtree_plan_joined.contains("AUTOMATIC COVERING INDEX"),
+        "list_subtree_files_with_rel_path must not build an automatic covering index; plan was: {}",
         subtree_plan_joined
     );
     assert!(
@@ -1465,6 +1506,7 @@ fn build_50k_dedupe_fixture(db: &BlockingWriteDb) {
     // Confirm exact 50,801 rows in gd_nodes (50,800 nodes + 1 drive root)
     let row_count: i64 = db
         .read_conn()
+        .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = 'bench_drive'",
             [],

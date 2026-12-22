@@ -25,6 +25,7 @@ function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionSt
     pending_approval_id: null,
     sample_actions: [
       '[+STRM] Movies/Dune.strm',
+      '[~STRM] Movies/Dune2.strm',
       '[-STRM] Movies/Old.strm',
       '[同名保护] Movies/Dup.strm',
       '[META] Movies/Dune.nfo',
@@ -56,10 +57,13 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText('3 / 1 / 2')).toBeInTheDocument();
     expect(within(dialog).getByText('network timeout')).toBeInTheDocument();
 
+    expect(within(dialog).getByText('变更样本')).toBeInTheDocument();
+    expect(within(dialog).getByText('5 / 14')).toBeInTheDocument();
     expect(within(dialog).getByText('[+STRM] Movies/Dune.strm')).toHaveClass(
       'text-emerald-700',
       'dark:text-emerald-400'
     );
+    expect(within(dialog).getByText('[~STRM] Movies/Dune2.strm')).toHaveClass('text-ink-info');
     expect(within(dialog).getByText('[-STRM] Movies/Old.strm')).toHaveClass(
       'text-rose-700',
       'dark:text-rose-400'
@@ -140,7 +144,58 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText('2.00 GB > 100 MB')).toBeInTheDocument();
     expect(within(dialog).getByText('[跳过超大元数据] Anime/ep1.mka')).toHaveClass(
       'text-amber-700',
-      'dark:text-amber-300'
+      'dark:text-amber-300',
+      'break-all'
     );
+  });
+
+  it('applies break-all to long unspaced CJK sample paths and tabular-nums to metrics', async () => {
+    const longPath =
+      '[+STRM] /动漫/2026年春季新番无空格超长番剧名称合集/第01集_1080p_HEVC_10bit_AAC_字幕组发布版本.strm';
+    render(
+      <ExecutionDetailModal
+        detail={{
+          ts: '2026-12-16T03:00:00Z',
+          st: makeStats({
+            sample_actions: [longPath],
+            errors: [],
+          }),
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    const sampleRow = within(dialog).getByText(longPath);
+    expect(sampleRow).toHaveClass('break-all');
+    expect(within(dialog).getByText(/耗时/)).toHaveClass('tabular-nums');
+    expect(within(dialog).getByText('+5').closest('.grid')).toHaveClass('tabular-nums');
+  });
+
+  it('includes duplicate_conflicts_skipped and wash_upgrades_refreshed in totalTrackedOps header count', async () => {
+    render(
+      <ExecutionDetailModal
+        detail={{
+          ts: '2026-12-16T03:00:00Z',
+          st: makeStats({
+            strm_created: 1,
+            strm_updated: 0,
+            strm_deleted: 0,
+            meta_downloaded: 0,
+            meta_uploaded: 0,
+            meta_deleted_or_gc: 0,
+            duplicate_conflicts_skipped: 4,
+            wash_upgrades_refreshed: 3,
+            sample_actions: ['[+STRM] Movies/A.strm', '[洗版刷新] Movies/B.strm'],
+            errors: [],
+          }),
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(within(dialog).getByText('2 / 8')).toBeInTheDocument();
+    expect(within(dialog).getByText('[洗版刷新] Movies/B.strm')).toHaveClass('break-all');
   });
 });

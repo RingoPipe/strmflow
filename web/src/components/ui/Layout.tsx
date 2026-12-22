@@ -1,4 +1,5 @@
 import React, { useId } from 'react';
+import { CollapsiblePanel } from './CollapsiblePanel';
 
 export function Toolbar({
   title,
@@ -33,54 +34,78 @@ export function Toolbar({
   );
 }
 
-export function Panel({
-  title,
-  headingLevel = 'h2',
-  right,
-  children,
-  noPad = false,
-  collapsed = false,
-  className = '',
-}: {
-  title?: React.ReactNode;
+interface PanelBaseProps {
   headingLevel?: 'h2' | 'h3' | 'h4';
+  count?: number | string;
   right?: React.ReactNode;
   children?: React.ReactNode;
   noPad?: boolean;
   collapsed?: boolean;
   className?: string;
-}) {
+}
+
+export type PanelProps =
+  | (PanelBaseProps & {
+      title: NonNullable<React.ReactNode>;
+      decorative?: false;
+    })
+  | (PanelBaseProps & {
+      title?: undefined;
+      decorative: true;
+    });
+
+export function Panel({
+  title,
+  headingLevel = 'h2',
+  count,
+  right,
+  children,
+  noPad = false,
+  collapsed,
+  className = '',
+}: PanelProps) {
   const headingId = useId();
   const HeadingTag = headingLevel;
+  const hasHeader = Boolean(title || right || count !== undefined);
+  const isCollapsible = collapsed !== undefined;
+  const isCollapsed = Boolean(collapsed);
   const containerClass = `w-full rounded-xl border border-border-default surface-card transition-shadow duration-200 ${className}`;
+  const bodyClass = noPad ? `overflow-hidden ${hasHeader ? 'rounded-b-xl' : 'rounded-xl'}` : 'p-5';
 
   const content = (
     <>
-      {(title || right) && (
+      {hasHeader && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 ${
-            collapsed ? '' : 'border-b border-border-subtle'
+          className={`flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-2.5 ${
+            isCollapsed ? '' : 'border-b border-border-subtle'
           }`}
         >
-          {title && (
-            <HeadingTag
-              id={headingId}
-              className="text-[13.5px] font-semibold leading-snug tracking-tight text-ink-primary"
-            >
-              {title}
-            </HeadingTag>
+          {(title || count !== undefined) && (
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {title && (
+                <HeadingTag
+                  id={headingId}
+                  className="text-[13.5px] font-semibold leading-snug tracking-tight text-ink-primary"
+                >
+                  {title}
+                </HeadingTag>
+              )}
+              {count !== undefined && (
+                <span className="inline-flex items-center rounded-full bg-surface-subtle border border-border-subtle px-2 py-0.5 font-mono text-[11px] leading-none text-ink-secondary tabular-nums">
+                  {typeof count === 'number' ? `${count} 项` : count}
+                </span>
+              )}
+            </div>
           )}
           {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
         </div>
       )}
-      {!collapsed && (
-        <div
-          className={
-            noPad ? `overflow-hidden ${title || right ? 'rounded-b-xl' : 'rounded-xl'}` : 'p-5'
-          }
-        >
-          {children}
-        </div>
+      {isCollapsible ? (
+        <CollapsiblePanel open={!isCollapsed}>
+          <div className={bodyClass}>{children}</div>
+        </CollapsiblePanel>
+      ) : (
+        <div className={bodyClass}>{children}</div>
       )}
     </>
   );

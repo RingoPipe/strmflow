@@ -100,7 +100,12 @@ describe('WorkflowRunsPanel', () => {
     expect(screen.getByText('failed · 850ms')).toBeInTheDocument();
     expect(screen.getByText('skipped · 0ms')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /manual/ }));
+    expect(screen.getByRole('group', { name: '工作流运行记录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /cron/ })).toHaveAttribute('aria-pressed', 'true');
+    const manualRunBtn = screen.getByRole('button', { name: /manual/ });
+    expect(manualRunBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(manualRunBtn);
     expect(onSelectRun).toHaveBeenCalledWith('run-2');
 
     await user.click(screen.getByRole('button', { name: /同步任务/ }));
@@ -127,6 +132,66 @@ describe('WorkflowRunsPanel', () => {
     expect(status).toHaveAttribute('aria-busy', 'true');
     expect(screen.queryByText('暂无运行记录')).not.toBeInTheDocument();
     expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('renders distinct status indicators for running, interrupted, and cancelled runs and passes axe audit', async () => {
+    const statusRuns: WorkflowRunRecord[] = [
+      {
+        id: 'run-running',
+        workflow_id: 'wf-1',
+        workflow_name: 'Pipeline',
+        trigger_source: 'ManualRun',
+        status: 'running',
+        started_at: '2026-01-03T03:00:00Z',
+        duration_ms: 0,
+        summary: '工作流执行中（已记录节点：成功 1 / 失败 0 / 跳过 0）',
+        node_runs: [],
+      },
+      {
+        id: 'run-interrupted',
+        workflow_id: 'wf-1',
+        workflow_name: 'Pipeline',
+        trigger_source: 'Cron',
+        status: 'interrupted',
+        started_at: '2026-01-02T03:00:00Z',
+        duration_ms: 850,
+        summary: '服务重启中断（已记录节点：成功 1 / 失败 0 / 跳过 0）',
+        node_runs: [],
+      },
+      {
+        id: 'run-cancelled',
+        workflow_id: 'wf-1',
+        workflow_name: 'Pipeline',
+        trigger_source: 'Webhook',
+        status: 'cancelled',
+        started_at: '2026-01-01T03:00:00Z',
+        duration_ms: 120,
+        summary: '已取消',
+        node_runs: [],
+      },
+    ];
+
+    const { container } = render(
+      <WorkflowRunsPanel
+        runs={statusRuns}
+        activeRun={statusRuns[0]}
+        onSelectRun={vi.fn()}
+        onSelectNode={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('img', { name: '运行中' })).toBeInTheDocument();
+    expect(screen.getByText('运行中')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: '运行中断' })).toBeInTheDocument();
+    expect(screen.getByText('850ms')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: '已取消' })).toBeInTheDocument();
+    expect(screen.getByText('120ms')).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: '运行失败' })).not.toBeInTheDocument();
 
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

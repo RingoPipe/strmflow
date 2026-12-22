@@ -46,8 +46,13 @@ const embyPluginPanelLoader = createRetryableLazy(() =>
 const notifyPipelinesPanelLoader = createRetryableLazy(() =>
   import('../notify-pipelines').then((m) => ({ default: m.NotifyPipelinesPanel }))
 );
-const logsCenterPanelLoader = createRetryableLazy(() =>
-  import('../LogsCenterPanel').then((m) => ({ default: m.LogsCenterPanel }))
+const executionRecordsViewLoader = createRetryableLazy(() =>
+  import('../logs-center/ExecutionRecordsView').then((m) => ({
+    default: m.ExecutionRecordsView,
+  }))
+);
+const liveLogsViewLoader = createRetryableLazy(() =>
+  import('../logs-center/LiveLogsView').then((m) => ({ default: m.LiveLogsView }))
 );
 const systemSettingsPanelLoader = createRetryableLazy(() =>
   import('../system-settings').then((m) => ({ default: m.SystemSettingsPanel }))
@@ -60,12 +65,12 @@ const PANEL_LOADERS_BY_TAB: Record<ModuleTabKey, { reset: () => void }> = {
   files: fileManagerPanelLoader,
   tasks: tasksPanelLoader,
   workflows: workflowsPanelLoader,
-  records: logsCenterPanelLoader,
+  records: executionRecordsViewLoader,
   storage: storagePanelLoader,
   emby: embyPluginPanelLoader,
   notify: notifyPipelinesPanelLoader,
   settings: systemSettingsPanelLoader,
-  logs: logsCenterPanelLoader,
+  logs: liveLogsViewLoader,
 };
 
 function resetPanelLoader(tab: ModuleTabKey): void {
@@ -132,6 +137,7 @@ interface WorkspacePresets {
 interface WorkspaceRouterActions {
   onNavigate: (tab: ModuleTabKey) => void;
   onSaveConfig: (next: AppConfig, opts?: { restore?: boolean }) => Promise<void>;
+  onRefreshConfig: () => Promise<void>;
   onTriggerJobPoll: () => void;
   onRefreshDashboard: () => Promise<void>;
   onRefreshAccounts: () => Promise<void>;
@@ -179,6 +185,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   const {
     onNavigate,
     onSaveConfig,
+    onRefreshConfig,
     onTriggerJobPoll,
     onRefreshDashboard,
     onRefreshAccounts,
@@ -211,7 +218,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
       return (
         <div className="mx-auto my-12 max-w-md rounded-xl border border-red-200/90 dark:border-red-900/60 surface-elevated p-6 shadow-modal space-y-4 animate-view-enter">
           <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-danger text-ink-danger">
               <AlertCircle className="h-5 w-5" />
             </div>
             <div className="min-w-0">
@@ -223,7 +230,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
               </p>
             </div>
           </div>
-          <div className="rounded-lg border border-red-200/70 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/35 px-3 py-2 text-xs font-mono text-red-700 dark:text-red-300 break-words">
+          <div className="rounded-lg border border-border-danger/70 bg-surface-danger/70 px-3 py-2 text-xs font-mono text-ink-danger break-words">
             {bootstrapError}
           </div>
           <div className="flex items-center justify-end gap-2">
@@ -252,7 +259,8 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   const StoragePanel = storagePanelLoader.getComponent();
   const EmbyPluginPanel = embyPluginPanelLoader.getComponent();
   const NotifyPipelinesPanel = notifyPipelinesPanelLoader.getComponent();
-  const LogsCenterPanel = logsCenterPanelLoader.getComponent();
+  const ExecutionRecordsView = executionRecordsViewLoader.getComponent();
+  const LiveLogsView = liveLogsViewLoader.getComponent();
   const SystemSettingsPanel = systemSettingsPanelLoader.getComponent();
 
   return (
@@ -267,7 +275,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
       <Suspense fallback={<ViewSkeleton />}>
         <div
           key={`${activeTab}-${retryNonce}`}
-          className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col"
+          className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col animate-view-enter"
         >
           {activeTab === 'dashboard' && (
             <DashboardPanel
@@ -291,7 +299,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
               accountDriveRoles={accountDriveRoles}
               drives={drives}
               onTriggerJobPoll={onTriggerJobPoll}
-              onSaveConfig={onSaveConfig}
+              onRefreshConfig={onRefreshConfig}
               onRefreshAll={onRefreshAccounts}
               notify={notify}
             />
@@ -314,6 +322,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
             <FileManagerPanel
               tasks={tasks}
               drives={drives}
+              onRefreshConfig={onRefreshConfig}
               onRefreshAll={onRefreshFiles}
               notify={notify}
             />
@@ -342,9 +351,14 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
               notify={notify}
             />
           )}
-          {activeTab === 'records' && <LogsCenterPanel mode="records" notify={notify} />}
+          {activeTab === 'records' && <ExecutionRecordsView notify={notify} />}
           {activeTab === 'storage' && (
-            <StoragePanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
+            <StoragePanel
+              config={config}
+              tasks={tasks}
+              onSaveConfig={onSaveConfig}
+              notify={notify}
+            />
           )}
           {activeTab === 'emby' && (
             <EmbyPluginPanel
@@ -360,7 +374,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
           {activeTab === 'settings' && (
             <SystemSettingsPanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
           )}
-          {activeTab === 'logs' && <LogsCenterPanel mode="logs" notify={notify} />}
+          {activeTab === 'logs' && <LiveLogsView notify={notify} />}
         </div>
       </Suspense>
     </PanelErrorBoundary>

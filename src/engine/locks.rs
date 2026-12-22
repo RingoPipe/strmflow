@@ -73,7 +73,7 @@ pub(super) struct StrmDirLockManager {
     notify: Arc<tokio::sync::Notify>,
 }
 
-pub(super) struct StrmDirLockGuard {
+pub(crate) struct StrmDirLockGuard {
     manager: StrmDirLockManager,
     keys: Vec<String>,
 }
@@ -321,7 +321,7 @@ impl SyncCoordinator {
     /// Collects all effective local STRM root directories for a task, including `task.strm_output_dir`
     /// and every `folder_mappings[*].strm_sub_dir` resolved via `resolve_mapping_strm_root`
     /// (covering absolute `strm_sub_dir` overrides).
-    pub(super) fn collect_task_strm_roots(task: &SyncTask) -> Vec<PathBuf> {
+    pub(crate) fn collect_task_strm_roots(task: &SyncTask) -> Vec<PathBuf> {
         let base_strm_root = PathBuf::from(&task.strm_output_dir);
         let mut roots = Vec::new();
         if !task.strm_output_dir.trim().is_empty() {
@@ -366,12 +366,21 @@ impl SyncCoordinator {
     /// Atomically acquires `strm_dir_locks` for a set of output directories (deduplicated,
     /// parent-collapsed, and overlap-checked against active parent/child locks) with cooperative
     /// `JobControl` cancellation.
-    pub(super) async fn lock_for_strm_dirs_cancellable(
+    pub(crate) async fn lock_for_strm_dirs_cancellable(
         &self,
         dirs: &[PathBuf],
         ctrl: Option<&JobControl>,
     ) -> Result<StrmDirLockGuard> {
         self.strm_dir_locks.lock_dirs_cancellable(dirs, ctrl).await
+    }
+
+    /// Non-cancellable acquisition of `strm_dir_locks` for already-committed post-commit work
+    /// so local deletes, STRM creates, and delete-ledger updates are never dropped mid-apply.
+    pub(super) async fn lock_for_strm_dirs(&self, dirs: &[PathBuf]) -> StrmDirLockGuard {
+        self.strm_dir_locks
+            .lock_dirs_cancellable(dirs, None)
+            .await
+            .expect("uncancellable strm_dir_locks acquisition cannot fail")
     }
 
     /// Per-drive maintenance lock serializing heavy full-tree pulls and cloud dedupe runs

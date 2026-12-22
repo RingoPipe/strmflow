@@ -131,27 +131,27 @@ describe('TaskConfiguratorModal', () => {
     // Switch to schedule tab
     await user.click(screen.getByRole('tab', { name: '调度触发' }));
     expect(onTabChange).toHaveBeenLastCalledWith('schedule');
-    expect(screen.getByText('实时 Webhook 触发')).toBeInTheDocument();
+    expect(await screen.findByText('实时 Webhook 触发')).toBeInTheDocument();
 
     // Switch to strm tab
     await user.click(screen.getByRole('tab', { name: 'STRM 规则' }));
     expect(onTabChange).toHaveBeenLastCalledWith('strm');
-    expect(screen.getByText('内容生成模式')).toBeInTheDocument();
+    expect(await screen.findByText('内容生成模式')).toBeInTheDocument();
 
     // Switch to filter tab
     await user.click(screen.getByRole('tab', { name: '过滤条件' }));
     expect(onTabChange).toHaveBeenLastCalledWith('filter');
-    expect(screen.getByText('视频扩展名')).toBeInTheDocument();
+    expect(await screen.findByText('视频扩展名')).toBeInTheDocument();
 
     // Switch to meta tab
     await user.click(screen.getByRole('tab', { name: '元数据同步' }));
     expect(onTabChange).toHaveBeenLastCalledWith('meta');
-    expect(screen.getByRole('group', { name: '快速预设' })).toBeInTheDocument();
+    expect(await screen.findByRole('group', { name: '快速预设' })).toBeInTheDocument();
 
     // Switch to clean tab
     await user.click(screen.getByRole('tab', { name: '清理与保护' }));
     expect(onTabChange).toHaveBeenLastCalledWith('clean');
-    expect(screen.getByText('删除阈值拦截')).toBeInTheDocument();
+    expect(await screen.findByText('删除阈值拦截')).toBeInTheDocument();
 
     // Footer actions
     await user.click(screen.getByRole('button', { name: '保存任务' }));

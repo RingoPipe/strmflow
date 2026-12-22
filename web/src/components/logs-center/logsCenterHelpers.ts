@@ -26,39 +26,39 @@ export const EXECUTION_MODE_BADGE_MAP: Record<string, { label: string; cls: stri
   oversized_meta_approved: { label: '超大元数据放行', cls: NEUTRAL_MODE_CLS },
   FileManagerSaveContent: {
     label: '文件管理保存',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerRename: {
     label: '文件管理重命名',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerBatchRename: {
     label: '文件管理批量重命名',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerUpload: {
     label: '文件管理上传',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerMkdir: {
     label: '文件管理建目录',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerDelete: {
     label: '文件管理删除',
-    cls: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200/70 dark:border-rose-900',
+    cls: 'bg-surface-danger text-ink-danger border-border-danger',
   },
   FileManagerMove: {
     label: '文件管理移动',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerTransfer: {
     label: '文件管理传输',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerMoveDelete: {
     label: '文件管理移出清理',
-    cls: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200/70 dark:border-rose-900',
+    cls: 'bg-surface-danger text-ink-danger border-border-danger',
   },
 };
 
@@ -125,18 +125,18 @@ export function formatPlainLogLine(log: DisplayLogEvent): string {
 export function logLevelBadgeClass(level: string): string {
   switch (level.toUpperCase()) {
     case 'ERROR':
-      return 'bg-rose-500/12 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300';
+      return 'bg-rose-500/10 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300';
     case 'WARN':
     case 'WARNING':
-      return 'bg-amber-500/14 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300';
+      return 'bg-amber-500/15 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300';
     case 'SUCCESS':
-      return 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300';
+      return 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300';
     case 'DEBUG':
-      return 'bg-slate-500/12 text-slate-600 dark:bg-zinc-400/15 dark:text-zinc-300';
+      return 'bg-slate-500/10 text-slate-600 dark:bg-zinc-400/15 dark:text-zinc-300';
     case 'TRACE':
-      return 'bg-slate-400/12 text-slate-600 dark:bg-zinc-500/15 dark:text-zinc-300';
+      return 'bg-slate-400/10 text-slate-600 dark:bg-zinc-500/15 dark:text-zinc-300';
     default:
-      return 'bg-teal-500/12 text-teal-700 dark:bg-teal-400/15 dark:text-teal-300';
+      return 'bg-teal-500/10 text-teal-700 dark:bg-teal-400/15 dark:text-teal-300';
   }
 }
 

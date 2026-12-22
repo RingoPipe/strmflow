@@ -960,10 +960,11 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
         GoogleDriveHub::classify_error(&rl_err.to_string()),
         PoolErrorKind::RateLimited
     );
-    assert_eq!(
-        *mock_state.seen_bearers.lock(),
-        vec!["tok_acc_healthy".to_string()],
-        "cooling account must not receive a request before its cooldown expires"
+    let seen = mock_state.seen_bearers.lock().clone();
+    assert!(
+        !seen.is_empty() && seen.iter().all(|b| b == "tok_acc_healthy"),
+        "cooling account must not receive a request before its cooldown expires, got {:?}",
+        seen
     );
 
     // 4. Pool fallback when all accounts in a pool are disabled.

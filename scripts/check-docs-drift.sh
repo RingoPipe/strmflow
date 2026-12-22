@@ -1,11 +1,17 @@
 #!/bin/sh
 # Zero-dependency POSIX shell verification script for documentation & deployment parity.
-# Checks:
-#   1. Every runtime STRMFLOW_* env var across src/ (excluding compile-time STRMFLOW_UI_DIST)
-#      plus PUID/PGID from docker-entrypoint.sh appears in USAGE.md, docker-compose.yml, and Dockerfile.
-#   2. Container volume mount /Media matches across README.md, USAGE.md, docker-compose.yml, and Dockerfile.
-#   3. Dockerfile uses pnpm (with web/pnpm-lock.yaml and --frozen-lockfile) instead of npm install.
-#   4. README.md does not hardcode -e STRMFLOW_LOG_LEVEL= in docker run.
+# Verifies:
+#   - Runtime STRMFLOW_* env vars across src/ (excluding compile-time STRMFLOW_UI_DIST)
+#     plus PUID/PGID from docker-entrypoint.sh appear in USAGE.md, docker-compose.yml, and Dockerfile.
+#   - Container volume mount /Media matches across README.md, README.zh-CN.md, README.ja.md,
+#     USAGE.md, docker-compose.yml, and Dockerfile.
+#   - Dockerfile uses pnpm (with web/pnpm-lock.yaml and --frozen-lockfile) instead of npm install.
+#   - README.md, README.zh-CN.md, and README.ja.md do not hardcode -e STRMFLOW_LOG_LEVEL= in docker run.
+#   - Version parity across Cargo.toml, web/package.json, USAGE.md, and all three READMEs.
+#   - All five release binary platforms appear in USAGE.md and all three READMEs.
+#   - CHANGELOG.md follows AGENTS.md style rules (no bold marketing lead-ins or decorative emoji).
+#   - .github/workflows/docker.yml excludes hyphenated pre-release tags from :latest,
+#     {{major}}.{{minor}}, and STRMFLOW_BUILD_CHANNEL=stable.
 
 set -eu
 
@@ -19,10 +25,16 @@ fi
 SRC_DIR="$ROOT_DIR/src"
 MAIN_RS="$ROOT_DIR/src/main.rs"
 ENTRYPOINT_SH="$ROOT_DIR/docker-entrypoint.sh"
+CARGO_TOML="$ROOT_DIR/Cargo.toml"
+WEB_PACKAGE_JSON="$ROOT_DIR/web/package.json"
 README_MD="$ROOT_DIR/README.md"
+README_ZH_MD="$ROOT_DIR/README.zh-CN.md"
+README_JA_MD="$ROOT_DIR/README.ja.md"
 USAGE_MD="$ROOT_DIR/USAGE.md"
+CHANGELOG_MD="$ROOT_DIR/CHANGELOG.md"
 COMPOSE_YML="$ROOT_DIR/docker-compose.yml"
 DOCKERFILE="$ROOT_DIR/Dockerfile"
+DOCKER_WORKFLOW="$ROOT_DIR/.github/workflows/docker.yml"
 
 FAILURES=0
 
@@ -39,7 +51,20 @@ if [ ! -d "$SRC_DIR" ]; then
   fail "Required directory not found: $SRC_DIR"
 fi
 
-for f in "$MAIN_RS" "$ENTRYPOINT_SH" "$README_MD" "$USAGE_MD" "$COMPOSE_YML" "$DOCKERFILE"; do
+for f in \
+  "$MAIN_RS" \
+  "$ENTRYPOINT_SH" \
+  "$CARGO_TOML" \
+  "$WEB_PACKAGE_JSON" \
+  "$README_MD" \
+  "$README_ZH_MD" \
+  "$README_JA_MD" \
+  "$USAGE_MD" \
+  "$CHANGELOG_MD" \
+  "$COMPOSE_YML" \
+  "$DOCKERFILE" \
+  "$DOCKER_WORKFLOW"
+do
   if [ ! -f "$f" ]; then
     fail "Required file not found: $f"
   fi
@@ -49,11 +74,9 @@ if [ "$FAILURES" -gt 0 ]; then
   exit 1
 fi
 
-# -----------------------------------------------------------------------------
-# Check 1: Runtime STRMFLOW_* env vars across src/ (excluding compile-time
-#          STRMFLOW_UI_DIST) and PUID/PGID from docker-entrypoint.sh appear in
-#          USAGE.md, docker-compose.yml, and Dockerfile
-# -----------------------------------------------------------------------------
+# Verify runtime STRMFLOW_* env vars across src/ (excluding compile-time
+# STRMFLOW_UI_DIST) and PUID/PGID from docker-entrypoint.sh appear in
+# USAGE.md, docker-compose.yml, and Dockerfile.
 RUNTIME_ENV_VARS="$(
   {
     find "$SRC_DIR" -type f -name '*.rs' -exec awk '
@@ -97,14 +120,16 @@ else
   done
 fi
 
-# -----------------------------------------------------------------------------
-# Check 2: /Media container volume mount parity across README.md, USAGE.md, docker-compose.yml, Dockerfile
-# -----------------------------------------------------------------------------
-if grep -Eq -- '-v[[:space:]]+[^[:space:]]+:/Media([[:space:]\\]|$)' "$README_MD"; then
-  pass "README.md mounts /Media volume"
-else
-  fail "README.md is missing a :/Media volume mount"
-fi
+# Verify /Media container volume mount parity across all three READMEs,
+# USAGE.md, docker-compose.yml, and Dockerfile.
+for readme in "$README_MD" "$README_ZH_MD" "$README_JA_MD"; do
+  rel_readme="${readme#"$ROOT_DIR/"}"
+  if grep -Eq -- '-v[[:space:]]+[^[:space:]]+:/Media([[:space:]\\]|$)' "$readme"; then
+    pass "$rel_readme mounts /Media volume"
+  else
+    fail "$rel_readme is missing a :/Media volume mount"
+  fi
+done
 
 if grep -Eq -- ':/Media([[:space:]]|$)' "$USAGE_MD"; then
   pass "USAGE.md mounts /Media volume"
@@ -132,9 +157,7 @@ else
   fail "Dockerfile is missing /Media in VOLUME directive"
 fi
 
-# -----------------------------------------------------------------------------
-# Check 3: Dockerfile uses pnpm (not npm install) with web/pnpm-lock.yaml
-# -----------------------------------------------------------------------------
+# Verify Dockerfile uses pnpm (not npm install) with web/pnpm-lock.yaml.
 if grep -Eq -- '(^|[^[:alnum:]_.-])npm[[:space:]]+(install|ci)([[:space:]]|$)' "$DOCKERFILE"; then
   fail "Dockerfile uses npm install/ci instead of pnpm"
 else
@@ -147,13 +170,137 @@ else
   fail "Dockerfile must copy web/pnpm-lock.yaml and run pnpm install --frozen-lockfile"
 fi
 
-# -----------------------------------------------------------------------------
-# Check 4: README.md must not hardcode -e STRMFLOW_LOG_LEVEL= in docker run
-# -----------------------------------------------------------------------------
-if grep -Eq -- '-e[[:space:]]+STRMFLOW_LOG_LEVEL=' "$README_MD"; then
-  fail "README.md hardcodes -e STRMFLOW_LOG_LEVEL= in docker run (overrides persisted SQLite log settings)"
+# Verify none of the three READMEs hardcode -e STRMFLOW_LOG_LEVEL= in docker run.
+for readme in "$README_MD" "$README_ZH_MD" "$README_JA_MD"; do
+  rel_readme="${readme#"$ROOT_DIR/"}"
+  if grep -Eq -- '-e[[:space:]]+STRMFLOW_LOG_LEVEL=' "$readme"; then
+    fail "$rel_readme hardcodes -e STRMFLOW_LOG_LEVEL= in docker run (overrides persisted SQLite log settings)"
+  else
+    pass "$rel_readme does not hardcode -e STRMFLOW_LOG_LEVEL= in docker run"
+  fi
+done
+
+# Verify version parity across Cargo.toml, web/package.json, USAGE.md, and all three READMEs.
+CARGO_VERSION="$(
+  awk '
+    /^\[package\]/ { in_pkg = 1; next }
+    /^\[/ { in_pkg = 0 }
+    in_pkg && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]+"/ {
+      line = $0
+      sub(/^[^"]*"/, "", line)
+      sub(/".*$/, "", line)
+      print line
+      exit
+    }
+  ' "$CARGO_TOML"
+)"
+
+WEB_VERSION="$(
+  awk '
+    /"version"[[:space:]]*:[[:space:]]*"[^"]+"/ {
+      line = $0
+      sub(/^.*"version"[[:space:]]*:[[:space:]]*"/, "", line)
+      sub(/".*$/, "", line)
+      print line
+      exit
+    }
+  ' "$WEB_PACKAGE_JSON"
+)"
+
+if [ -z "$CARGO_VERSION" ]; then
+  fail "Could not extract package version from Cargo.toml"
+elif [ -z "$WEB_VERSION" ]; then
+  fail "Could not extract version from web/package.json"
+elif [ "$CARGO_VERSION" != "$WEB_VERSION" ]; then
+  fail "Version mismatch between Cargo.toml ($CARGO_VERSION) and web/package.json ($WEB_VERSION)"
 else
-  pass "README.md does not hardcode -e STRMFLOW_LOG_LEVEL= in docker run"
+  pass "Cargo.toml and web/package.json match version $CARGO_VERSION"
+
+  MAJOR_MINOR="${CARGO_VERSION%.*}"
+  MAJOR_MINOR_RE="$(printf '%s\n' "$MAJOR_MINOR" | sed 's/\./\\./g')"
+
+  if grep -Fq -- "$CARGO_VERSION" "$USAGE_MD" && grep -Eq -- ":${MAJOR_MINOR_RE}([^0-9.]|\$)" "$USAGE_MD"; then
+    pass "USAGE.md references version $CARGO_VERSION and :$MAJOR_MINOR"
+  else
+    fail "USAGE.md must reference current version $CARGO_VERSION and container tag :$MAJOR_MINOR"
+  fi
+
+  for readme in "$README_MD" "$README_ZH_MD" "$README_JA_MD"; do
+    rel_readme="${readme#"$ROOT_DIR/"}"
+    if grep -Fq -- ":$CARGO_VERSION" "$readme" && grep -Eq -- ":${MAJOR_MINOR_RE}([^0-9.]|\$)" "$readme"; then
+      pass "$rel_readme documents container tags :$CARGO_VERSION and :$MAJOR_MINOR"
+    else
+      fail "$rel_readme is missing container tag :$CARGO_VERSION or :$MAJOR_MINOR"
+    fi
+  done
+fi
+
+# Verify all five release binary platforms appear across USAGE.md and all three READMEs.
+for doc in "$README_MD" "$README_ZH_MD" "$README_JA_MD" "$USAGE_MD"; do
+  rel_doc="${doc#"$ROOT_DIR/"}"
+  missing_platforms=""
+  for platform in linux-amd64 linux-arm64 windows-amd64 macos-arm64 macos-amd64; do
+    if ! grep -Fq -- "$platform" "$doc"; then
+      if [ -z "$missing_platforms" ]; then
+        missing_platforms="$platform"
+      else
+        missing_platforms="$missing_platforms, $platform"
+      fi
+    fi
+  done
+  if [ -z "$missing_platforms" ]; then
+    pass "$rel_doc documents all 5 release binary platforms"
+  else
+    fail "$rel_doc is missing release binary platform(s): $missing_platforms"
+  fi
+done
+
+# Verify CHANGELOG.md follows AGENTS.md style rules (no bold marketing lead-ins
+# on list items and no decorative emoji).
+BOLD_LEADINS="$(grep -En -- '^[[:space:]]*-[[:space:]]+\*\*[^*]+\*\*' "$CHANGELOG_MD" || true)"
+if [ -n "$BOLD_LEADINS" ]; then
+  fail "CHANGELOG.md contains bold marketing lead-ins (forbidden by AGENTS.md): $BOLD_LEADINS"
+else
+  pass "CHANGELOG.md has no bold marketing lead-ins"
+fi
+
+EMOJI_LINES="$(
+  LC_ALL=C awk '
+    /\360\237|\342[\230-\236]|\357\270\217/ {
+      printf "%d:%s\n", NR, $0
+    }
+  ' "$CHANGELOG_MD"
+)"
+if [ -n "$EMOJI_LINES" ]; then
+  fail "CHANGELOG.md contains decorative emoji (forbidden by AGENTS.md): $EMOJI_LINES"
+else
+  pass "CHANGELOG.md has no decorative emoji"
+fi
+
+# Verify .github/workflows/docker.yml excludes hyphenated pre-release tags
+# from :latest, {{major}}.{{minor}}, and STRMFLOW_BUILD_CHANNEL=stable.
+METADATA_STEPS="$(grep -Ec -- '^[[:space:]]*uses:[[:space:]]*docker/metadata-action@v6([[:space:]]|$)' "$DOCKER_WORKFLOW" || true)"
+GUARDED_LATEST="$(grep -Ec -- "^[[:space:]]*latest=\\\$\\{\\{[[:space:]]*startsWith\\(github\\.ref,[[:space:]]*'refs/tags/v'\\)[[:space:]]*&&[[:space:]]*!contains\\(github\\.ref_name,[[:space:]]*'-'\\)[[:space:]]*\\}\\}[[:space:]]*$" "$DOCKER_WORKFLOW" || true)"
+GUARDED_MINOR="$(grep -Ec -- "^[[:space:]]*type=semver,pattern=\\{\\{major\\}\\}\\.\\{\\{minor\\}\\},enable=\\\$\\{\\{[[:space:]]*!contains\\(github\\.ref_name,[[:space:]]*'-'\\)[[:space:]]*\\}\\}[[:space:]]*$" "$DOCKER_WORKFLOW" || true)"
+CHANNEL_ARGS="$(grep -Ec -- '^[[:space:]]*STRMFLOW_BUILD_CHANNEL=' "$DOCKER_WORKFLOW" || true)"
+GUARDED_CHANNEL="$(grep -Ec -- "^[[:space:]]*STRMFLOW_BUILD_CHANNEL=\\\$\\{\\{.*contains\\(github\\.ref_name,[[:space:]]*'-'\\).*&&[[:space:]]*'dev'[[:space:]]*\\|\\|[[:space:]]*'stable'[[:space:]]*\\}\\}[[:space:]]*$" "$DOCKER_WORKFLOW" || true)"
+
+if [ "$METADATA_STEPS" -ge 3 ] && [ "$GUARDED_LATEST" -eq "$METADATA_STEPS" ]; then
+  pass ".github/workflows/docker.yml guards latest tag against hyphenated pre-releases in all $METADATA_STEPS metadata steps"
+else
+  fail ".github/workflows/docker.yml must guard latest with !contains(github.ref_name, '-') in all docker/metadata-action@v6 steps (found $GUARDED_LATEST/$METADATA_STEPS, expected >=3)"
+fi
+
+if [ "$METADATA_STEPS" -ge 3 ] && [ "$GUARDED_MINOR" -eq "$METADATA_STEPS" ]; then
+  pass ".github/workflows/docker.yml guards {{major}}.{{minor}} tag against hyphenated pre-releases in all $METADATA_STEPS metadata steps"
+else
+  fail ".github/workflows/docker.yml must guard type=semver,pattern={{major}}.{{minor}} with enable=\${{ !contains(github.ref_name, '-') }} in all docker/metadata-action@v6 steps (found $GUARDED_MINOR/$METADATA_STEPS, expected >=3)"
+fi
+
+if [ "$CHANNEL_ARGS" -ge 3 ] && [ "$GUARDED_CHANNEL" -eq "$CHANNEL_ARGS" ]; then
+  pass ".github/workflows/docker.yml maps hyphenated pre-release tags to STRMFLOW_BUILD_CHANNEL=dev in all $CHANNEL_ARGS build-args"
+else
+  fail ".github/workflows/docker.yml must set STRMFLOW_BUILD_CHANNEL to dev for hyphenated pre-release tags in all build-args (found $GUARDED_CHANNEL/$CHANNEL_ARGS, expected >=3)"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

@@ -1,11 +1,40 @@
-import { useState } from 'react';
+import { type ComponentProps, useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { makeConfig } from '../../test/fixtures';
 import { TelegramChannelTab } from './TelegramChannelTab';
 import type { TelegramConfig } from './types';
+
+let previewRenderCount = 0;
+const highlightSpy = vi.fn();
+
+vi.mock('./TelegramRichPreview', async () => {
+  const actual =
+    await vi.importActual<typeof import('./TelegramRichPreview')>('./TelegramRichPreview');
+  const RealPreview = actual.TelegramRichPreview;
+  function TrackedTelegramRichPreview(props: ComponentProps<typeof RealPreview>) {
+    previewRenderCount += 1;
+    return <RealPreview {...props} />;
+  }
+  return {
+    ...actual,
+    TelegramRichPreview: TrackedTelegramRichPreview,
+  };
+});
+
+vi.mock('./telegramCodeHighlight', async () => {
+  const actual =
+    await vi.importActual<typeof import('./telegramCodeHighlight')>('./telegramCodeHighlight');
+  return {
+    ...actual,
+    highlightTelegramTemplate: (code: string) => {
+      highlightSpy(code);
+      return actual.highlightTelegramTemplate(code);
+    },
+  };
+});
 
 describe('TelegramChannelTab', () => {
   it('updates enable switch, bot token masking, chat id, proxy, event switches, and filter words', async () => {
@@ -29,7 +58,7 @@ describe('TelegramChannelTab', () => {
     expect(tokenInput).toHaveAttribute('type', 'password');
     await user.type(tokenInput, '12345:bot-token');
 
-    await user.type(screen.getByLabelText(/Chat ID/), '-100999888');
+    await user.type(screen.getByRole('textbox', { name: /Chat ID/ }), '-100999888');
     await user.type(screen.getByLabelText('用户白名单 ID'), '1001,1002');
     await user.type(screen.getByLabelText('屏蔽词过滤'), 'sample;trailer');
 
@@ -103,5 +132,89 @@ describe('TelegramChannelTab', () => {
     await user.click(screen.getByRole('button', { name: '删除模板 我的追番卡片' }));
     expect(latest.saved_templates?.length).toBe(1);
     expect(latest.active_template_ids?.realtime_strm).toBeUndefined();
+  });
+
+  it('exposes accessible tabs, disclosure, scenario toggles, focusable preview, and restores focus from Studio modal', async () => {
+    const user = userEvent.setup();
+
+    function Harness() {
+      const [value, setValue] = useState<TelegramConfig>(makeConfig().telegram);
+      return <TelegramChannelTab value={value} onChange={setValue} />;
+    }
+
+    render(<Harness />);
+
+    const realtimeTab = screen.getByRole('tab', { name: '实时同步' });
+    const syncTaskTab = screen.getByRole('tab', { name: '全量任务' });
+    expect(realtimeTab).toHaveAttribute('aria-selected', 'true');
+    expect(syncTaskTab).toHaveAttribute('aria-selected', 'false');
+
+    await user.click(syncTaskTab);
+    expect(syncTaskTab).toHaveAttribute('aria-selected', 'true');
+    expect(realtimeTab).toHaveAttribute('aria-selected', 'false');
+
+    const previewCode = screen.getByLabelText(/当前源码速览/);
+    expect(previewCode).toHaveAttribute('tabindex', '0');
+
+    const scenarioGroup = screen.getByRole('group', { name: '预览场景' });
+    const scenarioButtons = scenarioGroup.querySelectorAll('button');
+    expect(scenarioButtons.length).toBeGreaterThan(1);
+    expect(scenarioButtons[0]).toHaveAttribute('aria-pressed', 'true');
+    expect(scenarioButtons[1]).toHaveAttribute('aria-pressed', 'false');
+    await user.click(scenarioButtons[1]);
+    expect(scenarioButtons[1]).toHaveAttribute('aria-pressed', 'true');
+
+    const advancedDisclosure = screen.getByRole('button', { name: /高级发送、防抖聚合与话题路由/ });
+    expect(advancedDisclosure).toHaveAttribute('aria-expanded', 'false');
+    await user.click(advancedDisclosure);
+    expect(advancedDisclosure).toHaveAttribute('aria-expanded', 'true');
+
+    const openStudioBtn = screen.getByRole('button', { name: '打开模板工作台' });
+    await user.click(openStudioBtn);
+    const dialog = await screen.findByRole('dialog', { name: '通知模板工作台' });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: '通知模板工作台' })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(openStudioBtn);
+  });
+
+  it('does not re-render TelegramRichPreview or re-run highlightTelegramTemplate when editing credentials, filter words, or category routes', async () => {
+    const user = userEvent.setup();
+    let latest: TelegramConfig = makeConfig().telegram;
+
+    function Harness() {
+      const [value, setValue] = useState<TelegramConfig>(latest);
+      latest = value;
+      return <TelegramChannelTab value={value} onChange={setValue} />;
+    }
+
+    render(<Harness />);
+
+    // Wait for async mock scenarios to populate the initial preview before measuring.
+    expect(await screen.findByText('Rich')).toBeInTheDocument();
+
+    const rendersBefore = previewRenderCount;
+    const highlightsBefore = highlightSpy.mock.calls.length;
+
+    await user.type(screen.getByPlaceholderText('留空保持不变'), '999:token');
+    await user.type(screen.getByRole('textbox', { name: /Chat ID/ }), '-100555');
+    await user.type(screen.getByLabelText('屏蔽词过滤'), 'trailer');
+
+    await user.click(screen.getByRole('button', { name: /高级发送、防抖聚合与话题路由/ }));
+    await user.type(screen.getByLabelText('实时同步 专属 Chat ID'), '-100777');
+    await user.type(screen.getByLabelText('实时同步 专属 Topic ID'), '42');
+
+    expect(latest.bot_token).toBe('999:token');
+    expect(latest.chat_id).toBe('-100555');
+    expect(latest.filter_words).toBe('trailer');
+    expect(latest.category_routes?.realtime_strm).toEqual({
+      chat_id: '-100777',
+      message_thread_id: 42,
+    });
+
+    expect(previewRenderCount).toBe(rendersBefore);
+    expect(highlightSpy.mock.calls.length).toBe(highlightsBefore);
   });
 });

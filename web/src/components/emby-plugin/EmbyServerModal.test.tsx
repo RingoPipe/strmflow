@@ -149,4 +149,47 @@ describe('EmbyServerModal', () => {
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('disables the test connection button with busy label while testing', async () => {
+    render(
+      <EmbyServerModal
+        editing={{ idx: 0, item: makeServer() }}
+        testing
+        tasks={[]}
+        testInfo={null}
+        onChangeItem={vi.fn()}
+        onTestConnection={vi.fn(async () => {})}
+        onSave={vi.fn(async () => {})}
+        onClose={vi.fn()}
+        onSelectLibraryLocation={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '编辑 Emby 服务器' });
+    expect(within(dialog).getByRole('button', { name: '测试中...' })).toBeDisabled();
+  });
+
+  it('disables library jump pills and shows save-first hint for unsaved servers', async () => {
+    const user = userEvent.setup();
+    const { onSelectLibraryLocation } = renderModal({
+      idx: -1,
+      tasks: [],
+      testInfo: {
+        server_name: 'New Emby',
+        version: '4.8.10',
+        operating_system: 'Linux',
+        libraries: [{ item_id: 'lib-1', name: 'Movies', locations: ['/mnt/strm/Movies'] }],
+      },
+    });
+
+    const dialog = await screen.findByRole('dialog', { name: '添加 Emby 服务器' });
+    expect(
+      within(dialog).getByText('请先保存服务器后再点击媒体库路径跳转强制刷新')
+    ).toBeInTheDocument();
+
+    const pill = within(dialog).getByRole('button', { name: 'Movies: /mnt/strm/Movies' });
+    expect(pill).toBeDisabled();
+    await user.click(pill);
+    expect(onSelectLibraryLocation).not.toHaveBeenCalled();
+  });
 });

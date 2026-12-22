@@ -183,17 +183,92 @@ describe('MediaActivitySection', () => {
 
     const summaryBtn = screen.getByRole('button', { name: '简繁内封 · 桜都字幕组' });
     expect(summaryBtn).toHaveAttribute('aria-expanded', 'false');
-    expect(
-      screen.queryByText('新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv')
-    ).not.toBeInTheDocument();
+    expect(summaryBtn).toHaveClass('rounded-sm');
+    expect(summaryBtn).not.toHaveClass('focus-visible:outline-none');
+
+    const metaRow = summaryBtn.parentElement;
+    expect(metaRow).not.toBeNull();
+    expect(metaRow).toHaveClass('min-w-0');
+    expect(metaRow).not.toHaveClass('overflow-hidden');
+
+    const taskNameEl = screen.getByText('Anime Sync');
+    expect(taskNameEl).toHaveClass('min-w-0', 'truncate');
+    expect(taskNameEl).not.toHaveClass('shrink-0');
+
+    const fullPathPanel = screen
+      .getByText('新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv')
+      .closest('[data-state]');
+    expect(fullPathPanel).toHaveAttribute('data-state', 'closed');
+    expect(fullPathPanel).toHaveAttribute('aria-hidden', 'true');
+    expect(fullPathPanel).toHaveAttribute('inert');
 
     await user.click(summaryBtn);
     expect(summaryBtn).toHaveAttribute('aria-expanded', 'true');
-    expect(
-      screen.getByText('新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv')
-    ).toBeInTheDocument();
+    expect(fullPathPanel).toHaveAttribute('data-state', 'open');
+    expect(fullPathPanel).not.toHaveAttribute('aria-hidden');
+    expect(fullPathPanel).not.toHaveAttribute('inert');
 
     await user.click(summaryBtn);
     expect(summaryBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(fullPathPanel).toHaveAttribute('data-state', 'closed');
+    expect(fullPathPanel).toHaveAttribute('aria-hidden', 'true');
+    expect(fullPathPanel).toHaveAttribute('inert');
+  });
+
+  it('omits leading and trailing middle-dot separators when metadata segments are empty', () => {
+    const records: MediaActivityRecord[] = [
+      makeRecord({
+        id: 50,
+        media_title: 'No Secondary',
+        episode_label: '',
+        file_name: '',
+        rel_path: '',
+        task_name: 'Task Only',
+        file_size: 1024 * 1024,
+      }),
+      makeRecord({
+        id: 51,
+        media_title: 'Size Only',
+        episode_label: '',
+        file_name: '',
+        rel_path: '',
+        task_name: '',
+        file_size: 2048,
+      }),
+      makeRecord({
+        id: 52,
+        media_title: 'Summary Without Size',
+        episode_label: '',
+        file_name: 'Summary.mkv',
+        rel_path: 'Summary.mkv',
+        task_name: '',
+        file_size: 0,
+      }),
+    ];
+
+    render(
+      <MediaActivitySection
+        mediaData={{
+          emby_connected: true,
+          emby_summaries: [],
+          latest_items: [],
+          recent_added: records,
+          recent_deleted: [],
+          today_added_count: records.length,
+          today_deleted_count: 0,
+        }}
+        loadingMedia={false}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const noSecondaryRow = screen.getByText('Task Only').parentElement;
+    expect(noSecondaryRow?.textContent).toBe('Task Only·1.0 MB');
+
+    const sizeOnlyRow = screen.getByText('2.0 KB').parentElement;
+    expect(sizeOnlyRow?.textContent).toBe('2.0 KB');
+
+    const summaryOnlyRow = screen.getByText('Summary').parentElement;
+    expect(summaryOnlyRow?.textContent).toBe('Summary');
   });
 });

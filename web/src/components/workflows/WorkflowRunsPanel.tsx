@@ -1,6 +1,41 @@
-import { CheckCircle2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import type { WorkflowRunRecord } from '../../types';
-import { SkeletonListRows } from '../UiPrimitives';
+import { SkeletonListRows, ToggleButton, ToggleButtonGroup } from '../UiPrimitives';
+
+function renderRunStatusIcon(status: WorkflowRunRecord['status']) {
+  if (status === 'success') {
+    return (
+      <CheckCircle2
+        role="img"
+        aria-label="运行成功"
+        className="h-3.5 w-3.5 shrink-0 text-emerald-500"
+      />
+    );
+  }
+  if (status === 'running') {
+    return (
+      <Loader2
+        role="img"
+        aria-label="运行中"
+        className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-500"
+      />
+    );
+  }
+  if (status === 'interrupted' || status === 'cancelled' || status === 'partial') {
+    const label =
+      status === 'interrupted' ? '运行中断' : status === 'cancelled' ? '已取消' : '部分成功';
+    return (
+      <AlertTriangle
+        role="img"
+        aria-label={label}
+        className="h-3.5 w-3.5 shrink-0 text-amber-500"
+      />
+    );
+  }
+  return (
+    <XCircle role="img" aria-label="运行失败" className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+  );
+}
 
 export function WorkflowRunsPanel({
   runs,
@@ -33,11 +68,11 @@ export function WorkflowRunsPanel({
 
   return (
     <div className="space-y-2.5">
-      <div className="space-y-1.5">
+      <ToggleButtonGroup ariaLabel="工作流运行记录" className="space-y-1.5">
         {runs.map((r) => (
-          <button
+          <ToggleButton
             key={r.id}
-            type="button"
+            pressed={activeRun?.id === r.id}
             onClick={() => onSelectRun(r.id)}
             className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors ${
               activeRun?.id === r.id
@@ -47,22 +82,20 @@ export function WorkflowRunsPanel({
           >
             <div className="flex items-center justify-between gap-1">
               <span className="inline-flex items-center gap-1 font-semibold">
-                {r.status === 'success' ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <XCircle className="h-3.5 w-3.5 text-rose-500" />
-                )}
+                {renderRunStatusIcon(r.status)}
                 {r.trigger_source}
               </span>
-              <span className="font-mono text-[10px] text-ink-muted">{r.duration_ms}ms</span>
+              <span className="font-mono tabular-nums text-[10px] text-ink-muted">
+                {r.status === 'running' ? '运行中' : `${r.duration_ms}ms`}
+              </span>
             </div>
             <div className="mt-0.5 text-[11px] text-ink-muted">{r.summary}</div>
-            <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
+            <div className="mt-0.5 font-mono tabular-nums text-[10px] text-ink-muted">
               {new Date(r.started_at).toLocaleString()}
             </div>
-          </button>
+          </ToggleButton>
         ))}
-      </div>
+      </ToggleButtonGroup>
 
       {activeRun && (
         <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 space-y-1.5">
@@ -77,11 +110,11 @@ export function WorkflowRunsPanel({
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-800 dark:text-zinc-100">{nr.label}</span>
                 <span
-                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                  className={`rounded px-1.5 py-0.5 font-mono tabular-nums text-[10px] ${
                     nr.status === 'success'
-                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      ? 'bg-surface-success text-ink-success'
                       : nr.status === 'failed'
-                        ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                        ? 'bg-surface-danger text-ink-danger'
                         : 'bg-slate-200/70 text-ink-muted dark:bg-zinc-800'
                   }`}
                 >

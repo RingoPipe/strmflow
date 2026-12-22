@@ -5,7 +5,14 @@ import type {
   GoogleAccount,
   SaProvisionAuthMode,
 } from '../../../types';
-import { FieldSelect, FormRow, btnSecondaryCls, selectCls } from '../../UiPrimitives';
+import {
+  FieldSelect,
+  FormRow,
+  ToggleButton,
+  ToggleButtonGroup,
+  btnSecondaryCls,
+  selectCls,
+} from '../../UiPrimitives';
 import { DriveCheckStatusBadge } from './DriveCheckStatusBadge';
 import { ManualDriveGrantNotice } from './ManualDriveGrantNotice';
 import {
@@ -13,7 +20,7 @@ import {
   WIZARD_DRIVE_ROLE_OPTIONS,
   formatOAuthAccountOptionLabel,
 } from './saAuthHelpers';
-import type { SaAuthModeVariant, SaDriveRoleOption } from './types';
+import type { SaAuthFieldErrors, SaAuthModeVariant, SaDriveRoleOption } from './types';
 
 interface DriveAuthorizationSectionProps {
   variant: SaAuthModeVariant;
@@ -30,6 +37,7 @@ interface DriveAuthorizationSectionProps {
   checkingDrives: boolean;
   onCheckDrives: () => Promise<void>;
   onClearDriveChecks: () => void;
+  fieldErrors?: SaAuthFieldErrors;
 }
 
 export function DriveAuthorizationSection({
@@ -47,6 +55,7 @@ export function DriveAuthorizationSection({
   checkingDrives,
   onCheckDrives,
   onClearDriveChecks,
+  fieldErrors = {},
 }: DriveAuthorizationSectionProps) {
   const isDirectSa = authMode === 'direct_sa';
   const showDriveRoleAndTargets = isDirectSa || Boolean(driveAdminAccountId);
@@ -57,6 +66,7 @@ export function DriveAuthorizationSection({
         <FormRow
           label={isDirectSa ? '共享盘管理员账号' : '共享盘管理员 (选填)'}
           required={isDirectSa}
+          error={fieldErrors.driveAdminAccountId}
           tip={
             isDirectSa
               ? '需要目标共享盘的管理员权限'
@@ -96,7 +106,7 @@ export function DriveAuthorizationSection({
                 ))}
               </FieldSelect>
             </FormRow>
-            <FormRow label="目标共享盘" group>
+            <FormRow label="目标共享盘" error={fieldErrors.selectedDriveIds} group>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {teamDrives.map((d) => {
                   const checked = selectedDriveIds.includes(d.drive_id);
@@ -127,6 +137,7 @@ export function DriveAuthorizationSection({
       <FormRow
         label={isDirectSa ? '共享盘管理员账号 (B)' : '共享盘管理员 (B · 选填)'}
         required={isDirectSa}
+        error={fieldErrors.driveAdminAccountId}
         tip={
           isDirectSa
             ? '需具备目标共享盘管理员权限及读写 OAuth 授权'
@@ -174,11 +185,11 @@ export function DriveAuthorizationSection({
       {showDriveRoleAndTargets && (
         <>
           <FormRow label="授予共享盘角色" tip="只读拉树选查看者，去重回传选内容管理员" group>
-            <div className="flex flex-wrap gap-2">
+            <ToggleButtonGroup ariaLabel="授予共享盘角色" className="flex flex-wrap gap-2">
               {WIZARD_DRIVE_ROLE_OPTIONS.map((r) => (
-                <button
+                <ToggleButton
                   key={r.key}
-                  type="button"
+                  pressed={driveRole === r.key}
                   onClick={() => onDriveRoleChange(r.key)}
                   className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                     driveRole === r.key
@@ -187,12 +198,12 @@ export function DriveAuthorizationSection({
                   }`}
                 >
                   {r.label}
-                </button>
+                </ToggleButton>
               ))}
-            </div>
+            </ToggleButtonGroup>
           </FormRow>
 
-          <FormRow label="目标共享盘" group>
+          <FormRow label="目标共享盘" error={fieldErrors.selectedDriveIds} group>
             {teamDrives.length === 0 ? (
               <div className="text-xs text-ink-muted">
                 暂无已添加的共享盘，请先在「账号列表」扫描并添加共享盘。

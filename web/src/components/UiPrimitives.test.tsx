@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
@@ -8,6 +9,7 @@ import { ToastViewport } from './shell/ToastViewport';
 import {
   Checkbox,
   CopyButton,
+  FloatingActionDock,
   FormRow,
   Panel,
   SearchField,
@@ -18,6 +20,7 @@ import {
   Tooltip,
   TooltipProvider,
   UnderlineTabs,
+  compactTargetCls,
 } from './UiPrimitives';
 
 function ControlledTabsHarness() {
@@ -53,7 +56,7 @@ describe('UiPrimitives ARIA semantics', () => {
     const { container } = render(
       <main>
         <h1>页面主标题</h1>
-        <Panel title="默认二级标题">
+        <Panel title="默认二级标题" count={12}>
           <p>默认内容</p>
         </Panel>
         <Panel title="三级子标题" headingLevel="h3">
@@ -62,13 +65,14 @@ describe('UiPrimitives ARIA semantics', () => {
         <Panel title="四级子标题" headingLevel="h4">
           <p>四级内容</p>
         </Panel>
-        <Panel>
+        <Panel decorative>
           <p>无标题容器</p>
         </Panel>
       </main>
     );
 
     const h2 = screen.getByRole('heading', { level: 2, name: '默认二级标题' });
+    expect(screen.getByText('12 项')).toBeInTheDocument();
     const defaultSection = screen.getByRole('region', { name: '默认二级标题' });
     expect(defaultSection.tagName).toBe('SECTION');
     expect(defaultSection).toHaveAttribute('aria-labelledby', h2.id);
@@ -81,12 +85,19 @@ describe('UiPrimitives ARIA semantics', () => {
     const h4Section = screen.getByRole('region', { name: '四级子标题' });
     expect(h4Section).toHaveAttribute('aria-labelledby', h4.id);
 
-    // Untitled Panel renders a plain div rather than a region landmark
     expect(screen.getAllByRole('region')).toHaveLength(3);
     expect(screen.getByText('无标题容器').closest('section')).toBeNull();
 
+    const invalidPanelCheck = () => (
+      // @ts-expect-error Panel requires either title or decorative={true}
+      <Panel>
+        <p>missing title</p>
+      </Panel>
+    );
+    expect(typeof invalidPanelCheck).toBe('function');
+
     const results = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
     });
     expect(results.violations).toEqual([]);
   });
@@ -341,6 +352,13 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('exports compactTargetCls with 24px minimum target sizing classes (WCAG SC 2.5.8)', () => {
+    expect(compactTargetCls).toContain('min-h-6');
+    expect(compactTargetCls).toContain('min-w-6');
+    expect(compactTargetCls).toContain('inline-flex');
+    expect(compactTargetCls).toContain('items-center');
+  });
 });
 
 describe('Radix Tooltip accessibility and tap/focus/Escape behavior', () => {
@@ -554,6 +572,22 @@ describe('CopyButton and SecretInput HTTP-safe clipboard and timer cleanup', () 
       globalThis.ResizeObserver = origResizeObserver;
       if (origWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origWidth);
       if (origLeft) Object.defineProperty(HTMLElement.prototype, 'offsetLeft', origLeft);
+    }
+  });
+
+  it('returns null without throwing when FloatingActionDock renders with document undefined', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('document', undefined);
+    try {
+      const html = renderToStaticMarkup(
+        <FloatingActionDock visible label="已选文件批量操作">
+          <span>已选 2 项</span>
+        </FloatingActionDock>
+      );
+      expect(html).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+      consoleErrorSpy.mockRestore();
     }
   });
 });

@@ -464,7 +464,7 @@ impl BlockingReadDb {
         drive_id: &str,
         account_read_only: bool,
     ) -> Result<DriveDuplicatesSummary> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let tx_guard = ReadSnapshotGuard::begin(&conn)?;
 
         let standalone_zero_byte_files = count_standalone_zero_byte_files(&conn, drive_id)?;

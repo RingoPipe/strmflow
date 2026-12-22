@@ -366,8 +366,14 @@ fn test_classify_error_for_op_read_vs_write_and_precedence() {
         );
         assert_eq!(
             GoogleDriveHub::classify_error_for_op(msg, false),
+            PoolErrorKind::NotFound,
+            "item-scoped read 404 must classify as NotFound: {}",
+            msg
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_drive_scoped_error(msg),
             PoolErrorKind::DriveDenied,
-            "read 404 must remain DriveDenied: {}",
+            "drive-scoped 404 must classify as DriveDenied: {}",
             msg
         );
     }
@@ -416,6 +422,8 @@ async fn test_write_denied_isolation_ttl_expiry_and_reset() {
         snap_a1.denied_drives.is_empty(),
         "WriteDenied must not populate AccountHealthSnapshot::denied_drives"
     );
+    assert_eq!(snap_a1.write_denied_drives, vec!["d1".to_string()]);
+    assert_eq!(snap_a1.status, "healthy");
 
     assert_eq!(
         hub.select_from_pool(
@@ -1267,4 +1275,1032 @@ async fn test_write_not_found_bounded_non_poisoning_failover() {
         .await;
     assert!(err.is_err());
     assert_eq!(all_404_attempts.lock().len(), 2);
+}
+
+#[tokio::test]
+async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fails() {
+    use crate::gdrive::pool::PooledCallOptions;
+
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    hub.set_test_retry_backoff_ms(5);
+    hub.set_test_rate_limit_cooldown(Duration::from_millis(40));
+    hub.set_max_pool_cooldown_wait(Duration::from_millis(500));
+
+    let acc = make_acc("single-a1", false);
+    let single = vec![acc.clone()];
+
+    // AccountCallGuard::mark_success clears an already-expired cooldown_until timestamp
+    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(15));
+    assert!(hub.account_cooldown_until(&acc.id).is_some());
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let guard = hub.begin_account_call(&acc.id);
+    guard.mark_success();
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "mark_success must clear already-expired cooldown_until"
+    );
+
+    // Single-account pool retries RateLimited after waiting for bounded cooldown
+    let rl_attempts = Arc::new(AtomicUsize::new(0));
+    let rl_attempts_cb = rl_attempts.clone();
+    let started = Instant::now();
+    let rl_ok = hub
+        .execute_pooled(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-rl",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |a| {
+                let c = rl_attempts_cb.clone();
+                async move {
+                    if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Err(anyhow!("HTTP 429 rateLimitExceeded"))
+                    } else {
+                        Ok(a.id)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("single-account pool should retry RateLimited after cooldown");
+    assert_eq!(rl_ok, acc.id);
+    assert_eq!(rl_attempts.load(Ordering::SeqCst), 2);
+    assert!(
+        started.elapsed() >= Duration::from_millis(30),
+        "single-account RateLimited retry must wait for cooldown before re-dispatching"
+    );
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "successful retry must clear cooldown_until"
+    );
+
+    // Single-account pool retries Transient errors up to bounded attempts
+    let tr_attempts = Arc::new(AtomicUsize::new(0));
+    let tr_attempts_cb = tr_attempts.clone();
+    let tr_ok = hub
+        .execute_pooled(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-tr",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |a| {
+                let c = tr_attempts_cb.clone();
+                async move {
+                    if c.fetch_add(1, Ordering::SeqCst) < 2 {
+                        Err(anyhow!("Google Drive API hard error HTTP 503"))
+                    } else {
+                        Ok(a.id)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("single-account pool should recover from transient 503");
+    assert_eq!(tr_ok, acc.id);
+    assert_eq!(tr_attempts.load(Ordering::SeqCst), 3);
+
+    // Exhausting single-account Transient retries in one pooled call must count as one
+    // consecutive failure rather than self-tripping the 3-failure 30s cooldown.
+    let exhausted_hits = Arc::new(AtomicUsize::new(0));
+    let exhausted_hits_cb = exhausted_hits.clone();
+    let exhausted_res = hub
+        .execute_pooled::<String, _, _>(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-tr-exhaust",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |_| {
+                let c = exhausted_hits_cb.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Err(anyhow!("Google Drive API hard error HTTP 500"))
+                }
+            },
+        )
+        .await;
+    assert!(exhausted_res.is_err());
+    assert_eq!(exhausted_hits.load(Ordering::SeqCst), 3);
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "single failed pooled call must not self-trip 30s transient cooldown"
+    );
+    let immediate_recovery = hub
+        .execute_pooled(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-tr-recover",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            |a| async move { Ok(a.id) },
+        )
+        .await
+        .expect("follow-up call after one failed pooled transient call must recover immediately");
+    assert_eq!(immediate_recovery, acc.id);
+
+    // Single-account pool fast-fails on Fatal, AuthDead, DriveDenied, WriteDenied, and DailyQuota
+    let fast_fail_cases = [
+        ("fatal", "unexpected fatal parse error", false),
+        ("auth_dead", "Google Drive API hard error HTTP 401", false),
+        (
+            "drive_denied",
+            "Google Drive API hard error HTTP 403",
+            false,
+        ),
+        ("write_denied", "Google Drive API hard error HTTP 403", true),
+        (
+            "daily_quota",
+            "Google Drive API hard error HTTP 403 dailyLimitExceeded",
+            false,
+        ),
+    ];
+    for (label, err_msg, require_writable) in fast_fail_cases {
+        hub.reset_accounts_health(std::slice::from_ref(&acc.id));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = hits.clone();
+        let res = hub
+            .execute_pooled::<String, _, _>(
+                &single,
+                PooledCallOptions {
+                    pool_key: label,
+                    strategy: PoolScheduleStrategy::Failover,
+                    cooldown_base_secs: 5,
+                    drive_id: "drv1",
+                    max_attempt_cap: 5,
+                    require_writable,
+                    record_drive_denied: true,
+                    empty_pool_msg: "empty",
+                    download_quota_file_id: None,
+                },
+                move |_| {
+                    let c = hits_cb.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        Err(anyhow!("{}", err_msg))
+                    }
+                },
+            )
+            .await;
+        assert!(res.is_err(), "case {} must fail", label);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "case {} must fast-fail after 1 attempt on single-account pool",
+            label
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_mark_success_does_not_wipe_newer_active_cooldown() {
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    let acc = make_acc("concurrent-cd-a1", false);
+    let single = vec![acc.clone()];
+
+    // Concurrent in-flight 200 OK must not wipe a newer 429 Retry-After cooldown
+    let req_a_started = Arc::new(tokio::sync::Notify::new());
+    let req_b_cooled = Arc::new(tokio::sync::Notify::new());
+
+    let hub_a = hub.clone();
+    let acc_id_a = acc.id.clone();
+    let started_a = req_a_started.clone();
+    let cooled_a = req_b_cooled.clone();
+    let task_a = tokio::spawn(async move {
+        let guard_a = hub_a.begin_account_call(&acc_id_a);
+        started_a.notify_one();
+        cooled_a.notified().await;
+        guard_a.mark_success();
+    });
+
+    req_a_started.notified().await;
+    let guard_b = hub.begin_account_call(&acc.id);
+    hub.apply_retry_after_cooldown(&acc.id, Duration::from_secs(60));
+    guard_b.mark_error();
+    hub.record_pool_error(
+        &acc.id,
+        "drv1",
+        PoolErrorKind::RateLimited,
+        15,
+        "HTTP 429 rateLimitExceeded",
+    );
+    let active_deadline = hub
+        .account_cooldown_until(&acc.id)
+        .expect("429 Retry-After must set active cooldown_until");
+    req_b_cooled.notify_one();
+    task_a.await.unwrap();
+
+    assert_eq!(
+        hub.account_cooldown_until(&acc.id),
+        Some(active_deadline),
+        "older in-flight 200 OK must not wipe newer active 429 cooldown"
+    );
+    assert!(hub.is_account_cooling(&acc.id));
+    assert!(
+        hub.select_from_pool(
+            "concurrent-cd-pool",
+            PoolScheduleStrategy::Failover,
+            &single,
+            "drv1",
+            &HashSet::new(),
+            false,
+        )
+        .is_none(),
+        "account with active cooldown must remain unselectable after older 200 OK"
+    );
+
+    // Concurrent in-flight 200 OK must not wipe a 3600s DailyQuota cooldown either
+    hub.reset_accounts_health(std::slice::from_ref(&acc.id));
+    let guard_c = hub.begin_account_call(&acc.id);
+    let guard_d = hub.begin_account_call(&acc.id);
+    guard_d.mark_error();
+    hub.record_pool_error(
+        &acc.id,
+        "drv1",
+        PoolErrorKind::DailyQuota,
+        15,
+        "HTTP 403 dailyLimitExceeded",
+    );
+    let daily_deadline = hub
+        .account_cooldown_until(&acc.id)
+        .expect("DailyQuota must set 3600s cooldown");
+    guard_c.mark_success();
+    assert_eq!(
+        hub.account_cooldown_until(&acc.id),
+        Some(daily_deadline),
+        "older in-flight 200 OK must not wipe active DailyQuota cooldown"
+    );
+    assert!(hub.is_account_cooling(&acc.id));
+
+    // Once a cooldown has actually expired, mark_success cleans up the stale timestamp
+    hub.reset_accounts_health(std::slice::from_ref(&acc.id));
+    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(20));
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    let guard_e = hub.begin_account_call(&acc.id);
+    guard_e.mark_success();
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "mark_success must clear expired cooldown_until"
+    );
+}
+
+#[tokio::test]
+async fn test_pooled_streaming_download_to_path_fail_fast_on_429_and_403_rate_limit() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let acc1_hits = Arc::new(AtomicUsize::new(0));
+    let acc2_hits = Arc::new(AtomicUsize::new(0));
+    let fail_mode = Arc::new(Mutex::new(StatusCode::TOO_MANY_REQUESTS));
+
+    let acc1_hits_srv = acc1_hits.clone();
+    let acc2_hits_srv = acc2_hits.clone();
+    let fail_mode_srv = fail_mode.clone();
+
+    let router = axum::Router::new().route(
+        "/drive/v3/files/:id",
+        get(move |headers: HeaderMap| {
+            let h1 = acc1_hits_srv.clone();
+            let h2 = acc2_hits_srv.clone();
+            let mode = fail_mode_srv.clone();
+            async move {
+                let auth = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth == "Bearer tok-a1" {
+                    h1.fetch_add(1, Ordering::SeqCst);
+                    let status = *mode.lock();
+                    let body = r#"{"error":{"message":"rateLimitExceeded"}}"#;
+                    return (status, body).into_response();
+                }
+                h2.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, b"streamed-payload-ok".to_vec()).into_response()
+            }
+        }),
+    );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let tmp = tempfile::tempdir().unwrap();
+
+    for (label, status) in [
+        ("http_429", StatusCode::TOO_MANY_REQUESTS),
+        ("http_403_rate_limit", StatusCode::FORBIDDEN),
+    ] {
+        *fail_mode.lock() = status;
+        acc1_hits.store(0, Ordering::SeqCst);
+        acc2_hits.store(0, Ordering::SeqCst);
+
+        let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+        // Large retry backoff proves zero inner backoff sleep occurred on fail-fast failover.
+        hub.set_test_retry_backoff_ms(5_000);
+        let a1 = make_acc("ff-a1", true);
+        let a2 = make_acc("ff-a2", true);
+        hub.seed_test_access_token(&a1.id, "tok-a1");
+        hub.seed_test_access_token(&a2.id, "tok-a2");
+        let pool = vec![a1.clone(), a2.clone()];
+
+        let target = tmp.path().join(format!("{}.nfo", label));
+        let started = Instant::now();
+        let written = hub
+            .download_file_to_path_pooled(
+                &pool,
+                label,
+                PoolScheduleStrategy::Failover,
+                60,
+                "drv1",
+                "file-1",
+                &target,
+            )
+            .await
+            .expect("multi-account pooled streaming download must fail over to a2");
+        let elapsed = started.elapsed();
+
+        assert_eq!(written, b"streamed-payload-ok".len() as u64);
+        assert_eq!(std::fs::read(&target).unwrap(), b"streamed-payload-ok");
+        assert_eq!(
+            acc1_hits.load(Ordering::SeqCst),
+            1,
+            "{}: throttled account must receive exactly 1 request",
+            label
+        );
+        assert_eq!(acc2_hits.load(Ordering::SeqCst), 1);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "{}: fail-fast failover must not sleep for inner backoff (took {:?})",
+            label,
+            elapsed
+        );
+        assert!(
+            hub.is_account_cooling(&a1.id),
+            "{}: throttled account must enter PoolState cooldown immediately",
+            label
+        );
+
+        // Follow-up pooled call sees cooldown immediately and skips a1 without hitting it again.
+        let target2 = tmp.path().join(format!("{}_next.nfo", label));
+        hub.download_file_to_path_pooled(
+            &pool,
+            label,
+            PoolScheduleStrategy::Failover,
+            60,
+            "drv1",
+            "file-2",
+            &target2,
+        )
+        .await
+        .expect("follow-up download should route directly to healthy a2");
+        assert_eq!(
+            acc1_hits.load(Ordering::SeqCst),
+            1,
+            "{}: cooling account must not be picked again",
+            label
+        );
+        assert_eq!(acc2_hits.load(Ordering::SeqCst), 2);
+
+        let leftover_parts: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(
+            leftover_parts.is_empty(),
+            "{}: no .part files should remain: {:?}",
+            label,
+            leftover_parts
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_pooled_streaming_download_401_refresh_and_midstream_resume_cap() {
+    use axum::routing::post;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Token server for 401 refresh check under fail-fast multi-account policy.
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits_srv = token_hits.clone();
+    let token_app = axum::Router::new().route(
+        "/token",
+        post(move || {
+            let hits = token_hits_srv.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                axum::Json(serde_json::json!({ "access_token": "fresh-a1", "expires_in": 3600 }))
+            }
+        }),
+    );
+    let token_base = spawn_axum_mock_server(token_app).await;
+
+    let payload: Vec<u8> = (0..(16 * 1024)).map(|i| (i % 251) as u8).collect();
+    let payload_srv = Arc::new(payload.clone());
+    let a1_reqs = Arc::new(AtomicUsize::new(0));
+    let a2_reqs = Arc::new(AtomicUsize::new(0));
+    let a1_reqs_srv = a1_reqs.clone();
+    let a2_reqs_srv = a2_reqs.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let p = payload_srv.clone();
+            let h1 = a1_reqs_srv.clone();
+            let h2 = a2_reqs_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                let is_midstream = head.contains("/files/midstream");
+                let has_range = head
+                    .lines()
+                    .any(|l| l.to_ascii_lowercase().starts_with("range:"));
+                let is_a2 = head.contains("Bearer tok-a2");
+
+                if is_a2 {
+                    h2.fetch_add(1, Ordering::SeqCst);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        p.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.write_all(&p).await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+
+                h1.fetch_add(1, Ordering::SeqCst);
+                if !is_midstream {
+                    if !head.contains("Bearer fresh-a1") {
+                        let body = r#"{"error":"unauthorized"}"#;
+                        let hdr = format!(
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                    } else {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            p.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(&p).await;
+                    }
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+
+                // Mid-stream drop on initial request, then 429 on Range resume.
+                if !has_range {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        p.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.write_all(&p[..4096]).await;
+                } else {
+                    let body = r#"{"error":{"message":"rateLimitExceeded"}}"#;
+                    let hdr = format!(
+                        "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                }
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let drive_base = format!("http://{}", addr);
+    let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &drive_base, &drive_base).unwrap();
+    hub.set_test_retry_backoff_ms(5_000);
+    hub.set_test_token_uri_override(format!("{}/token", token_base));
+
+    let a1 = make_sa_account_with_token_uri("sa-401-a1", true, String::new());
+    let a2 = make_acc("sa-401-a2", true);
+    hub.seed_test_access_token(&a1.id, "stale-a1");
+    hub.seed_test_access_token(&a2.id, "tok-a2");
+    let pool = vec![a1.clone(), a2.clone()];
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Expired access token refreshes once with zero sleep under fail-fast policy.
+    let target_401 = tmp.path().join("ok_after_401.bin");
+    let started = Instant::now();
+    let written = hub
+        .download_file_to_path_pooled(
+            &pool,
+            "pool-401",
+            PoolScheduleStrategy::Failover,
+            60,
+            "drv1",
+            "auth-refresh",
+            &target_401,
+        )
+        .await
+        .expect("401 token refresh must succeed under fail-fast policy");
+    assert_eq!(written as usize, payload.len());
+    assert_eq!(std::fs::read(&target_401).unwrap(), payload);
+    assert_eq!(token_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(a1_reqs.load(Ordering::SeqCst), 2);
+    assert_eq!(a2_reqs.load(Ordering::SeqCst), 0);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let snap_a1 = hub
+        .get_account_health_snapshots(&pool)
+        .into_iter()
+        .find(|s| s.account_id == a1.id)
+        .unwrap();
+    assert_eq!(
+        snap_a1.status, "healthy",
+        "401 refresh recovery must not mark healthy account as AuthDead"
+    );
+
+    // Mid-stream drop followed by 429 on resume returns immediately to execute_pooled.
+    a1_reqs.store(0, Ordering::SeqCst);
+    a2_reqs.store(0, Ordering::SeqCst);
+    let mid_dir = tmp.path().join("midstream");
+    let target_mid = mid_dir.join("recovered.bin");
+    let mid_started = Instant::now();
+    let mid_written = hub
+        .download_file_to_path_pooled(
+            &pool,
+            "pool-mid",
+            PoolScheduleStrategy::Failover,
+            60,
+            "drv1",
+            "midstream",
+            &target_mid,
+        )
+        .await
+        .expect("mid-stream resume 429 must fail over cleanly to a2");
+    assert_eq!(mid_written as usize, payload.len());
+    assert_eq!(std::fs::read(&target_mid).unwrap(), payload);
+    assert_eq!(
+        a1_reqs.load(Ordering::SeqCst),
+        2,
+        "fail-fast mid-stream drop must send at most 1 initial + 1 resume request"
+    );
+    assert_eq!(a2_reqs.load(Ordering::SeqCst), 1);
+    assert!(mid_started.elapsed() < Duration::from_secs(2));
+    assert!(hub.is_account_cooling(&a1.id));
+
+    let leftover_parts: Vec<_> = std::fs::read_dir(&mid_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+        .collect();
+    assert!(
+        leftover_parts.is_empty(),
+        "failed pooled attempt must clean up .part files before failover: {:?}",
+        leftover_parts
+    );
+}
+
+#[tokio::test]
+async fn test_pooled_streaming_download_range_fail_fast_on_429() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let acc1_hits = Arc::new(AtomicUsize::new(0));
+    let acc2_hits = Arc::new(AtomicUsize::new(0));
+    let seen_ranges = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let h1 = acc1_hits.clone();
+    let h2 = acc2_hits.clone();
+    let ranges_srv = seen_ranges.clone();
+
+    let router = axum::Router::new().route(
+        "/drive/v3/files/:id",
+        get(move |headers: HeaderMap| {
+            let h1 = h1.clone();
+            let h2 = h2.clone();
+            let ranges = ranges_srv.clone();
+            async move {
+                if let Some(r) = headers
+                    .get(axum::http::header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    ranges.lock().push(r.to_string());
+                }
+                let auth = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth == "Bearer tok-r1" {
+                    h1.fetch_add(1, Ordering::SeqCst);
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                    )
+                        .into_response();
+                }
+                h2.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::PARTIAL_CONTENT, b"0123456789abcdef".to_vec()).into_response()
+            }
+        }),
+    );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(5_000);
+
+    let a1 = make_acc("rng-a1", true);
+    let a2 = make_acc("rng-a2", true);
+    hub.seed_test_access_token(&a1.id, "tok-r1");
+    hub.seed_test_access_token(&a2.id, "tok-r2");
+    let pool = vec![a1.clone(), a2.clone()];
+
+    let started = Instant::now();
+    let resp = hub
+        .download_file_stream_pooled_range(
+            &pool,
+            "pool-range",
+            PoolScheduleStrategy::Failover,
+            60,
+            "drv1",
+            "file-rng",
+            Some("bytes=0-15"),
+        )
+        .await
+        .expect("range stream must fail over to a2 after single 429 on a1");
+    let elapsed = started.elapsed();
+
+    assert_eq!(resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), b"0123456789abcdef");
+    assert_eq!(acc1_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(acc2_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *seen_ranges.lock(),
+        vec!["bytes=0-15".to_string(), "bytes=0-15".to_string()]
+    );
+    assert!(elapsed < Duration::from_secs(2));
+    assert!(hub.is_account_cooling(&a1.id));
+}
+
+#[tokio::test]
+async fn test_single_account_and_direct_streaming_download_retain_full_retries() {
+    use axum::extract::Path as AxumPath;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let rl_hits = Arc::new(AtomicUsize::new(0));
+    let err_5xx_hits = Arc::new(AtomicUsize::new(0));
+    let rl_srv = rl_hits.clone();
+    let err_5xx_srv = err_5xx_hits.clone();
+
+    let router = axum::Router::new().route(
+        "/drive/v3/files/:id",
+        get(move |AxumPath(id): AxumPath<String>| {
+            let rl = rl_srv.clone();
+            let s5 = err_5xx_srv.clone();
+            async move {
+                if id == "f-single-429" {
+                    let n = rl.fetch_add(1, Ordering::SeqCst);
+                    if n < 2 {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                        )
+                            .into_response();
+                    }
+                    return (StatusCode::OK, b"recovered-429".to_vec()).into_response();
+                }
+                let n = s5.fetch_add(1, Ordering::SeqCst);
+                if n < 3 {
+                    return (StatusCode::SERVICE_UNAVAILABLE, "transient 503").into_response();
+                }
+                (StatusCode::OK, b"recovered-503".to_vec()).into_response()
+            }
+        }),
+    );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(5);
+
+    let acc = make_acc("solo-a1", true);
+    hub.seed_test_access_token(&acc.id, "tok-solo");
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Single-account pooled call keeps full inner retries on HTTP 429.
+    let target_429 = tmp.path().join("single_429.nfo");
+    let bytes_429 = hub
+        .download_file_to_path_pooled(
+            std::slice::from_ref(&acc),
+            "pool-solo",
+            PoolScheduleStrategy::Failover,
+            60,
+            "drv1",
+            "f-single-429",
+            &target_429,
+        )
+        .await
+        .expect("single-account pooled streaming download must retain inner retries");
+    assert_eq!(bytes_429, b"recovered-429".len() as u64);
+    assert_eq!(std::fs::read(&target_429).unwrap(), b"recovered-429");
+    assert_eq!(rl_hits.load(Ordering::SeqCst), 3);
+
+    // Direct download_file_to_path retains full TRANSFER_MAX_RETRIES (4) attempts on HTTP 503.
+    let target_503 = tmp.path().join("direct_503.nfo");
+    let bytes_503 = hub
+        .download_file_to_path(&acc, "f-direct-503", &target_503)
+        .await
+        .expect("direct download_file_to_path must succeed on 4th attempt");
+    assert_eq!(bytes_503, b"recovered-503".len() as u64);
+    assert_eq!(std::fs::read(&target_503).unwrap(), b"recovered-503");
+    assert_eq!(err_5xx_hits.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn test_pooled_read_wrappers_missing_item_404_caps_at_two_attempts_and_does_not_poison() {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_files = hits.clone();
+    let hits_item = hits.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/drive/v3/files",
+            get(move || {
+                let h = hits_files.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::NOT_FOUND,
+                        r#"{"error":{"code":404,"message":"File not found"}}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/files/:id",
+            get(move || {
+                let h = hits_item.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::NOT_FOUND,
+                        r#"{"error":{"code":404,"message":"File not found"}}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let accounts: Vec<GoogleAccount> = (1..=5)
+        .map(|i| make_acc(&format!("sa-404-{}", i), true))
+        .collect();
+    let tmp = tempfile::tempdir().unwrap();
+
+    for op_name in [
+        "download_bytes",
+        "download_to_path",
+        "download_stream_range",
+        "list_live_children",
+        "has_any_live_child",
+    ] {
+        hits.store(0, Ordering::SeqCst);
+        let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+        for acc in &accounts {
+            hub.seed_test_access_token(&acc.id, &format!("tok-{}", acc.id));
+        }
+        let ctx = PoolCallCtx {
+            candidates: &accounts,
+            pool_key: "pool-read-404",
+            strategy: PoolScheduleStrategy::Failover,
+            cooldown_base_secs: 15,
+        };
+        let target = tmp.path().join(format!("{}.bin", op_name));
+        let is_err = match op_name {
+            "download_bytes" => hub
+                .download_file_bytes_pooled(
+                    &accounts,
+                    "pool-read-404",
+                    PoolScheduleStrategy::Failover,
+                    15,
+                    "drv-1",
+                    "missing-file",
+                )
+                .await
+                .is_err(),
+            "download_to_path" => hub
+                .download_file_to_path_pooled(
+                    &accounts,
+                    "pool-read-404",
+                    PoolScheduleStrategy::Failover,
+                    15,
+                    "drv-1",
+                    "missing-file",
+                    &target,
+                )
+                .await
+                .is_err(),
+            "download_stream_range" => hub
+                .download_file_stream_pooled_range(
+                    &accounts,
+                    "pool-read-404",
+                    PoolScheduleStrategy::Failover,
+                    15,
+                    "drv-1",
+                    "missing-file",
+                    Some("bytes=0-15"),
+                )
+                .await
+                .is_err(),
+            "list_live_children" => hub
+                .list_live_folder_children_pooled(ctx, "drv-1", true, "missing-folder")
+                .await
+                .is_err(),
+            "has_any_live_child" => hub
+                .has_any_live_child_pooled(ctx, "drv-1", true, "missing-folder")
+                .await
+                .is_err(),
+            _ => unreachable!(),
+        };
+        assert!(is_err, "op {} must fail on missing item 404", op_name);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "op {} must try at most 2 accounts to confirm missing item 404",
+            op_name
+        );
+        let snaps = hub.get_account_health_snapshots(&accounts);
+        for snap in snaps {
+            assert!(
+                snap.denied_drives.is_empty(),
+                "op {} must not populate denied_drives for {}",
+                op_name,
+                snap.account_id
+            );
+            assert_eq!(
+                snap.status, "healthy",
+                "op {} must leave {} healthy",
+                op_name, snap.account_id
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_pooled_read_404_failover_marks_only_first_account_restricted_until_expiry_or_reset() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let router = axum::Router::new().route(
+        "/drive/v3/files/:id",
+        get(|headers: HeaderMap| async move {
+            let auth = headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            if auth == "Bearer tok-a1" {
+                return (
+                    StatusCode::NOT_FOUND,
+                    r#"{"error":{"code":404,"message":"File not found"}}"#,
+                )
+                    .into_response();
+            }
+            (StatusCode::OK, b"peer-confirmed-bytes".to_vec()).into_response()
+        }),
+    );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    let a1 = make_acc("a1", true);
+    let a2 = make_acc("a2", true);
+    let a3 = make_acc("a3", true);
+    let accounts = vec![a1.clone(), a2.clone(), a3.clone()];
+    for acc in &accounts {
+        hub.seed_test_access_token(&acc.id, &format!("tok-{}", acc.id));
+    }
+
+    let bytes = hub
+        .download_file_bytes_pooled(
+            &accounts,
+            "pool-peer-confirm",
+            PoolScheduleStrategy::Failover,
+            15,
+            "drv-shared",
+            "existing-file",
+        )
+        .await
+        .expect("peer account must succeed after first account 404");
+    assert_eq!(bytes, b"peer-confirmed-bytes");
+
+    let snaps = hub.get_account_health_snapshots(&accounts);
+    let s1 = snaps.iter().find(|s| s.account_id == "a1").unwrap();
+    let s2 = snaps.iter().find(|s| s.account_id == "a2").unwrap();
+    let s3 = snaps.iter().find(|s| s.account_id == "a3").unwrap();
+    assert_eq!(s1.status, "restricted");
+    assert_eq!(s1.denied_drives, vec!["drv-shared".to_string()]);
+    assert_eq!(s2.status, "healthy");
+    assert!(s2.denied_drives.is_empty());
+    assert_eq!(s3.status, "healthy");
+    assert!(s3.denied_drives.is_empty());
+
+    // Manual reset clears denied_drives and restores healthy status immediately.
+    hub.reset_accounts_health(&["a1".to_string()]);
+    let snaps_after_reset = hub.get_account_health_snapshots(&accounts);
+    let s1_reset = snaps_after_reset
+        .iter()
+        .find(|s| s.account_id == "a1")
+        .unwrap();
+    assert_eq!(s1_reset.status, "healthy");
+    assert!(s1_reset.denied_drives.is_empty());
+
+    // TTL expiry also restores status from restricted back to healthy.
+    hub.seed_test_access_token(&a1.id, "tok-a1");
+    hub.set_drive_denial_ttl(Duration::from_millis(40));
+    let _ = hub
+        .download_file_bytes_pooled(
+            &accounts,
+            "pool-peer-confirm",
+            PoolScheduleStrategy::Failover,
+            15,
+            "drv-shared",
+            "existing-file",
+        )
+        .await
+        .unwrap();
+    let s1_restricted = hub
+        .get_account_health_snapshots(std::slice::from_ref(&a1))
+        .pop()
+        .unwrap();
+    assert_eq!(s1_restricted.status, "restricted");
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let s1_expired = hub
+        .get_account_health_snapshots(std::slice::from_ref(&a1))
+        .pop()
+        .unwrap();
+    assert_eq!(s1_expired.status, "healthy");
+    assert!(s1_expired.denied_drives.is_empty());
+}
+
+#[tokio::test]
+async fn test_probe_account_drive_role_treats_drive_404_as_no_access() {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let router = axum::Router::new().route(
+        "/drive/v3/drives/:id",
+        get(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                r#"{"error":{"code":404,"message":"Shared drive not found: teamDriveFileNotFound"}}"#,
+            )
+                .into_response()
+        }),
+    );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    let acc = make_acc("probe-404", true);
+    hub.seed_test_access_token(&acc.id, "tok-probe");
+
+    let role = hub
+        .probe_account_drive_role(&acc, "drv-removed", true)
+        .await;
+    assert_eq!(role.role, "no_access");
+    assert!(!role.can_read);
 }

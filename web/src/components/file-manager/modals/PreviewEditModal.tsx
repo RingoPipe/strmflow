@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } from 'lucide-react';
 import type { FmEntry, FmPreviewResp } from '../../../types';
+import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
 import {
+  AlertBanner,
   Modal,
   SkeletonTextBlock,
   btnPrimaryCls,
@@ -37,27 +39,35 @@ export function PreviewEditModal({
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [err, setErr] = useState('');
+  const [saveErr, setSaveErr] = useState('');
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    setData(null);
+    setContent('');
     setLoading(true);
     setErr('');
+    setSaveErr('');
     fileManagerApi
-      .fmPreview({ medium, drive_id: driveId, item_id: item.id })
+      .fmPreview({ medium, drive_id: driveId, item_id: item.id }, { signal: controller.signal })
       .then((res) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setData(res);
           setContent(res.content);
         }
       })
       .catch((e: unknown) => {
-        if (!cancelled) setErr(getErrorMessage(e, '加载预览失败'));
+        if (!controller.signal.aborted && !isAbortError(e)) {
+          setErr(getErrorMessage(e, '加载预览失败'));
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [medium, driveId, item.id]);
 
@@ -66,6 +76,7 @@ export function PreviewEditModal({
   const handleSave = async () => {
     if (!data?.editable || readOnly || savingRef.current) return;
     savingRef.current = true;
+    setSaveErr('');
     setSaving(true);
     try {
       await fileManagerApi.fmSaveContent({
@@ -78,7 +89,9 @@ export function PreviewEditModal({
       onSaved();
       onClose();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '保存失败'));
+      const msg = getErrorMessage(e, '保存失败');
+      setSaveErr(msg);
+      notify('error', msg);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -92,6 +105,7 @@ export function PreviewEditModal({
       widthCls="max-w-3xl"
       dirty={canSave}
       busy={saving}
+      error={saveErr || undefined}
       onClose={onClose}
       footer={({ requestClose }) => (
         <div className="flex w-full items-center justify-between gap-2">
@@ -133,9 +147,9 @@ export function PreviewEditModal({
           className="p-4 space-y-2.5 min-h-[220px]"
         />
       ) : err ? (
-        <div className="rounded-md border border-border-danger bg-surface-danger p-4 text-xs text-ink-danger">
+        <AlertBanner variant="danger" className="p-4">
           {err}
-        </div>
+        </AlertBanner>
       ) : data?.preview_kind === 'image' ? (
         <div className="flex flex-col items-center gap-3">
           <div className="w-full rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-surface-canvas/60 p-3 flex items-center justify-center min-h-[260px]">
@@ -157,9 +171,9 @@ export function PreviewEditModal({
             <div
               className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
                 data.strm_target_exists === true
-                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                  ? 'border-border-success bg-surface-success/70 text-ink-success'
                   : data.strm_target_exists === false
-                    ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                    ? 'border-border-warning bg-surface-warning/70 text-ink-warning'
                     : 'border-slate-200 dark:border-zinc-800 bg-surface-subtle text-slate-600 dark:text-zinc-300'
               }`}
             >
@@ -178,7 +192,10 @@ export function PreviewEditModal({
             aria-label={`文件内容：${item.name}`}
             value={content}
             readOnly={!data.editable || readOnly}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => {
+              setContent(e.target.value);
+              if (saveErr) setSaveErr('');
+            }}
             rows={data.ext === '.strm' ? 6 : 16}
             spellCheck={false}
             className={`${textareaCls} font-mono text-xs leading-relaxed`}

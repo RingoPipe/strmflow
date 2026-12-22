@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,17 +15,39 @@ const DIRS: CloudDirTreeNode[] = [
 ];
 
 describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
-  it('renders breadcrumbs and invokes onNavigate when clicked', async () => {
+  it('renders breadcrumbs inside a labeled nav landmark with aria-current and invokes onNavigate', async () => {
     const user = userEvent.setup();
     const onNavigate = vi.fn();
 
-    render(<CloudTreeBreadcrumbs breadcrumbs={BREADCRUMBS} onNavigate={onNavigate} />);
+    const { container } = render(
+      <CloudTreeBreadcrumbs breadcrumbs={BREADCRUMBS} onNavigate={onNavigate} />
+    );
 
-    await user.click(screen.getByRole('button', { name: 'Media Drive' }));
+    const nav = screen.getByRole('navigation', { name: '目录路径' });
+    const list = within(nav).getByRole('list');
+    expect(list.tagName).toBe('OL');
+    const items = within(list).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(items[0].querySelector('svg')).toBeNull();
+    expect(items[1].querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+    const rootBtn = within(nav).getByRole('button', { name: 'Media Drive' });
+    const activeBtn = within(nav).getByRole('button', { name: 'Movies' });
+    expect(rootBtn).not.toHaveAttribute('aria-current');
+    expect(activeBtn).toHaveAttribute('aria-current', 'location');
+    expect(rootBtn).toHaveClass('inline-flex', 'items-center', 'min-h-6', 'min-w-6', 'px-1');
+    expect(activeBtn).toHaveClass('inline-flex', 'items-center', 'min-h-6', 'min-w-6', 'px-1');
+
+    await user.click(rootBtn);
     expect(onNavigate).toHaveBeenCalledWith(BREADCRUMBS[0]);
 
-    await user.click(screen.getByRole('button', { name: 'Movies' }));
+    await user.click(activeBtn);
     expect(onNavigate).toHaveBeenCalledWith(BREADCRUMBS[1]);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 
   it('renders list variant with selection checkboxes, enter actions, loading/empty states, and passes axe', async () => {
@@ -54,8 +76,17 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
     await user.click(checkboxes[1]);
     expect(onToggleSelect).toHaveBeenCalledWith(DIRS[1]);
 
-    const enterButtons = screen.getAllByRole('button', { name: '打开目录' });
-    await user.click(enterButtons[0]);
+    const enterFirst = screen.getByRole('button', { name: '打开目录 4K Remux' });
+    const enterSecond = screen.getByRole('button', { name: '打开目录 Anime' });
+    expect(enterFirst.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(enterSecond.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    const decorativeIcons = container.querySelectorAll('svg');
+    expect(decorativeIcons.length).toBeGreaterThan(0);
+    decorativeIcons.forEach((svg) => {
+      expect(svg).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    await user.click(enterFirst);
     expect(onEnterDir).toHaveBeenCalledWith(DIRS[0]);
 
     const results = await axe.run(container, {
@@ -176,5 +207,30 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
     );
     const emptyCell = screen.getByText('当前目录无子文件夹');
     expect(emptyCell).toHaveAttribute('colspan', '2');
+  });
+
+  it('reveals long CJK directory names via PathDisplay without toggling selection checkbox', async () => {
+    const user = userEvent.setup();
+    const onToggleSelect = vi.fn();
+    const longDirName = '[Sakurato] 葬送的芙莉莲 Sousou no Frieren [BDrip 1080p HEVC-10bit 收藏版]';
+
+    render(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={vi.fn()}
+        items={[{ id: 'dir-cjk', name: longDirName, is_dir: true }]}
+        isItemSelected={() => false}
+        onToggleSelect={onToggleSelect}
+        onEnterDir={vi.fn()}
+      />
+    );
+
+    const nameBtn = screen.getByRole('button', { name: longDirName });
+    await user.click(nameBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longDirName);
+    expect(onToggleSelect).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('checkbox', { name: `选择 ${longDirName}` }));
+    expect(onToggleSelect).toHaveBeenCalledTimes(1);
   });
 });

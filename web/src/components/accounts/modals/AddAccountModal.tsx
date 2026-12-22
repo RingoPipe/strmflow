@@ -13,6 +13,11 @@ export function AddAccountModal(props: AddAccountModalProps) {
     addTab,
     setAddTab,
     isBusy,
+    isDirty,
+    submitError,
+    oauthErrors,
+    rcloneErrors,
+    manualErrors,
     draft,
     setDraft,
     addPerms,
@@ -39,7 +44,10 @@ export function AddAccountModal(props: AddAccountModalProps) {
       open={props.open ?? true}
       title="添加 Google 账号凭证"
       widthCls="max-w-2xl"
-      heightCls="sm:h-[min(580px,82dvh)]"
+      heightCls="sm:sf-modal-h-580"
+      dirty={isDirty}
+      busy={isBusy}
+      error={submitError || undefined}
       subheader={
         <UnderlineTabs
           ariaLabel="添加 Google 账号方式"
@@ -49,7 +57,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
           onChange={setAddTab}
         />
       }
-      onClose={props.onClose}
+      onClose={() => !isBusy && props.onClose()}
     >
       <TabPanel id={`${tabsPrefix}-panel-${addTab}`} labelledBy={`${tabsPrefix}-tab-${addTab}`}>
         {addTab === 'oauth' && (
@@ -62,6 +70,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
             onPermsChange={handlePermsChange}
             callbackUrlInput={callbackUrlInput}
             onCallbackUrlChange={setCallbackUrlInput}
+            fieldErrors={oauthErrors}
             isBusy={isBusy}
             onOpenOAuth={handleOpenOAuth}
             onExchangeCode={handleExchangeCode}
@@ -76,6 +85,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
             onRcloneReadonlyChange={setRcloneReadonly}
             rcloneAutoDrives={rcloneAutoDrives}
             onRcloneAutoDrivesChange={setRcloneAutoDrives}
+            fieldErrors={rcloneErrors}
             isBusy={isBusy}
             onSubmit={handleImportRclone}
           />
@@ -85,6 +95,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
           <ManualTokenTabPanel
             manualAcc={manualAcc}
             onChange={setManualAcc}
+            fieldErrors={manualErrors}
             isBusy={isBusy}
             onSubmit={handleSaveManual}
           />

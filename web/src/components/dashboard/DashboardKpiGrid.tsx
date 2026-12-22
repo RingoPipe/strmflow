@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { ArrowRight, Check } from 'lucide-react';
 import type {
   AccountHealthSnapshot,
@@ -128,6 +129,21 @@ function buildAttentionItems({
     });
   }
 
+  const restrictedAccounts = accountHealth.filter(
+    (acc) =>
+      acc.status === 'restricted' ||
+      (acc.status === 'healthy' && (acc.denied_drives?.length ?? 0) > 0)
+  );
+  if (restrictedAccounts.length > 0) {
+    items.push({
+      key: 'restricted-accounts',
+      title: '账号存在网盘访问受限',
+      detail: `${restrictedAccounts.length} 个账号在部分网盘读取受限`,
+      tone: 'warn',
+      onAction: () => onNavigate('accounts'),
+    });
+  }
+
   const failedTasks = tasks.filter(
     (task) => task.enabled && FAILURE_STATUS_RE.test(task.last_status || '')
   );
@@ -165,7 +181,7 @@ function buildAttentionItems({
   return items;
 }
 
-export function DashboardKpiGrid({
+export const DashboardKpiGrid = memo(function DashboardKpiGrid({
   overview,
   config,
   mediaData,
@@ -391,4 +407,4 @@ export function DashboardKpiGrid({
       </div>
     </section>
   );
-}
+});

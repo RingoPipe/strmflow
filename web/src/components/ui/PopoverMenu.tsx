@@ -11,6 +11,8 @@ export interface PopoverMenuProps {
   align?: 'start' | 'center' | 'end';
   sideOffset?: number;
   collisionPadding?: number;
+  container?: HTMLElement | null;
+  onCloseAutoFocus?: (event: Event) => void;
   className?: string;
   children: React.ReactNode;
 }
@@ -78,6 +80,8 @@ export function PopoverMenu({
   align = 'end',
   sideOffset = 4,
   collisionPadding = 8,
+  container,
+  onCloseAutoFocus,
   className = '',
   children,
 }: PopoverMenuProps) {
@@ -101,12 +105,14 @@ export function PopoverMenu({
     [isControlled, onOpenChange]
   );
 
+  const zIndexCls = /(?:^|\s)z-(?:\d+|\[[^\]]+\]|auto)(?=\s|$)/.test(className) ? '' : 'z-[80]';
+
   return (
     <DropdownMenu.Root open={resolvedOpen} onOpenChange={handleOpenChange} modal={false}>
       <DropdownMenu.Trigger ref={triggerRef} disabled={disabled} asChild>
         {trigger}
       </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
+      <DropdownMenu.Portal container={container}>
         <DropdownMenuContent
           ref={contentRef}
           side={side}
@@ -116,15 +122,25 @@ export function PopoverMenu({
           loop
           {...(ariaLabel ? { 'aria-label': ariaLabel, 'aria-labelledby': undefined } : {})}
           onOpenAutoFocus={(e) => {
-            const firstItem = contentRef.current?.querySelector<HTMLElement>(
-              '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
-            );
-            if (firstItem) {
+            const content = contentRef.current;
+            const targetItem =
+              content?.querySelector<HTMLElement>(
+                '[role="menuitemradio"][aria-checked="true"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
+              ) ??
+              content?.querySelector<HTMLElement>(
+                '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled), [role="menuitemradio"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled), [role="menuitemcheckbox"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
+              );
+            if (targetItem) {
               e.preventDefault();
-              firstItem.focus({ preventScroll: true });
+              targetItem.focus({ preventScroll: true });
             }
           }}
           onCloseAutoFocus={(e) => {
+            onCloseAutoFocus?.(e);
+            if (e.defaultPrevented) {
+              tabDirectionRef.current = null;
+              return;
+            }
             const direction = tabDirectionRef.current;
             tabDirectionRef.current = null;
             if (direction !== null) {
@@ -147,7 +163,7 @@ export function PopoverMenu({
               handleOpenChange(false);
             }
           }}
-          className={`z-[80] focus:outline-none data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out ${className}`}
+          className={`${zIndexCls} focus:outline-none data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out ${className}`.trim()}
         >
           {children}
         </DropdownMenuContent>
@@ -159,18 +175,28 @@ export function PopoverMenu({
 export interface PopoverMenuItemProps {
   onSelect?: (event: Event) => void;
   disabled?: boolean;
+  variant?: 'default' | 'danger';
   className?: string;
   children: React.ReactNode;
 }
 
+const POPOVER_MENU_ITEM_BASE_CLS =
+  'cursor-pointer select-none focus-visible:outline-offset-[-2px] data-[disabled]:pointer-events-none data-[disabled]:opacity-40';
+
 export function PopoverMenuItem({
   onSelect,
   disabled,
+  variant = 'default',
   className = '',
   children,
 }: PopoverMenuItemProps) {
+  const variantCls = variant === 'danger' ? 'focus-visible:outline-focus-ring-danger' : '';
+  const mergedClassName = [POPOVER_MENU_ITEM_BASE_CLS, variantCls, className]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <DropdownMenu.Item disabled={disabled} onSelect={onSelect} className={className}>
+    <DropdownMenu.Item disabled={disabled} onSelect={onSelect} className={mergedClassName}>
       {children}
     </DropdownMenu.Item>
   );
@@ -178,4 +204,51 @@ export function PopoverMenuItem({
 
 export function PopoverMenuSeparator({ className = '' }: { className?: string }) {
   return <DropdownMenu.Separator className={className} />;
+}
+
+export interface PopoverMenuRadioGroupProps {
+  value: string;
+  onValueChange: (value: string) => void;
+  className?: string;
+  children: React.ReactNode;
+}
+
+export function PopoverMenuRadioGroup({
+  value,
+  onValueChange,
+  className = '',
+  children,
+}: PopoverMenuRadioGroupProps) {
+  return (
+    <DropdownMenu.RadioGroup value={value} onValueChange={onValueChange} className={className}>
+      {children}
+    </DropdownMenu.RadioGroup>
+  );
+}
+
+export interface PopoverMenuRadioItemProps {
+  value: string;
+  disabled?: boolean;
+  onSelect?: (event: Event) => void;
+  className?: string;
+  children: React.ReactNode;
+}
+
+export function PopoverMenuRadioItem({
+  value,
+  disabled,
+  onSelect,
+  className = '',
+  children,
+}: PopoverMenuRadioItemProps) {
+  return (
+    <DropdownMenu.RadioItem
+      value={value}
+      disabled={disabled}
+      onSelect={onSelect}
+      className={className}
+    >
+      {children}
+    </DropdownMenu.RadioItem>
+  );
 }

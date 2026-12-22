@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
 import { authApi } from './api/auth';
-import { subscribeUnauthorized } from './api/client';
+import {
+  reloadForServerBuild,
+  subscribeServerBuildChange,
+  subscribeUnauthorized,
+} from './api/client';
 import { createEmptyTask } from './utils/taskHelpers';
 import {
   commitHistoryNavigation,
@@ -13,23 +17,63 @@ import {
 } from './utils/router';
 import { clearSseLogs, syncSseConnection } from './stores/sseLogStore';
 import { setBrandIcon } from './stores/brandIconStore';
-import { setPageSubTitle, usePageSubTitle } from './stores/pageTitleStore';
+import { usePageSubTitle } from './stores/pageTitleStore';
 import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores/activeJobsStore';
 import { resetOverviewStore } from './stores/overviewStore';
 import { clearAllToasts } from './stores/toastStore';
+import { runSessionResetHandlers } from './stores/sessionResetRegistry';
 import { type AppDomainKey, domainsForCompletedJobs, useAppDomains } from './hooks/useAppDomains';
 import { UnsavedChangesProvider, useUnsavedChanges } from './hooks/useUnsavedChangesGuard';
+import { useMediaQuery } from './hooks/useMediaQuery';
 import { useTheme } from './hooks/useTheme';
 import { useVisibilityPolling } from './hooks/useVisibilityPolling';
-import { LoginGate } from './components/shell/LoginGate';
 import { AppNavigation } from './components/shell/AppNavigation';
 import { AppHeader } from './components/shell/AppHeader';
-import { CommandPalette } from './components/shell/CommandPalette';
 import { ActiveJobsBanner, JobStatusAnnouncer } from './components/shell/ActiveJobsBanner';
+import { ServerUpdateBanner } from './components/shell/ServerUpdateBanner';
 import { ToastViewport } from './components/shell/ToastViewport';
-import { DeleteApprovalsModal } from './components/shell/DeleteApprovalsModal';
 import { WorkspacePanelRouter } from './components/shell/WorkspacePanelRouter';
 import { getActiveNavMeta, MODULE_TAB_LABELS } from './components/shell/navConfig';
+import { createRetryableLazy } from './components/shell/retryableLazy';
+import { LazyModalPresence, Skeleton } from './components/UiPrimitives';
+import { LazyChunkBoundary } from './components/ui/LazyChunkBoundary';
+import { LazyModalSlot } from './components/ui/LazyModalSlot';
+
+const loginGateLoader = createRetryableLazy(() =>
+  import('./components/shell/LoginGate').then((m) => ({ default: m.LoginGate }))
+);
+const commandPaletteLoader = createRetryableLazy(() =>
+  import('./components/shell/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const deleteApprovalsModalLoader = createRetryableLazy(() =>
+  import('./components/shell/DeleteApprovalsModal').then((m) => ({
+    default: m.DeleteApprovalsModal,
+  }))
+);
+
+function LoginGateFallback() {
+  return (
+    <main
+      className="sf-app-shell sf-safe-top sf-safe-bottom overflow-y-auto overscroll-y-contain flex items-center justify-center surface-canvas p-4"
+      role="status"
+      aria-busy="true"
+      aria-label="正在加载登录页面"
+    >
+      <div className="w-full max-w-sm rounded-xl border border-border-default surface-elevated p-6 shadow-modal space-y-4">
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-9 w-9 rounded-lg" />
+          <div className="space-y-1.5 flex-1">
+            <Skeleton className="h-4 w-28" />
+            <Skeleton className="h-3 w-40" />
+          </div>
+        </div>
+        <Skeleton className="h-9 w-full rounded-lg" />
+        <Skeleton className="h-9 w-full rounded-lg" />
+        <Skeleton className="h-9 w-full rounded-lg" />
+      </div>
+    </main>
+  );
+}
 
 const OVERVIEW_POLL_INTERVAL_MS = 8000;
 
@@ -47,23 +91,41 @@ export function App() {
 
 function AppShell() {
   const { hasUnsavedChanges, confirmLeave } = useUnsavedChanges();
-  const { dark, theme, setTheme, toggleDark: handleToggleDark } = useTheme();
+  const {
+    dark,
+    theme,
+    mode,
+    systemTheme,
+    setTheme,
+    setMode,
+    toggleDark: handleToggleDark,
+  } = useTheme();
+  const handleSelectSystemTheme = useCallback(() => setMode('system'), [setMode]);
 
   const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
   const [authRequired, setAuthRequired] = useState(false);
   const authRequiredRef = useRef(authRequired);
   authRequiredRef.current = authRequired;
+  const [loggingOut, setLoggingOut] = useState(false);
+  const loggingOutRef = useRef(false);
   const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
   const [presetDupDriveId, setPresetDupDriveId] = useState<string>('');
   const [showApprovalsModal, setShowApprovalsModal] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [pendingServerBuild, setPendingServerBuild] = useState<string | null>(null);
+
+  const hasUnsavedChangesRef = useRef(hasUnsavedChanges);
+  hasUnsavedChangesRef.current = hasUnsavedChanges;
+  const autoReloadTriggeredRef = useRef(false);
 
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const commandPaletteBtnRef = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const activeTabRef = useRef<ModuleTabKey>(activeTab);
   activeTabRef.current = activeTab;
   const pendingNavigationRef = useRef(false);
+  const logoutInFlightRef = useRef(false);
   const pendingHistoryTargetRef = useRef<{ tab: ModuleTabKey; historyIdx: number | null } | null>(
     null
   );
@@ -143,6 +205,7 @@ function AppShell() {
     bootstrapError,
     bootstrapping,
     refreshOverview,
+    refreshConfig,
     refreshDomains,
     bootstrapAll,
     resetDomains,
@@ -155,15 +218,17 @@ function AppShell() {
     resetDomains();
     resetOverviewStore();
     resetActiveJobsStore();
+    runSessionResetHandlers();
     setPresetTaskDraft(null);
     setPresetDupDriveId('');
     setShowApprovalsModal(false);
     setCommandPaletteOpen(false);
     setMobileNavOpen(false);
+    setPendingServerBuild(null);
   }, [resetDomains]);
 
   const handleUnauthorized = useCallback(() => {
-    if (authRequiredRef.current) return;
+    if (authRequiredRef.current || loggingOutRef.current) return;
     authRequiredRef.current = true;
     resetSessionState();
     setAuthRequired(true);
@@ -173,13 +238,21 @@ function AppShell() {
     return subscribeUnauthorized(handleUnauthorized);
   }, [handleUnauthorized]);
 
+  useEffect(() => {
+    return subscribeServerBuildChange((nextBuild) => {
+      if (hasUnsavedChangesRef.current) {
+        setPendingServerBuild(nextBuild);
+        return;
+      }
+      if (autoReloadTriggeredRef.current) return;
+      autoReloadTriggeredRef.current = true;
+      reloadForServerBuild();
+    });
+  }, []);
+
   const configRef = useRef(config);
   configRef.current = config;
   const pageSubTitle = usePageSubTitle();
-
-  useEffect(() => {
-    setPageSubTitle(null);
-  }, [activeTab]);
 
   useEffect(() => {
     if (config?.server.brand_icon) {
@@ -221,17 +294,13 @@ function AppShell() {
     }
   }, [activeTab, authRequired, pageSubTitle]);
 
+  const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
+
   useEffect(() => {
-    const mq = window.matchMedia('(min-width: 1024px)');
-    const handleChange = (e: MediaQueryListEvent | MediaQueryList) => {
-      if (e.matches) {
-        setMobileNavOpen(false);
-      }
-    };
-    handleChange(mq);
-    mq.addEventListener('change', handleChange);
-    return () => mq.removeEventListener('change', handleChange);
-  }, []);
+    if (isDesktopLayout) {
+      setMobileNavOpen(false);
+    }
+  }, [isDesktopLayout]);
 
   useEffect(() => {
     if (authRequired) return;
@@ -294,7 +363,7 @@ function AppShell() {
   );
 
   const hasConfig = Boolean(config);
-  const pollingEnabled = !authRequired && hasConfig;
+  const pollingEnabled = !authRequired && hasConfig && !loggingOut;
 
   const handleCompletedJobs = useCallback(
     (completedKinds: string[]) => {
@@ -333,11 +402,11 @@ function AppShell() {
   }, [activeTab, pollingEnabled, triggerJobPoll]);
 
   useEffect(() => {
-    syncSseConnection(!authRequired);
+    syncSseConnection(pollingEnabled);
     return () => {
       syncSseConnection(false);
     };
-  }, [authRequired]);
+  }, [pollingEnabled]);
 
   const handleSaveConfig = useCallback(
     async (next: AppConfig, opts?: { restore?: boolean }) => {
@@ -358,18 +427,30 @@ function AppShell() {
   }, [loadBootstrap]);
 
   const handleLogout = useCallback(() => {
+    if (logoutInFlightRef.current) return;
+    logoutInFlightRef.current = true;
     void (async () => {
       try {
-        await authApi.logout();
-      } catch {
-        // Clear client auth state even if the session was already invalidated
-      } finally {
+        const allowed = await confirmLeave();
+        if (!allowed) return;
+        loggingOutRef.current = true;
+        setLoggingOut(true);
+        syncSseConnection(false);
+        try {
+          await authApi.logout();
+        } catch {
+          // Clear client auth state even if the session was already invalidated
+        }
         authRequiredRef.current = true;
         resetSessionState();
         setAuthRequired(true);
+      } finally {
+        loggingOutRef.current = false;
+        setLoggingOut(false);
+        logoutInFlightRef.current = false;
       }
     })();
-  }, [resetSessionState]);
+  }, [confirmLeave, resetSessionState]);
 
   const handleOpenMobileNav = useCallback(() => {
     setMobileNavOpen(true);
@@ -377,6 +458,10 @@ function AppShell() {
 
   const handleOpenCommandPalette = useCallback(() => {
     setCommandPaletteOpen(true);
+  }, []);
+
+  const handleCloseCommandPalette = useCallback(() => {
+    setCommandPaletteOpen(false);
   }, []);
 
   const handleOpenApprovalsModal = useCallback(() => {
@@ -447,6 +532,7 @@ function AppShell() {
     () => ({
       onNavigate: navigateTab,
       onSaveConfig: handleSaveConfig,
+      onRefreshConfig: refreshConfig,
       onTriggerJobPoll: triggerJobPoll,
       onRefreshDashboard: refreshDashboard,
       onRefreshAccounts: refreshAccountsDomain,
@@ -462,6 +548,7 @@ function AppShell() {
     [
       navigateTab,
       handleSaveConfig,
+      refreshConfig,
       triggerJobPoll,
       refreshDashboard,
       refreshAccountsDomain,
@@ -477,7 +564,15 @@ function AppShell() {
   );
 
   if (authRequired) {
-    return <LoginGate onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <LazyChunkBoundary
+        loader={loginGateLoader}
+        label="登录页面"
+        description="登录模块加载失败，请重试加载。"
+        fallback={<LoginGateFallback />}
+        render={(LoginGate) => <LoginGate onLoginSuccess={handleLoginSuccess} />}
+      />
+    );
   }
 
   const activeNav = getActiveNavMeta(activeTab);
@@ -530,11 +625,21 @@ function AppShell() {
           taskCount={tasks.length}
           dark={dark}
           theme={theme}
+          themeMode={mode}
+          systemTheme={systemTheme}
           onSelectTheme={setTheme}
+          onSelectSystemTheme={handleSelectSystemTheme}
           onToggleDark={handleToggleDark}
           onOpenCommandPalette={handleOpenCommandPalette}
+          commandPaletteBtnRef={commandPaletteBtnRef}
           authEnabled={Boolean(config?.auth.enabled)}
           onLogout={handleLogout}
+        />
+
+        <ServerUpdateBanner
+          pendingServerBuild={pendingServerBuild}
+          hasUnsavedChanges={hasUnsavedChanges}
+          onReload={reloadForServerBuild}
         />
 
         <ActiveJobsBanner onTriggerJobPoll={triggerJobPoll} />
@@ -545,10 +650,7 @@ function AppShell() {
           tabIndex={-1}
           className="flex-1 min-w-0 max-w-full overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] overscroll-y-contain px-3.5 sm:px-6 pt-4 sm:pt-5 sf-safe-main-bottom w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
         >
-          <div
-            key={activeTab}
-            className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col animate-view-enter"
-          >
+          <div key={activeTab} className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col">
             <WorkspacePanelRouter
               activeTab={activeTab}
               bootstrap={routerBootstrap}
@@ -560,23 +662,53 @@ function AppShell() {
         </main>
       </div>
 
-      <DeleteApprovalsModal
-        open={showApprovalsModal}
-        approvals={approvals}
-        onClose={handleCloseApprovalsModal}
-        onRefreshApprovals={refreshApprovalsDomain}
-      />
+      <LazyModalPresence open={showApprovalsModal}>
+        {(open) => (
+          <LazyModalSlot
+            loader={deleteApprovalsModalLoader}
+            open={open}
+            label="待办审批"
+            contextDescription="当前工作区状态已保留"
+            onClose={handleCloseApprovalsModal}
+            render={(DeleteApprovalsModal) => (
+              <DeleteApprovalsModal
+                open={open}
+                approvals={approvals}
+                onClose={handleCloseApprovalsModal}
+                onRefreshApprovals={refreshApprovalsDomain}
+                onTriggerJobPoll={triggerJobPoll}
+              />
+            )}
+          />
+        )}
+      </LazyModalPresence>
 
-      <CommandPalette
-        open={commandPaletteOpen}
-        onOpenChange={setCommandPaletteOpen}
-        activeTab={activeTab}
-        theme={theme}
-        approvalCount={approvals.length}
-        onNavigate={navigateTab}
-        onSelectTheme={setTheme}
-        onOpenApprovalsModal={handleOpenApprovalsModal}
-      />
+      <LazyModalPresence open={commandPaletteOpen}>
+        {(open) => (
+          <LazyModalSlot
+            loader={commandPaletteLoader}
+            open={open}
+            label="全局命令面板"
+            contextDescription="当前工作区状态已保留"
+            onClose={handleCloseCommandPalette}
+            render={(CommandPalette) => (
+              <CommandPalette
+                open={open}
+                onOpenChange={setCommandPaletteOpen}
+                activeTab={activeTab}
+                theme={theme}
+                themeMode={mode}
+                approvalCount={approvals.length}
+                onNavigate={navigateTab}
+                onSelectTheme={setTheme}
+                onSelectSystemTheme={handleSelectSystemTheme}
+                onOpenApprovalsModal={handleOpenApprovalsModal}
+                returnFocusRef={commandPaletteBtnRef}
+              />
+            )}
+          />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }

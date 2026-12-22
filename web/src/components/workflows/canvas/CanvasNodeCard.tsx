@@ -62,13 +62,14 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   const isTrigger = isTriggerNode(node.kind);
   const isCond = node.kind === 'condition';
 
+  const isSkipped = run?.status === 'skipped';
   const runRing =
     run?.status === 'success'
       ? 'ring-2 ring-emerald-500/70'
       : run?.status === 'failed'
         ? 'ring-2 ring-rose-500/80'
-        : run?.status === 'skipped'
-          ? 'opacity-65'
+        : isSkipped
+          ? 'border-dashed'
           : '';
 
   const isPendingTarget = Boolean(
@@ -140,10 +141,12 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           onClearWiring();
         }
       }}
-      className={`group absolute rounded-xl border bg-surface-card transition-colors cursor-move ${
+      className={`group absolute rounded-xl border ${
+        isSkipped ? 'bg-surface-subtle' : 'bg-surface-card'
+      } transition-colors cursor-move ${
         isSelected
           ? 'border-ink-success ring-2 ring-emerald-500/20 shadow-sm'
-          : 'border-border-default hover:border-border-strong'
+          : 'border-workflow-node-border hover:border-workflow-node-border-hover'
       } ${runRing}`}
     >
       <button
@@ -218,8 +221,8 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             aria-hidden="true"
             className={`h-4 w-4 rounded-full border-2 border-surface-card flex items-center justify-center transition-transform ${
               (activeWire && activeWire.sourceId !== node.id) || isPendingTarget
-                ? 'bg-emerald-500 scale-125 ring-4 ring-emerald-500/25'
-                : 'bg-ink-faint group-hover:bg-emerald-500'
+                ? 'bg-indicator-good scale-125 ring-4 ring-indicator-good/25'
+                : 'bg-indicator-neutral group-hover:bg-indicator-good'
             }`}
           />
         </button>
@@ -253,7 +256,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
               }}
               className={`pointer-events-auto ${
                 isSelected ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover:opacity-100'
-              } group-focus-within:opacity-100 focus:opacity-100 absolute right-0 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-end pr-1.5 rounded text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus-visible:outline-focus-ring-danger transition-opacity`}
+              } group-focus-within:opacity-100 focus:opacity-100 absolute right-0 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-end pr-1.5 rounded text-ink-muted hover:bg-surface-danger hover:text-ink-danger focus-visible:outline-focus-ring-danger transition-opacity`}
             >
               <X className="h-3 w-3 shrink-0" />
             </button>

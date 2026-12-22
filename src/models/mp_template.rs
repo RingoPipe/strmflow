@@ -1,13 +1,71 @@
 use super::media::{
-    extract_language_from_text, parse_media_specs, parse_specs_from_text, ParsedMediaSpecs,
+    contains_season_episode_token, extract_language_from_text, is_non_group_token,
+    parse_media_specs, parse_specs_from_text, strip_known_media_extension, ParsedMediaSpecs,
 };
+use parking_lot::Mutex;
 use regex::{Regex, RegexBuilder};
 use serde::Serialize;
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, OnceLock};
 
 const MAX_TEMPLATE_LEN: usize = 1024;
 const MAX_COMPILED_REGEX_BYTES: usize = 256 * 1024;
+const TEMPLATE_REGEX_CACHE_CAP: usize = 64;
+
+struct TemplateRegexCache {
+    entries: HashMap<String, Option<Arc<Regex>>>,
+    order: VecDeque<String>,
+    cap: usize,
+}
+
+impl TemplateRegexCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            entries: HashMap::with_capacity(cap),
+            order: VecDeque::with_capacity(cap),
+            cap,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<Option<Arc<Regex>>> {
+        let value = self.entries.get(key)?.clone();
+        self.touch(key);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: String, value: Option<Arc<Regex>>) -> Option<Arc<Regex>> {
+        if self.cap == 0 {
+            return value;
+        }
+        if let Some(existing) = self.entries.get(&key).cloned() {
+            self.touch(&key);
+            return existing;
+        }
+        while self.entries.len() >= self.cap {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value.clone());
+        value
+    }
+
+    fn touch(&mut self, key: &str) {
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            if let Some(existing) = self.order.remove(pos) {
+                self.order.push_back(existing);
+            }
+        }
+    }
+}
+
+fn template_regex_cache() -> &'static Mutex<TemplateRegexCache> {
+    static CACHE: OnceLock<Mutex<TemplateRegexCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(TemplateRegexCache::new(TEMPLATE_REGEX_CACHE_CAP)))
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct MpTemplateParseResult {
@@ -28,27 +86,73 @@ enum TemplateNode {
     Optional(Vec<TemplateNode>),
 }
 
-/// Extracts the filename stem portion (after the last `/`, excluding trailing `{{fileExt}}`)
-/// from a MoviePilot/NEO Jinja2 rename template.
+fn strip_jinja_trim_markers(inner: &str) -> &str {
+    let inner = inner.strip_prefix('-').unwrap_or(inner);
+    let inner = inner.strip_suffix('-').unwrap_or(inner);
+    inner.trim()
+}
+
+fn find_last_path_slash_outside_jinja(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    let mut closing: Option<&[u8]> = None;
+    let mut last_slash = None;
+    while i < bytes.len() {
+        if let Some(end_delim) = closing {
+            if bytes[i..].starts_with(end_delim) {
+                closing = None;
+                i += end_delim.len();
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"{{") {
+            closing = Some(b"}}");
+            i += 2;
+        } else if bytes[i..].starts_with(b"{%") {
+            closing = Some(b"%}");
+            i += 2;
+        } else {
+            if bytes[i] == b'/' {
+                last_slash = Some(i);
+            }
+            i += 1;
+        }
+    }
+    last_slash
+}
+
+fn strip_trailing_file_ext_var(input: &str) -> &str {
+    let trimmed = input.trim_end();
+    if let Some(before_close) = trimmed.strip_suffix("}}") {
+        if let Some(open_pos) = before_close.rfind("{{") {
+            let expr = strip_jinja_trim_markers(&before_close[open_pos + 2..]);
+            let norm: String = expr
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if norm == "fileext" {
+                return before_close[..open_pos].trim();
+            }
+        }
+    }
+    trimmed
+}
+
+/// Extracts the filename stem portion (after the last `/` outside Jinja2 delimiters,
+/// excluding trailing `{{fileExt}}`) from a MoviePilot/NEO Jinja2 rename template.
 fn extract_filename_template(raw: &str) -> String {
     let normalized = raw.trim().replace('\\', "/");
     if normalized.is_empty() {
         return String::new();
     }
-    let last_seg = normalized.rsplit('/').next().unwrap_or(&normalized).trim();
-    let mut out = last_seg.to_string();
-    for suffix in [
-        "{{fileExt}}",
-        "{{ fileExt }}",
-        "{{file_ext}}",
-        "{{ file_ext }}",
-    ] {
-        if let Some(stripped) = out.strip_suffix(suffix) {
-            out = stripped.to_string();
-            break;
-        }
-    }
-    out.trim().to_string()
+    let last_seg = match find_last_path_slash_outside_jinja(&normalized) {
+        Some(pos) => normalized[pos + 1..].trim(),
+        None => normalized.as_str(),
+    };
+    strip_trailing_file_ext_var(last_seg).trim().to_string()
 }
 
 fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
@@ -82,7 +186,7 @@ fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
                 }
                 break;
             };
-            let expr = rest[2..end].trim();
+            let expr = strip_jinja_trim_markers(&rest[2..end]);
             let var_name = expr
                 .split('|')
                 .next()
@@ -104,7 +208,7 @@ fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
                 }
                 break;
             };
-            let tag = rest[2..end].trim();
+            let tag = strip_jinja_trim_markers(&rest[2..end]);
             let low = tag.to_ascii_lowercase();
             if low.starts_with("if ") || low.starts_with("if(") {
                 stack.push(Vec::new());
@@ -155,19 +259,22 @@ fn canonical_var_key(raw: &str) -> Option<&'static str> {
         "episode" | "episodefmt" => Some("episode"),
         "episodetitle" => Some("episode_title"),
         "videoformat" | "pix" | "resourcepix" | "resolution" => Some("video_format"),
-        "resourcetype" | "edition" | "source" => Some("resource_type"),
+        "resourcetype" | "edition" | "source" | "websource" => Some("resource_type"),
         "videocodec" | "videoencode" => Some("video_codec"),
         "audiocodec" | "audioencode" => Some("audio_codec"),
-        "effect" | "resourceeffect" | "hdr" => Some("effect"),
-        "releasegroup" | "resourceteam" | "group" => Some("release_group"),
+        "effect" | "resourceeffect" | "hdr" | "bitdepth" => Some("effect"),
+        "releasegroup" | "resourceteam" | "group" | "team" => Some("release_group"),
         "language" | "lang" | "subtitle" => Some("language"),
         "customization" | "custom" => Some("customization"),
-        "part" | "tmdbid" | "imdbid" | "fileext" => Some("ignored"),
+        "part" | "tmdbid" | "imdbid" | "fileext" | "framerate" | "fps" | "version"
+        | "mediatype" => Some("ignored"),
         _ => None,
     }
 }
 
-fn pattern_for_var(canon: &str, preceded_by_dot: bool) -> &'static str {
+fn pattern_for_var(canon: &str, last_char: Option<char>) -> &'static str {
+    let preceded_by_dot = matches!(last_char, Some('.'));
+    let preceded_by_dot_or_hyphen = matches!(last_char, Some('.') | Some('-'));
     match canon {
         "title" => r".+?",
         "year" => r"(?:19|20)\d{2}",
@@ -179,23 +286,27 @@ fn pattern_for_var(canon: &str, preceded_by_dot: bool) -> &'static str {
             r"(?i:4320p|3840x2160|2160p|4k|uhd|1440p|1920x1080|1080p|1080i|1280x720|720p|576p|480p)"
         }
         "resource_type" => {
-            r"(?i:(?:uhd[\s._-]*)?blu[\s._-]*ray(?:[\s._-]*remux)?|remux|bdrip|web[\s._-]*dl|webrip|hdtv|dvdrip|hq|rip)"
+            r"(?i:(?:uhd[\s._-]*)?blu[\s._-]*ray(?:[\s._-]*remux)?|bd[\s._-]*remux|remux|bd[\s._-]*rip|bdmv|web[\s._-]*dl|webrip|hdtv|tvrip|dvdrip|hq|rip)"
         }
         "video_codec" => {
-            r"(?i:av1|hevc|h\.?265|x265|avc|h\.?264|x264|vp9|vc-?1|10bit|8bit|12bit)(?:[\s._-]*(?i:10bit|8bit|12bit|hdr10\+?|hdr|dv|dovi))?"
+            r"(?i:av1|hevc(?:10)?|h\.?265|x265|avc|h\.?264|x264|vp9|vc-?1|ma10p|hi10p|10bit|8bit|12bit)(?:[\s._-]*(?i:10bit|8bit|12bit|hdr10\+?|hdr|dv|dovi))?"
         }
         "audio_codec" => {
-            r"(?i:truehd(?:[\s._-]*(?:7\.1|5\.1|2\.0))?(?:[\s._-]*atmos)?|dts[\s._-]*hd[\s._-]*ma|dts[\s._-]*x|ddp(?:[\s._-]*(?:7\.1|5\.1|2\.0))?(?:[\s._-]*atmos)?|e-?ac-?3|ac-?3|dd5\.1|flac|aac|opus|dts|lpcm|pcm)"
+            r"(?i:truehd(?:[\s._-]*(?:7\.1|5\.1|2\.0))?(?:[\s._-]*atmos)?|dts[\s._-]*hd[\s._-]*ma|dts[\s._-]*x|dd(?:p|\+)(?:[\s._-]*(?:7\.1|5\.1|2\.0))?(?:[\s._-]*atmos)?|e-?ac-?3|ac-?3|dd5\.1|[234]?flac(?:x[234])?|[234]?aac(?:x[234]|[\s._-]*2\.0)?|opus|dts|lpcm|pcm)"
         }
         "effect" => {
-            r"(?i:dolby[\s._-]*vision|dovi|dv|hdr10\+?|hlg|hdr|10bit|12bit|sdr)(?:[\s._-]*(?i:hdr10\+?|hdr|dv|dovi|10bit|12bit))?"
+            r"(?i:dolby[\s._-]*vision|dovi|dv|hdr10\+?|hlg|hdr|ma10p|hi10p|10bit|12bit|8bit|sdr)(?:[\s._-]*(?i:hdr10\+?|hdr|dv|dovi|10bit|12bit))?"
         }
-        "language" => {
-            r"(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|中字)(?:双语|双字|内封|内嵌|外挂|软字幕|硬字幕|字幕)?|(?i:chs&cht|chs_cht|jpsc|jptc|chs|cht|sc|tc|jpn)"
-        }
+        "language" => concat!(
+            r"(?:",
+            r"(?:内封|内嵌|外挂)(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|双语|中字)(?:双语|双字|多语|特效|官字|软字幕|硬字幕|字幕){0,2}",
+            r"|",
+            r"(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|中字)(?:双语|双字|多语|特效|官字|内封|内嵌|外挂|软字幕|硬字幕|字幕){0,3}",
+            r")|(?i:chs&cht|chs_cht|jpsc|jptc|chs|cht|sc|tc|jpn)"
+        ),
         "release_group" => {
-            if preceded_by_dot {
-                r"[^./\\\[\]()]{2,48}"
+            if preceded_by_dot_or_hyphen {
+                r"[^./\\\[\]()\s]{2,48}"
             } else {
                 r"[^/\\\[\]()]{2,48}"
             }
@@ -211,14 +322,80 @@ fn pattern_for_var(canon: &str, preceded_by_dot: bool) -> &'static str {
     }
 }
 
+fn is_pure_separator_literal(lit: &str) -> bool {
+    !lit.is_empty()
+        && lit
+            .chars()
+            .all(|c| c.is_whitespace() || matches!(c, '.' | '-' | '_'))
+}
+
+fn is_auto_optional_slot(canon: &str) -> bool {
+    matches!(
+        canon,
+        "video_format"
+            | "resource_type"
+            | "video_codec"
+            | "audio_codec"
+            | "effect"
+            | "language"
+            | "customization"
+            | "release_group"
+            | "episode_title"
+    )
+}
+
+fn emit_var_pattern(
+    canon: &'static str,
+    last_char: Option<char>,
+    used_groups: &mut HashSet<&'static str>,
+    out: &mut String,
+) {
+    let pat = pattern_for_var(canon, last_char);
+    if canon != "ignored" && used_groups.insert(canon) {
+        out.push_str(&format!("(?P<{}>{})", canon, pat));
+    } else {
+        out.push_str(&format!("(?:{})", pat));
+    }
+}
+
 fn emit_nodes(
     nodes: &[TemplateNode],
     used_groups: &mut HashSet<&'static str>,
     out: &mut String,
     last_char: &mut Option<char>,
+    inside_optional: bool,
 ) {
-    for node in nodes {
-        match node {
+    let mut i = 0usize;
+    while i < nodes.len() {
+        // When a non-anchor metadata slot is preceded by a pure separator literal (`.`, `-`, ` `)
+        // outside `{% if %}`, automatically make `<sep><slot>` optional so filenames missing that
+        // field still match the user's template instead of failing the whole regex.
+        if !inside_optional && i + 1 < nodes.len() {
+            if let (TemplateNode::Literal(sep), TemplateNode::Var(raw_name)) =
+                (&nodes[i], &nodes[i + 1])
+            {
+                let canon = canonical_var_key(raw_name).unwrap_or("ignored");
+                let followed_by_closing_bracket = matches!(
+                    nodes.get(i + 2),
+                    Some(TemplateNode::Literal(next_lit))
+                        if next_lit.starts_with(']') || next_lit.starts_with(')')
+                );
+                if is_pure_separator_literal(sep)
+                    && is_auto_optional_slot(canon)
+                    && !followed_by_closing_bracket
+                {
+                    let sep_last = sep.chars().last();
+                    out.push_str("(?:");
+                    out.push_str(&regex::escape(sep));
+                    emit_var_pattern(canon, sep_last, used_groups, out);
+                    out.push_str(")?");
+                    *last_char = None;
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        match &nodes[i] {
             TemplateNode::Literal(lit) => {
                 if let Some(c) = lit.chars().last() {
                     *last_char = Some(c);
@@ -227,44 +404,62 @@ fn emit_nodes(
             }
             TemplateNode::Var(raw_name) => {
                 let canon = canonical_var_key(raw_name).unwrap_or("ignored");
-                let preceded_by_dot = matches!(*last_char, Some('.'));
-                let pat = pattern_for_var(canon, preceded_by_dot);
-                if canon != "ignored" && used_groups.insert(canon) {
-                    out.push_str(&format!("(?P<{}>{})", canon, pat));
-                } else {
-                    out.push_str(&format!("(?:{})", pat));
-                }
+                emit_var_pattern(canon, *last_char, used_groups, out);
                 *last_char = None;
             }
             TemplateNode::Optional(children) => {
                 out.push_str("(?:");
                 let mut inner_last = *last_char;
-                emit_nodes(children, used_groups, out, &mut inner_last);
+                emit_nodes(children, used_groups, out, &mut inner_last, true);
                 out.push_str(")?");
             }
         }
+        i += 1;
     }
 }
 
-fn compile_filename_template(raw: &str) -> Option<Regex> {
-    let filename_tpl = extract_filename_template(raw);
-    if filename_tpl.is_empty() || filename_tpl.len() > MAX_TEMPLATE_LEN {
-        return None;
-    }
-    let nodes = parse_template_nodes(&filename_tpl);
+fn compile_filename_template_uncached(filename_tpl: &str) -> Option<Arc<Regex>> {
+    let nodes = parse_template_nodes(filename_tpl);
     if nodes.is_empty() {
         return None;
     }
     let mut used_groups = HashSet::new();
     let mut pattern = String::from("^");
     let mut last_char = None;
-    emit_nodes(&nodes, &mut used_groups, &mut pattern, &mut last_char);
+    emit_nodes(
+        &nodes,
+        &mut used_groups,
+        &mut pattern,
+        &mut last_char,
+        false,
+    );
     pattern.push('$');
 
     RegexBuilder::new(&pattern)
         .size_limit(MAX_COMPILED_REGEX_BYTES)
         .build()
         .ok()
+        .map(Arc::new)
+}
+
+fn compile_filename_template_with_cache(
+    cache: &Mutex<TemplateRegexCache>,
+    raw: &str,
+) -> Option<Arc<Regex>> {
+    let filename_tpl = extract_filename_template(raw);
+    if filename_tpl.is_empty() || filename_tpl.len() > MAX_TEMPLATE_LEN {
+        return None;
+    }
+    if let Some(cached) = cache.lock().get(&filename_tpl) {
+        return cached;
+    }
+    // Compile outside the cache lock so concurrent workers do not block each other.
+    let compiled = compile_filename_template_uncached(&filename_tpl);
+    cache.lock().insert(filename_tpl, compiled)
+}
+
+fn compile_filename_template(raw: &str) -> Option<Arc<Regex>> {
+    compile_filename_template_with_cache(template_regex_cache(), raw)
 }
 
 fn extract_stem(path_or_name: &str) -> &str {
@@ -273,11 +468,7 @@ fn extract_stem(path_or_name: &str) -> &str {
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(path_or_name.trim());
-    Path::new(file_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(file_name)
-        .trim()
+    strip_known_media_extension(file_name)
 }
 
 fn try_apply_template(
@@ -322,26 +513,112 @@ fn try_apply_template(
     }
 
     let raw_custom = cap_str("customization");
-    if !raw_custom.is_empty() {
+    let custom_specs = if !raw_custom.is_empty() {
+        let parsed = parse_specs_from_text(&raw_custom, false);
         if specs.language.is_empty() {
             let lang = extract_language_from_text(&raw_custom);
             if !lang.is_empty() {
                 specs.language = lang;
             }
         }
-        specs.merge_fallback(parse_specs_from_text(&raw_custom, false));
-    }
+        specs.merge_fallback(parsed.clone());
+        parsed
+    } else {
+        ParsedMediaSpecs::default()
+    };
 
-    let raw_group = cap_str("release_group");
-    if !raw_group.is_empty() {
+    let mut raw_group = cap_str("release_group");
+    if !raw_custom.is_empty()
+        && !raw_group.is_empty()
+        && custom_specs.is_empty()
+        && extract_language_from_text(&raw_custom).is_empty()
+    {
+        let joined = format!("{}-{}", raw_custom, raw_group);
+        if stem.ends_with(&joined)
+            && !is_non_group_token(&raw_custom)
+            && !is_non_group_token(&joined)
+        {
+            raw_group = joined;
+        }
+    }
+    if !raw_group.is_empty() && !is_non_group_token(&raw_group) {
         specs.release_group = raw_group;
     }
 
-    if specs.is_empty() && title.is_empty() {
+    if specs.is_empty() && year.is_empty() && season_episode.is_empty() {
         return None;
     }
 
     Some((specs, title, year, season_episode))
+}
+
+fn template_mentions_var(template: &str, expected: &str) -> bool {
+    let filename_tpl = extract_filename_template(template);
+    if filename_tpl.is_empty() {
+        return false;
+    }
+    fn walk(nodes: &[TemplateNode], expected: &str) -> bool {
+        nodes.iter().any(|n| match n {
+            TemplateNode::Var(raw) => canonical_var_key(raw) == Some(expected),
+            TemplateNode::Optional(children) => walk(children, expected),
+            TemplateNode::Literal(_) => false,
+        })
+    }
+    walk(&parse_template_nodes(&filename_tpl), expected)
+}
+
+/// Layer 2 anchor-guided template fallback: when a real filename has missing un-guarded fields or
+/// extra unmodeled tech tags (e.g. `.x265` not listed in the template), anchor on `SxxExx` or
+/// `(YYYY)` per the template's kind and let the span-residual parser extract specs and group from
+/// the post-anchor tail without splitting `-`/`.`/`@` inside `title` or `release_group`.
+fn try_anchor_guided_template(
+    template: &str,
+    stem: &str,
+) -> Option<(ParsedMediaSpecs, String, String, String)> {
+    static RE_SE: OnceLock<Regex> = OnceLock::new();
+    static RE_YEAR_PAREN: OnceLock<Regex> = OnceLock::new();
+
+    if template_mentions_var(template, "season_episode") {
+        let re_se = RE_SE.get_or_init(|| {
+            Regex::new(r"(?i)(?:^|[^a-z0-9])(s\d{1,2}e\d{1,4}(?:[-~]e?\d{1,4})?)(?:[^a-z0-9]|$)")
+                .unwrap()
+        });
+        if let Some(caps) = re_se.captures(stem) {
+            if let Some(m) = caps.get(1) {
+                let title = stem[..m.start()]
+                    .trim()
+                    .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '.' | '_'))
+                    .trim()
+                    .to_string();
+                let season_episode = m.as_str().to_ascii_uppercase();
+                let tail_with_anchor = &stem[m.start()..];
+                let specs = parse_specs_from_text(tail_with_anchor, true);
+                if !specs.is_empty() {
+                    return Some((specs, title, String::new(), season_episode));
+                }
+            }
+        }
+    }
+
+    if template_mentions_var(template, "year") {
+        let re_yr = RE_YEAR_PAREN.get_or_init(|| Regex::new(r"\(((?:19|20)\d{2})\)").unwrap());
+        if let Some(caps) = re_yr.captures(stem) {
+            if let (Some(full), Some(yr)) = (caps.get(0), caps.get(1)) {
+                let title = stem[..full.start()]
+                    .trim()
+                    .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '.' | '_'))
+                    .trim()
+                    .to_string();
+                let tail = stem[full.end()..].trim();
+                let specs = parse_specs_from_text(tail, true);
+                if !specs.is_empty() {
+                    return Some((specs, title, yr.as_str().to_string(), String::new()));
+                }
+            }
+        }
+    }
+
+    None
 }
 
 /// Parses media specs using configured MoviePilot/NEO rename templates first, then falls back
@@ -355,11 +632,16 @@ pub fn parse_media_specs_with_templates(
     let stem = extract_stem(path_or_name);
     let fallback_specs = parse_media_specs(path_or_name);
 
-    let prefer_tv = media_kind.eq_ignore_ascii_case("episode")
+    let prefer_tv = if media_kind.eq_ignore_ascii_case("movie") {
+        false
+    } else if media_kind.eq_ignore_ascii_case("episode")
         || media_kind.eq_ignore_ascii_case("series")
         || media_kind.eq_ignore_ascii_case("tv")
-        || stem.to_ascii_uppercase().contains("S0")
-        || stem.to_ascii_uppercase().contains("S1");
+    {
+        true
+    } else {
+        contains_season_episode_token(stem)
+    };
 
     let order: [(&str, &str); 2] = if prefer_tv {
         [
@@ -377,7 +659,9 @@ pub fn parse_media_specs_with_templates(
         if tpl.trim().is_empty() {
             continue;
         }
-        if let Some((mut specs, title, year, season_episode)) = try_apply_template(tpl, stem) {
+        if let Some((mut specs, title, year, season_episode)) =
+            try_apply_template(tpl, stem).or_else(|| try_anchor_guided_template(tpl, stem))
+        {
             specs.merge_fallback(fallback_specs.clone());
             let quality = specs.quality_label();
             let media_specs = specs.summary_line();
@@ -577,6 +861,17 @@ mod tests {
             Some("简繁内封 · 桜都字幕组")
         );
 
+        let rec_eff = make_rec(
+            "added",
+            "S01E11 · 1080p",
+            "被流放的开挂魔术师讴歌随心所欲第二人生 S01E11 1080p.简繁特效.Crunchyroll@Nest.mkv",
+        );
+        assert_eq!(
+            build_activity_release_summary(&rec_eff, P_SERVER_MOVIE_TPL, P_SERVER_TV_TPL)
+                .as_deref(),
+            Some("简繁特效 · Crunchyroll@Nest")
+        );
+
         // 2. Unconfigured MP templates: falls back to built-in regex parser
         let rec_fallback = make_rec(
             "added",
@@ -605,5 +900,223 @@ mod tests {
         // 5. Plain filename without recognizable specs returns None for frontend dedup fallback
         let rec_plain = make_rec("added", "", "extras.mkv");
         assert_eq!(build_activity_release_summary(&rec_plain, "", ""), None);
+    }
+
+    #[test]
+    fn test_compile_filename_template_reuses_cached_arc_handle() {
+        let first = compile_filename_template(P_SERVER_MOVIE_TPL).expect("valid movie template");
+        let second = compile_filename_template(P_SERVER_MOVIE_TPL).expect("cached movie template");
+        assert!(Arc::ptr_eq(&first, &second));
+
+        // Different directory prefix and whitespace normalize to the same cache key.
+        let variant = format!(
+            "  CustomDir/SubDir/{}  ",
+            extract_filename_template(P_SERVER_MOVIE_TPL)
+        );
+        let third = compile_filename_template(&variant).expect("normalized template hit");
+        assert!(Arc::ptr_eq(&first, &third));
+    }
+
+    #[test]
+    fn test_compile_filename_template_caches_negative_results() {
+        let cache = Mutex::new(TemplateRegexCache::new(TEMPLATE_REGEX_CACHE_CAP));
+
+        // Empty AST template produces None and is stored in the cache.
+        assert!(compile_filename_template_with_cache(&cache, "{{}}").is_none());
+        {
+            let guard = cache.lock();
+            assert_eq!(guard.entries.len(), 1);
+            assert!(matches!(guard.entries.get("{{}}"), Some(None)));
+        }
+        assert!(compile_filename_template_with_cache(&cache, "dir/{{}}{{fileExt}}").is_none());
+        assert_eq!(cache.lock().entries.len(), 1);
+
+        // Oversized compiled regex (> 256 KiB) also caches None.
+        let oversized_regex_tpl = "{{audioCodec}}".repeat(40);
+        assert!(oversized_regex_tpl.len() <= MAX_TEMPLATE_LEN);
+        assert!(compile_filename_template_with_cache(&cache, &oversized_regex_tpl).is_none());
+        {
+            let guard = cache.lock();
+            assert_eq!(guard.entries.len(), 2);
+            assert!(matches!(
+                guard.entries.get(&oversized_regex_tpl),
+                Some(None)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_compile_filename_template_evicts_at_64_entry_cap() {
+        let cache = Mutex::new(TemplateRegexCache::new(TEMPLATE_REGEX_CACHE_CAP));
+        let mut handles = Vec::with_capacity(TEMPLATE_REGEX_CACHE_CAP);
+
+        for i in 0..TEMPLATE_REGEX_CACHE_CAP {
+            let tpl = format!("{{{{title}}}} ({}) {{{{videoFormat}}}}{{{{fileExt}}}}", i);
+            let re = compile_filename_template_with_cache(&cache, &tpl).expect("compiled");
+            handles.push((tpl, re));
+        }
+        assert_eq!(cache.lock().entries.len(), TEMPLATE_REGEX_CACHE_CAP);
+        assert_eq!(cache.lock().order.len(), TEMPLATE_REGEX_CACHE_CAP);
+
+        // Access entry 0 so entry 1 becomes the least-recently-used key.
+        let refreshed_0 = compile_filename_template_with_cache(&cache, &handles[0].0)
+            .expect("entry 0 still cached");
+        assert!(Arc::ptr_eq(&handles[0].1, &refreshed_0));
+
+        // Inserting a 65th distinct template evicts entry 1 and keeps the cache capped at 64.
+        let extra_tpl = "{{title}} (extra) {{videoFormat}}{{fileExt}}";
+        assert!(compile_filename_template_with_cache(&cache, extra_tpl).is_some());
+        {
+            let guard = cache.lock();
+            assert_eq!(guard.entries.len(), TEMPLATE_REGEX_CACHE_CAP);
+            assert_eq!(guard.order.len(), TEMPLATE_REGEX_CACHE_CAP);
+            assert!(guard
+                .entries
+                .contains_key(&extract_filename_template(&handles[0].0)));
+            assert!(!guard
+                .entries
+                .contains_key(&extract_filename_template(&handles[1].0)));
+        }
+
+        // Recompiling the evicted entry produces a fresh Arc instance.
+        let recompiled_1 =
+            compile_filename_template_with_cache(&cache, &handles[1].0).expect("recompiled");
+        assert!(!Arc::ptr_eq(&handles[1].1, &recompiled_1));
+    }
+
+    #[test]
+    fn test_mp_template_preserves_extensionless_release_group_and_handles_jinja_edge_cases() {
+        let extensionless = parse_media_specs_with_templates(
+            "Dune Part Two (2024) 1080p.Moozzi2",
+            "movie",
+            P_SERVER_MOVIE_TPL,
+            P_SERVER_TV_TPL,
+        );
+        assert_eq!(extensionless.matched_by, "movie_template");
+        assert_eq!(extensionless.specs.resolution, "1080p");
+        assert_eq!(extensionless.specs.release_group, "Moozzi2");
+
+        let trim_tpl = "{{title}} ({{year}})/{{title | replace('/', '-')}} ({{year}}) {{- videoFormat -}}{%- if resourceType -%}.{{- resourceType -}}{%- endif -%}{%- if releaseGroup -%}.{{- releaseGroup -}}{%- endif -%}{{- fileExt -}}";
+        let trimmed = parse_media_specs_with_templates(
+            "Interstellar (2014) 2160p.WEB-DL.WiKi.mkv",
+            "movie",
+            trim_tpl,
+            "",
+        );
+        assert_eq!(trimmed.matched_by, "movie_template");
+        assert_eq!(trimmed.title, "Interstellar");
+        assert_eq!(trimmed.year, "2014");
+        assert_eq!(trimmed.specs.resolution, "2160p");
+        assert_eq!(trimmed.specs.source, "WEB-DL");
+        assert_eq!(trimmed.specs.release_group, "WiKi");
+
+        let movie_with_s1 = parse_media_specs_with_templates(
+            "MS08 Team S10 Special (2025) 1080p.Moozzi2.strm",
+            "movie",
+            P_SERVER_MOVIE_TPL,
+            "{{title}} {{videoFormat}}.{{releaseGroup}}{{fileExt}}",
+        );
+        assert_eq!(movie_with_s1.matched_by, "movie_template");
+        assert_eq!(movie_with_s1.specs.release_group, "Moozzi2");
+
+        let auto_movie = parse_media_specs_with_templates(
+            "Galaxy S10 Documentary (2025) 1080p.Moozzi2.strm",
+            "",
+            P_SERVER_MOVIE_TPL,
+            "{{title}} {{videoFormat}}.{{releaseGroup}}{{fileExt}}",
+        );
+        assert_eq!(auto_movie.matched_by, "movie_template");
+
+        let auto_tv = parse_media_specs_with_templates(
+            "药屋少女的呢喃 S01E59 1080p.WEB-DL.Baha.strm",
+            "",
+            P_SERVER_MOVIE_TPL,
+            P_SERVER_TV_TPL,
+        );
+        assert_eq!(auto_tv.matched_by, "tv_template");
+        assert_eq!(auto_tv.season_episode, "S01E59");
+    }
+
+    #[test]
+    fn test_mp_template_preserves_vcb_studio_across_dot_and_hyphen_templates() {
+        // Dot-style template with VCB-Studio.
+        let dot_res = parse_media_specs_with_templates(
+            "葬送的芙莉莲 S01E01 1080p.BDRip.简繁内封.VCB-Studio.mkv",
+            "episode",
+            P_SERVER_MOVIE_TPL,
+            P_SERVER_TV_TPL,
+        );
+        assert_eq!(dot_res.matched_by, "tv_template");
+        assert_eq!(dot_res.specs.resolution, "1080p");
+        assert_eq!(dot_res.specs.source, "BDRip");
+        assert_eq!(dot_res.specs.language, "简繁内封");
+        assert_eq!(dot_res.specs.release_group, "VCB-Studio");
+
+        // Classic hyphen template with customization + -releaseGroup must NOT split .VCB-Studio.
+        let custom_hyphen_tpl = "{{title}} ({{year}})/Season {{season}}/{{title}} {{season_episode}}{% if videoFormat %} {{videoFormat}}{% endif %}{% if customization %}.{{customization}}{% endif %}{% if releaseGroup %}-{{releaseGroup}}{% endif %}{{fileExt}}";
+        let merged_res = parse_media_specs_with_templates(
+            "葬送的芙莉莲 S01E01 1080p.VCB-Studio.mkv",
+            "episode",
+            "",
+            custom_hyphen_tpl,
+        );
+        assert_eq!(merged_res.specs.resolution, "1080p");
+        assert_eq!(merged_res.specs.release_group, "VCB-Studio");
+
+        // Extra unmodeled tech tags (.x265.10bit) still match tv_template via anchor-guided layer.
+        let extra_tags_res = parse_media_specs_with_templates(
+            "葬送的芙莉莲 S01E01 1080p.x265.10bit.VCB-Studio.mkv",
+            "episode",
+            "",
+            P_SERVER_TV_TPL,
+        );
+        assert_eq!(extra_tags_res.matched_by, "tv_template");
+        assert_eq!(extra_tags_res.title, "葬送的芙莉莲");
+        assert_eq!(extra_tags_res.season_episode, "S01E01");
+        assert_eq!(extra_tags_res.specs.video_codec, "HEVC");
+        assert_eq!(extra_tags_res.specs.bit_depth, "10bit");
+        assert_eq!(extra_tags_res.specs.release_group, "VCB-Studio");
+
+        // Missing un-guarded videoFormat in template still matches cleanly.
+        let missing_res = parse_media_specs_with_templates(
+            "药屋少女的呢喃 S03E10.简繁日内封.VCB-Studio.mkv",
+            "episode",
+            "",
+            P_SERVER_TV_TPL,
+        );
+        assert_eq!(missing_res.matched_by, "tv_template");
+        assert_eq!(missing_res.season_episode, "S03E10");
+        assert_eq!(missing_res.specs.language, "简繁日内封");
+        assert_eq!(missing_res.specs.release_group, "VCB-Studio");
+
+        // Unguarded multi-field template with omitted middle fields & hyphenated title/group.
+        let unguarded_tpl = "{{title}} - {{season_episode}} - {{videoFormat}}.{{resourceType}}.{{videoCodec}}.{{audioCodec}}-{{releaseGroup}}{{fileExt}}";
+        let omitted_mid = parse_media_specs_with_templates(
+            "Re:Zero - Starting Life - S01E01 - 1080p.x265-VCB-Studio.mkv",
+            "episode",
+            "",
+            unguarded_tpl,
+        );
+        assert_eq!(omitted_mid.matched_by, "tv_template");
+        assert_eq!(omitted_mid.title, "Re:Zero - Starting Life");
+        assert_eq!(omitted_mid.season_episode, "S01E01");
+        assert_eq!(omitted_mid.specs.resolution, "1080p");
+        assert_eq!(omitted_mid.specs.video_codec, "HEVC");
+        assert_eq!(omitted_mid.specs.release_group, "VCB-Studio");
+    }
+
+    #[test]
+    fn test_anchor_guided_movie_tail_with_leading_space_preserves_release_group() {
+        let res = try_anchor_guided_template(
+            P_SERVER_MOVIE_TPL,
+            "Interstellar (2014) 2160p.WEB-DL.x265.VCB-Studio",
+        )
+        .expect("anchor-guided movie match");
+        assert_eq!(res.1, "Interstellar");
+        assert_eq!(res.2, "2014");
+        assert_eq!(res.0.resolution, "2160p");
+        assert_eq!(res.0.source, "WEB-DL");
+        assert_eq!(res.0.video_codec, "HEVC");
+        assert_eq!(res.0.release_group, "VCB-Studio");
     }
 }

@@ -47,7 +47,7 @@ describe('LiveLogsToolbar', () => {
       onClearBuffer,
     } = renderToolbar();
 
-    expect(screen.getByRole('heading', { level: 2, name: '运行日志' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: '运行日志' })).toBeInTheDocument();
     expect(screen.getByText('10 条')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /锁定滚动/ })).not.toBeInTheDocument();
 
@@ -248,20 +248,32 @@ describe('LiveLogsToolbar', () => {
 
     for (const item of [copyItem, exportItem, clearItem]) {
       expect(item).not.toHaveClass('outline-none');
+      expect(item).not.toHaveClass('focus:outline-none');
+      expect(item).toHaveClass('focus-visible:outline-offset-[-2px]');
       expect(item).toHaveClass('max-lg:min-h-[44px]');
     }
+    expect(copyItem).toHaveFocus();
     expect(copyItem).toHaveClass(
       'data-[highlighted]:bg-surface-info',
       'data-[highlighted]:text-ink-info'
     );
+    expect(copyItem).not.toHaveClass('focus-visible:outline-focus-ring-danger');
     expect(exportItem).toHaveClass(
       'data-[highlighted]:bg-surface-info',
       'data-[highlighted]:text-ink-info'
     );
+    expect(exportItem).not.toHaveClass('focus-visible:outline-focus-ring-danger');
     expect(clearItem).toHaveClass(
       'data-[highlighted]:bg-surface-danger',
       'focus-visible:outline-focus-ring-danger'
     );
+
+    await user.keyboard('{ArrowDown}');
+    expect(exportItem).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(clearItem).toHaveFocus();
+    await user.keyboard('{ArrowUp}{ArrowUp}');
+    expect(copyItem).toHaveFocus();
 
     const toolbarAxe = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
@@ -321,7 +333,7 @@ describe('LiveLogsToolbar', () => {
       onChangeRuntimeLogLevel: vi.fn(),
     });
 
-    const heading = screen.getByRole('heading', { level: 2, name: '运行日志' });
+    const heading = screen.getByRole('heading', { level: 1, name: '运行日志' });
     expect(heading.parentElement).toHaveClass('flex-wrap');
 
     const reconnectBtn = screen.getByRole('button', { name: /重新连接/ });

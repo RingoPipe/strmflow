@@ -119,7 +119,7 @@ flowchart LR
 
 | 通道 | 标签 | 说明 |
 | :--- | :--- | :--- |
-| **稳定版** | `:latest`、`:0.2.0`、`:0.2` | 来自 `main` 正式发版 Tag（生产推荐） |
+| **稳定版** | `:latest`、`:0.3.3`、`:0.3` | 来自 `main` 正式发版 Tag（生产推荐） |
 | **测试版** | `:dev`、`:dev-<sha>` | 来自 `dev` 分支通过全量 CI 后的最新预览构建 |
 
 ```yaml
@@ -164,12 +164,13 @@ docker run -d \
 
 启动后访问 `http://<服务器IP>:8686` 即可进入控制台。更多环境变量（`PUID`/`PGID`、`STRMFLOW_ADMIN_PASSWORD`、`STRMFLOW_METRICS_*`、`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` 等）请参阅 [USAGE.md](USAGE.md)。
 
-### 方式二：单文件二进制直接运行（Linux / Windows）
+### 方式二：单文件二进制直接运行（Linux / Windows / macOS）
 
-前往 [GitHub Releases](https://github.com/RingoPipe/strmflow/releases) 下载对应平台压缩包及 `SHA256SUMS.txt`（已静态内嵌前端资源与 SQLite，开箱即用）：
+前往 [GitHub Releases](https://github.com/RingoPipe/strmflow/releases) 下载对应平台压缩包（`linux-amd64`、`linux-arm64`、`windows-amd64`、`macos-arm64`、`macos-amd64`）及 `SHA256SUMS.txt`（已静态内嵌前端资源与 SQLite，开箱即用）：
 
 ```bash
-# Linux x86_64
+# Linux / macOS
+chmod +x ./strmflow
 ./strmflow --listen 0.0.0.0:8686 --data-dir ./data --log-level info
 ```
 
@@ -205,7 +206,7 @@ cargo build --release --locked
 
 ## 分支规范与贡献指南
 
-- **`main`**：稳定发布分支，仅合并经 `dev` 验证通过的版本并打 `v*` Tag 自动触发双平台二进制与双架构 Docker 发布。
+- **`main`**：稳定发布分支，仅合并经 `dev` 验证通过的版本并打 `v*` Tag 自动触发五平台二进制（`linux-amd64`、`linux-arm64`、`windows-amd64`、`macos-arm64`、`macos-amd64`）与双架构 Docker 发布。
 - **`dev`**：默认开发与测试分支，所有功能开发与 Pull Request 请统一提交至 **`dev`**，并遵循 [CONTRIBUTING.md](CONTRIBUTING.md) 中的 Conventional Commits 与注释规范。
 
 ---

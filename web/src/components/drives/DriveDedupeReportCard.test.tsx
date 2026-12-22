@@ -83,8 +83,9 @@ describe('DriveDedupeReportCard', () => {
     expect(screen.getByText('真实执行结果报告')).toBeInTheDocument();
     expect(screen.getByText('耗时 1580ms · 剩余重名组 0')).toBeInTheDocument();
 
-    expect(screen.getByText('• 403 Forbidden: readonly file')).toBeInTheDocument();
-    expect(screen.getByText('• Rate limit exceeded')).toBeInTheDocument();
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('403 Forbidden: readonly file');
+    expect(alert).toHaveTextContent('Rate limit exceeded');
 
     expect(screen.getByText('合并目录')).toBeInTheDocument();
     expect(screen.getByText('/Movies/Sci-Fi')).toBeInTheDocument();

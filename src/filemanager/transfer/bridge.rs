@@ -1,3 +1,6 @@
+use super::super::blocking::{
+    check_blocking_fs_cancelled, run_blocking_fs_cancellable, BlockingFsTier,
+};
 use super::super::security::{collect_allowed_local_roots, resolve_allowed_target_path_with_roots};
 use super::super::types::{FmOpResult, FmTransferReq};
 use super::super::{ensure_cloud_node_belongs_to_drive, validate_cloud_id};
@@ -5,6 +8,7 @@ pub(super) use super::bridge_upload::transfer_local_to_cloud;
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::models::{CloudNode, DriveRecord, GoogleAccount};
+use crate::path_utils::sanitize_local_segment;
 use crate::strm::ScopedRootValidator;
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
@@ -19,8 +23,14 @@ struct PendingFmDownload {
     dir_idx: Option<usize>,
 }
 
+struct DirDownloadSummary {
+    name: String,
+    succeeded: usize,
+    failed: usize,
+}
+
 struct DownloadPlan {
-    dir_summaries: Vec<(String, usize)>,
+    dir_summaries: Vec<DirDownloadSummary>,
     jobs: Vec<PendingFmDownload>,
     plan_failed: usize,
     plan_errors: Vec<String>,
@@ -97,20 +107,25 @@ fn plan_folder_download_jobs(
     allowed_roots: &[PathBuf],
     plan: &mut DownloadPlan,
 ) -> Result<()> {
-    let folder_seg = Database::sanitize_drive_segment(&node.name);
+    let drive_folder_seg = Database::sanitize_drive_segment(&node.name);
+    let folder_seg = sanitize_local_segment(&drive_folder_seg);
     let Some(folder_dst) =
         resolve_safe_download_target(dst_validator, &folder_seg, "目录", &node.id, plan)
     else {
         return Ok(());
     };
-    std::fs::create_dir_all(&folder_dst)?;
+    crate::path_utils::create_dir_all_inheriting_perms(&folder_dst)?;
     let mut folder_validator = ScopedRootValidator::with_guards(
         &folder_dst,
         Some(allowed_roots.to_vec()),
         data_dir.map(Path::to_path_buf),
     )?;
     let d_idx = plan.dir_summaries.len();
-    plan.dir_summaries.push((node.name.clone(), 0));
+    plan.dir_summaries.push(DirDownloadSummary {
+        name: node.name.clone(),
+        succeeded: 0,
+        failed: 0,
+    });
     let mut added = 0usize;
     for (child, rel) in sub {
         if child.is_dir {
@@ -124,10 +139,13 @@ fn plan_folder_download_jobs(
         let Some(target) =
             resolve_safe_download_target(&mut folder_validator, &rel, "文件", &child.id, plan)
         else {
+            if let Some(summary) = plan.dir_summaries.get_mut(d_idx) {
+                summary.failed += 1;
+            }
             continue;
         };
         if let Some(p) = target.parent() {
-            let _ = std::fs::create_dir_all(p);
+            let _ = crate::path_utils::create_dir_all_inheriting_perms(p);
         }
         plan.jobs.push(PendingFmDownload {
             file_id: child.id,
@@ -149,61 +167,68 @@ async fn plan_cloud_download_jobs(
 ) -> Result<DownloadPlan> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let coord_plan = coord.clone();
-    tokio::task::spawn_blocking(move || -> Result<DownloadPlan> {
-        let dst_dir = resolve_allowed_target_path_with_roots(
-            &coord_plan,
-            dst_path_raw.trim(),
-            &allowed_roots,
-        )?;
-        std::fs::create_dir_all(&dst_dir)?;
-        let data_dir = coord_plan.db.data_dir().map(Path::to_path_buf);
-        let mut dst_validator = ScopedRootValidator::with_guards(
-            &dst_dir,
-            Some(allowed_roots.clone()),
-            data_dir.clone(),
-        )?;
+    run_blocking_fs_cancellable(
+        coord,
+        BlockingFsTier::Bulk,
+        "下载目标准备",
+        move |cancel| -> Result<DownloadPlan> {
+            check_blocking_fs_cancelled(&cancel, "下载目标准备")?;
+            let dst_dir = resolve_allowed_target_path_with_roots(
+                &coord_plan,
+                dst_path_raw.trim(),
+                &allowed_roots,
+            )?;
+            crate::path_utils::create_dir_all_inheriting_perms(&dst_dir)?;
+            let data_dir = coord_plan.db.data_dir().map(Path::to_path_buf);
+            let mut dst_validator = ScopedRootValidator::with_guards(
+                &dst_dir,
+                Some(allowed_roots.clone()),
+                data_dir.clone(),
+            )?;
 
-        let mut plan = DownloadPlan {
-            dir_summaries: Vec::new(),
-            jobs: Vec::new(),
-            plan_failed: missing_count,
-            plan_errors: Vec::new(),
-        };
-
-        for (node, sub) in fetched_items {
-            if node.is_dir {
-                plan_folder_download_jobs(
-                    &mut dst_validator,
-                    data_dir.as_deref(),
-                    node,
-                    sub,
-                    &allowed_roots,
-                    &mut plan,
-                )?;
-                continue;
-            }
-            let file_seg = Database::sanitize_drive_segment(&node.name);
-            let Some(target) = resolve_safe_download_target(
-                &mut dst_validator,
-                &file_seg,
-                "文件",
-                &node.id,
-                &mut plan,
-            ) else {
-                continue;
+            let mut plan = DownloadPlan {
+                dir_summaries: Vec::new(),
+                jobs: Vec::new(),
+                plan_failed: missing_count,
+                plan_errors: Vec::new(),
             };
-            plan.jobs.push(PendingFmDownload {
-                file_id: node.id,
-                name: node.name,
-                size: node.size,
-                target,
-                dir_idx: None,
-            });
-        }
-        Ok(plan)
-    })
+
+            for (node, sub) in fetched_items {
+                check_blocking_fs_cancelled(&cancel, "下载目标准备")?;
+                if node.is_dir {
+                    plan_folder_download_jobs(
+                        &mut dst_validator,
+                        data_dir.as_deref(),
+                        node,
+                        sub,
+                        &allowed_roots,
+                        &mut plan,
+                    )?;
+                    continue;
+                }
+                let drive_file_seg = Database::sanitize_drive_segment(&node.name);
+                let file_seg = sanitize_local_segment(&drive_file_seg);
+                let Some(target) = resolve_safe_download_target(
+                    &mut dst_validator,
+                    &file_seg,
+                    "文件",
+                    &node.id,
+                    &mut plan,
+                ) else {
+                    continue;
+                };
+                plan.jobs.push(PendingFmDownload {
+                    file_id: node.id,
+                    name: node.name,
+                    size: node.size,
+                    target,
+                    dir_idx: None,
+                });
+            }
+            Ok(plan)
+        },
+    )
     .await
-    .map_err(|e| anyhow!("下载目标准备任务异常: {}", e))?
 }
 
 pub(super) fn effective_download_streams(
@@ -225,7 +250,7 @@ async fn execute_cloud_download_jobs(
     src_acc: &GoogleAccount,
     base_dl_streams: usize,
     jobs: Vec<PendingFmDownload>,
-    dir_summaries: &mut [(String, usize)],
+    dir_summaries: &mut [DirDownloadSummary],
     out: &mut FmOpResult,
 ) -> Result<()> {
     if jobs.is_empty() {
@@ -241,7 +266,8 @@ async fn execute_cloud_download_jobs(
         let coord_c = coord.clone();
         let drv_c = src_drive.clone();
         let acc_c = src_acc.clone();
-        handles.push(tokio::spawn(async move {
+        let dir_idx = job.dir_idx;
+        let handle = tokio::spawn(async move {
             let _permit = permit;
             match coord_c
                 .download_cloud_file_to_path(&drv_c, &acc_c, &job.file_id, &job.target)
@@ -250,13 +276,14 @@ async fn execute_cloud_download_jobs(
                 Ok(_) => Ok((job.name, job.dir_idx)),
                 Err(e) => Err((job.name, job.dir_idx, e.to_string())),
             }
-        }));
+        });
+        handles.push((dir_idx, handle));
     }
-    for h in handles {
+    for (dir_idx, h) in handles {
         match h.await {
             Ok(Ok((name, Some(d_idx)))) => {
                 if let Some(entry) = dir_summaries.get_mut(d_idx) {
-                    entry.1 += 1;
+                    entry.succeeded += 1;
                 }
                 let _ = name;
             }
@@ -264,7 +291,11 @@ async fn execute_cloud_download_jobs(
                 out.succeeded += 1;
                 out.messages.push(format!("已下载 {}", name));
             }
-            Ok(Err((name, Some(_), err))) => {
+            Ok(Err((name, Some(d_idx), err))) => {
+                if let Some(entry) = dir_summaries.get_mut(d_idx) {
+                    entry.failed += 1;
+                }
+                out.failed += 1;
                 out.errors.push(format!("下载 '{}' 失败: {}", name, err));
             }
             Ok(Err((name, None, err))) => {
@@ -272,6 +303,11 @@ async fn execute_cloud_download_jobs(
                 out.errors.push(format!("下载 '{}' 失败: {}", name, err));
             }
             Err(e) => {
+                if let Some(d_idx) = dir_idx {
+                    if let Some(entry) = dir_summaries.get_mut(d_idx) {
+                        entry.failed += 1;
+                    }
+                }
                 out.failed += 1;
                 out.errors.push(format!("下载任务异常: {}", e));
             }
@@ -308,10 +344,14 @@ pub(super) async fn transfer_cloud_to_local(
     )
     .await?;
 
-    for (dname, cnt) in plan.dir_summaries {
-        out.succeeded += 1;
-        out.messages
-            .push(format!("已下载目录 {} ({} 文件)", dname, cnt));
+    for summary in plan.dir_summaries {
+        if summary.failed == 0 {
+            out.succeeded += 1;
+            out.messages.push(format!(
+                "已下载目录 {} ({} 文件)",
+                summary.name, summary.succeeded
+            ));
+        }
     }
     Ok(out)
 }

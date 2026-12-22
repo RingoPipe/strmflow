@@ -484,6 +484,203 @@ async fn test_workflow_webhook_async_returns_429_when_permits_exhausted() {
 }
 
 #[tokio::test]
+async fn test_workflow_webhook_sync_returns_429_when_permits_exhausted_and_restores_permit() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg = AppConfig::default();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    assert!(
+        Arc::ptr_eq(
+            &state.workflow_webhook_semaphore,
+            &state.coord.workflow_semaphore()
+        ),
+        "API state must share SyncCoordinator's workflow semaphore"
+    );
+
+    let wf = WorkflowDefinition {
+        id: "wf-sync-rate-limit-test".into(),
+        name: "Sync Rate Limit Test".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-sync-secret".into(),
+        nodes: vec![],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state
+        .coord
+        .db
+        .upsert_workflow(&wf)
+        .await
+        .expect("insert workflow");
+
+    let held_permits = state
+        .coord
+        .workflow_semaphore()
+        .acquire_many_owned(WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY as u32)
+        .await
+        .expect("acquire all workflow permits");
+
+    let mut app = build_router(state.clone());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-sync-rate-limit-test/trigger?token=wf-sync-secret")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build sync workflow webhook request");
+    let resp = tower::Service::call(&mut app, req)
+        .await
+        .expect("sync workflow webhook call");
+    assert_eq!(
+        resp.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "default sync workflow webhook must return 429 when all permits are busy"
+    );
+
+    drop(held_permits);
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-sync-rate-limit-test/trigger?token=wf-sync-secret")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build second sync workflow webhook request");
+    let resp2 = tower::Service::call(&mut app, req2)
+        .await
+        .expect("second sync workflow webhook call");
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let body2 = read_json_body(resp2).await;
+    assert_eq!(body2["workflow_id"], "wf-sync-rate-limit-test");
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        "sync workflow webhook must release its permit after completion"
+    );
+}
+
+#[tokio::test]
+async fn test_manual_workflow_run_sync_and_async_enforce_semaphore_and_restore_permits() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let wf = WorkflowDefinition {
+        id: "wf-manual-rate-limit-test".into(),
+        name: "Manual Rate Limit Test".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-manual-secret".into(),
+        nodes: vec![WorkflowNode {
+            id: "n-manual".into(),
+            kind: "trigger_manual".into(),
+            label: "Manual".into(),
+            x: 0.0,
+            y: 0.0,
+            config: json!({}),
+            on_error: WorkflowErrorPolicy::Stop,
+        }],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state
+        .coord
+        .db
+        .upsert_workflow(&wf)
+        .await
+        .expect("insert workflow");
+
+    let mut app = build_router(state.clone());
+
+    let held_permits = state
+        .coord
+        .workflow_semaphore()
+        .acquire_many_owned(WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY as u32)
+        .await
+        .expect("acquire all workflow permits");
+
+    let sync_busy_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-manual-rate-limit-test/run")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build sync manual run request");
+    let sync_busy_resp = tower::Service::call(&mut app, sync_busy_req)
+        .await
+        .expect("sync manual run call");
+    assert_eq!(
+        sync_busy_resp.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "sync manual workflow run must return 429 when all permits are busy"
+    );
+
+    let async_busy_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-manual-rate-limit-test/run")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"async":true}"#))
+        .expect("build async manual run request");
+    let async_busy_resp = tower::Service::call(&mut app, async_busy_req)
+        .await
+        .expect("async manual run call");
+    assert_eq!(
+        async_busy_resp.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "async manual workflow run must return 429 when all permits are busy"
+    );
+
+    drop(held_permits);
+
+    let sync_ok_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-manual-rate-limit-test/run")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build sync manual run request after release");
+    let sync_ok_resp = tower::Service::call(&mut app, sync_ok_req)
+        .await
+        .expect("sync manual run call after release");
+    assert_eq!(sync_ok_resp.status(), StatusCode::OK);
+    let sync_body = read_json_body(sync_ok_resp).await;
+    assert_eq!(sync_body["workflow_id"], "wf-manual-rate-limit-test");
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        "sync manual workflow run must release its permit after completion"
+    );
+
+    let async_ok_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-manual-rate-limit-test/run")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"async":true}"#))
+        .expect("build async manual run request after release");
+    let async_ok_resp = tower::Service::call(&mut app, async_ok_req)
+        .await
+        .expect("async manual run call after release");
+    assert_eq!(async_ok_resp.status(), StatusCode::OK);
+    let async_body = read_json_body(async_ok_resp).await;
+    assert_eq!(async_body["status"], "running");
+
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(5))
+            .await,
+        "async manual workflow task should finish cleanly"
+    );
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        "async manual workflow run must release its permit after background completion"
+    );
+}
+
+#[tokio::test]
 async fn test_workflow_webhook_token_validation() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = AppConfig::default();
@@ -836,6 +1033,7 @@ async fn test_manual_workflow_run_async_executes_in_background() {
     let app = build_router(state.clone());
 
     let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -852,6 +1050,11 @@ async fn test_manual_workflow_run_async_executes_in_background() {
     let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let rec: WorkflowRunRecord = serde_json::from_slice(&body).unwrap();
     assert_eq!(rec.status, "running");
+    assert!(
+        uuid::Uuid::parse_str(&rec.id).is_ok(),
+        "returned async run id should be a valid UUID, got {}",
+        rec.id
+    );
 
     assert!(
         state
@@ -860,12 +1063,753 @@ async fn test_manual_workflow_run_async_executes_in_background() {
             .await,
         "background manual workflow task should finish cleanly"
     );
+    let runs_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/workflows/wf-manual-async/runs")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(runs_resp.status(), StatusCode::OK);
+    let runs_body = to_bytes(runs_resp.into_body(), usize::MAX).await.unwrap();
+    let runs: Vec<WorkflowRunRecord> = serde_json::from_slice(&runs_body).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "success");
+    assert_eq!(
+        runs[0].id, rec.id,
+        "persisted run ID must match the run ID returned by the async manual trigger"
+    );
+}
+
+#[tokio::test]
+async fn test_manual_workflow_run_async_prevalidation_and_conflict_guards() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let now = Utc::now();
+
+    // Cyclic DAG persisted directly in DB must be rejected with HTTP 400 before spawning.
+    let cyclic_wf = WorkflowDefinition {
+        id: "wf-manual-cyclic".into(),
+        name: "Cyclic WF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-cyclic-secret".into(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n-a".into(),
+                kind: "trigger_manual".into(),
+                label: "Node A".into(),
+                x: 0.0,
+                y: 0.0,
+                config: serde_json::json!({}),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n-b".into(),
+                kind: "delay".into(),
+                label: "Node B".into(),
+                x: 100.0,
+                y: 0.0,
+                config: serde_json::json!({ "seconds": 0.05 }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+        ],
+        edges: vec![
+            WorkflowEdge {
+                id: "e-ab".into(),
+                source: "n-a".into(),
+                source_port: "out".into(),
+                target: "n-b".into(),
+            },
+            WorkflowEdge {
+                id: "e-ba".into(),
+                source: "n-b".into(),
+                source_port: "out".into(),
+                target: "n-a".into(),
+            },
+        ],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&cyclic_wf).await.unwrap();
+
+    // Valid slow workflow for duplicate-run 409 and semaphore 429 checks.
+    let slow_wf = WorkflowDefinition {
+        id: "wf-manual-slow".into(),
+        name: "Slow Manual WF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-slow-secret".into(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n-manual".into(),
+                kind: "trigger_manual".into(),
+                label: "Manual".into(),
+                x: 0.0,
+                y: 0.0,
+                config: serde_json::json!({}),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n-delay".into(),
+                kind: "delay".into(),
+                label: "Delay".into(),
+                x: 100.0,
+                y: 0.0,
+                config: serde_json::json!({ "seconds": 0.2 }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+        ],
+        edges: vec![WorkflowEdge {
+            id: "e1".into(),
+            source: "n-manual".into(),
+            source_port: "out".into(),
+            target: "n-delay".into(),
+        }],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&slow_wf).await.unwrap();
+
+    let app = build_router(state.clone());
+
+    // Invalid cyclic DAG returns HTTP 400 and spawns no background task.
+    let cyclic_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-manual-cyclic/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cyclic_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY
+    );
+    assert!(
+        state
+            .coord
+            .try_reserve_workflow_run("wf-manual-cyclic")
+            .is_some(),
+        "invalid DAG rejection must not retain running lock"
+    );
+
+    // Exhausted semaphore returns HTTP 429 and leaves the per-workflow running lock free.
+    let held_permits = state
+        .workflow_webhook_semaphore
+        .clone()
+        .acquire_many_owned(WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY as u32)
+        .await
+        .unwrap();
+    let busy_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-manual-slow/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(busy_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        state
+            .coord
+            .try_reserve_workflow_run("wf-manual-slow")
+            .is_some(),
+        "429 rejection must leave per-workflow running lock released"
+    );
+    drop(held_permits);
+
+    // Starting the slow workflow succeeds with 200; immediate duplicate returns 409 without interrupting active run.
+    let first_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-manual-slow/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first_resp.status(), StatusCode::OK);
+    let first_body = read_json_body(first_resp).await;
+    let first_run_id = first_body["id"].as_str().unwrap().to_string();
+
+    let dup_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-manual-slow/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY - 1,
+        "409 conflict must release its own permit while keeping the active run's permit"
+    );
+
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(3))
+            .await,
+        "active slow manual workflow should finish cleanly"
+    );
+    assert_eq!(
+        state.workflow_webhook_semaphore.available_permits(),
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY
+    );
     let runs = state
         .coord
         .db
-        .list_workflow_runs("wf-manual-async", 10)
+        .list_workflow_runs("wf-manual-slow", 10)
         .await
         .unwrap();
     assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, first_run_id);
     assert_eq!(runs[0].status, "success");
+    assert!(
+        state
+            .coord
+            .try_reserve_workflow_run("wf-manual-slow")
+            .is_some(),
+        "running lock must be released after background workflow completes"
+    );
+}
+
+#[tokio::test]
+async fn test_manual_workflow_run_async_persists_running_record_before_response() {
+    use axum::body::to_bytes;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let now = Utc::now();
+    let wf = WorkflowDefinition {
+        id: "wf-async-immediate".into(),
+        name: "Async Immediate Persist".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-async-immediate-secret".into(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n-manual".into(),
+                kind: "trigger_manual".into(),
+                label: "Manual".into(),
+                x: 0.0,
+                y: 0.0,
+                config: json!({}),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n-delay".into(),
+                kind: "delay".into(),
+                label: "Slow Delay".into(),
+                x: 100.0,
+                y: 0.0,
+                config: json!({ "seconds": 30 }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+        ],
+        edges: vec![WorkflowEdge {
+            id: "e1".into(),
+            source: "n-manual".into(),
+            source_port: "out".into(),
+            target: "n-delay".into(),
+        }],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&wf).await.unwrap();
+    let app = build_router(state.clone());
+
+    let run_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-async-immediate/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(run_resp.status(), StatusCode::OK);
+    let run_body = to_bytes(run_resp.into_body(), usize::MAX).await.unwrap();
+    let started: WorkflowRunRecord = serde_json::from_slice(&run_body).unwrap();
+    assert_eq!(started.status, "running");
+
+    // Immediately query GET /api/workflows/:id/runs before the background task completes.
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/workflows/wf-async-immediate/runs")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_body = to_bytes(list_resp.into_body(), usize::MAX).await.unwrap();
+    let runs: Vec<WorkflowRunRecord> = serde_json::from_slice(&list_body).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, started.id);
+    assert_eq!(runs[0].status, "running");
+
+    // Wait until the spawned workflow registers its active job before cancelling,
+    // so single-threaded test scheduling cannot miss cancellation and block on the 30s delay.
+    let cancel_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while state.coord.cancel_all_active_jobs() == 0 && tokio::time::Instant::now() < cancel_deadline
+    {
+        let still_running = state
+            .coord
+            .db
+            .list_workflow_runs("wf-async-immediate", 5)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.status == "running");
+        if !still_running && !state.coord.has_active_work() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(3))
+            .await
+    );
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_workflow_update_and_rotate_token_preserve_status_and_reject_deleted() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let now = Utc::now();
+    let initial_last_run = now - chrono::Duration::seconds(5);
+    let wf = WorkflowDefinition {
+        id: "wf-atomic-meta".into(),
+        name: "Atomic Metadata WF".into(),
+        description: "v0".into(),
+        enabled: true,
+        webhook_token: "initial-secret-token".into(),
+        nodes: vec![WorkflowNode {
+            id: "n-manual".into(),
+            kind: "trigger_manual".into(),
+            label: "Manual".into(),
+            x: 0.0,
+            y: 0.0,
+            config: json!({}),
+            on_error: WorkflowErrorPolicy::Stop,
+        }],
+        edges: vec![],
+        created_at: now,
+        updated_at: now,
+        last_run_at: Some(initial_last_run),
+        last_status: "success: initial".into(),
+    };
+    state.coord.db.upsert_workflow(&wf).await.unwrap();
+    let app = build_router(state.clone());
+
+    // PUT with stale empty last_run_at/last_status must preserve DB status fields.
+    let mut stale_payload = wf.clone();
+    stale_payload.description = "v1".into();
+    stale_payload.webhook_token.clear();
+    stale_payload.last_run_at = None;
+    stale_payload.last_status.clear();
+    let put_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/workflows/wf-atomic-meta")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&stale_payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    let saved = state
+        .coord
+        .db
+        .get_workflow("wf-atomic-meta")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.description, "v1");
+    assert_eq!(saved.webhook_token, "initial-secret-token");
+    assert_eq!(saved.last_run_at, Some(initial_last_run));
+    assert_eq!(saved.last_status, "success: initial");
+
+    // Run concurrent finalize_workflow_run, PUT updates, and rotate-token calls.
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
+    let app_put = app.clone();
+    let b_put = Arc::clone(&barrier);
+    let put_wf = stale_payload.clone();
+    let h_put = tokio::spawn(async move {
+        b_put.wait().await;
+        for i in 0..8 {
+            let mut body_wf = put_wf.clone();
+            body_wf.description = format!("concurrent-{i}");
+            let resp = app_put
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri("/api/workflows/wf-atomic-meta")
+                        .header("content-type", "application/json")
+                        .body(Body::from(serde_json::to_vec(&body_wf).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+    });
+
+    let app_rot = app.clone();
+    let b_rot = Arc::clone(&barrier);
+    let h_rot = tokio::spawn(async move {
+        b_rot.wait().await;
+        for _ in 0..8 {
+            let resp = app_rot
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/workflows/wf-atomic-meta/rotate-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+    });
+
+    let db_fin = state.coord.db.clone();
+    let b_fin = Arc::clone(&barrier);
+    let h_fin = tokio::spawn(async move {
+        b_fin.wait().await;
+        for i in 0..8 {
+            let rec = WorkflowRunRecord {
+                id: format!("run-conc-{i}"),
+                workflow_id: "wf-atomic-meta".into(),
+                workflow_name: "Atomic Metadata WF".into(),
+                trigger_source: "ManualRun".into(),
+                status: "success".into(),
+                started_at: Utc::now(),
+                duration_ms: 5,
+                node_runs: Vec::new(),
+                summary: format!("run-{i}"),
+            };
+            assert!(db_fin
+                .finalize_workflow_run(&rec, Utc::now(), &format!("success: run-{i}"))
+                .await
+                .unwrap());
+        }
+    });
+
+    h_put.await.unwrap();
+    h_rot.await.unwrap();
+    h_fin.await.unwrap();
+
+    let after = state
+        .coord
+        .db
+        .get_workflow("wf-atomic-meta")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after.last_run_at.is_some());
+    assert!(after.last_status.starts_with("success: run-"));
+    assert!(!after.webhook_token.trim().is_empty());
+    assert_ne!(after.webhook_token, "initial-secret-token");
+
+    // Deleting the workflow must prevent PUT and rotate-token from resurrecting it.
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/workflows/wf-atomic-meta")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+
+    let put_deleted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/workflows/wf-atomic-meta")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&stale_payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_deleted.status(), StatusCode::NOT_FOUND);
+
+    let rot_deleted = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-atomic-meta/rotate-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rot_deleted.status(), StatusCode::NOT_FOUND);
+    assert!(state
+        .coord
+        .db
+        .get_workflow("wf-atomic-meta")
+        .await
+        .unwrap()
+        .is_none());
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_delete_workflow_cancels_active_run_and_leaves_zero_orphaned_runs() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let now = Utc::now();
+    let wf = WorkflowDefinition {
+        id: "wf-delete-active".into(),
+        name: "Delete Active WF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-delete-active-secret".into(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n-manual".into(),
+                kind: "trigger_manual".into(),
+                label: "Manual".into(),
+                x: 0.0,
+                y: 0.0,
+                config: json!({}),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n-delay".into(),
+                kind: "delay".into(),
+                label: "Long Delay".into(),
+                x: 100.0,
+                y: 0.0,
+                config: json!({ "seconds": 60 }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+        ],
+        edges: vec![WorkflowEdge {
+            id: "e1".into(),
+            source: "n-manual".into(),
+            source_port: "out".into(),
+            target: "n-delay".into(),
+        }],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&wf).await.unwrap();
+    let app = build_router(state.clone());
+
+    let run_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-delete-active/run")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"async":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(run_resp.status(), StatusCode::OK);
+
+    // Wait until the workflow registers its active job before deleting it.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while state
+            .coord
+            .find_active_job_id("workflow", "wf-delete-active")
+            .is_none()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("active workflow job should be registered");
+
+    let del_resp = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/workflows/wf-delete-active")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(3))
+            .await,
+        "deleting an active workflow must cancel its in-flight job promptly"
+    );
+    assert!(state
+        .coord
+        .db
+        .get_workflow("wf-delete-active")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        state
+            .coord
+            .db
+            .list_workflow_runs("wf-delete-active", 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "deleting an active workflow must leave zero orphaned workflow_runs rows"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_async_manual_run_finalizes_prepersisted_row_on_startup_error() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let now = Utc::now();
+    let wf = WorkflowDefinition {
+        id: "wf-async-startup-err".into(),
+        name: "Async Startup Err".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "tok-startup-err".into(),
+        nodes: vec![WorkflowNode {
+            id: "n-manual".into(),
+            kind: "trigger_manual".into(),
+            label: "Manual".into(),
+            x: 0.0,
+            y: 0.0,
+            config: json!({}),
+            on_error: WorkflowErrorPolicy::Stop,
+        }],
+        edges: vec![],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&wf).await.unwrap();
+
+    // Register a conflicting active job so try_begin_unique_job fails inside the spawned task.
+    let _blocking_job = state.coord.begin_job(
+        "workflow",
+        "wf-async-startup-err",
+        "Async Startup Err",
+        "工作流执行",
+        "simulated collision",
+    );
+
+    let app = build_router(state.clone());
+    let run_resp = tower::ServiceExt::oneshot(
+        app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/workflows/wf-async-startup-err/run")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"async":true}"#))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(run_resp.status(), StatusCode::OK);
+    let body = read_json_body(run_resp).await;
+    let run_id = body["id"].as_str().expect("run id").to_string();
+
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(3))
+            .await,
+        "background workflow task should finish promptly"
+    );
+
+    let runs = state
+        .coord
+        .db
+        .list_workflow_runs("wf-async-startup-err", 10)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, run_id);
+    assert_eq!(
+        runs[0].status, "failed",
+        "pre-persisted running row must be finalized as failed instead of lingering as running"
+    );
+    assert!(runs[0].summary.contains("后台启动失败"));
+
+    state.coord.shutdown_log_writer().await;
 }

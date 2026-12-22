@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { installFetchRouter, makeConfig, makeTask, makeWorkflow } from '../test/fixtures';
+import { fetchMock } from '../test/setup';
 import { accountsApi } from './accounts';
 import { authApi } from './auth';
 import { drivesApi } from './drives';
@@ -52,6 +53,24 @@ describe('domain API modules', () => {
       read_only_lock: true,
       auto_add_team_drives: true,
     });
+  });
+
+  it('accountsApi forwards AbortSignal for audit, pool test/probe, and SA drive checks', async () => {
+    installFetchRouter({}, () => ({ ok: true }));
+    const controller = new AbortController();
+
+    await accountsApi.auditAccounts('pool-1', { signal: controller.signal });
+    await accountsApi.testPoolAccounts('pool-1', { signal: controller.signal });
+    await accountsApi.probePoolRoles('pool-1', 'drv-1', { signal: controller.signal });
+    await accountsApi.checkSaProvisionDrives(
+      { drive_admin_account_id: 'acc-1', drive_ids: ['drv-1'] },
+      { signal: controller.signal }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect((init as RequestInit | undefined)?.signal).toBe(controller.signal);
+    }
   });
 
   it('drivesApi builds pullTree calibration params, encodes browseTree parentId, and forces startDriveDedupe dry_run=false', async () => {
@@ -135,6 +154,98 @@ describe('domain API modules', () => {
     expect(calls[5].body.delete_source).toBe(true);
   });
 
+  it('fileManagerApi builds fmDownloadUrl query strings and posts fmPrepareArchive payloads', async () => {
+    const calls = installFetchRouter({}, () => ({
+      token: 'tok-9',
+      download_url: '/api/fm/download-archive/tok-9',
+      filename: 'bundle.zip',
+      format: 'zip_store',
+      file_count: 2,
+      total_bytes: 1024,
+    }));
+
+    expect(fileManagerApi.fmDownloadUrl({ medium: 'local', item_id: '/data/a b.mkv' })).toBe(
+      '/api/fm/download?medium=local&item_id=%2Fdata%2Fa+b.mkv'
+    );
+    expect(
+      fileManagerApi.fmDownloadUrl({ medium: 'gdrive', drive_id: 'drv-1', item_id: 'node-42' })
+    ).toBe('/api/fm/download?medium=gdrive&item_id=node-42&drive_id=drv-1');
+
+    const res = await fileManagerApi.fmPrepareArchive({
+      medium: 'local',
+      item_ids: ['f1', 'f2'],
+      format: 'zip_store',
+    });
+    await fileManagerApi.fmPrepareArchive({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      item_ids: ['n1'],
+      format: 'tar_gz',
+      archive_name: 'custom-export',
+    });
+
+    expect(res.download_url).toBe('/api/fm/download-archive/tok-9');
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST /api/fm/download-archive/prepare',
+      'POST /api/fm/download-archive/prepare',
+    ]);
+    expect(calls[0].body).toEqual({
+      medium: 'local',
+      item_ids: ['f1', 'f2'],
+      format: 'zip_store',
+    });
+    expect(calls[1].body).toEqual({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      item_ids: ['n1'],
+      format: 'tar_gz',
+      archive_name: 'custom-export',
+    });
+  });
+
+  it('fileManagerApi forwards AbortSignal for fmBatchRenamePreview and fmLocalOrganize', async () => {
+    installFetchRouter({}, () => []);
+
+    const previewController = new AbortController();
+    await fileManagerApi.fmBatchRenamePreview(
+      {
+        medium: 'local',
+        drive_id: '',
+        items: [{ id: 'f1', name: 'a.mkv', is_dir: false, parent_id: '/data' }],
+        rule: { mode: 'episode' },
+      },
+      { signal: previewController.signal }
+    );
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/fm/batch-rename/preview',
+      expect.objectContaining({
+        method: 'POST',
+        signal: previewController.signal,
+      })
+    );
+
+    const organizeController = new AbortController();
+    await fileManagerApi.fmLocalOrganize(
+      {
+        root_path: '/data/strm',
+        dry_run: true,
+        clean_empty_dirs: true,
+        clean_orphan_metas: true,
+        clean_zero_files: true,
+      },
+      { signal: organizeController.signal }
+    );
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/fm/local-organize',
+      expect.objectContaining({
+        method: 'POST',
+        signal: organizeController.signal,
+      })
+    );
+  });
+
   it('tasksApi, workflowsApi, integrationsApi, logsApi, and authApi send expected methods and default payloads', async () => {
     const calls = installFetchRouter({}, () => ({ ok: true }));
 
@@ -201,5 +312,31 @@ describe('domain API modules', () => {
       async: true,
     });
     expect(calls[7].body.action).toBe('create');
+  });
+
+  it('authApi.getDashboardMedia sanitizes limit to positive finite integers only', async () => {
+    const calls = installFetchRouter({}, () => ({ ok: true }));
+
+    await authApi.getDashboardMedia();
+    await authApi.getDashboardMedia({ includeEmby: false, limit: 50 });
+    await authApi.getDashboardMedia({ force: true, limit: 12.9 });
+    await authApi.getDashboardMedia({ limit: 0 });
+    await authApi.getDashboardMedia({ limit: -5 });
+    await authApi.getDashboardMedia({ limit: 0.7 });
+    await authApi.getDashboardMedia({ limit: Number.NaN });
+    await authApi.getDashboardMedia({ limit: Number.POSITIVE_INFINITY });
+    await authApi.getDashboardMedia({ limit: Number.NEGATIVE_INFINITY });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media?include_emby=false&limit=50',
+      'GET /api/dashboard/media?force=true&limit=12',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+    ]);
   });
 });

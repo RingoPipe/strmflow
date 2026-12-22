@@ -20,6 +20,7 @@ pub struct TimeShard {
     pub start_iso: Option<String>,
     pub end_iso: Option<String>,
     pub depth: u8,
+    pub retry_count: u8,
 }
 
 impl TimeShard {
@@ -36,6 +37,7 @@ impl TimeShard {
             start_iso: start_ts.map(Self::fmt_ts),
             end_iso: end_ts.map(Self::fmt_ts),
             depth,
+            retry_count: 0,
         }
     }
 }
@@ -422,6 +424,11 @@ impl GoogleDriveHub {
                 {
                     return Ok(ShardPullOutcome::Completed(out, Some(sub_shards)));
                 }
+            }
+            match self.sleep_list_delay(Some(abort_ctx)).await {
+                Some(AbortReason::UserCancelled) => return Ok(ShardPullOutcome::Cancelled),
+                Some(AbortReason::PeerAborted) => return Ok(ShardPullOutcome::PeerAborted),
+                None => {}
             }
         }
         Ok(ShardPullOutcome::Completed(out, None))

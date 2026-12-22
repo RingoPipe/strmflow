@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import axe from 'axe-core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SystemSettingsPanel } from './system-settings';
 import { ConfirmProvider } from './UiPrimitives';
 import type { AppConfig } from '../types';
@@ -41,7 +42,12 @@ function renderSettings(options?: {
 }
 
 describe('SystemSettingsPanel', () => {
-  it('renders auth section, toggles SSL fields, regenerates API token, and saves changes', async () => {
+  afterEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('renders auth section, toggles domain restriction, regenerates API token, and saves changes', async () => {
     const user = userEvent.setup();
     const { notify, onSaveConfig } = renderSettings();
 
@@ -49,17 +55,14 @@ describe('SystemSettingsPanel', () => {
     const saveBtn = screen.getByRole('button', { name: /保存当前设置/ });
     expect(saveBtn).toBeDisabled();
 
-    // SSL certificate fields are hidden until SSL is enabled
+    // Unimplemented built-in SSL controls are omitted
+    expect(screen.queryByText('启用内置 SSL')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('SSL 证书路径')).not.toBeInTheDocument();
 
     const switches = screen.getAllByRole('switch');
-    // Switches in auth section: 登录密码鉴权 (0), 限制域名访问 (1), 启用内置 SSL (2)
-    await user.click(switches[2]);
-    expect(screen.getByLabelText('SSL 证书路径')).toBeInTheDocument();
-    expect(screen.getByLabelText('SSL 私钥路径')).toBeInTheDocument();
-
-    await user.type(screen.getByLabelText('SSL 证书路径'), '/certs/fullchain.pem');
-    await user.type(screen.getByLabelText('SSL 私钥路径'), '/certs/privkey.pem');
+    expect(switches).toHaveLength(2);
+    // Switches in auth section: 登录密码鉴权 (0), 限制域名访问 (1)
+    await user.click(switches[1]);
 
     // Regenerate API Bearer Token
     await user.click(screen.getByRole('button', { name: '重新生成' }));
@@ -73,9 +76,7 @@ describe('SystemSettingsPanel', () => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
     const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
-    expect(saved.server.ssl_enabled).toBe(true);
-    expect(saved.server.ssl_cert_path).toBe('/certs/fullchain.pem');
-    expect(saved.server.ssl_key_path).toBe('/certs/privkey.pem');
+    expect(saved.server.restrict_to_domain).toBe(true);
     expect(saved.auth.api_token.length).toBeGreaterThan(0);
     expect(notify).toHaveBeenCalledWith('success', '系统设置已保存');
     expect(saveBtn).toBeDisabled();
@@ -133,6 +134,30 @@ describe('SystemSettingsPanel', () => {
       expect(notify).toHaveBeenCalledWith('error', '保存超时');
     });
     // Still dirty so user does not lose edits
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+  });
+
+  it('blocks saving when admin username is empty or whitespace and shows an error toast', async () => {
+    const user = userEvent.setup();
+    const { notify, onSaveConfig } = renderSettings();
+
+    const adminInput = screen.getByLabelText('管理员账号');
+    expect(adminInput).toBeRequired();
+
+    await user.clear(adminInput);
+    const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
+
+    expect(onSaveConfig).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('error', '管理员账号不能为空');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+
+    notify.mockClear();
+    await user.type(adminInput, '   ');
+    await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
+
+    expect(onSaveConfig).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('error', '管理员账号不能为空');
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
   });
 
@@ -270,17 +295,17 @@ describe('SystemSettingsPanel', () => {
     const { onSaveConfig } = renderSettings();
 
     const defaultCobaltRadio = screen.getByRole('radio', { name: /翡翠阶梯流/ });
-    expect(defaultCobaltRadio).toHaveAttribute('aria-checked', 'true');
+    expect(defaultCobaltRadio).toBeChecked();
 
     const splitRadio = screen.getByRole('radio', { name: /负空间双折 S/ });
-    expect(splitRadio).toHaveAttribute('aria-checked', 'false');
+    expect(splitRadio).not.toBeChecked();
     await user.click(splitRadio);
-    expect(splitRadio).toHaveAttribute('aria-checked', 'true');
+    expect(splitRadio).toBeChecked();
 
     const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
     await user.click(within(stickyBar).getByRole('button', { name: '放弃修改' }));
-    expect(splitRadio).toHaveAttribute('aria-checked', 'false');
-    expect(defaultCobaltRadio).toHaveAttribute('aria-checked', 'true');
+    expect(splitRadio).not.toBeChecked();
+    expect(defaultCobaltRadio).toBeChecked();
 
     const loopRadio = screen.getByRole('radio', { name: /几何双折环/ });
     await user.click(loopRadio);
@@ -292,5 +317,98 @@ describe('SystemSettingsPanel', () => {
     });
     const savedArg = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(savedArg.server.brand_icon).toBe('monochrome-loop');
+  });
+
+  it('renders semantic nav landmark, updates aria-current on click and custom event, exposes sr-only unsaved status, and passes axe', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'GET /api/system/update/status': () => ({
+        current_version: '0.3.3',
+        current_commit: 'abc1234',
+        current_channel: 'stable',
+        effective_channel: 'stable',
+        capability: 'docker_socket',
+        can_self_update: true,
+        in_docker: true,
+        container_image: 'ghcr.io/ringopipe/strmflow:latest',
+        target_image: 'ghcr.io/ringopipe/strmflow:latest',
+        compose_drift_warning: null,
+        pinned_tag_warning: null,
+        manual_command: null,
+        applying: false,
+        last_error: null,
+        latest: null,
+      }),
+    });
+
+    const { container } = renderSettings();
+
+    const nav = screen.getByRole('navigation', { name: '系统设置分组' });
+    expect(nav.tagName).toBe('NAV');
+
+    const authBtn = within(nav).getByRole('button', { name: '常规与访问鉴权' });
+    const networkBtn = within(nav).getByRole('button', { name: '网络代理与限流' });
+    const loggingBtn = within(nav).getByRole('button', { name: '日志文件策略' });
+
+    expect(authBtn).toHaveClass('relative');
+    expect(authBtn).toHaveAttribute('aria-current', 'page');
+    expect(networkBtn).not.toHaveAttribute('aria-current');
+    expect(loggingBtn).not.toHaveAttribute('aria-current');
+
+    // Modify a field in the auth section to trigger the dirty indicator
+    const usernameInput = screen.getByLabelText('管理员账号');
+    await user.type(usernameInput, '_edited');
+
+    const dirtyAuthBtn = within(nav).getByRole('button', {
+      name: '常规与访问鉴权 （有未保存的修改）',
+    });
+    expect(dirtyAuthBtn).toHaveAttribute('aria-current', 'page');
+    const srOnlyMarker = within(dirtyAuthBtn).getByText('（有未保存的修改）');
+    expect(srOnlyMarker).toHaveClass('sr-only');
+    const decorativeDot = dirtyAuthBtn.querySelector('[aria-hidden="true"]');
+    expect(decorativeDot).toBeInTheDocument();
+
+    // Switch section via click
+    await user.click(networkBtn);
+    expect(networkBtn).toHaveAttribute('aria-current', 'page');
+    expect(dirtyAuthBtn).not.toHaveAttribute('aria-current');
+
+    // Switch section via custom window event
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('strmflow:open-settings-section', { detail: 'logging' })
+      );
+    });
+    expect(loggingBtn).toHaveAttribute('aria-current', 'page');
+    expect(networkBtn).not.toHaveAttribute('aria-current');
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
+
+  it('remounts an animate-tab-enter section wrapper on section switch while preserving unsaved draft state', async () => {
+    const user = userEvent.setup();
+    const { container } = renderSettings();
+
+    const adminInput = screen.getByLabelText('管理员账号');
+    await user.clear(adminInput);
+    await user.type(adminInput, 'draft_admin');
+
+    const initialWrapper = container.querySelector('.animate-tab-enter');
+    expect(initialWrapper).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /网络代理与限流/ }));
+    const networkWrapper = container.querySelector('.animate-tab-enter');
+    expect(networkWrapper).not.toBeNull();
+    expect(networkWrapper).not.toBe(initialWrapper);
+
+    await user.click(screen.getByRole('button', { name: /常规与访问鉴权/ }));
+    const returnedWrapper = container.querySelector('.animate-tab-enter');
+    expect(returnedWrapper).not.toBeNull();
+    expect(returnedWrapper).not.toBe(networkWrapper);
+    expect(screen.getByLabelText('管理员账号')).toHaveValue('draft_admin');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
   });
 });

@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../../types';
 import { ConfirmProvider } from '../../UiPrimitives';
@@ -346,5 +347,143 @@ describe('TasksListTable', () => {
     await waitFor(() => {
       expect(props.notify).toHaveBeenCalledWith('error', '删除任务失败');
     });
+  });
+
+  it('exposes local run actions and counts per-mapping local mount tasks accurately', async () => {
+    const user = userEvent.setup();
+    const pureLocalPerMapping = makeTask({
+      id: 'task-local-map',
+      name: 'Per-Mapping Local',
+      drive_id: '',
+      local_mount_root: '',
+      folder_mappings: [
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: '',
+          strm_sub_dir: 'movies',
+          local_mount_path: '/mnt/rclone/movies',
+        },
+      ],
+    });
+    const driveBackedPerMapping = makeTask({
+      id: 'task-drive-map',
+      name: 'Per-Mapping Hybrid',
+      drive_id: 'drv-1',
+      local_mount_root: '   ',
+      folder_mappings: [
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: 'f1',
+          strm_sub_dir: 'movies',
+          local_mount_path: '',
+        },
+        {
+          cloud_path: '/TV',
+          cloud_folder_id: 'f2',
+          strm_sub_dir: 'tv',
+          local_mount_path: '/mnt/rclone/tv',
+        },
+      ],
+    });
+    const cloudOnlyWhitespace = makeTask({
+      id: 'task-cloud-only',
+      name: 'Cloud Only Whitespace',
+      drive_id: 'drv-1',
+      local_mount_root: '  ',
+      folder_mappings: [
+        {
+          cloud_path: '/Anime',
+          cloud_folder_id: 'f3',
+          strm_sub_dir: 'anime',
+          local_mount_path: '   ',
+        },
+      ],
+    });
+
+    const tasks = [pureLocalPerMapping, driveBackedPerMapping, cloudOnlyWhitespace];
+    const { props } = renderTable({ tasks, filtered: tasks });
+
+    const localMetricLabel = screen.getByText('挂载直扫任务');
+    const localMetricCell = localMetricLabel.parentElement?.parentElement;
+    expect(localMetricCell).not.toBeNull();
+    expect(within(localMetricCell as HTMLElement).getByText('2')).toBeInTheDocument();
+    expect(within(localMetricCell as HTMLElement).getByText('云盘任务 1')).toBeInTheDocument();
+
+    const pureLocalRow = screen.getByText('Per-Mapping Local').closest('tr');
+    expect(pureLocalRow).not.toBeNull();
+    await user.click(within(pureLocalRow as HTMLElement).getByRole('button', { name: '扫本地' }));
+    expect(props.onRunTask).toHaveBeenLastCalledWith(pureLocalPerMapping, 'full_local', false);
+
+    await user.click(screen.getByRole('button', { name: '更多任务操作：Per-Mapping Local' }));
+    expect(screen.queryByRole('menuitem', { name: '扫描本地挂载目录' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('menuitem', { name: '增量同步（拉取最新变更）' })
+    ).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('menuitem', { name: '演练：扫描本地目录' }));
+    expect(props.onRunTask).toHaveBeenLastCalledWith(pureLocalPerMapping, 'full_local', true);
+
+    const hybridRow = screen.getByText('Per-Mapping Hybrid').closest('tr');
+    expect(hybridRow).not.toBeNull();
+    expect(
+      within(hybridRow as HTMLElement).getByRole('button', { name: '树同步' })
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '更多任务操作：Per-Mapping Hybrid' }));
+    await user.click(await screen.findByRole('menuitem', { name: '扫描本地挂载目录' }));
+    expect(props.onRunTask).toHaveBeenLastCalledWith(driveBackedPerMapping, 'full_local', false);
+
+    await user.click(screen.getByRole('button', { name: '更多任务操作：Per-Mapping Hybrid' }));
+    await user.click(await screen.findByRole('menuitem', { name: '演练：扫描本地目录' }));
+    expect(props.onRunTask).toHaveBeenLastCalledWith(driveBackedPerMapping, 'full_local', true);
+
+    await user.click(screen.getByRole('button', { name: '更多任务操作：Cloud Only Whitespace' }));
+    expect(
+      await screen.findByRole('menuitem', { name: '增量同步（拉取最新变更）' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '扫描本地挂载目录' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '演练：扫描本地目录' })).not.toBeInTheDocument();
+  });
+
+  it('announces filtered task counts and zero-match state via pre-mounted LiveStatus without moving focus', async () => {
+    vi.useFakeTimers();
+    try {
+      const t1 = makeTask({ id: 't1', name: 'Movies Sync', enabled: true });
+      const t2 = makeTask({ id: 't2', name: 'Shows Sync', enabled: false });
+      const { container, rerender, props } = renderTable({ tasks: [t1, t2], filtered: [t1, t2] });
+
+      const liveRegion = screen.getByRole('status');
+      expect(liveRegion).toHaveAttribute('aria-live', 'polite');
+      expect(liveRegion).toHaveAttribute('aria-atomic', 'true');
+      expect(liveRegion).toHaveTextContent('');
+
+      const searchInput = screen.getByLabelText('搜索任务名或输出路径');
+      searchInput.focus();
+      expect(document.activeElement).toBe(searchInput);
+
+      rerender(
+        <ConfirmProvider>
+          <TasksListTable {...props} filtered={[t1]} kw="Movies" />
+        </ConfirmProvider>
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      expect(liveRegion).toHaveTextContent('当前显示 1 个同步任务');
+      expect(document.activeElement).toBe(searchInput);
+
+      rerender(
+        <ConfirmProvider>
+          <TasksListTable {...props} filtered={[]} kw="Missing" />
+        </ConfirmProvider>
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      expect(liveRegion).toHaveTextContent('暂无匹配的同步任务');
+      expect(document.activeElement).toBe(searchInput);
+
+      vi.useRealTimers();
+      const results = await axe.run(container, {
+        rules: { 'color-contrast': { enabled: false } },
+      });
+      expect(results.violations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

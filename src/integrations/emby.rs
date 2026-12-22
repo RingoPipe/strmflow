@@ -12,17 +12,21 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::emby_dashboard::{
-    fetch_cached_image_url, parse_virtual_folders, proxy_emby_image_variant, MAX_EMBY_POSTER_BYTES,
+    fetch_cached_image_url, fetch_cached_image_url_unlocked, get_poster_fetch_lock,
+    parse_virtual_folders, proxy_emby_image_variant, MAX_EMBY_POSTER_BYTES,
 };
 use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
 use super::http::{
-    join_url, normalize_base_url, send_measured, validate_target_url, IntegrationTarget,
+    drain_and_discard, join_url, normalize_base_url, outcome_for_body_error, read_bounded_json,
+    read_bounded_text, send_measured_deferred, validate_target_url, IntegrationOutcome,
+    IntegrationTarget, PendingMeasurement, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
+    MAX_JSON_RESPONSE_BYTES,
 };
-use super::mapping::apply_prefix_rules;
+use super::mapping::{apply_prefix_rules, reverse_apply_prefix_rules_with_score};
 use super::notifications::EmbyMediaNotifyCard;
 use super::IntegrationDispatcher;
 
@@ -31,6 +35,25 @@ const MAX_CONCURRENT_EMBY_DEEP_REFRESHES: usize = 4;
 const MAX_CONCURRENT_EMBY_ITEM_REFRESHES: usize = 4;
 const MAX_DEFERRED_SUBTITLE_RECHECK_ITEMS: usize = 64;
 const DEFERRED_SUBTITLE_RECHECK_DELAY: Duration = Duration::from_secs(30);
+const EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES: usize = 64;
+const EMBY_LIBRARY_FOLDERS_CACHE_TTL: Duration = Duration::from_secs(60);
+const DEFAULT_LOCAL_COVER_TIMEOUT: Duration = Duration::from_secs(2);
+const EMBY_POST_TIMEOUT: Duration = Duration::from_secs(20);
+const EMBY_ITEMS_QUERY_TIMEOUT: Duration = Duration::from_secs(20);
+const EMBY_SYNC_MEDIA_INFO_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct EmbyLibraryFoldersKey {
+    pub(super) server_id: String,
+    pub(super) base_host: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedEmbyLibraryFolders {
+    pub(super) selectable: Option<Vec<(String, String)>>,
+    pub(super) virtual_folders: Option<Vec<(String, String)>>,
+    pub(super) cached_at: Instant,
+}
 
 const EXTERNAL_SUBTITLE_EXTS: &[&str] = &["ass", "srt", "ssa", "sup", "vtt", "sub", "idx"];
 
@@ -52,6 +75,7 @@ pub struct EmbyTestResult {
 
 pub(super) struct EmbyClient<'a> {
     dispatcher: &'a IntegrationDispatcher,
+    server_id: &'a str,
     base: &'a str,
     api_key: &'a str,
 }
@@ -63,6 +87,7 @@ impl<'a> EmbyClient<'a> {
     ) -> Self {
         Self {
             dispatcher,
+            server_id: srv.id.trim(),
             base: normalize_base_url(&srv.host),
             api_key: srv.api_key.trim(),
         }
@@ -83,7 +108,7 @@ impl<'a> EmbyClient<'a> {
         path: &str,
         extra_query: &[(&str, &str)],
         timeout: Option<Duration>,
-    ) -> Result<reqwest::Response> {
+    ) -> Result<(reqwest::Response, Option<PendingMeasurement>)> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
@@ -96,7 +121,7 @@ impl<'a> EmbyClient<'a> {
         if let Some(t) = timeout {
             req = req.timeout(t);
         }
-        Ok(send_measured(IntegrationTarget::Emby, req)
+        Ok(send_measured_deferred(IntegrationTarget::Emby, req)
             .await
             .map_err(|e| e.without_url())?)
     }
@@ -107,21 +132,40 @@ impl<'a> EmbyClient<'a> {
         extra_query: &[(&str, &str)],
         timeout: Duration,
     ) -> Option<T> {
-        let resp = self.get(path, extra_query, Some(timeout)).await.ok()?;
-        resp.status()
-            .is_success()
-            .then_some(resp)?
-            .json()
-            .await
-            .ok()
+        let (resp, mut pending_metric) = self.get(path, extra_query, Some(timeout)).await.ok()?;
+        if !resp.status().is_success() {
+            drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+            return None;
+        }
+        match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
+            Ok(val) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(IntegrationOutcome::Success);
+                }
+                Some(val)
+            }
+            Err(err) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(outcome_for_body_error(&err));
+                }
+                tracing::warn!(
+                    server_id = %self.server_id,
+                    path = %path,
+                    error = %err,
+                    "Emby JSON response read or parse failed"
+                );
+                None
+            }
+        }
     }
 
     pub(super) async fn post_json(
         &self,
         path: &str,
         body: &serde_json::Value,
-    ) -> Result<reqwest::Response> {
-        self.post_json_with_query(path, &[], body).await
+        timeout: Duration,
+    ) -> Result<(reqwest::Response, Option<PendingMeasurement>)> {
+        self.post_json_with_query(path, &[], body, timeout).await
     }
 
     pub(super) async fn post_json_with_query(
@@ -129,18 +173,20 @@ impl<'a> EmbyClient<'a> {
         path: &str,
         extra_query: &[(&str, &str)],
         body: &serde_json::Value,
-    ) -> Result<reqwest::Response> {
+        timeout: Duration,
+    ) -> Result<(reqwest::Response, Option<PendingMeasurement>)> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
             .lan_client
             .post(&url)
+            .timeout(timeout)
             .query(&[("api_key", self.api_key)]);
         if !extra_query.is_empty() {
             req = req.query(extra_query);
         }
         req = req.json(body);
-        Ok(send_measured(IntegrationTarget::Emby, req)
+        Ok(send_measured_deferred(IntegrationTarget::Emby, req)
             .await
             .map_err(|e| e.without_url())?)
     }
@@ -149,17 +195,19 @@ impl<'a> EmbyClient<'a> {
         &self,
         path: &str,
         extra_query: &[(&str, &str)],
-    ) -> Result<reqwest::Response> {
+        timeout: Duration,
+    ) -> Result<(reqwest::Response, Option<PendingMeasurement>)> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
             .lan_client
             .post(&url)
+            .timeout(timeout)
             .query(&[("api_key", self.api_key)]);
         if !extra_query.is_empty() {
             req = req.query(extra_query);
         }
-        Ok(send_measured(IntegrationTarget::Emby, req)
+        Ok(send_measured_deferred(IntegrationTarget::Emby, req)
             .await
             .map_err(|e| e.without_url())?)
     }
@@ -173,12 +221,14 @@ pub(super) async fn test_emby_server(
     if client.base.is_empty() || client.api_key.is_empty() {
         bail!("请先填写 Emby 地址与 API Key");
     }
-    let info_resp = client
+    let (info_resp, mut info_pending) = client
         .get("/emby/System/Info", &[], Some(Duration::from_secs(15)))
         .await?;
     let info_status = info_resp.status();
     if !info_status.is_success() {
-        let txt = info_resp.text().await.unwrap_or_default();
+        let txt = read_bounded_text(info_resp, MAX_CONTROL_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         tracing::warn!(
             server_name = %srv.name,
             status = info_status.as_u16(),
@@ -187,7 +237,21 @@ pub(super) async fn test_emby_server(
         );
         bail!("连接 Emby 失败 (HTTP {})", info_status.as_u16());
     }
-    let info: serde_json::Value = info_resp.json().await.map_err(|e| e.without_url())?;
+    let info: serde_json::Value = match read_bounded_json(info_resp, MAX_JSON_RESPONSE_BYTES).await
+    {
+        Ok(val) => {
+            if let Some(m) = info_pending.take() {
+                m.record(IntegrationOutcome::Success);
+            }
+            val
+        }
+        Err(err) => {
+            if let Some(m) = info_pending.take() {
+                m.record(outcome_for_body_error(&err));
+            }
+            return Err(err);
+        }
+    };
     let server_name = info
         .get("ServerName")
         .and_then(|v| v.as_str())
@@ -213,11 +277,28 @@ pub(super) async fn test_emby_server(
         )
         .await
     {
-        Ok(vf_resp) => vf_resp
-            .json::<Vec<serde_json::Value>>()
-            .await
-            .map(|arr| parse_virtual_folders(arr).0)
-            .unwrap_or_default(),
+        Ok((vf_resp, mut vf_pending)) if vf_resp.status().is_success() => {
+            match read_bounded_json::<Vec<serde_json::Value>>(vf_resp, MAX_JSON_RESPONSE_BYTES)
+                .await
+            {
+                Ok(arr) => {
+                    if let Some(m) = vf_pending.take() {
+                        m.record(IntegrationOutcome::Success);
+                    }
+                    parse_virtual_folders(arr).0
+                }
+                Err(err) => {
+                    if let Some(m) = vf_pending.take() {
+                        m.record(outcome_for_body_error(&err));
+                    }
+                    Vec::new()
+                }
+            }
+        }
+        Ok((vf_resp, _)) => {
+            drain_and_discard(vf_resp, MAX_DRAIN_BYTES).await;
+            Vec::new()
+        }
         Err(_) => Vec::new(),
     };
 
@@ -419,17 +500,28 @@ pub(super) async fn notify_emby_changes_preoptimized(
                         .post_json(
                             "/emby/Library/Media/Updated",
                             &json!({ "Updates": updates }),
+                            EMBY_POST_TIMEOUT,
                         )
                         .await
                     {
-                        Ok(r) if r.status().is_success() => srv_logs.push(format!(
-                            "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
-                            srv.name,
-                            updates.len(),
-                            raw_event_count,
-                            srv.time_delay
-                        )),
-                        Ok(r) => srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status())),
+                        Ok((r, pending)) if r.status().is_success() => {
+                            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                            if let Some(m) = pending {
+                                m.record(IntegrationOutcome::Success);
+                            }
+                            srv_logs.push(format!(
+                                "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
+                                srv.name,
+                                updates.len(),
+                                raw_event_count,
+                                srv.time_delay
+                            ));
+                        }
+                        Ok((r, _)) => {
+                            let status = r.status();
+                            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                            srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, status));
+                        }
                         Err(e) => srv_logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
                     }
                 }
@@ -503,13 +595,25 @@ pub(super) async fn manual_force_refresh_emby(
     .await
 }
 
-pub(super) async fn manual_force_refresh_emby_with_options(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbyForceRefreshEntry {
+    pub message: String,
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbyForceRefreshReport {
+    pub entries: Vec<EmbyForceRefreshEntry>,
+    pub failed_count: usize,
+}
+
+pub(super) async fn manual_force_refresh_emby_report(
     dispatcher: &IntegrationDispatcher,
     servers: &[EmbyServerConfig],
     server_id: Option<&str>,
     target_path: &str,
     opts: EmbyManualRefreshOptions,
-) -> Result<Vec<String>> {
+) -> Result<EmbyForceRefreshReport> {
     let active: Vec<EmbyServerConfig> = servers
         .iter()
         .filter(|s| s.enabled && !s.host.trim().is_empty() && server_id.is_none_or(|id| id == s.id))
@@ -518,15 +622,58 @@ pub(super) async fn manual_force_refresh_emby_with_options(
     if active.is_empty() {
         bail!("未找到已启用的 Emby 服务器配置，请先在「Emby 媒体库插件」页启用并保存");
     }
-    let outcomes: Vec<Result<String>> = stream::iter(active)
+    let outcomes: Vec<(String, Result<String>)> = stream::iter(active)
         .map(|srv| async move {
+            let srv_name = srv.name.clone();
             let mapped = apply_prefix_rules(target_path, &srv.path_mappings);
-            force_refresh_single_server(dispatcher, &srv, target_path, &mapped, opts).await
+            let res =
+                force_refresh_single_server(dispatcher, &srv, target_path, &mapped, opts).await;
+            (srv_name, res)
         })
         .buffered(MAX_CONCURRENT_EMBY_SERVERS)
         .collect()
         .await;
-    outcomes.into_iter().collect()
+    let mut entries = Vec::with_capacity(outcomes.len());
+    let mut errors = Vec::new();
+    let mut succeeded = 0usize;
+    for (srv_name, outcome) in outcomes {
+        match outcome {
+            Ok(message) => {
+                succeeded += 1;
+                entries.push(EmbyForceRefreshEntry {
+                    message,
+                    failed: false,
+                });
+            }
+            Err(e) => {
+                let err_msg = format!("Emby [{}] 刷新失败: {}", srv_name, e);
+                errors.push(err_msg.clone());
+                entries.push(EmbyForceRefreshEntry {
+                    message: err_msg,
+                    failed: true,
+                });
+            }
+        }
+    }
+    if succeeded == 0 {
+        bail!("{}", errors.join("；"));
+    }
+    Ok(EmbyForceRefreshReport {
+        failed_count: errors.len(),
+        entries,
+    })
+}
+
+pub(super) async fn manual_force_refresh_emby_with_options(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    server_id: Option<&str>,
+    target_path: &str,
+    opts: EmbyManualRefreshOptions,
+) -> Result<Vec<String>> {
+    let report =
+        manual_force_refresh_emby_report(dispatcher, servers, server_id, target_path, opts).await?;
+    Ok(report.entries.into_iter().map(|e| e.message).collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -593,46 +740,85 @@ async fn sync_single_item_via_strm_assistant(
         if !extract_missing_media_info {
             return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
         }
-        let resp = client
-            .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &json!([]))
+        let (resp, pending) = client
+            .post_json_with_query(
+                "/emby/Items/SyncMediaInfo",
+                &[("Id", item_id)],
+                &json!([]),
+                EMBY_SYNC_MEDIA_INFO_TIMEOUT,
+            )
             .await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        let status = resp.status();
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(StrmAssistantSyncOutcome::Unsupported404);
         }
-        if !resp.status().is_success() {
-            bail!("SyncMediaInfo 提取失败 HTTP {}", resp.status().as_u16());
+        if !status.is_success() {
+            bail!("SyncMediaInfo 提取失败 HTTP {}", status.as_u16());
+        }
+        if let Some(m) = pending {
+            m.record(IntegrationOutcome::Success);
         }
         return Ok(StrmAssistantSyncOutcome::ExtractedMediaInfo);
     }
 
-    let read_resp = client
-        .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &json!([]))
+    let (read_resp, mut read_pending) = client
+        .post_json_with_query(
+            "/emby/Items/SyncMediaInfo",
+            &[("Id", item_id)],
+            &json!([]),
+            EMBY_SYNC_MEDIA_INFO_TIMEOUT,
+        )
         .await?;
-    if read_resp.status() == reqwest::StatusCode::NOT_FOUND {
+    let read_status = read_resp.status();
+    if read_status == reqwest::StatusCode::NOT_FOUND {
+        drain_and_discard(read_resp, MAX_DRAIN_BYTES).await;
         return Ok(StrmAssistantSyncOutcome::Unsupported404);
     }
-    if !read_resp.status().is_success() {
-        bail!(
-            "SyncMediaInfo 读取失败 HTTP {}",
-            read_resp.status().as_u16()
-        );
+    if !read_status.is_success() {
+        drain_and_discard(read_resp, MAX_DRAIN_BYTES).await;
+        bail!("SyncMediaInfo 读取失败 HTTP {}", read_status.as_u16());
     }
-    let bundles: serde_json::Value = read_resp.json().await.map_err(|e| e.without_url())?;
+    let bundles: serde_json::Value =
+        match read_bounded_json(read_resp, MAX_JSON_RESPONSE_BYTES).await {
+            Ok(val) => {
+                if let Some(m) = read_pending.take() {
+                    m.record(IntegrationOutcome::Success);
+                }
+                val
+            }
+            Err(err) => {
+                if let Some(m) = read_pending.take() {
+                    m.record(outcome_for_body_error(&err));
+                }
+                return Err(err);
+            }
+        };
     if !bundles.as_array().is_some_and(|arr| !arr.is_empty()) {
         return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
     }
 
-    let write_resp = client
-        .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &bundles)
+    let (write_resp, write_pending) = client
+        .post_json_with_query(
+            "/emby/Items/SyncMediaInfo",
+            &[("Id", item_id)],
+            &bundles,
+            EMBY_SYNC_MEDIA_INFO_TIMEOUT,
+        )
         .await?;
-    if write_resp.status() == reqwest::StatusCode::NOT_FOUND {
+    let write_status = write_resp.status();
+    drain_and_discard(write_resp, MAX_DRAIN_BYTES).await;
+    if write_status == reqwest::StatusCode::NOT_FOUND {
         return Ok(StrmAssistantSyncOutcome::Unsupported404);
     }
-    if !write_resp.status().is_success() {
+    if !write_status.is_success() {
         bail!(
             "SyncMediaInfo 回写外挂字幕失败 HTTP {}",
-            write_resp.status().as_u16()
+            write_status.as_u16()
         );
+    }
+    if let Some(m) = write_pending {
+        m.record(IntegrationOutcome::Success);
     }
     Ok(StrmAssistantSyncOutcome::UpdatedSubtitles)
 }
@@ -665,10 +851,30 @@ async fn resolve_video_targets_for_emby_path(
     let mut query_paths = Vec::new();
     if is_external_subtitle_path(raw_target_path) {
         let raw_owned = raw_target_path.to_string();
-        let paired_local =
-            tokio::task::spawn_blocking(move || find_paired_strm_paths_for_subtitle(&raw_owned))
-                .await
-                .unwrap_or_default();
+        let mut reverse_candidates = Vec::new();
+        for candidate in [raw_target_path, mapped_emby_path] {
+            if let Some((_, reversed)) =
+                reverse_apply_prefix_rules_with_score(candidate, &srv.path_mappings)
+            {
+                if reversed != raw_target_path && !reverse_candidates.contains(&reversed) {
+                    reverse_candidates.push(reversed);
+                }
+            }
+        }
+        let paired_local = tokio::task::spawn_blocking(move || {
+            let mut paired = find_paired_strm_paths_for_subtitle(&raw_owned);
+            if paired.is_empty() {
+                for local_sub in reverse_candidates {
+                    paired = find_paired_strm_paths_for_subtitle(&local_sub);
+                    if !paired.is_empty() {
+                        break;
+                    }
+                }
+            }
+            paired
+        })
+        .await
+        .unwrap_or_default();
         for p in paired_local {
             query_paths.push(apply_prefix_rules(&p, &srv.path_mappings));
         }
@@ -824,36 +1030,12 @@ async fn sync_external_subtitles_for_events(
     };
 
     if !deferred_recheck.is_empty() && !summary.unsupported_404 {
-        let dispatcher_bg = dispatcher.clone();
-        let srv_bg = srv.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(DEFERRED_SUBTITLE_RECHECK_DELAY).await;
-            let bg_client = EmbyClient::from_server(&dispatcher_bg, &srv_bg);
-            for (emby_strm, sub_expectations) in deferred_recheck {
-                let items = query_emby_items_by_path(&bg_client, &emby_strm).await;
-                for it in items {
-                    let Some(target) = parse_emby_video_target(&it) else {
-                        continue;
-                    };
-                    if !target.has_media_streams {
-                        continue;
-                    }
-                    let needs_sync = sub_expectations.iter().any(|(sub_p, is_del)| {
-                        if *is_del {
-                            target.ext_sub_paths.contains(sub_p)
-                        } else {
-                            !target.ext_sub_paths.contains(sub_p)
-                        }
-                    });
-                    if needs_sync {
-                        let _ = sync_single_item_via_strm_assistant(
-                            &bg_client, &target.id, true, false,
-                        )
-                        .await;
-                    }
-                }
-            }
-        });
+        spawn_deferred_subtitle_recheck(
+            dispatcher,
+            srv.clone(),
+            deferred_recheck,
+            DEFERRED_SUBTITLE_RECHECK_DELAY,
+        );
     }
 
     if summary.unsupported_404 {
@@ -877,6 +1059,60 @@ async fn sync_external_subtitles_for_events(
     ))
 }
 
+pub(super) fn spawn_deferred_subtitle_recheck(
+    dispatcher: &IntegrationDispatcher,
+    srv: EmbyServerConfig,
+    deferred_recheck: Vec<(String, Vec<(String, bool)>)>,
+    delay: Duration,
+) -> bool {
+    let mut shutdown_rx = dispatcher.shutdown_rx();
+    if *shutdown_rx.borrow() || dispatcher.is_notify_closed() {
+        return false;
+    }
+    let dispatcher_bg = dispatcher.detached_for_delivery();
+    dispatcher.spawn_deferred_subtitle_task(async move {
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                return;
+            }
+        }
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        let bg_client = EmbyClient::from_server(&dispatcher_bg, &srv);
+        for (emby_strm, sub_expectations) in deferred_recheck {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            let items = query_emby_items_by_path(&bg_client, &emby_strm).await;
+            for it in items {
+                if *shutdown_rx.borrow() {
+                    return;
+                }
+                let Some(target) = parse_emby_video_target(&it) else {
+                    continue;
+                };
+                if !target.has_media_streams {
+                    continue;
+                }
+                let needs_sync = sub_expectations.iter().any(|(sub_p, is_del)| {
+                    if *is_del {
+                        target.ext_sub_paths.contains(sub_p)
+                    } else {
+                        !target.ext_sub_paths.contains(sub_p)
+                    }
+                });
+                if needs_sync {
+                    let _ =
+                        sync_single_item_via_strm_assistant(&bg_client, &target.id, true, false)
+                            .await;
+                }
+            }
+        }
+    })
+}
+
 async fn force_refresh_single_server(
     dispatcher: &IntegrationDispatcher,
     srv: &EmbyServerConfig,
@@ -891,7 +1127,7 @@ async fn force_refresh_single_server(
     let mut parts: Vec<String> = Vec::new();
 
     if run_native_refresh {
-        let resp = client
+        let (resp, mut pending) = client
             .get(
                 "/emby/Items",
                 &[
@@ -899,21 +1135,35 @@ async fn force_refresh_single_server(
                     ("Path", emby_path),
                     ("Fields", "Path"),
                 ],
-                None,
+                Some(EMBY_ITEMS_QUERY_TIMEOUT),
             )
             .await?;
 
         let mut native_done = false;
         if resp.status().is_success() {
-            let item_ids: Vec<String> = resp
-                .json::<serde_json::Value>()
-                .await
-                .ok()
-                .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|it| it.get("Id").and_then(|v| v.as_str()).map(String::from))
-                .collect();
+            let item_ids: Vec<String> =
+                match read_bounded_json::<serde_json::Value>(resp, MAX_JSON_RESPONSE_BYTES).await {
+                    Ok(v) => {
+                        if let Some(m) = pending.take() {
+                            m.record(IntegrationOutcome::Success);
+                        }
+                        v.get("Items")
+                            .and_then(|x| x.as_array())
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|it| {
+                                it.get("Id").and_then(|v| v.as_str()).map(String::from)
+                            })
+                            .collect()
+                    }
+                    Err(err) => {
+                        if let Some(m) = pending.take() {
+                            m.record(outcome_for_body_error(&err));
+                        }
+                        Vec::new()
+                    }
+                };
             if !item_ids.is_empty() {
                 let client_ref = &client;
                 let meta_flag = if opts.replace_all_metadata {
@@ -926,10 +1176,10 @@ async fn force_refresh_single_server(
                 } else {
                     "false"
                 };
-                let outcomes: Vec<Result<Option<String>>> = stream::iter(item_ids)
+                let outcomes: Vec<(String, Result<reqwest::StatusCode>)> = stream::iter(item_ids)
                     .map(|id| async move {
                         let path = format!("/emby/Items/{}/Refresh", id);
-                        let r = client_ref
+                        let res = client_ref
                             .post_empty(
                                 &path,
                                 &[
@@ -939,41 +1189,80 @@ async fn force_refresh_single_server(
                                     ("ReplaceAllMetadata", meta_flag),
                                     ("ReplaceAllImages", img_flag),
                                 ],
+                                EMBY_POST_TIMEOUT,
                             )
-                            .await?;
-                        Ok(r.status().is_success().then_some(id))
+                            .await;
+                        match res {
+                            Ok((r, refresh_pending)) => {
+                                let status = r.status();
+                                drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                                if status.is_success() {
+                                    if let Some(m) = refresh_pending {
+                                        m.record(IntegrationOutcome::Success);
+                                    }
+                                }
+                                (id, Ok(status))
+                            }
+                            Err(e) => (id, Err(e)),
+                        }
                     })
                     .buffered(MAX_CONCURRENT_EMBY_ITEM_REFRESHES)
                     .collect()
                     .await;
                 let mut refreshed_ids = Vec::new();
-                for outcome in outcomes {
-                    if let Some(id) = outcome? {
-                        refreshed_ids.push(id);
+                let mut failed_items = Vec::new();
+                for (id, outcome) in outcomes {
+                    match outcome {
+                        Ok(status) if status.is_success() => refreshed_ids.push(id),
+                        Ok(status) => {
+                            failed_items.push(format!("{}(HTTP {})", id, status.as_u16()))
+                        }
+                        Err(e) => failed_items.push(format!("{}({})", id, e)),
                     }
                 }
                 if !refreshed_ids.is_empty() {
-                    parts.push(format!(
-                        "Emby [{}] 深度刷新成功 ItemId=[{}] 路径='{}'",
-                        srv.name,
-                        refreshed_ids.join(","),
-                        emby_path
-                    ));
+                    if failed_items.is_empty() {
+                        parts.push(format!(
+                            "Emby [{}] 深度刷新成功 ItemId=[{}] 路径='{}'",
+                            srv.name,
+                            refreshed_ids.join(","),
+                            emby_path
+                        ));
+                    } else {
+                        parts.push(format!(
+                            "Emby [{}] 深度刷新部分成功 ItemId=[{}] 失败=[{}] 路径='{}'",
+                            srv.name,
+                            refreshed_ids.join(","),
+                            failed_items.join(","),
+                            emby_path
+                        ));
+                    }
                     native_done = true;
+                } else if !failed_items.is_empty() {
+                    bail!(
+                        "Emby [{}] 深度刷新全部失败 [{}]",
+                        srv.name,
+                        failed_items.join(",")
+                    );
                 }
             }
+        } else {
+            drain_and_discard(resp, MAX_DRAIN_BYTES).await;
         }
 
         if !native_done {
-            let r = client
+            let (r, update_pending) = client
                 .post_json(
                     "/emby/Library/Media/Updated",
                     &json!({ "Updates": [{ "Path": emby_path, "UpdateType": "Modified" }] }),
+                    EMBY_POST_TIMEOUT,
                 )
                 .await?;
-            if !r.status().is_success() {
-                let status = r.status();
-                let body = r.text().await.unwrap_or_default();
+            let status = r.status();
+            if !status.is_success() {
+                let body = read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES)
+                    .await
+                    .unwrap_or_default();
                 tracing::warn!(
                     server_name = %srv.name,
                     status = status.as_u16(),
@@ -981,6 +1270,10 @@ async fn force_refresh_single_server(
                     "Emby /Library/Media/Updated returned non-success status"
                 );
                 bail!("Emby [{}] 刷新失败 (HTTP {})", srv.name, status.as_u16());
+            }
+            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+            if let Some(m) = update_pending {
+                m.record(IntegrationOutcome::Success);
             }
             parts.push(format!(
                 "Emby [{}] 已通过 /Library/Media/Updated 触发局部扫描 '{}'",
@@ -1044,15 +1337,188 @@ fn provider_id_ci(item: &serde_json::Value, wanted: &str) -> String {
         .to_string()
 }
 
-fn extract_grouped_episode_label(text: &str) -> String {
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SpecsConsensus {
+    specs: ParsedMediaSpecs,
+    resolution_conflict: bool,
+    source_conflict: bool,
+    video_codec_conflict: bool,
+    hdr_range_conflict: bool,
+    bit_depth_conflict: bool,
+    audio_codec_conflict: bool,
+    release_group_conflict: bool,
+    language_conflict: bool,
+}
+
+impl SpecsConsensus {
+    fn fold_field(slot: &mut String, conflict: &mut bool, incoming: &str) {
+        let val = incoming.trim();
+        if val.is_empty() || *conflict {
+            return;
+        }
+        if slot.is_empty() {
+            *slot = val.to_string();
+        } else if !slot.eq_ignore_ascii_case(val) {
+            slot.clear();
+            *conflict = true;
+        }
+    }
+
+    pub(crate) fn fold(&mut self, incoming: &ParsedMediaSpecs) {
+        Self::fold_field(
+            &mut self.specs.resolution,
+            &mut self.resolution_conflict,
+            &incoming.resolution,
+        );
+        Self::fold_field(
+            &mut self.specs.source,
+            &mut self.source_conflict,
+            &incoming.source,
+        );
+        Self::fold_field(
+            &mut self.specs.video_codec,
+            &mut self.video_codec_conflict,
+            &incoming.video_codec,
+        );
+        Self::fold_field(
+            &mut self.specs.hdr_range,
+            &mut self.hdr_range_conflict,
+            &incoming.hdr_range,
+        );
+        Self::fold_field(
+            &mut self.specs.bit_depth,
+            &mut self.bit_depth_conflict,
+            &incoming.bit_depth,
+        );
+        Self::fold_field(
+            &mut self.specs.audio_codec,
+            &mut self.audio_codec_conflict,
+            &incoming.audio_codec,
+        );
+        Self::fold_field(
+            &mut self.specs.release_group,
+            &mut self.release_group_conflict,
+            &incoming.release_group,
+        );
+        Self::fold_field(
+            &mut self.specs.language,
+            &mut self.language_conflict,
+            &incoming.language,
+        );
+    }
+
+    pub(crate) fn resolved_specs(&self) -> ParsedMediaSpecs {
+        let mut out = self.specs.clone();
+        self.apply_conflicts_to(&mut out);
+        out
+    }
+
+    pub(crate) fn apply_conflicts_to(&self, specs: &mut ParsedMediaSpecs) {
+        if self.resolution_conflict {
+            specs.resolution.clear();
+            specs.source.clear();
+            specs.video_codec.clear();
+            specs.hdr_range.clear();
+            specs.bit_depth.clear();
+            specs.audio_codec.clear();
+        } else {
+            if self.source_conflict {
+                specs.source.clear();
+            }
+            if self.video_codec_conflict {
+                specs.video_codec.clear();
+            }
+            if self.hdr_range_conflict {
+                specs.hdr_range.clear();
+            }
+            if self.bit_depth_conflict {
+                specs.bit_depth.clear();
+            }
+            if self.audio_codec_conflict {
+                specs.audio_codec.clear();
+            }
+        }
+        if self.release_group_conflict {
+            specs.release_group.clear();
+        }
+        if self.language_conflict {
+            specs.language.clear();
+        }
+    }
+
+    pub(crate) fn has_resolution_conflict(&self) -> bool {
+        self.resolution_conflict
+    }
+
+    pub(crate) fn has_release_group_conflict(&self) -> bool {
+        self.release_group_conflict
+    }
+
+    pub(crate) fn has_any_conflict(&self) -> bool {
+        self.resolution_conflict
+            || self.source_conflict
+            || self.video_codec_conflict
+            || self.hdr_range_conflict
+            || self.bit_depth_conflict
+            || self.audio_codec_conflict
+            || self.release_group_conflict
+            || self.language_conflict
+    }
+}
+
+pub(crate) fn specs_from_card(card: &EmbyMediaNotifyCard) -> ParsedMediaSpecs {
+    ParsedMediaSpecs {
+        resolution: card.resolution.clone(),
+        source: card.media_source.clone(),
+        video_codec: card.video_codec.clone(),
+        hdr_range: card.hdr_range.clone(),
+        bit_depth: card.bit_depth.clone(),
+        audio_codec: card.audio_codec.clone(),
+        release_group: card.release_group.clone(),
+        language: card.language.clone(),
+    }
+}
+
+pub(crate) fn apply_specs_to_card(card: &mut EmbyMediaNotifyCard, specs: ParsedMediaSpecs) {
+    card.resolution = specs.resolution;
+    card.media_source = specs.source;
+    card.video_codec = specs.video_codec;
+    card.hdr_range = specs.hdr_range;
+    card.bit_depth = specs.bit_depth;
+    card.audio_codec = specs.audio_codec;
+    card.release_group = specs.release_group;
+    card.language = specs.language;
+}
+
+struct GroupedEpisodeInfo {
+    season: u32,
+    episodes: Vec<u32>,
+    label: String,
+}
+
+fn extract_grouped_episode_count(title: &str) -> Option<usize> {
+    static COUNT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = COUNT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d{1,3})\s+new\s+episodes?\b").expect("valid episode count regex")
+    });
+    re.captures(title)
+        .and_then(|caps| caps[1].parse::<usize>().ok())
+        .filter(|&n| n > 0)
+}
+
+fn extract_grouped_episode_info(
+    text: &str,
+    expected_count: Option<usize>,
+) -> Option<GroupedEpisodeInfo> {
     static EP_RE: OnceLock<Regex> = OnceLock::new();
     let re = EP_RE.get_or_init(|| {
-        Regex::new(r"(?i)\bS(\d{1,2})\s*E(\d{1,4})(?:\s*[-~]\s*E?(\d{1,4}))?\b")
-            .expect("valid episode regex")
+        Regex::new(
+            r"(?i)\bS(\d{1,2})\s*,?\s*(?:E|Ep\.?\s*)(\d{1,4})(?:\s*[-~]\s*(?:E|Ep\.?\s*)?(\d{1,4}))?\b",
+        )
+        .expect("valid episode regex")
     });
     let mut season: Option<u32> = None;
-    let mut min_ep: Option<u32> = None;
-    let mut max_ep: Option<u32> = None;
+    let mut episodes = std::collections::BTreeSet::new();
     for caps in re.captures_iter(text) {
         let Ok(s) = caps[1].parse::<u32>() else {
             continue;
@@ -1069,20 +1535,53 @@ fn extract_grouped_episode_label(text: &str) -> String {
             Some(prev) if prev != s => continue,
             Some(_) => {}
         }
-        min_ep = Some(min_ep.map_or(e1, |prev| prev.min(e1)));
-        max_ep = Some(max_ep.map_or(e2.max(e1), |prev| prev.max(e2).max(e1)));
+        let hi = e2.max(e1).min(e1.saturating_add(100));
+        for ep in e1..=hi {
+            episodes.insert(ep);
+        }
     }
-    match (season, min_ep, max_ep) {
-        (Some(s), Some(lo), Some(hi)) if hi > lo => format!("S{:02} E{:02}-E{:02}", s, lo, hi),
-        (Some(s), Some(ep), _) => format!("S{:02} E{:02}", s, ep),
-        _ => String::new(),
+    match season {
+        Some(s) if !episodes.is_empty() => {
+            // Emby grouped notifications can summarize a contiguous span by listing only the
+            // boundary episodes while declaring the total count in the title (e.g. "8 new episodes").
+            if let (Some(expected), Some(&lo), Some(&hi)) =
+                (expected_count, episodes.first(), episodes.last())
+            {
+                let span = hi.saturating_sub(lo);
+                if expected > episodes.len()
+                    && span <= 100
+                    && (span as usize).saturating_add(1) == expected
+                {
+                    for ep in lo..=hi {
+                        episodes.insert(ep);
+                    }
+                }
+            }
+            let label = super::notify_queue::format_episode_set(s, &episodes);
+            Some(GroupedEpisodeInfo {
+                season: s,
+                episodes: episodes.into_iter().collect(),
+                label,
+            })
+        }
+        _ => None,
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_emby_media_card_from_payload(
     payload: &serde_json::Value,
     public_link: &str,
     uploaded_image: Option<(Vec<u8>, &'static str)>,
+) -> (EmbyMediaNotifyCard, String, String) {
+    parse_emby_media_card_from_payload_with_mp(payload, public_link, uploaded_image, None)
+}
+
+pub(crate) fn parse_emby_media_card_from_payload_with_mp(
+    payload: &serde_json::Value,
+    public_link: &str,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+    mp: Option<&MoviePilotConfig>,
 ) -> (EmbyMediaNotifyCard, String, String) {
     let item = payload.get("Item").unwrap_or(&serde_json::Value::Null);
     let item_type = item
@@ -1147,7 +1646,24 @@ pub(crate) fn parse_emby_media_card_from_payload(
         String::new()
     };
 
-    if episode_label.is_empty() && (media_kind == "episode" || media_kind == "series") {
+    let mut season_number = if item_type == "Season" {
+        ep_idx.or(parent_idx)
+    } else {
+        parent_idx
+    };
+    let mut episode_numbers = Vec::new();
+    if media_kind == "episode" {
+        if let Some(lo) = ep_idx {
+            let hi = ep_end.filter(|&e| e > lo).unwrap_or(lo);
+            for ep in lo..=hi.min(lo.saturating_add(100)) {
+                episode_numbers.push(ep);
+            }
+        }
+    }
+
+    if (episode_label.is_empty() || (item_type == "Season" && episode_numbers.is_empty()))
+        && (media_kind == "episode" || media_kind == "series")
+    {
         let desc = payload
             .get("Description")
             .and_then(|v| v.as_str())
@@ -1156,9 +1672,17 @@ pub(crate) fn parse_emby_media_card_from_payload(
             .get("Title")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
-        episode_label = extract_grouped_episode_label(desc);
-        if episode_label.is_empty() {
-            episode_label = extract_grouped_episode_label(webhook_title);
+        let expected_count = extract_grouped_episode_count(webhook_title);
+        if let Some(info) = extract_grouped_episode_info(desc, expected_count)
+            .or_else(|| extract_grouped_episode_info(webhook_title, expected_count))
+        {
+            episode_label = info.label;
+            if season_number.is_none() {
+                season_number = Some(info.season);
+            }
+            if episode_numbers.is_empty() {
+                episode_numbers = info.episodes;
+            }
         }
     }
 
@@ -1200,16 +1724,6 @@ pub(crate) fn parse_emby_media_card_from_payload(
         _ => (None, None),
     };
 
-    let mut episode_numbers = Vec::new();
-    if media_kind == "episode" {
-        if let Some(lo) = ep_idx {
-            let hi = ep_end.filter(|&e| e > lo).unwrap_or(lo);
-            for ep in lo..=hi.min(lo.saturating_add(100)) {
-                episode_numbers.push(ep);
-            }
-        }
-    }
-
     let raw_lib_name = payload
         .get("LibraryName")
         .or_else(|| item.get("LibraryName"))
@@ -1219,9 +1733,25 @@ pub(crate) fn parse_emby_media_card_from_payload(
         .to_string();
 
     let mut specs = extract_media_specs_from_emby_item(item);
-    specs.merge_fallback(parse_media_specs(&item_path));
-    if specs.release_group.is_empty() {
-        specs.merge_fallback(parse_media_specs(item_name));
+    let (mp_movie_tpl, mp_tv_tpl) = mp
+        .map(|m| (m.movie_rename_format.as_str(), m.tv_rename_format.as_str()))
+        .unwrap_or(("", ""));
+    if !mp_movie_tpl.trim().is_empty() || !mp_tv_tpl.trim().is_empty() {
+        specs.merge_fallback(
+            parse_media_specs_with_templates(&item_path, &media_kind, mp_movie_tpl, mp_tv_tpl)
+                .specs,
+        );
+        if specs.release_group.is_empty() {
+            specs.merge_fallback(
+                parse_media_specs_with_templates(item_name, &media_kind, mp_movie_tpl, mp_tv_tpl)
+                    .specs,
+            );
+        }
+    } else {
+        specs.merge_fallback(parse_media_specs(&item_path));
+        if specs.release_group.is_empty() {
+            specs.merge_fallback(parse_media_specs(item_name));
+        }
     }
 
     let card = EmbyMediaNotifyCard {
@@ -1239,7 +1769,7 @@ pub(crate) fn parse_emby_media_card_from_payload(
         timestamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         item_id: item_id.clone(),
         series_id: series_id.clone(),
-        season_number: parent_idx,
+        season_number,
         episode_numbers,
         resolution: specs.resolution,
         media_source: specs.source,
@@ -1249,6 +1779,7 @@ pub(crate) fn parse_emby_media_card_from_payload(
         audio_codec: specs.audio_codec,
         release_group: specs.release_group,
         language: specs.language,
+        suppress_path_spec_fallback: false,
         poster_bytes,
         poster_content_type,
     };
@@ -1256,7 +1787,6 @@ pub(crate) fn parse_emby_media_card_from_payload(
 }
 
 fn extract_media_specs_from_emby_item(item: &serde_json::Value) -> ParsedMediaSpecs {
-    let mut specs = ParsedMediaSpecs::default();
     let streams = item
         .get("MediaSources")
         .and_then(|v| v.as_array())
@@ -1264,9 +1794,109 @@ fn extract_media_specs_from_emby_item(item: &serde_json::Value) -> ParsedMediaSp
         .and_then(|src| src.get("MediaStreams"))
         .or_else(|| item.get("MediaStreams"))
         .and_then(|v| v.as_array());
-    let Some(streams) = streams else {
-        return specs;
+    match streams {
+        Some(streams) => extract_media_specs_from_streams(streams),
+        None => ParsedMediaSpecs::default(),
+    }
+}
+
+fn extract_all_media_specs_from_emby_item(
+    item: &serde_json::Value,
+    media_kind: &str,
+    mp_movie_tpl: &str,
+    mp_tv_tpl: &str,
+) -> Vec<ParsedMediaSpecs> {
+    let item_path = item
+        .get("Path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    let parse_path = |path: &str| {
+        if path.is_empty() {
+            ParsedMediaSpecs::default()
+        } else {
+            parse_media_specs_with_templates(path, media_kind, mp_movie_tpl, mp_tv_tpl).specs
+        }
     };
+
+    if let Some(sources) = item.get("MediaSources").and_then(|v| v.as_array()) {
+        if !sources.is_empty() {
+            let mut list = Vec::with_capacity(sources.len());
+            for src in sources {
+                let mut specs = src
+                    .get("MediaStreams")
+                    .and_then(|v| v.as_array())
+                    .map(|s| extract_media_specs_from_streams(s))
+                    .unwrap_or_default();
+                let src_path = src
+                    .get("Path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or(item_path);
+                specs.merge_fallback(parse_path(src_path));
+                list.push(specs);
+            }
+            return list;
+        }
+    }
+
+    let mut specs = item
+        .get("MediaStreams")
+        .and_then(|v| v.as_array())
+        .map(|s| extract_media_specs_from_streams(s))
+        .unwrap_or_default();
+    specs.merge_fallback(parse_path(item_path));
+    if specs.resolution.is_empty()
+        && specs.source.is_empty()
+        && specs.video_codec.is_empty()
+        && specs.hdr_range.is_empty()
+        && specs.bit_depth.is_empty()
+        && specs.audio_codec.is_empty()
+        && specs.release_group.is_empty()
+        && specs.language.is_empty()
+    {
+        Vec::new()
+    } else {
+        vec![specs]
+    }
+}
+
+fn episode_matches_target(
+    ep: &serde_json::Value,
+    target_season: Option<u32>,
+    target_episodes: &[u32],
+) -> bool {
+    if let Some(want_season) = target_season {
+        let ep_season = ep
+            .get("ParentIndexNumber")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok());
+        if ep_season != Some(want_season) {
+            return false;
+        }
+    }
+    if target_episodes.is_empty() {
+        return true;
+    }
+    let Some(lo) = ep
+        .get("IndexNumber")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+    else {
+        return false;
+    };
+    let hi = ep
+        .get("IndexNumberEnd")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&end| end > lo)
+        .unwrap_or(lo);
+    target_episodes.iter().any(|&want| want >= lo && want <= hi)
+}
+
+fn extract_media_specs_from_streams(streams: &[serde_json::Value]) -> ParsedMediaSpecs {
+    let mut specs = ParsedMediaSpecs::default();
     for st in streams {
         let st_type = st.get("Type").and_then(|v| v.as_str()).unwrap_or_default();
         if st_type.eq_ignore_ascii_case("Video") && specs.video_codec.is_empty() {
@@ -1433,49 +2063,165 @@ fn match_library_name_for_path(item_path: &str, folders: &[(String, String)]) ->
     best.map(|(_, name)| name.to_string()).unwrap_or_default()
 }
 
-async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> String {
+fn get_emby_library_folders_lock(
+    dispatcher: &IntegrationDispatcher,
+    key: &EmbyLibraryFoldersKey,
+) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = dispatcher.emby_library_folders_locks.lock();
+    if locks.len() >= EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES {
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        locks
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+fn read_cached_emby_library_folders(
+    dispatcher: &IntegrationDispatcher,
+    key: &EmbyLibraryFoldersKey,
+) -> Option<CachedEmbyLibraryFolders> {
+    let guard = dispatcher.emby_library_folders_cache.read();
+    guard.get(key).and_then(|entry| {
+        if entry.cached_at.elapsed() <= EMBY_LIBRARY_FOLDERS_CACHE_TTL {
+            Some(entry.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn write_cached_emby_library_folders(
+    dispatcher: &IntegrationDispatcher,
+    key: EmbyLibraryFoldersKey,
+    selectable: Option<Vec<(String, String)>>,
+    virtual_folders: Option<Vec<(String, String)>>,
+) {
+    let mut guard = dispatcher.emby_library_folders_cache.write();
+    guard.retain(|_, entry| entry.cached_at.elapsed() <= EMBY_LIBRARY_FOLDERS_CACHE_TTL);
+    while !guard.contains_key(&key) && guard.len() >= EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES {
+        let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, entry)| entry.cached_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        guard.remove(&oldest_key);
+    }
+    let now = Instant::now();
+    let entry = guard
+        .entry(key)
+        .or_insert_with(|| CachedEmbyLibraryFolders {
+            selectable: None,
+            virtual_folders: None,
+            cached_at: now,
+        });
+    if let Some(s) = selectable {
+        entry.selectable = Some(s);
+    }
+    if let Some(v) = virtual_folders {
+        entry.virtual_folders = Some(v);
+    }
+    entry.cached_at = now;
+}
+
+fn match_from_cached_folders(item_path: &str, cached: &CachedEmbyLibraryFolders) -> Option<String> {
+    if let Some(pairs) = cached.selectable.as_ref() {
+        let matched = match_library_name_for_path(item_path, pairs);
+        if !matched.is_empty() {
+            return Some(matched);
+        }
+    }
+    if let Some(vpairs) = cached.virtual_folders.as_ref() {
+        return Some(match_library_name_for_path(item_path, vpairs));
+    }
+    None
+}
+
+pub(super) async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> String {
     if item_path.trim().is_empty() {
         return String::new();
     }
-    if let Some(arr) = client
-        .get_json_opt::<Vec<serde_json::Value>>(
-            "/emby/Library/SelectableMediaFolders",
-            &[],
-            Duration::from_secs(5),
-        )
-        .await
-    {
-        let mut pairs = Vec::new();
-        for lib in &arr {
-            let name = lib.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
-            if let Some(subs) = lib.get("SubFolders").and_then(|v| v.as_array()) {
-                for sub in subs {
-                    if let Some(p) = sub.get("Path").and_then(|v| v.as_str()) {
-                        pairs.push((p.to_string(), name.to_string()));
-                    }
-                }
-            }
-        }
-        let matched = match_library_name_for_path(item_path, &pairs);
-        if !matched.is_empty() {
+    let cache_key = EmbyLibraryFoldersKey {
+        server_id: client.server_id.to_string(),
+        base_host: client.base.to_string(),
+    };
+
+    if let Some(cached) = read_cached_emby_library_folders(client.dispatcher, &cache_key) {
+        if let Some(matched) = match_from_cached_folders(item_path, &cached) {
             return matched;
         }
     }
 
-    if let Some(arr) = client
-        .get_json_opt::<Vec<serde_json::Value>>(
-            "/emby/Library/VirtualFolders",
-            &[],
-            Duration::from_secs(5),
-        )
-        .await
-    {
-        let (_, loc_pairs) = parse_virtual_folders(arr);
-        let pairs: Vec<(String, String)> = loc_pairs
-            .into_iter()
-            .map(|(loc, _, name)| (loc, name))
-            .collect();
-        return match_library_name_for_path(item_path, &pairs);
+    let key_lock = get_emby_library_folders_lock(client.dispatcher, &cache_key);
+    let _flight_guard = key_lock.lock().await;
+
+    let cached_after_lock = read_cached_emby_library_folders(client.dispatcher, &cache_key);
+    if let Some(ref cached) = cached_after_lock {
+        if let Some(matched) = match_from_cached_folders(item_path, cached) {
+            return matched;
+        }
+    }
+
+    let has_selectable = cached_after_lock
+        .as_ref()
+        .is_some_and(|c| c.selectable.is_some());
+    if !has_selectable {
+        if let Some(arr) = client
+            .get_json_opt::<Vec<serde_json::Value>>(
+                "/emby/Library/SelectableMediaFolders",
+                &[],
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            let mut pairs = Vec::new();
+            for lib in &arr {
+                let name = lib.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
+                if let Some(subs) = lib.get("SubFolders").and_then(|v| v.as_array()) {
+                    for sub in subs {
+                        if let Some(p) = sub.get("Path").and_then(|v| v.as_str()) {
+                            pairs.push((p.to_string(), name.to_string()));
+                        }
+                    }
+                }
+            }
+            let matched = match_library_name_for_path(item_path, &pairs);
+            write_cached_emby_library_folders(
+                client.dispatcher,
+                cache_key.clone(),
+                Some(pairs),
+                None,
+            );
+            if !matched.is_empty() {
+                return matched;
+            }
+        }
+    }
+
+    let has_virtual = cached_after_lock
+        .as_ref()
+        .is_some_and(|c| c.virtual_folders.is_some());
+    if !has_virtual {
+        if let Some(arr) = client
+            .get_json_opt::<Vec<serde_json::Value>>(
+                "/emby/Library/VirtualFolders",
+                &[],
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            let (_, loc_pairs) = parse_virtual_folders(arr);
+            let pairs: Vec<(String, String)> = loc_pairs
+                .into_iter()
+                .map(|(loc, _, name)| (loc, name))
+                .collect();
+            let matched = match_library_name_for_path(item_path, &pairs);
+            write_cached_emby_library_folders(client.dispatcher, cache_key, None, Some(pairs));
+            return matched;
+        }
     }
     String::new()
 }
@@ -1518,6 +2264,81 @@ pub struct EmbyCoverFetchOptions<'a> {
     pub tmdb_api_key: &'a str,
     pub local_roots: &'a [String],
     pub moviepilot: Option<&'a MoviePilotConfig>,
+    pub blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    pub local_cover_timeout: Option<Duration>,
+}
+
+fn resolve_emby_enrichment_target<'a>(
+    servers: &'a [EmbyServerConfig],
+    payload: &serde_json::Value,
+    server_id_hint: Option<&str>,
+) -> (Option<&'a EmbyServerConfig>, &'a str) {
+    let hints = super::extract_emby_webhook_server_hints(payload, server_id_hint);
+    match super::resolve_emby_enrichment_server(servers, hints) {
+        super::EmbyServerResolution::Matched(srv) => {
+            let api_srv =
+                (!srv.host.trim().is_empty() && !srv.api_key.trim().is_empty()).then_some(srv);
+            (api_srv, srv.public_host.as_str())
+        }
+        super::EmbyServerResolution::ExplicitServerUnknown => (None, ""),
+        super::EmbyServerResolution::None => {
+            let public_link = servers
+                .iter()
+                .find(|s| s.enabled)
+                .map(|s| s.public_host.as_str())
+                .unwrap_or("");
+            (None, public_link)
+        }
+    }
+}
+
+pub(crate) fn select_emby_public_link_for_webhook<'a>(
+    servers: &'a [EmbyServerConfig],
+    payload: &serde_json::Value,
+    server_id_hint: Option<&str>,
+) -> &'a str {
+    resolve_emby_enrichment_target(servers, payload, server_id_hint).1
+}
+
+async fn read_local_cover_with_guard(
+    item_path: String,
+    local_roots: Vec<String>,
+    prefer_backdrop: bool,
+    blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    timeout: Duration,
+) -> Option<(Vec<u8>, &'static str)> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let permit = match blocking_fs_semaphore {
+        Some(sem) => match tokio::time::timeout_at(deadline, sem.acquire_owned()).await {
+            Ok(Ok(permit)) => Some(permit),
+            Ok(Err(_)) => return None,
+            Err(_) => {
+                tracing::debug!(
+                    "Local cover scan timed out waiting for blocking_fs_semaphore; falling back to remote cover"
+                );
+                return None;
+            }
+        },
+        None => None,
+    };
+
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return None;
+    }
+
+    let join = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        try_read_local_cover_bytes(&item_path, &local_roots, prefer_backdrop)
+    });
+    match tokio::time::timeout(remaining, join).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => None,
+        Err(_) => {
+            tracing::debug!("Local cover scan timed out; falling back to remote cover");
+            None
+        }
+    }
 }
 
 fn image_content_type_for_ext(ext: &str) -> Option<&'static str> {
@@ -1698,7 +2519,7 @@ fn try_read_local_cover_bytes(
     None
 }
 
-async fn fetch_tmdb_cover_bytes(
+pub(super) async fn fetch_tmdb_cover_bytes(
     dispatcher: &IntegrationDispatcher,
     http_client: &reqwest::Client,
     tmdb_api_key: &str,
@@ -1730,19 +2551,64 @@ async fn fetch_tmdb_cover_bytes(
         return Some(hit);
     }
 
+    let key_lock = get_poster_fetch_lock(dispatcher, &cache_key);
+    let _flight_guard = key_lock.lock().await;
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Some(hit);
+    }
+    let _permit = dispatcher.remote_cover_semaphore.acquire().await.ok()?;
+
+    #[cfg(test)]
+    let (tmdb_api_base, tmdb_image_base) = (
+        dispatcher
+            .tmdb_api_base
+            .as_deref()
+            .unwrap_or("https://api.themoviedb.org")
+            .trim_end_matches('/'),
+        dispatcher
+            .tmdb_image_base
+            .as_deref()
+            .unwrap_or("https://image.tmdb.org")
+            .trim_end_matches('/'),
+    );
+    #[cfg(not(test))]
+    let (tmdb_api_base, tmdb_image_base) = ("https://api.themoviedb.org", "https://image.tmdb.org");
+
     let is_bearer_token = key.starts_with("eyJ") || key.len() > 64;
-    let meta_url = format!("https://api.themoviedb.org/3/{}/{}", kind, tid);
+    let meta_url = format!("{}/3/{}/{}", tmdb_api_base, kind, tid);
     let mut req = http_client.get(&meta_url).timeout(Duration::from_secs(8));
     if is_bearer_token {
         req = req.bearer_auth(key);
     } else {
         req = req.query(&[("api_key", key)]);
     }
-    let resp = req.send().await.ok()?;
+    let (resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::Tmdb, req)
+        .await
+        .ok()?;
     if !resp.status().is_success() {
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
         return None;
     }
-    let body: serde_json::Value = resp.json().await.ok()?;
+    let body: serde_json::Value = match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
+        Ok(val) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::Success);
+            }
+            val
+        }
+        Err(err) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(outcome_for_body_error(&err));
+            }
+            tracing::warn!(
+                media_kind = %kind,
+                tmdb_id = %tid,
+                error = %err,
+                "TMDB metadata JSON response read or parse failed"
+            );
+            return None;
+        }
+    };
     let backdrop_path = body
         .get("backdrop_path")
         .and_then(|v| v.as_str())
@@ -1756,17 +2622,23 @@ async fn fetch_tmdb_cover_bytes(
 
     let image_url = if prefer_backdrop {
         backdrop_path
-            .map(|p| format!("https://image.tmdb.org/t/p/w1280{}", p))
-            .or_else(|| poster_path.map(|p| format!("https://image.tmdb.org/t/p/w780{}", p)))
+            .map(|p| format!("{}/t/p/w1280{}", tmdb_image_base, p))
+            .or_else(|| poster_path.map(|p| format!("{}/t/p/w780{}", tmdb_image_base, p)))
     } else {
         poster_path
-            .map(|p| format!("https://image.tmdb.org/t/p/w780{}", p))
-            .or_else(|| backdrop_path.map(|p| format!("https://image.tmdb.org/t/p/w1280{}", p)))
+            .map(|p| format!("{}/t/p/w780{}", tmdb_image_base, p))
+            .or_else(|| backdrop_path.map(|p| format!("{}/t/p/w1280{}", tmdb_image_base, p)))
     }?;
 
-    fetch_cached_image_url(dispatcher, http_client, &cache_key, &image_url)
-        .await
-        .ok()
+    fetch_cached_image_url_unlocked(
+        dispatcher,
+        http_client,
+        IntegrationTarget::Tmdb,
+        &cache_key,
+        &image_url,
+    )
+    .await
+    .ok()
 }
 
 pub(super) async fn enrich_emby_media_card(
@@ -1775,8 +2647,71 @@ pub(super) async fn enrich_emby_media_card(
     payload: &serde_json::Value,
     uploaded_image: Option<(Vec<u8>, &'static str)>,
 ) -> EmbyMediaNotifyCard {
-    enrich_emby_media_card_with_options(dispatcher, servers, payload, uploaded_image, None, None)
+    enrich_emby_media_card_with_options(
+        dispatcher,
+        servers,
+        payload,
+        uploaded_image,
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+pub(super) async fn fetch_emby_batch_item_specs(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    primary_payload: &serde_json::Value,
+    server_id_hint: Option<&str>,
+    item_ids: &[String],
+    moviepilot: Option<&MoviePilotConfig>,
+) -> Vec<ParsedMediaSpecs> {
+    if item_ids.is_empty() {
+        return Vec::new();
+    }
+    let (Some(srv), _) = resolve_emby_enrichment_target(servers, primary_payload, server_id_hint)
+    else {
+        return Vec::new();
+    };
+    let ids_param = item_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    if ids_param.is_empty() {
+        return Vec::new();
+    }
+    let client = EmbyClient::from_server(dispatcher, srv);
+    let Some(body) = client
+        .get_json_opt::<serde_json::Value>(
+            "/emby/Items",
+            &[("Ids", ids_param.as_str()), ("Fields", "Path,MediaSources")],
+            Duration::from_secs(5),
+        )
         .await
+    else {
+        return Vec::new();
+    };
+    let mp_movie_tpl = moviepilot
+        .map(|m| m.movie_rename_format.as_str())
+        .unwrap_or_default();
+    let mp_tv_tpl = moviepilot
+        .map(|m| m.tv_rename_format.as_str())
+        .unwrap_or_default();
+    let mut specs = Vec::new();
+    if let Some(items) = body.get("Items").and_then(|v| v.as_array()) {
+        for item in items {
+            specs.extend(extract_all_media_specs_from_emby_item(
+                item,
+                "episode",
+                mp_movie_tpl,
+                mp_tv_tpl,
+            ));
+        }
+    }
+    specs
 }
 
 pub(super) async fn enrich_emby_media_card_with_options(
@@ -1786,32 +2721,22 @@ pub(super) async fn enrich_emby_media_card_with_options(
     uploaded_image: Option<(Vec<u8>, &'static str)>,
     http_client: Option<&reqwest::Client>,
     cover_opts: Option<&EmbyCoverFetchOptions<'_>>,
+    server_id_hint: Option<&str>,
 ) -> EmbyMediaNotifyCard {
     let prefer_backdrop = cover_opts
         .map(|o| !o.poster_style.trim().eq_ignore_ascii_case("poster"))
         .unwrap_or(true);
-    let srv_opt = servers
-        .iter()
-        .find(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        .or_else(|| {
-            servers
-                .iter()
-                .find(|s| !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        });
-    let public_link = srv_opt
-        .map(|s| s.public_host.as_str())
-        .or_else(|| servers.first().map(|s| s.public_host.as_str()))
-        .unwrap_or("");
+    let (srv_opt, public_link) = resolve_emby_enrichment_target(servers, payload, server_id_hint);
 
+    let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
     let (mut card, item_id, series_id) =
-        parse_emby_media_card_from_payload(payload, public_link, None);
+        parse_emby_media_card_from_payload_with_mp(payload, public_link, None, mp_cfg);
 
     let primary_id = if !series_id.is_empty() {
         series_id.as_str()
     } else {
         item_id.as_str()
     };
-    let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
     let mp_movie_tpl = mp_cfg
         .map(|m| m.movie_rename_format.as_str())
         .unwrap_or_default();
@@ -1838,6 +2763,8 @@ pub(super) async fn enrich_emby_media_card_with_options(
         );
         cur_specs.merge_fallback(tpl_parsed.specs);
     }
+
+    let mut group_consensus: Option<SpecsConsensus> = None;
 
     if let Some(srv) = srv_opt {
         let client = EmbyClient::from_server(dispatcher, srv);
@@ -1946,34 +2873,167 @@ pub(super) async fn enrich_emby_media_card_with_options(
                                 card.item_path = trimmed_p.to_string();
                             }
                         }
-                        let mut fetched_specs = extract_media_specs_from_emby_item(mit);
-                        if !card.item_path.is_empty() {
-                            let tpl_res = parse_media_specs_with_templates(
-                                &card.item_path,
-                                &card.media_kind,
-                                mp_movie_tpl,
-                                mp_tv_tpl,
-                            );
-                            fetched_specs.merge_fallback(tpl_res.specs);
+                        let fetched_variants = extract_all_media_specs_from_emby_item(
+                            mit,
+                            &card.media_kind,
+                            mp_movie_tpl,
+                            mp_tv_tpl,
+                        );
+                        if fetched_variants.len() > 1 {
+                            let mut consensus = SpecsConsensus::default();
+                            for variant in &fetched_variants {
+                                consensus.fold(variant);
+                            }
+                            cur_specs = consensus.resolved_specs();
+                            group_consensus = Some(consensus);
+                        } else {
+                            let mut fetched_specs = extract_media_specs_from_emby_item(mit);
+                            if !card.item_path.is_empty() {
+                                let tpl_res = parse_media_specs_with_templates(
+                                    &card.item_path,
+                                    &card.media_kind,
+                                    mp_movie_tpl,
+                                    mp_tv_tpl,
+                                );
+                                fetched_specs.merge_fallback(tpl_res.specs);
+                            }
+                            // Prefer real Emby MediaStreams for video/audio codecs while keeping parsed group/source.
+                            let prev_group = cur_specs.release_group.clone();
+                            let prev_source = cur_specs.source.clone();
+                            let prev_lang = cur_specs.language.clone();
+                            let mut merged = fetched_specs;
+                            if !prev_group.is_empty() && merged.release_group.is_empty() {
+                                merged.release_group = prev_group;
+                            }
+                            if !prev_source.is_empty() && merged.source.is_empty() {
+                                merged.source = prev_source;
+                            }
+                            if !prev_lang.is_empty() {
+                                merged.language = prev_lang;
+                            }
+                            merged.merge_fallback(cur_specs);
+                            cur_specs = merged;
                         }
-                        // Prefer real Emby MediaStreams for video/audio codecs while keeping parsed group/source.
-                        let prev_group = cur_specs.release_group.clone();
-                        let prev_source = cur_specs.source.clone();
-                        let prev_lang = cur_specs.language.clone();
-                        let mut merged = fetched_specs;
-                        if !prev_group.is_empty() && merged.release_group.is_empty() {
-                            merged.release_group = prev_group;
-                        }
-                        if !prev_source.is_empty() && merged.source.is_empty() {
-                            merged.source = prev_source;
-                        }
-                        if !prev_lang.is_empty() {
-                            merged.language = prev_lang;
-                        }
-                        merged.merge_fallback(cur_specs);
-                        cur_specs = merged;
                     }
                 }
+            }
+        }
+
+        // Emby grouped Series/Season webhooks only carry the folder path and no MediaSources.
+        // Drill down to matching child Episodes and apply homogeneous-only consensus:
+        // show specs when all matched episodes agree; omit conflicting quality or release_group.
+        let item_type = payload
+            .get("Item")
+            .and_then(|v| v.get("Type"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let container_parent_id = if !item_id.is_empty() {
+            item_id.as_str()
+        } else {
+            series_id.as_str()
+        };
+        // Never pass a Season item_id to `/emby/Shows/{id}/Episodes`, which expects a Series ID.
+        let series_lookup_id = if !series_id.is_empty() {
+            series_id.as_str()
+        } else if item_type == "Series" {
+            item_id.as_str()
+        } else {
+            ""
+        };
+        // Always allow drill-down for Series/Season containers even if the folder name contains
+        // a resolution token such as `1080p` or `4K`.
+        let should_drill_down = group_consensus.is_none()
+            && (!container_parent_id.is_empty() || !series_lookup_id.is_empty())
+            && (card.media_kind == "series"
+                || (card.item_path.is_empty()
+                    && cur_specs.resolution.is_empty()
+                    && cur_specs.release_group.is_empty()));
+        if should_drill_down {
+            let mut consensus = SpecsConsensus::default();
+            let mut matched_samples = 0usize;
+            let fold_episodes = |body: &serde_json::Value,
+                                 consensus: &mut SpecsConsensus|
+             -> usize {
+                let mut count = 0usize;
+                if let Some(episodes) = body.get("Items").and_then(|v| v.as_array()) {
+                    for ep in episodes {
+                        if !episode_matches_target(ep, card.season_number, &card.episode_numbers) {
+                            continue;
+                        }
+                        for variant in extract_all_media_specs_from_emby_item(
+                            ep,
+                            "episode",
+                            mp_movie_tpl,
+                            mp_tv_tpl,
+                        ) {
+                            consensus.fold(&variant);
+                            count += 1;
+                        }
+                    }
+                }
+                count
+            };
+
+            if !container_parent_id.is_empty() && card.media_kind == "series" {
+                if let Some(body) = client
+                    .get_json_opt::<serde_json::Value>(
+                        "/emby/Items",
+                        &[
+                            ("ParentId", container_parent_id),
+                            ("IncludeItemTypes", "Episode"),
+                            ("Recursive", "true"),
+                            ("SortBy", "DateCreated"),
+                            ("SortOrder", "Descending"),
+                            ("Limit", "200"),
+                            ("Fields", "Path,MediaSources"),
+                        ],
+                        Duration::from_secs(5),
+                    )
+                    .await
+                {
+                    matched_samples += fold_episodes(&body, &mut consensus);
+                }
+            }
+
+            if matched_samples == 0 && !series_lookup_id.is_empty() {
+                // Keep RFC 3986 unreserved chars (`-`, `_`, `.`, `~`) unencoded for Emby IDs while
+                // percent-encoding path separators, spaces, and reserved delimiters.
+                const EMBY_PATH_SEGMENT_ENCODE_SET: &percent_encoding::AsciiSet =
+                    &percent_encoding::NON_ALPHANUMERIC
+                        .remove(b'-')
+                        .remove(b'_')
+                        .remove(b'.')
+                        .remove(b'~');
+                let encoded_series_id = percent_encoding::utf8_percent_encode(
+                    series_lookup_id,
+                    EMBY_PATH_SEGMENT_ENCODE_SET,
+                );
+                let shows_path = format!("/emby/Shows/{}/Episodes", encoded_series_id);
+                let season_str = card.season_number.map(|s| s.to_string());
+                let mut query: Vec<(&str, &str)> = vec![("Fields", "Path,MediaSources")];
+                if let Some(ref s) = season_str {
+                    query.push(("Season", s.as_str()));
+                }
+                if let Some(body) = client
+                    .get_json_opt::<serde_json::Value>(&shows_path, &query, Duration::from_secs(5))
+                    .await
+                {
+                    matched_samples += fold_episodes(&body, &mut consensus);
+                }
+            }
+
+            if matched_samples > 0 {
+                cur_specs = consensus.resolved_specs();
+                group_consensus = Some(consensus);
+            } else {
+                tracing::debug!(
+                    media_kind = %card.media_kind,
+                    item_id = %item_id,
+                    series_id = %series_id,
+                    season = ?card.season_number,
+                    episodes = ?card.episode_numbers,
+                    "Emby grouped/pathless episode drill-down found no matching episode specs"
+                );
             }
         }
 
@@ -1995,9 +3055,17 @@ pub(super) async fn enrich_emby_media_card_with_options(
 
     let mut mp_cover_url = String::new();
     if let Some(mp) = mp_cfg {
+        let missing_group = cur_specs.release_group.is_empty()
+            && !group_consensus
+                .as_ref()
+                .is_some_and(SpecsConsensus::has_release_group_conflict);
+        let missing_res = cur_specs.resolution.is_empty()
+            && !group_consensus
+                .as_ref()
+                .is_some_and(SpecsConsensus::has_resolution_conflict);
         let missing_any = card.rating.is_none()
-            || cur_specs.release_group.is_empty()
-            || cur_specs.resolution.is_empty()
+            || missing_group
+            || missing_res
             || card.tmdb_id.is_empty()
             || card.overview.is_empty();
         if mp.enabled && mp.enable_recognize_fallback && missing_any {
@@ -2014,6 +3082,9 @@ pub(super) async fn enrich_emby_media_card_with_options(
                 super::moviepilot::recognize_media_fallback(dispatcher, mp, query_name).await
             {
                 cur_specs.merge_fallback(rec.specs);
+                if let Some(ref consensus) = group_consensus {
+                    consensus.apply_conflicts_to(&mut cur_specs);
+                }
                 if card.rating.is_none() {
                     card.rating = rec.rating;
                 }
@@ -2052,15 +3123,28 @@ pub(super) async fn enrich_emby_media_card_with_options(
     card.audio_codec = cur_specs.audio_codec;
     card.release_group = cur_specs.release_group;
     card.language = cur_specs.language;
+    if group_consensus
+        .as_ref()
+        .is_some_and(SpecsConsensus::has_any_conflict)
+    {
+        card.suppress_path_spec_fallback = true;
+    }
 
     let local_roots_owned: Vec<String> = cover_opts
         .map(|o| o.local_roots.to_vec())
         .unwrap_or_default();
     if !local_roots_owned.is_empty() && !card.item_path.trim().is_empty() {
-        let item_path_owned = card.item_path.clone();
-        if let Ok(Some((bytes, ctype))) = tokio::task::spawn_blocking(move || {
-            try_read_local_cover_bytes(&item_path_owned, &local_roots_owned, prefer_backdrop)
-        })
+        let sem = cover_opts.and_then(|o| o.blocking_fs_semaphore.clone());
+        let timeout = cover_opts
+            .and_then(|o| o.local_cover_timeout)
+            .unwrap_or(DEFAULT_LOCAL_COVER_TIMEOUT);
+        if let Some((bytes, ctype)) = read_local_cover_with_guard(
+            card.item_path.clone(),
+            local_roots_owned,
+            prefer_backdrop,
+            sem,
+            timeout,
+        )
         .await
         {
             card.poster_bytes = Some(bytes);
@@ -2088,20 +3172,33 @@ pub(super) async fn enrich_emby_media_card_with_options(
 
     if card.poster_bytes.is_none() && !mp_cover_url.is_empty() {
         if let Some(cli) = http_client {
-            let resolved_url = if mp_cover_url.starts_with('/')
+            let (resolved_url, image_target) = if mp_cover_url.starts_with('/')
                 && is_safe_tmdb_image_path(&mp_cover_url)
             {
                 let size = if prefer_backdrop { "w1280" } else { "w780" };
-                format!("https://image.tmdb.org/t/p/{}{}", size, mp_cover_url)
+                (
+                    format!("https://image.tmdb.org/t/p/{}{}", size, mp_cover_url),
+                    IntegrationTarget::Tmdb,
+                )
             } else if mp_cover_url.starts_with("http://") || mp_cover_url.starts_with("https://") {
-                mp_cover_url.clone()
+                let target = if url::Url::parse(&mp_cover_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+                    .is_some_and(|h| h == "image.tmdb.org" || h.ends_with(".tmdb.org"))
+                {
+                    IntegrationTarget::Tmdb
+                } else {
+                    IntegrationTarget::MoviePilot
+                };
+                (mp_cover_url.clone(), target)
             } else {
-                String::new()
+                (String::new(), IntegrationTarget::MoviePilot)
             };
             if !resolved_url.is_empty() {
                 let cache_key = format!("mp_cover:{}", resolved_url);
                 if let Ok((bytes, ctype)) =
-                    fetch_cached_image_url(dispatcher, cli, &cache_key, &resolved_url).await
+                    fetch_cached_image_url(dispatcher, cli, image_target, &cache_key, &resolved_url)
+                        .await
                 {
                     if !bytes.is_empty() {
                         card.poster_bytes = Some(bytes);
@@ -2204,5 +3301,866 @@ mod cover_pipeline_tests {
         )
         .expect("should resolve via local_roots suffix");
         assert_eq!(mapped, b"BACKDROP_BYTES");
+    }
+
+    #[tokio::test]
+    async fn test_local_cover_respects_blocking_fs_semaphore_and_falls_back_to_remote_on_timeout() {
+        use super::{enrich_emby_media_card_with_options, EmbyCoverFetchOptions};
+        use crate::integrations::IntegrationDispatcher;
+        use crate::models::EmbyServerConfig;
+        use axum::{http::header, routing::get, Router};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let series_dir = tmp.path().join("Anime").join("Frieren");
+        let season_dir = series_dir.join("Season 01");
+        std::fs::create_dir_all(&season_dir).unwrap();
+        let strm = season_dir.join("ep01.strm");
+        std::fs::write(&strm, "http://example/ep01").unwrap();
+        std::fs::write(series_dir.join("fanart.jpg"), b"LOCAL_BACKDROP").unwrap();
+
+        let remote_hits = Arc::new(AtomicUsize::new(0));
+        let remote_hits_srv = Arc::clone(&remote_hits);
+        let app = Router::new().route(
+            "/emby/Items/series-1/Images/Backdrop/0",
+            get(move || {
+                let hits = Arc::clone(&remote_hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(header::CONTENT_TYPE, "image/jpeg")],
+                        b"REMOTE_BACKDROP".to_vec(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-local-guard".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+        let payload = json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "ep-1",
+                "SeriesId": "series-1",
+                "Type": "Episode",
+                "Name": "Ep 01",
+                "SeriesName": "Frieren",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "Path": strm.to_string_lossy().to_string(),
+                "Overview": "Already filled",
+                "CommunityRating": 9.1,
+                "ProviderIds": { "Tmdb": "12345", "Imdb": "tt12345" },
+                "LibraryName": "Anime"
+            }
+        });
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let held_permit = sem.clone().acquire_owned().await.unwrap();
+        let roots = vec![tmp.path().to_string_lossy().to_string()];
+        let opts_blocked = EmbyCoverFetchOptions {
+            poster_style: "backdrop",
+            tmdb_api_key: "",
+            local_roots: &roots,
+            moviepilot: None,
+            blocking_fs_semaphore: Some(Arc::clone(&sem)),
+            local_cover_timeout: Some(Duration::from_millis(80)),
+        };
+
+        let started = Instant::now();
+        let card_fallback = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload,
+            None,
+            Some(&dispatcher.lan_client),
+            Some(&opts_blocked),
+            None,
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "exhausted blocking_fs_semaphore must time out promptly instead of stalling"
+        );
+        assert_eq!(
+            card_fallback.poster_bytes.as_deref(),
+            Some(b"REMOTE_BACKDROP".as_slice()),
+            "local cover timeout must degrade cleanly to remote Emby cover"
+        );
+        assert_eq!(remote_hits.load(Ordering::SeqCst), 1);
+
+        drop(held_permit);
+        let opts_open = EmbyCoverFetchOptions {
+            poster_style: "backdrop",
+            tmdb_api_key: "",
+            local_roots: &roots,
+            moviepilot: None,
+            blocking_fs_semaphore: Some(Arc::clone(&sem)),
+            local_cover_timeout: Some(Duration::from_secs(1)),
+        };
+        let card_local = enrich_emby_media_card_with_options(
+            &dispatcher,
+            &[srv],
+            &payload,
+            None,
+            Some(&dispatcher.lan_client),
+            Some(&opts_open),
+            None,
+        )
+        .await;
+        assert_eq!(
+            card_local.poster_bytes.as_deref(),
+            Some(b"LOCAL_BACKDROP".as_slice()),
+            "available permit should read local cover directly"
+        );
+        assert_eq!(remote_hits.load(Ordering::SeqCst), 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_resolve_emby_library_name_caches_and_coalesces_concurrent_requests() {
+        use super::{resolve_emby_library_name, EmbyClient};
+        use crate::integrations::IntegrationDispatcher;
+        use crate::models::EmbyServerConfig;
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/emby/Library/SelectableMediaFolders",
+            get(move || {
+                let hits = Arc::clone(&hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    Json(json!([
+                        {
+                            "Name": "AnimeLib",
+                            "SubFolders": [
+                                { "Path": "/media/anime" }
+                            ]
+                        }
+                    ]))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-cache-1".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+
+        let mut joins = Vec::new();
+        for ep in 1..=6u32 {
+            let disp = dispatcher.clone();
+            let srv_c = srv.clone();
+            joins.push(tokio::spawn(async move {
+                let client = EmbyClient::from_server(&disp, &srv_c);
+                resolve_emby_library_name(&client, &format!("/media/anime/Show/S01E{:02}.strm", ep))
+                    .await
+            }));
+        }
+        for j in joins {
+            assert_eq!(j.await.unwrap(), "AnimeLib");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent library folder lookups should coalesce into a single Emby request"
+        );
+
+        let client = EmbyClient::from_server(&dispatcher, &srv);
+        assert_eq!(
+            resolve_emby_library_name(&client, "/media/anime/Other/S01E01.strm").await,
+            "AnimeLib"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "subsequent lookup within TTL should hit cache"
+        );
+
+        dispatcher.update_outbound_policy(false, &[]);
+        assert_eq!(
+            resolve_emby_library_name(&client, "/media/anime/Other/S01E02.strm").await,
+            "AnimeLib"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "update_outbound_policy must invalidate Emby library folders cache"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_proxy_emby_image_variant_coalesces_concurrent_requests() {
+        use super::super::emby_dashboard::proxy_emby_image_variant;
+        use crate::integrations::IntegrationDispatcher;
+        use crate::models::EmbyServerConfig;
+        use axum::{http::header, routing::get, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/emby/Items/series-9/Images/Backdrop/0",
+            get(move || {
+                let hits = Arc::clone(&hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    (
+                        [(header::CONTENT_TYPE, "image/jpeg")],
+                        b"IMG_BYTES".to_vec(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-img-1".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+
+        let mut joins = Vec::new();
+        for _ in 0..5 {
+            let disp = dispatcher.clone();
+            let srv_c = srv.clone();
+            joins.push(tokio::spawn(async move {
+                proxy_emby_image_variant(&disp, &srv_c, "series-9", "Backdrop/0", 1280, 88)
+                    .await
+                    .unwrap()
+            }));
+        }
+        for j in joins {
+            let (bytes, ctype) = j.await.unwrap();
+            assert_eq!(bytes, b"IMG_BYTES");
+            assert_eq!(ctype, "image/jpeg");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent identical remote cover fetches must coalesce via singleflight lock"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_grouped_series_webhook_drills_down_with_homogeneous_and_mixed_consensus() {
+        use super::{
+            enrich_emby_media_card_with_options, EmbyCoverFetchOptions, EmbyServerConfig,
+            IntegrationDispatcher,
+        };
+        use axum::{extract::Query, routing::get, Json, Router};
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        let mock_episodes: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let mock_episodes_route = mock_episodes.clone();
+        let app = Router::new()
+            .route(
+                "/emby/Items",
+                get(move |Query(params): Query<HashMap<String, String>>| {
+                    let episodes_store = mock_episodes_route.clone();
+                    async move {
+                        if params.get("IncludeItemTypes").map(String::as_str) == Some("Episode") {
+                            let items = episodes_store.lock().await.clone();
+                            return Json(serde_json::json!({ "Items": items }));
+                        }
+                        if params.get("Ids").map(String::as_str) == Some("series-100") {
+                            return Json(serde_json::json!({
+                                "Items": [{
+                                    "Id": "series-100",
+                                    "Type": "Series",
+                                    "Name": "冰剑的魔术师将要统一世界",
+                                    "Path": "/mnt2/strm/pilipili/新番连载/冰剑的魔术师将要统一世界 (2023)",
+                                    "CommunityRating": 4.7,
+                                    "ProviderIds": { "Tmdb": "200777" }
+                                }]
+                            }));
+                        }
+                        if params.get("Ids").map(String::as_str) == Some("series-200,ep-mv-1") {
+                            return Json(serde_json::json!({
+                                "Items": [
+                                    {
+                                        "Id": "series-200",
+                                        "Type": "Series",
+                                        "Name": "Fate strange Fake",
+                                        "Path": "/mnt2/strm/Anime/Fate strange Fake (2024)"
+                                    },
+                                    {
+                                        "Id": "ep-mv-1",
+                                        "Type": "Episode",
+                                        "SeriesId": "series-200",
+                                        "Path": "/mnt2/strm/Anime/Fate strange Fake (2024)/Season 1/Fate strange Fake S01E01 1080p.简繁内封.绿茶字幕组.strm",
+                                        "MediaSources": [
+                                            {
+                                                "Path": "/mnt2/strm/Anime/Fate strange Fake (2024)/Season 1/Fate strange Fake S01E01 1080p.简繁内封.绿茶字幕组.strm",
+                                                "MediaStreams": [
+                                                    { "Type": "Video", "Width": 1920, "Height": 1080, "Codec": "hevc" }
+                                                ]
+                                            },
+                                            {
+                                                "Path": "/mnt2/strm/Anime/Fate strange Fake (2024)/Season 1/Fate strange Fake S01E01 1080p.x265.ADE.strm",
+                                                "MediaStreams": [
+                                                    { "Type": "Video", "Width": 1920, "Height": 1080, "Codec": "hevc" }
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }));
+                        }
+                        Json(serde_json::json!({ "Items": [] }))
+                    }
+                }),
+            )
+            .route(
+                "/emby/Shows/series-fallback/Episodes",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "Items": [{
+                            "Id": "ep-fb-11",
+                            "Type": "Episode",
+                            "ParentIndexNumber": 1,
+                            "IndexNumber": 11,
+                            "Path": "/mnt2/strm/pilipili/新番连载/被流放/Season 1/被流放的开挂魔术师讴歌随心所欲第二人生 S01E11 1080p.简繁特效.Crunchyroll@Nest.strm"
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/emby/Library/SelectableMediaFolders",
+                get(|| async {
+                    Json(serde_json::json!([
+                        { "Name": "新番连载", "SubFolders": [{ "Path": "/mnt2/strm/pilipili/新番连载" }] }
+                    ]))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-group-1".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+        let opts = EmbyCoverFetchOptions {
+            poster_style: "none",
+            tmdb_api_key: "",
+            local_roots: &[],
+            moviepilot: None,
+            blocking_fs_semaphore: None,
+            local_cover_timeout: None,
+        };
+
+        // Case 1: Single-episode grouped Series webhook (S02 E11) drills down to episode .strm
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-11",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 11,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑的魔术师将要统一世界 (2023)/Season 2/冰剑的魔术师将要统一世界 S02E11 1080p.WEB-DL.简繁内封.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-10",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 10,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑的魔术师将要统一世界 (2023)/Season 2/冰剑的魔术师将要统一世界 S02E10 2160p.BDRip.NC-Raws.strm"
+            }),
+        ];
+        let payload_s02e11 = serde_json::json!({
+            "Event": "library.new",
+            "Title": "冰剑的魔术师将要统一世界: S02E11 已添加",
+            "Description": "S02E11 - 第11集",
+            "Item": {
+                "Id": "series-100",
+                "Type": "Series",
+                "Name": "冰剑的魔术师将要统一世界",
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑的魔术师将要统一世界 (2023)"
+            }
+        });
+        let card1 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_s02e11,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(card1.episode_label, "S02 E11");
+        assert_eq!(card1.resolution, "1080p");
+        assert_eq!(card1.media_source, "WEB-DL");
+        assert_eq!(card1.release_group, "LoliHouse");
+
+        // Case 2: Multi-episode grouped Series webhook (S02 E01-E02), homogeneous -> show both
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-1",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 1,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E01 1080p.WEB-DL.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-2",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 2,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E02 1080p.WEB-DL.LoliHouse.strm"
+            }),
+        ];
+        let payload_s02e01_02 = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S02E01 - Ep1\nS02E02 - Ep2",
+            "Item": {
+                "Id": "series-100",
+                "Type": "Series",
+                "Name": "冰剑的魔术师将要统一世界",
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑"
+            }
+        });
+        let card2 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_s02e01_02,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(card2.resolution, "1080p");
+        assert_eq!(card2.media_source, "WEB-DL");
+        assert_eq!(card2.release_group, "LoliHouse");
+
+        // Case 3: Multi-episode grouped Series webhook, same resolution but different release groups
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-1",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 1,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E01 1080p.WEB-DL.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-2",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 2,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E02 1080p.WEB-DL.NC-Raws.strm"
+            }),
+        ];
+        let card3 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_s02e01_02,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(card3.resolution, "1080p");
+        assert_eq!(card3.media_source, "WEB-DL");
+        assert_eq!(
+            card3.release_group, "",
+            "mixed release groups must not be force-displayed"
+        );
+
+        // Case 4: Multi-episode grouped Series webhook, different resolutions & groups -> clear both
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-1",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 1,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E01 1080p.WEB-DL.HEVC.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-2",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 2,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E02 2160p.WEB-DL.HEVC.NC-Raws.strm"
+            }),
+        ];
+        let card4 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_s02e01_02,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(card4.resolution, "");
+        assert_eq!(card4.media_source, "");
+        assert_eq!(card4.video_codec, "");
+        assert_eq!(card4.release_group, "");
+
+        // Case 5: Single Episode with multi-version MediaSources (same 1080p HEVC, different groups)
+        let payload_mv = serde_json::json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "ep-mv-1",
+                "SeriesId": "series-200",
+                "Type": "Episode",
+                "SeriesName": "Fate strange Fake",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1
+            }
+        });
+        let card5 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_mv,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(card5.resolution, "1080p");
+        assert_eq!(card5.video_codec, "HEVC");
+        assert_eq!(
+            card5.release_group, "",
+            "multi-version episode with different groups must hide release_group"
+        );
+        assert!(
+            card5.suppress_path_spec_fallback,
+            "multi-version conflict must set suppress_path_spec_fallback so renderer will not resurrect item_path group"
+        );
+
+        // Case 6: /emby/Items?ParentId returns empty -> falls back to /emby/Shows/{id}/Episodes
+        *mock_episodes.lock().await = Vec::new();
+        let payload_fallback = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E11 - 第11集",
+            "Item": {
+                "Id": "series-fallback",
+                "Type": "Series",
+                "Name": "被流放的开挂魔术师讴歌随心所欲第二人生",
+                "Path": "/mnt2/strm/pilipili/新番连载/被流放"
+            }
+        });
+        let card6 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_fallback,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(card6.episode_label, "S01 E11");
+        assert_eq!(card6.resolution, "1080p");
+        assert_eq!(card6.language, "简繁特效");
+        assert_eq!(card6.release_group, "Crunchyroll@Nest");
+        assert!(!card6.suppress_path_spec_fallback);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_emby_season_non_contiguous_drilldown_and_hardening() {
+        use super::*;
+        use axum::{
+            extract::{Query, State},
+            http::Uri,
+            routing::get,
+            Json, Router,
+        };
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        type MockDrilldownState = (Arc<Mutex<Vec<serde_json::Value>>>, Arc<Mutex<Vec<String>>>);
+
+        let mock_episodes: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let shows_uris: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route(
+                "/emby/Items",
+                get(
+                    |State((eps, _)): State<MockDrilldownState>,
+                     Query(q): Query<HashMap<String, String>>| async move {
+                        if q.contains_key("ParentId") {
+                            let list = eps.lock().await.clone();
+                            return Json(serde_json::json!({ "Items": list }));
+                        }
+                        Json(serde_json::json!({ "Items": [] }))
+                    },
+                ),
+            )
+            .route(
+                "/emby/Shows/:series_id/Episodes",
+                get(
+                    |State((_, uris)): State<MockDrilldownState>, uri: Uri| async move {
+                        uris.lock().await.push(uri.path().to_string());
+                        Json(serde_json::json!({
+                            "Items": [{
+                                "Id": "ep-enc-1",
+                                "Type": "Episode",
+                                "ParentIndexNumber": 1,
+                                "IndexNumber": 1,
+                                "Path": "/mnt/anime/Show/Season 1/Show S01E01 1080p.WEB-DL.LoliHouse.strm"
+                            }]
+                        }))
+                    },
+                ),
+            )
+            .with_state((Arc::clone(&mock_episodes), Arc::clone(&shows_uris)));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-season-hardening".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+        let opts = EmbyCoverFetchOptions {
+            poster_style: "none",
+            tmdb_api_key: "",
+            local_roots: &[],
+            moviepilot: None,
+            blocking_fs_semaphore: None,
+            local_cover_timeout: None,
+        };
+
+        // Grouped Season webhook with non-contiguous S01E01 and S01E05 must record [1, 5],
+        // format `S01 E01, E05`, and ignore E03's conflicting specs during drill-down.
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-1",
+                "Type": "Episode",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "Path": "/mnt/anime/Show/Season 1/Show S01E01 1080p.WEB-DL.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-3",
+                "Type": "Episode",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 3,
+                "Path": "/mnt/anime/Show/Season 1/Show S01E03 2160p.BDRip.NC-Raws.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-5",
+                "Type": "Episode",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 5,
+                "Path": "/mnt/anime/Show/Season 1/Show S01E05 1080p.WEB-DL.LoliHouse.strm"
+            }),
+        ];
+        let season_payload = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E01 - First\nS01E05 - Fifth",
+            "Item": {
+                "Id": "season-100",
+                "SeriesId": "series-100",
+                "Type": "Season",
+                "SeriesName": "葬送的芙莉莲",
+                "IndexNumber": 1,
+                "Path": "/mnt/anime/Show 4K/Season 1"
+            }
+        });
+        let season_card = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &season_payload,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(season_card.episode_numbers, vec![1, 5]);
+        assert_eq!(season_card.episode_label, "S01 E01, E05");
+        assert_eq!(season_card.resolution, "1080p");
+        assert_eq!(season_card.media_source, "WEB-DL");
+        assert_eq!(season_card.release_group, "LoliHouse");
+
+        // Series container whose folder name includes a resolution token still drills down.
+        let series_with_res_folder = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E01 - First",
+            "Item": {
+                "Id": "series-res-folder",
+                "Type": "Series",
+                "Name": "Show",
+                "Path": "/mnt/anime/Show 4K"
+            }
+        });
+        let folder_card = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &series_with_res_folder,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(folder_card.resolution, "1080p");
+        assert_eq!(folder_card.release_group, "LoliHouse");
+
+        // Season without SeriesId must NOT fall back to `/emby/Shows/{season_id}/Episodes`.
+        *mock_episodes.lock().await = Vec::new();
+        shows_uris.lock().await.clear();
+        let season_no_series_id = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E01 - First",
+            "Item": {
+                "Id": "season-only-id",
+                "Type": "Season",
+                "Name": "Season 1",
+                "IndexNumber": 1,
+                "Path": "/mnt/anime/Show/Season 1"
+            }
+        });
+        let _ = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &season_no_series_id,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert!(
+            shows_uris.lock().await.is_empty(),
+            "Season item_id must never be sent to /emby/Shows/{{id}}/Episodes"
+        );
+
+        // Series fallback to `/emby/Shows/{id}/Episodes` must percent-encode series_lookup_id.
+        let series_special_id = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E01 - First",
+            "Item": {
+                "Id": "series/a b#1",
+                "Type": "Series",
+                "Name": "Show",
+                "Path": "/mnt/anime/Show"
+            }
+        });
+        let encoded_card = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &series_special_id,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        let recorded_uris = shows_uris.lock().await.clone();
+        assert_eq!(
+            recorded_uris,
+            vec!["/emby/Shows/series%2Fa%20b%231/Episodes".to_string()]
+        );
+        assert_eq!(encoded_card.resolution, "1080p");
+        assert_eq!(encoded_card.release_group, "LoliHouse");
+
+        server.abort();
     }
 }

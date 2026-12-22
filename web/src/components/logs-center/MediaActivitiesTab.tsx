@@ -2,7 +2,9 @@ import { ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { MediaActivityRecord } from '../../types';
 import { formatCompactTime } from '../../utils/format';
 import {
+  LiveStatus,
   MetaTag,
+  PathDisplay,
   SearchField,
   SkeletonListRows,
   StatusDotLabel,
@@ -40,9 +42,17 @@ export function MediaActivitiesTab({
   onMediaKindFilterChange,
   onMediaSearchChange,
 }: MediaActivitiesTabProps) {
+  const statusMessage = loading
+    ? ''
+    : activities.length === 0
+      ? '暂无匹配的媒体增删记录'
+      : `当前显示 ${activities.length} 条媒体增删记录`;
+
   return (
-    <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
+    <TabPanel id={panelId} labelledBy={labelledBy} className="relative space-y-4">
       <Toolbar
+        title="媒体增删动态"
+        count={activities.length}
         left={
           <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 w-full sm:w-auto">
             <ToggleButtonGroup
@@ -157,8 +167,11 @@ export function MediaActivitiesTab({
                         <MetaTag>同步回收 {rec.meta_gc_count} 个孤儿元数据</MetaTag>
                       )}
                     </div>
-                    <div className="font-mono text-xs text-ink-muted truncate">
-                      {rec.rel_path || rec.file_name}
+                    <div className="min-w-0">
+                      <PathDisplay
+                        value={rec.rel_path || rec.file_name}
+                        className="text-xs text-ink-muted"
+                      />
                     </div>
                   </div>
 
@@ -174,6 +187,7 @@ export function MediaActivitiesTab({
           )}
         </div>
       </div>
+      <LiveStatus visuallyHidden ready={!loading} debounceMs={250} message={statusMessage} />
     </TabPanel>
   );
 }

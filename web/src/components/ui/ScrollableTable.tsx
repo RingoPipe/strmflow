@@ -1,4 +1,5 @@
 import React from 'react';
+import { stickyActionScrollCls, stickyHeaderScrollCls } from './styles';
 
 export interface ScrollableTableProps extends Omit<
   React.HTMLAttributes<HTMLDivElement>,
@@ -7,6 +8,8 @@ export interface ScrollableTableProps extends Omit<
   label: string;
   caption?: string;
   tableClassName?: string;
+  hasStickyHeader?: boolean;
+  hasStickyActionColumn?: boolean;
   children: React.ReactNode;
 }
 
@@ -16,12 +19,21 @@ export const ScrollableTable = React.forwardRef<HTMLDivElement, ScrollableTableP
       label,
       caption,
       tableClassName = 'w-full border-collapse',
+      hasStickyHeader = false,
+      hasStickyActionColumn = false,
       className = '',
       children,
       ...divProps
     },
     ref
   ) {
+    const stickyClasses = [
+      hasStickyHeader ? stickyHeaderScrollCls : '',
+      hasStickyActionColumn ? stickyActionScrollCls : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
     return (
       <div
         ref={ref}
@@ -29,7 +41,9 @@ export const ScrollableTable = React.forwardRef<HTMLDivElement, ScrollableTableP
         role="region"
         aria-label={label}
         {...divProps}
-        className={`w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain focus-visible:outline-offset-[-2px] ${className}`.trim()}
+        className={`w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain focus-visible:outline-offset-[-2px] ${stickyClasses} ${className}`
+          .replace(/\s+/g, ' ')
+          .trim()}
       >
         <table className={tableClassName}>
           <caption className="sr-only">{caption ?? label}</caption>

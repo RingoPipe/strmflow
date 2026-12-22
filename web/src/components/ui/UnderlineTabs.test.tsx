@@ -178,4 +178,92 @@ describe('UnderlineTabs and TabPanel', () => {
       'auto-tabs-panel-first'
     );
   });
+
+  it('applies animate-tab-enter and preserves custom className on visible TabPanel, and returns null when hidden', () => {
+    const { container, rerender } = render(
+      <TabPanel id="panel-a" labelledBy="tab-a" className="space-y-4">
+        <span>面板内容</span>
+      </TabPanel>
+    );
+
+    const panel = screen.getByRole('tabpanel');
+    expect(panel).toHaveClass('animate-tab-enter', 'space-y-4');
+    expect(panel).toHaveAttribute('tabindex', '0');
+    expect(panel).toHaveAttribute('aria-labelledby', 'tab-a');
+
+    rerender(
+      <TabPanel id="panel-a" labelledBy="tab-a" hidden className="space-y-4">
+        <span>面板内容</span>
+      </TabPanel>
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('remounts a fresh animated DOM node whenever id changes on a single TabPanel', () => {
+    const { rerender } = render(
+      <TabPanel id="single-panel-a" labelledBy="single-tab-a">
+        <span>标签 A</span>
+      </TabPanel>
+    );
+
+    const firstNode = screen.getByRole('tabpanel');
+    expect(firstNode).toHaveAttribute('id', 'single-panel-a');
+    expect(firstNode).toHaveClass('animate-tab-enter');
+
+    rerender(
+      <TabPanel id="single-panel-b" labelledBy="single-tab-b">
+        <span>标签 B</span>
+      </TabPanel>
+    );
+
+    const secondNode = screen.getByRole('tabpanel');
+    expect(secondNode).toHaveAttribute('id', 'single-panel-b');
+    expect(secondNode).toHaveClass('animate-tab-enter');
+    expect(secondNode).not.toBe(firstNode);
+  });
+
+  it('renders AlertCircle icon with text-indicator-bad and exposes error text in accessible tab names when hasError is true', async () => {
+    const { container } = render(
+      <div>
+        <UnderlineTabs
+          ariaLabel="错误状态测试"
+          idPrefix="err-tabs"
+          active="dirs"
+          onChange={vi.fn()}
+          tabs={[
+            { key: 'dirs', label: '目录映射', hasError: true },
+            { key: 'strm', label: 'STRM 规则', hasError: true, errorLabel: '存在必填项错误' },
+            { key: 'clean', label: '清理与保护', hasError: false },
+          ]}
+        />
+        <TabPanel id="err-tabs-panel-dirs" labelledBy="err-tabs-tab-dirs">
+          <p>目录映射内容</p>
+        </TabPanel>
+      </div>
+    );
+
+    const dirsTab = screen.getByRole('tab', { name: /目录映射.*存在错误/ });
+    const strmTab = screen.getByRole('tab', { name: /STRM 规则.*存在必填项错误/ });
+    const cleanTab = screen.getByRole('tab', { name: '清理与保护' });
+
+    expect(dirsTab).toBeInTheDocument();
+    expect(strmTab).toBeInTheDocument();
+    expect(cleanTab).toBeInTheDocument();
+
+    const dirsIcon = screen.getByTestId('underline-tab-error-icon-dirs');
+    expect(dirsIcon.tagName.toLowerCase()).toBe('svg');
+    expect(dirsIcon).toHaveAttribute('aria-hidden', 'true');
+    expect(dirsIcon).toHaveClass('text-indicator-bad');
+
+    const strmIcon = screen.getByTestId('underline-tab-error-icon-strm');
+    expect(strmIcon).toHaveAttribute('aria-hidden', 'true');
+    expect(strmIcon).toHaveClass('text-indicator-bad');
+
+    expect(screen.queryByTestId('underline-tab-error-icon-clean')).not.toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });

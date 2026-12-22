@@ -1,20 +1,105 @@
-use super::{BlockingReadDb, BlockingWriteDb, Database};
+use super::{BlockingReadDb, BlockingWriteDb, ClearedWatchChannel, ClearedWatchTarget, Database};
 use crate::models::*;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 
+#[derive(Debug, Clone)]
+pub struct CleanupDeleteAccountsOutcome {
+    pub deleted_accounts: Vec<String>,
+    pub dangling_pruned: usize,
+    pub skipped_bound: Vec<serde_json::Value>,
+    pub cleared_watches: Vec<ClearedWatchTarget>,
+}
+
+fn collect_cleared_watch_targets_for_accounts(
+    tx: &Transaction<'_>,
+    account_ids: &[String],
+) -> Result<Vec<ClearedWatchTarget>> {
+    if account_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let deleted_set: HashSet<&str> = account_ids.iter().map(String::as_str).collect();
+    let drive_rows: Vec<(String, String, String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT drive_id, account_id, watch_account_id, watch_channel_id, watch_resource_id
+             FROM gd_drives
+             WHERE watch_channel_id != '' OR watch_resource_id != ''",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+
+    let mut account_cache: HashMap<String, Option<GoogleAccount>> = HashMap::new();
+    let mut cleared_watches = Vec::new();
+    for (drive_id, account_id, watch_account_id, channel_id, resource_id) in drive_rows {
+        if !deleted_set.contains(account_id.as_str())
+            && !deleted_set.contains(watch_account_id.as_str())
+        {
+            continue;
+        }
+        let effective_account_id = if watch_account_id.trim().is_empty() {
+            account_id
+        } else {
+            watch_account_id
+        };
+        let account = if effective_account_id.trim().is_empty() {
+            None
+        } else if let Some(cached) = account_cache.get(&effective_account_id) {
+            cached.clone()
+        } else {
+            let loaded = tx
+                .query_row(
+                    "SELECT json FROM gd_accounts WHERE id = ?1",
+                    params![&effective_account_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| {
+                    super::deserialize_json_row::<GoogleAccount>(
+                        "gd_accounts",
+                        &effective_account_id,
+                        &raw,
+                    )
+                });
+            account_cache.insert(effective_account_id.clone(), loaded.clone());
+            loaded
+        };
+        cleared_watches.push(ClearedWatchTarget {
+            drive_id,
+            watch: ClearedWatchChannel {
+                account_id: effective_account_id,
+                channel_id,
+                resource_id,
+            },
+            account,
+        });
+    }
+    Ok(cleared_watches)
+}
+
 impl BlockingReadDb {
     pub fn list_accounts(&self) -> Result<Vec<GoogleAccount>> {
-        let conn = self.read_conn();
-        let mut stmt = conn.prepare("SELECT json FROM gd_accounts ORDER BY rowid ASC")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare("SELECT id, json FROM gd_accounts ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(acc) = serde_json::from_str::<GoogleAccount>(&r?) {
+            let (id, raw) = r?;
+            if let Some(acc) =
+                super::deserialize_json_row::<GoogleAccount>("gd_accounts", &id, &raw)
+            {
                 out.push(acc);
             }
         }
@@ -27,7 +112,7 @@ impl BlockingReadDb {
             .query_stats
             .get_account_calls
             .fetch_add(1, Ordering::Relaxed);
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM gd_accounts WHERE id = ?1",
@@ -35,7 +120,7 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(raw.and_then(|s| super::deserialize_json_row("gd_accounts", id, &s)))
     }
 
     /// Batch-loads accounts matching `ids` in O(1) SQLite queries (chunked only above 500 IDs
@@ -51,7 +136,7 @@ impl BlockingReadDb {
                 unique_ids.push(id.as_str());
             }
         }
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut out = HashMap::with_capacity(unique_ids.len());
         for chunk in unique_ids.chunks(500) {
             #[cfg(test)]
@@ -73,7 +158,9 @@ impl BlockingReadDb {
             })?;
             for row in rows {
                 let (id, raw) = row?;
-                if let Ok(acc) = serde_json::from_str::<GoogleAccount>(&raw) {
+                if let Some(acc) =
+                    super::deserialize_json_row::<GoogleAccount>("gd_accounts", &id, &raw)
+                {
                     out.insert(id, acc);
                 }
             }
@@ -93,12 +180,23 @@ impl BlockingWriteDb {
         Ok(())
     }
 
-    pub fn delete_account(&self, id: &str) -> Result<()> {
+    pub fn delete_account(&self, id: &str) -> Result<Vec<ClearedWatchTarget>> {
         let mut conn = self.lock_writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let cleared_watches = collect_cleared_watch_targets_for_accounts(&tx, &[id.to_string()])?;
         tx.execute("DELETE FROM gd_accounts WHERE id = ?1", params![id])?;
         tx.execute(
             "DELETE FROM gd_account_drive_roles WHERE account_id = ?1",
+            params![id],
+        )?;
+        tx.execute(
+            "UPDATE gd_drives
+             SET watch_channel_id = '', watch_resource_id = '', watch_expiration = NULL
+             WHERE account_id = ?1 OR watch_account_id = ?1",
+            params![id],
+        )?;
+        tx.execute(
+            "UPDATE gd_drives SET account_id = '' WHERE account_id = ?1",
             params![id],
         )?;
         tx.execute(
@@ -115,7 +213,9 @@ impl BlockingWriteDb {
             collected
         };
         for (pid, raw) in rows {
-            if let Ok(mut pool) = serde_json::from_str::<AccountPool>(&raw) {
+            if let Some(mut pool) =
+                super::deserialize_json_row::<AccountPool>("gd_account_pools", &pid, &raw)
+            {
                 let before = pool.account_ids.len();
                 pool.account_ids.retain(|a| a != id);
                 if pool.account_ids.len() != before {
@@ -128,7 +228,7 @@ impl BlockingWriteDb {
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(cleared_watches)
     }
 
     pub fn import_service_accounts_tx(
@@ -141,11 +241,15 @@ impl BlockingWriteDb {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let existing_accounts: Vec<GoogleAccount> = {
-            let mut stmt = tx.prepare("SELECT json FROM gd_accounts ORDER BY rowid ASC")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut stmt = tx.prepare("SELECT id, json FROM gd_accounts ORDER BY rowid ASC")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut out = Vec::new();
             for r in rows {
-                if let Ok(a) = serde_json::from_str::<GoogleAccount>(&r?) {
+                let (id, raw) = r?;
+                if let Some(a) =
+                    super::deserialize_json_row::<GoogleAccount>("gd_accounts", &id, &raw)
+                {
                     out.push(a);
                 }
             }
@@ -207,9 +311,9 @@ impl BlockingWriteDb {
                     |r| r.get(0),
                 )
                 .optional()?;
-            if let Some(mut pool) =
-                raw_pool.and_then(|s| serde_json::from_str::<AccountPool>(&s).ok())
-            {
+            if let Some(mut pool) = raw_pool.and_then(|s| {
+                super::deserialize_json_row::<AccountPool>("gd_account_pools", pool_id, &s)
+            }) {
                 for aid in &added_ids {
                     if !pool.account_ids.contains(aid) {
                         pool.account_ids.push(aid.clone());
@@ -261,8 +365,9 @@ impl BlockingWriteDb {
                 |r| r.get(0),
             )
             .optional()?;
-        let Some(mut pool) = raw_pool.and_then(|s| serde_json::from_str::<AccountPool>(&s).ok())
-        else {
+        let Some(mut pool) = raw_pool.and_then(|s| {
+            super::deserialize_json_row::<AccountPool>("gd_account_pools", pool_id, &s)
+        }) else {
             return Ok(None);
         };
 
@@ -304,7 +409,7 @@ impl BlockingWriteDb {
         allow_bound: bool,
         prune_dangling: bool,
         target_pool_id: &str,
-    ) -> Result<(Vec<String>, usize, Vec<serde_json::Value>)> {
+    ) -> Result<CleanupDeleteAccountsOutcome> {
         let mut conn = self.lock_writer();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
@@ -325,16 +430,14 @@ impl BlockingWriteDb {
             }
         }
 
-        let existing_accounts: HashMap<String, String> = {
-            let mut stmt = tx.prepare("SELECT id, json FROM gd_accounts")?;
-            let rows =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            let mut out = HashMap::new();
+        // Load raw account IDs directly so unparsed rows in gd_accounts are never
+        // mistakenly treated as dangling and stripped from gd_account_pools.
+        let existing_account_ids: HashSet<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM gd_accounts")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = HashSet::new();
             for r in rows {
-                let (id, raw) = r?;
-                if let Ok(acc) = serde_json::from_str::<GoogleAccount>(&raw) {
-                    out.insert(id, acc.name);
-                }
+                out.insert(r?);
             }
             out
         };
@@ -342,43 +445,65 @@ impl BlockingWriteDb {
         let mut deleted_acc: Vec<String> = Vec::new();
         let mut skipped: Vec<serde_json::Value> = Vec::new();
 
+        for aid in targets {
+            if !allow_bound {
+                if let Some(dnames) = primary_drive_names.get(aid) {
+                    let name = tx
+                        .query_row(
+                            "SELECT json FROM gd_accounts WHERE id = ?1",
+                            params![aid],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?
+                        .and_then(|raw| {
+                            super::deserialize_json_row::<GoogleAccount>("gd_accounts", aid, &raw)
+                                .map(|acc| acc.name)
+                        })
+                        .unwrap_or_else(|| aid.clone());
+                    skipped.push(serde_json::json!({
+                        "account_id": aid,
+                        "name": name,
+                        "drives": dnames,
+                    }));
+                    continue;
+                }
+            }
+            if existing_account_ids.contains(aid) {
+                deleted_acc.push(aid.clone());
+            }
+        }
+
+        let cleared_watches = collect_cleared_watch_targets_for_accounts(&tx, &deleted_acc)?;
+
         {
             let mut del_acc_stmt = tx.prepare("DELETE FROM gd_accounts WHERE id = ?1")?;
             let mut del_roles_stmt =
                 tx.prepare("DELETE FROM gd_account_drive_roles WHERE account_id = ?1")?;
-            let mut clear_watch_stmt = tx.prepare(
+            let mut clear_watch_cols_stmt = tx.prepare(
+                "UPDATE gd_drives
+                 SET watch_channel_id = '', watch_resource_id = '', watch_expiration = NULL
+                 WHERE account_id = ?1 OR watch_account_id = ?1",
+            )?;
+            let mut clear_primary_stmt =
+                tx.prepare("UPDATE gd_drives SET account_id = '' WHERE account_id = ?1")?;
+            let mut clear_watch_acc_stmt = tx.prepare(
                 "UPDATE gd_drives SET watch_account_id = '' WHERE watch_account_id = ?1",
             )?;
 
-            for aid in targets {
-                if !allow_bound {
-                    if let Some(dnames) = primary_drive_names.get(aid) {
-                        let name = existing_accounts
-                            .get(aid)
-                            .cloned()
-                            .unwrap_or_else(|| aid.clone());
-                        skipped.push(serde_json::json!({
-                            "account_id": aid,
-                            "name": name,
-                            "drives": dnames,
-                        }));
-                        continue;
-                    }
-                }
-                if existing_accounts.contains_key(aid) {
-                    del_acc_stmt.execute(params![aid])?;
-                    del_roles_stmt.execute(params![aid])?;
-                    clear_watch_stmt.execute(params![aid])?;
-                    deleted_acc.push(aid.clone());
-                }
+            for aid in &deleted_acc {
+                del_acc_stmt.execute(params![aid])?;
+                del_roles_stmt.execute(params![aid])?;
+                clear_watch_cols_stmt.execute(params![aid])?;
+                clear_primary_stmt.execute(params![aid])?;
+                clear_watch_acc_stmt.execute(params![aid])?;
             }
         }
 
         let mut pruned = 0usize;
         if !deleted_acc.is_empty() || prune_dangling {
             let deleted_set: HashSet<&str> = deleted_acc.iter().map(|s| s.as_str()).collect();
-            let remaining_existing_ids: HashSet<&str> = existing_accounts
-                .keys()
+            let remaining_existing_ids: HashSet<&str> = existing_account_ids
+                .iter()
                 .map(|s| s.as_str())
                 .filter(|id| !deleted_set.contains(*id))
                 .collect();
@@ -396,7 +521,9 @@ impl BlockingWriteDb {
             let mut update_pool_stmt =
                 tx.prepare("UPDATE gd_account_pools SET json = ?2 WHERE id = ?1")?;
             for (pid, raw) in pool_rows {
-                if let Ok(mut pool) = serde_json::from_str::<AccountPool>(&raw) {
+                if let Some(mut pool) =
+                    super::deserialize_json_row::<AccountPool>("gd_account_pools", &pid, &raw)
+                {
                     let mut changed = false;
                     if !deleted_set.is_empty() {
                         let before_del = pool.account_ids.len();
@@ -425,7 +552,12 @@ impl BlockingWriteDb {
         }
 
         tx.commit()?;
-        Ok((deleted_acc, pruned, skipped))
+        Ok(CleanupDeleteAccountsOutcome {
+            deleted_accounts: deleted_acc,
+            dangling_pruned: pruned,
+            skipped_bound: skipped,
+            cleared_watches,
+        })
     }
 }
 
@@ -443,12 +575,15 @@ pub struct ServiceAccountImportItem {
 
 impl BlockingReadDb {
     pub fn list_pools(&self) -> Result<Vec<AccountPool>> {
-        let conn = self.read_conn();
-        let mut stmt = conn.prepare("SELECT json FROM gd_account_pools ORDER BY rowid ASC")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare("SELECT id, json FROM gd_account_pools ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(p) = serde_json::from_str::<AccountPool>(&r?) {
+            let (id, raw) = r?;
+            if let Some(p) =
+                super::deserialize_json_row::<AccountPool>("gd_account_pools", &id, &raw)
+            {
                 out.push(p);
             }
         }
@@ -461,7 +596,7 @@ impl BlockingReadDb {
             .query_stats
             .get_pool_calls
             .fetch_add(1, Ordering::Relaxed);
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM gd_account_pools WHERE id = ?1",
@@ -469,7 +604,7 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(raw.and_then(|s| super::deserialize_json_row("gd_account_pools", id, &s)))
     }
 }
 
@@ -548,7 +683,7 @@ impl BlockingWriteDb {
 
 impl BlockingReadDb {
     pub fn list_account_drive_roles(&self) -> Result<Vec<AccountDriveRole>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
              FROM gd_account_drive_roles ORDER BY drive_id ASC, account_id ASC",
@@ -579,7 +714,7 @@ impl BlockingReadDb {
         &self,
         drive_id: &str,
     ) -> Result<HashMap<String, AccountDriveRole>> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
              FROM gd_account_drive_roles WHERE drive_id = ?1",
@@ -634,7 +769,7 @@ impl Database {
             .await
     }
 
-    pub async fn delete_account(&self, id: &str) -> Result<()> {
+    pub async fn delete_account(&self, id: &str) -> Result<Vec<ClearedWatchTarget>> {
         let id = id.to_string();
         self.run_blocking_write(move |db| db.delete_account(&id))
             .await
@@ -646,7 +781,7 @@ impl Database {
         allow_bound: bool,
         prune_dangling: bool,
         target_pool_id: &str,
-    ) -> Result<(Vec<String>, usize, Vec<serde_json::Value>)> {
+    ) -> Result<CleanupDeleteAccountsOutcome> {
         let targets = targets.clone();
         let target_pool_id = target_pool_id.to_string();
         self.run_blocking_write(move |db| {
@@ -782,8 +917,10 @@ mod tests {
                     task_name: "TxTask".into(),
                     created_at: Utc::now(),
                     reason: "tx test".into(),
+                    breaker_meta: None,
                     delete_strm_paths: vec!["/a/b.strm".into(), "/a/a.strm".into()],
                     delete_folder_paths: vec![],
+                    delete_meta_paths: vec![],
                     oversized_meta_items: Vec::new(),
                 };
                 bar.wait();
@@ -935,5 +1072,137 @@ mod tests {
         let after_rollback = db.list_account_drive_roles_for_drive("drv_1").unwrap();
         assert!(!after_rollback.contains_key("acc_4"));
         assert!(!after_rollback.contains_key("acc_bad"));
+    }
+
+    fn make_test_account(id: &str) -> GoogleAccount {
+        GoogleAccount {
+            id: id.into(),
+            name: format!("Acc {}", id),
+            email: format!("{}@example.com", id),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rtok".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn test_delete_account_clears_primary_binding_and_watch_columns() {
+        let tmp = TempDir::new().unwrap();
+        let db_handle = Database::open(&tmp.path().join("delete_account_watch.db")).unwrap();
+        let db = db_handle.blocking();
+
+        db.upsert_account(&make_test_account("acc_primary"))
+            .unwrap();
+        db.upsert_account(&make_test_account("acc_watch")).unwrap();
+
+        let mut drv_primary = sample_drive("drv_primary", "PrimaryDrive");
+        drv_primary.account_id = "acc_primary".into();
+        drv_primary.watch_channel_id = "ch-primary".into();
+        drv_primary.watch_resource_id = "res-primary".into();
+        drv_primary.watch_expiration = Some(1_900_000_000_000);
+        db.upsert_drive(&drv_primary).unwrap();
+
+        let mut drv_split = sample_drive("drv_split", "SplitWatchDrive");
+        drv_split.account_id = "acc_primary".into();
+        drv_split.watch_account_id = "acc_watch".into();
+        drv_split.watch_channel_id = "ch-split".into();
+        drv_split.watch_resource_id = "res-split".into();
+        drv_split.watch_expiration = Some(1_900_000_000_000);
+        db.upsert_drive(&drv_split).unwrap();
+
+        let cleared = db.delete_account("acc_primary").unwrap();
+        assert_eq!(cleared.len(), 2);
+
+        let primary_target = cleared
+            .iter()
+            .find(|t| t.drive_id == "drv_primary")
+            .expect("primary drive watch must be returned");
+        assert_eq!(primary_target.watch.account_id, "acc_primary");
+        assert_eq!(primary_target.watch.channel_id, "ch-primary");
+        assert_eq!(
+            primary_target.account.as_ref().map(|a| a.id.as_str()),
+            Some("acc_primary")
+        );
+
+        let split_target = cleared
+            .iter()
+            .find(|t| t.drive_id == "drv_split")
+            .expect("split-watch drive must be returned");
+        assert_eq!(split_target.watch.account_id, "acc_watch");
+        assert_eq!(split_target.watch.channel_id, "ch-split");
+        assert_eq!(
+            split_target.account.as_ref().map(|a| a.id.as_str()),
+            Some("acc_watch")
+        );
+
+        let loaded_primary = db.get_drive("drv_primary").unwrap().unwrap();
+        assert_eq!(loaded_primary.account_id, "");
+        assert_eq!(loaded_primary.watch_channel_id, "");
+        assert_eq!(loaded_primary.watch_resource_id, "");
+        assert_eq!(loaded_primary.watch_expiration, None);
+
+        let loaded_split = db.get_drive("drv_split").unwrap().unwrap();
+        assert_eq!(loaded_split.account_id, "");
+        assert_eq!(loaded_split.watch_account_id, "acc_watch");
+        assert_eq!(loaded_split.watch_channel_id, "");
+        assert_eq!(loaded_split.watch_resource_id, "");
+        assert_eq!(loaded_split.watch_expiration, None);
+    }
+
+    #[test]
+    fn test_cleanup_delete_accounts_tx_allow_bound_clears_primary_and_deduplicates_watches() {
+        let tmp = TempDir::new().unwrap();
+        let db_handle = Database::open(&tmp.path().join("cleanup_allow_bound.db")).unwrap();
+        let db = db_handle.blocking();
+
+        db.upsert_account(&make_test_account("acc_a")).unwrap();
+        db.upsert_account(&make_test_account("acc_b")).unwrap();
+
+        let mut drv = sample_drive("drv_both", "BothBoundDrive");
+        drv.account_id = "acc_a".into();
+        drv.watch_account_id = "acc_b".into();
+        drv.watch_channel_id = "ch-both".into();
+        drv.watch_resource_id = "res-both".into();
+        drv.watch_expiration = Some(1_900_000_000_000);
+        db.upsert_drive(&drv).unwrap();
+
+        let targets: HashSet<String> = ["acc_a".to_string(), "acc_b".to_string()]
+            .into_iter()
+            .collect();
+        let outcome = db
+            .cleanup_delete_accounts_tx(&targets, true, false, "")
+            .unwrap();
+        assert_eq!(outcome.deleted_accounts.len(), 2);
+        assert!(outcome.skipped_bound.is_empty());
+        assert_eq!(
+            outcome.cleared_watches.len(),
+            1,
+            "watch target must be deduplicated when both primary and watch accounts are deleted"
+        );
+        assert_eq!(outcome.cleared_watches[0].drive_id, "drv_both");
+        assert_eq!(outcome.cleared_watches[0].watch.account_id, "acc_b");
+        assert_eq!(
+            outcome.cleared_watches[0]
+                .account
+                .as_ref()
+                .map(|a| a.id.as_str()),
+            Some("acc_b")
+        );
+
+        let loaded = db.get_drive("drv_both").unwrap().unwrap();
+        assert_eq!(loaded.account_id, "");
+        assert_eq!(loaded.watch_account_id, "");
+        assert_eq!(loaded.watch_channel_id, "");
+        assert_eq!(loaded.watch_resource_id, "");
+        assert_eq!(loaded.watch_expiration, None);
     }
 }

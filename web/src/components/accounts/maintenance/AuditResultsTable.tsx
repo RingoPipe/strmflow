@@ -1,4 +1,4 @@
-import { ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
+import { Checkbox, ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
 import { stickyHeaderScrollCls } from '../../ui/styles';
 import {
   auditStatusBadge,
@@ -29,7 +29,7 @@ export function AuditResultsTable({
     >
       <thead className="sticky top-0 z-10 bg-surface-subtle shadow-xs">
         <tr>
-          <th scope="col" className={`${tableThCls} w-9`}>
+          <th scope="col" className={`${tableThCls} w-11 lg:w-9`}>
             选
           </th>
           <th scope="col" className={tableThCls}>
@@ -46,7 +46,7 @@ export function AuditResultsTable({
           </th>
         </tr>
       </thead>
-      <tbody>
+      <tbody className="sf-tbody">
         {items.length === 0 ? (
           <tr>
             <td colSpan={5} className="py-10 text-center text-ink-muted">
@@ -62,13 +62,9 @@ export function AuditResultsTable({
             const isSa = it.auth_type === 'service_account';
             const lockedPrimary = cleanupMode === 'delete_accounts' && it.is_drive_primary;
             return (
-              <tr
-                key={it.account_id}
-                className="border-t border-slate-100 dark:border-zinc-800/80 hover:bg-slate-50/70 dark:hover:bg-zinc-800/40"
-              >
+              <tr key={it.account_id} className="hover:bg-surface-subtle/60">
                 <td className={tableTdCls}>
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     aria-label={`选择账号 ${it.name}`}
                     disabled={lockedPrimary}
                     checked={checked && !lockedPrimary}
@@ -76,7 +72,7 @@ export function AuditResultsTable({
                       lockedPrimary ? '该账号正在充当网盘主账号，受保护禁止批量删除' : '勾选清理'
                     }
                     onChange={(e) => onToggleAccount(it.account_id, e.target.checked)}
-                    className="rounded border-control-border text-red-600 focus:ring-red-500 disabled:opacity-40"
+                    className="accent-red-600 dark:accent-red-400 text-ink-danger focus:ring-red-500 disabled:opacity-40"
                   />
                 </td>
                 <td className={`${tableTdCls} whitespace-nowrap`}>
@@ -121,7 +117,7 @@ export function AuditResultsTable({
                     {it.bound_drives.map((bd) => (
                       <span
                         key={bd}
-                        className="rounded bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+                        className="rounded bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning"
                       >
                         绑定：{bd}
                       </span>

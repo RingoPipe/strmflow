@@ -38,7 +38,7 @@ enum IpClass {
     Reserved,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OutboundPolicy {
     block_private_outbound: bool,
     entries: Vec<AllowlistEntry>,

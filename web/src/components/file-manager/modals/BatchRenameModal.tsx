@@ -38,6 +38,7 @@ export function BatchRenameModal({
     loading,
     previewErr,
     executing,
+    isDirty,
     conflictCount,
     changedCount,
     setRuleField,
@@ -50,7 +51,8 @@ export function BatchRenameModal({
       open={open}
       title={`智能批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
       widthCls="max-w-4xl"
-      heightCls="sm:h-[min(680px,84dvh)]"
+      heightCls="sm:sf-modal-h-680"
+      dirty={isDirty && !executing}
       subheader={
         <UnderlineTabs
           ariaLabel="批量重命名规则模式"
@@ -67,7 +69,7 @@ export function BatchRenameModal({
         />
       }
       onClose={onClose}
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-ink-muted">
             {conflictCount > 0 ? (
@@ -82,7 +84,11 @@ export function BatchRenameModal({
             )}
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className={btnSecondaryCls}>
+            <button
+              type="button"
+              onClick={executing ? onClose : requestClose}
+              className={btnSecondaryCls}
+            >
               {executing ? '后台运行并关闭' : '取消'}
             </button>
             <button
@@ -106,7 +112,7 @@ export function BatchRenameModal({
             </button>
           </div>
         </div>
-      }
+      )}
     >
       <div className="space-y-4">
         <TabPanel

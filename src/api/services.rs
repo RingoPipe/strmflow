@@ -457,14 +457,27 @@ pub(super) async fn audit_accounts_service(
     }
 
     let sem = Arc::new(tokio::sync::Semaphore::new(12));
-    let mut handles = Vec::with_capacity(targets.len());
+    let mut join_set = tokio::task::JoinSet::new();
+    let mut shutdown_rx = coord.shutdown_rx();
 
     for (idx, acc) in targets.into_iter().enumerate() {
-        let permit = sem
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(internal_service_err)?;
+        if coord.is_shutting_down() {
+            join_set.abort_all();
+            break;
+        }
+        let permit = tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                join_set.abort_all();
+                break;
+            }
+            permit = sem.clone().acquire_owned() => permit.map_err(internal_service_err)?,
+        };
+        if coord.is_shutting_down() {
+            drop(permit);
+            join_set.abort_all();
+            break;
+        }
         let hub = coord.gdrive.clone();
         let pool_names = pools_by_acc.get(&acc.id).cloned().unwrap_or_default();
         let (bound_drives, is_drive_primary) = bound_by_acc
@@ -474,7 +487,7 @@ pub(super) async fn audit_accounts_service(
         let acc_roles = roles_by_acc.get(&acc.id).cloned().unwrap_or_default();
         let has_shared_drives = !shared_drive_ids.is_empty();
 
-        handles.push(tokio::spawn(async move {
+        join_set.spawn(async move {
             let _permit = permit;
             let started = Instant::now();
             let guard = hub.begin_account_call(&acc.id);
@@ -524,13 +537,29 @@ pub(super) async fn audit_accounts_service(
                     is_drive_primary,
                 },
             )
-        }));
+        });
     }
 
-    let mut indexed: Vec<(usize, AccountAuditItem)> = Vec::new();
-    for h in handles {
-        if let Ok(item) = h.await {
-            indexed.push(item);
+    let mut indexed: Vec<(usize, AccountAuditItem)> = Vec::with_capacity(join_set.len());
+    loop {
+        if coord.is_shutting_down() {
+            join_set.abort_all();
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                join_set.abort_all();
+                break;
+            }
+            res = join_set.join_next() => {
+                let Some(res) = res else {
+                    break;
+                };
+                if let Ok(item) = res {
+                    indexed.push(item);
+                }
+            }
         }
     }
     indexed.sort_by_key(|(idx, _)| *idx);
@@ -773,3 +802,146 @@ pub(super) async fn update_drive_remark_service(
 #[cfg(test)]
 #[path = "tests/services.rs"]
 mod tests;
+
+#[cfg(test)]
+mod audit_cancel_tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::integrations::IntegrationDispatcher;
+    use axum::{http::StatusCode, routing::post, Router};
+    use chrono::Utc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn test_audit_accounts_service_drop_and_shutdown_abort_tasks() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = Arc::clone(&hits);
+        let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(0usize);
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+
+        let app = Router::new().route(
+            "/token",
+            post(move || {
+                let hits = Arc::clone(&hits_c);
+                let entered = entered_tx.clone();
+                let mut rel = release_rx.clone();
+                async move {
+                    let count = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = entered.send(count);
+                    let _ = rel.wait_for(|&v| v).await;
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        r#"{"error":"server_error"}"#,
+                    )
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("audit_cancel.db")).unwrap();
+        let pem = crate::gdrive::test_sa_private_key_pem().to_string();
+        let account_count = 20usize;
+        let mut accounts = Vec::with_capacity(account_count);
+        for i in 0..account_count {
+            let acc = GoogleAccount {
+                id: format!("sa-audit-cancel-{}", i),
+                name: format!("SA Audit {}", i),
+                email: format!("sa-audit-{}@demo.iam.gserviceaccount.com", i),
+                auth_type: GoogleAuthType::ServiceAccount,
+                client_id: String::new(),
+                client_secret: String::new(),
+                refresh_token: String::new(),
+                sa_private_key: pem.clone(),
+                sa_project_id: "proj-audit".into(),
+                sa_token_uri: String::new(),
+                oauth_scopes: String::new(),
+                qps_limit: None,
+                enabled: true,
+                read_only_lock: true,
+                created_at: Utc::now(),
+            };
+            db.upsert_account(&acc).await.unwrap();
+            accounts.push(acc);
+        }
+
+        let gdrive = GoogleDriveHub::new("", 1000.0).unwrap();
+        gdrive.set_test_token_uri_override(format!("http://{}/token", addr));
+        let coord_drop = SyncCoordinator::new(
+            db.clone(),
+            gdrive.clone(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled();
+
+        // Dropping audit_accounts_service mid-flight aborts remaining tasks and stops pool error writes.
+        {
+            let fut = audit_accounts_service(&coord_drop, "");
+            tokio::pin!(fut);
+            tokio::select! {
+                _ = &mut fut => panic!("audit_accounts_service should wait on release gate"),
+                res = entered_rx.wait_for(|&n| n >= 1) => {
+                    res.unwrap();
+                }
+            }
+        }
+        release_tx.send(true).unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let hits_after_drop = hits.load(Ordering::SeqCst);
+        assert!(
+            hits_after_drop < account_count,
+            "dropping audit_accounts_service must abort remaining tasks, got {}/{}",
+            hits_after_drop,
+            account_count
+        );
+        let health = gdrive.get_account_health_snapshots(&accounts);
+        assert!(
+            health
+                .iter()
+                .all(|h| h.total_errors == 0 && h.consecutive_failures == 0 && h.inflight == 0),
+            "aborted audit tasks must not mutate pool error state: {:?}",
+            health
+        );
+        coord_drop.shutdown_log_writer().await;
+
+        // Triggering shutdown_rx mid-flight aborts remaining audit tasks promptly.
+        hits.store(0, Ordering::SeqCst);
+        release_tx.send(false).unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let coord_sd = SyncCoordinator::new(db, gdrive, IntegrationDispatcher::new().unwrap())
+            .with_disk_logging_disabled()
+            .with_shutdown_rx(shutdown_rx);
+
+        let fut = audit_accounts_service(&coord_sd, "");
+        tokio::pin!(fut);
+        tokio::select! {
+            _ = &mut fut => panic!("audit_accounts_service should wait before shutdown"),
+            res = entered_rx.wait_for(|&n| n >= 1) => {
+                res.unwrap();
+            }
+        }
+        shutdown_tx.send(true).unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(3), fut)
+            .await
+            .expect("audit_accounts_service must exit promptly on shutdown")
+            .ok()
+            .expect("audit_accounts_service should succeed on shutdown");
+        let hits_after_shutdown = hits.load(Ordering::SeqCst);
+        assert!(
+            hits_after_shutdown < account_count,
+            "shutdown must abort remaining audit tasks, got {}/{} (total={})",
+            hits_after_shutdown,
+            account_count,
+            outcome.total
+        );
+
+        srv.abort();
+        coord_sd.shutdown_log_writer().await;
+    }
+}

@@ -4,6 +4,7 @@ import {
   FieldInput,
   FieldSelect,
   FormRow,
+  LiveStatus,
   Panel,
   Switch,
   btnPrimaryCls,
@@ -15,6 +16,7 @@ interface EmbyForceRefreshTabProps {
   servers: EmbyServerConfig[];
   forceServerId: string;
   forcePath: string;
+  forcePathError?: string;
   replaceAllMeta: boolean;
   replaceAllImages: boolean;
   syncExternalSubtitles: boolean;
@@ -34,6 +36,7 @@ export function EmbyForceRefreshTab({
   servers,
   forceServerId,
   forcePath,
+  forcePathError,
   replaceAllMeta,
   replaceAllImages,
   syncExternalSubtitles,
@@ -48,10 +51,18 @@ export function EmbyForceRefreshTab({
   onChangeExtractMissingMediaInfo,
   onForceRefresh,
 }: EmbyForceRefreshTabProps) {
+  const selectedServer = forceServerId ? servers.find((s) => s.id === forceServerId) : undefined;
+  const selectedServerDisabled = Boolean(selectedServer && !selectedServer.enabled);
+
   return (
     <Panel title="指定路径强制刷新">
-      <div className="max-w-2xl space-y-1">
-        <FormRow label="目标服务器">
+      <div className="relative max-w-2xl space-y-1">
+        <FormRow
+          label="目标服务器"
+          error={
+            selectedServerDisabled ? '该服务器已禁用，请先启用或选择其他目标服务器' : undefined
+          }
+        >
           <FieldSelect
             value={forceServerId}
             onChange={(e) => onChangeServerId(e.target.value)}
@@ -59,8 +70,8 @@ export function EmbyForceRefreshTab({
           >
             <option value="">全部已启用服务器</option>
             {servers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.host})
+              <option key={s.id} value={s.id} disabled={!s.enabled}>
+                {s.name} ({s.host}){s.enabled ? '' : '（已禁用）'}
               </option>
             ))}
           </FieldSelect>
@@ -68,6 +79,7 @@ export function EmbyForceRefreshTab({
         <FormRow
           label="目录或文件路径"
           required
+          error={forcePathError}
           tip="兼容本地 STRM、STRM 内部挂载地址（如 /mnt/media/...）、云端路径/直链、外挂字幕文件、剧集/季目录及 Emby 容器路径"
           extra="支持直接粘贴本地 STRM、挂载路径（如 /mnt/media/...）、云端路径或直链；自动换算为对应 STRM 并套用路径映射，传目录时批量同步全部剧集。"
         >
@@ -114,7 +126,7 @@ export function EmbyForceRefreshTab({
         <FormRow label="操作" group>
           <button
             type="button"
-            disabled={forcing}
+            disabled={forcing || selectedServerDisabled}
             onClick={onForceRefresh}
             className={btnPrimaryCls}
           >
@@ -122,13 +134,31 @@ export function EmbyForceRefreshTab({
             立即刷新
           </button>
         </FormRow>
-        {forceLogs.length > 0 && (
-          <div className="mt-2 rounded-lg border border-border-default bg-surface-terminal p-2.5 font-mono text-xs text-emerald-700 dark:text-emerald-400 space-y-1">
-            {forceLogs.map((l, i) => (
-              <div key={i}>{l}</div>
-            ))}
-          </div>
-        )}
+        <LiveStatus
+          role="log"
+          atomic={false}
+          className={
+            forceLogs.length > 0
+              ? 'mt-2 rounded-lg border border-border-default bg-surface-terminal p-2.5 font-mono text-xs space-y-1'
+              : 'sr-only'
+          }
+        >
+          {forceLogs.map((l, i) => {
+            const isFailure = l.includes('刷新失败');
+            return (
+              <div
+                key={i}
+                className={
+                  isFailure
+                    ? 'text-red-700 dark:text-red-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                }
+              >
+                {l}
+              </div>
+            );
+          })}
+        </LiveStatus>
       </div>
     </Panel>
   );

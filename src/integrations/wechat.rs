@@ -1,7 +1,7 @@
 use crate::models::{DownstreamChangeEvent, SyncExecutionStats, WeChatChannelConfig};
 use crate::outbound::truncate_body_for_log;
 use anyhow::{anyhow, bail, Result};
-use chrono::Local;
+use chrono::{Local, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,8 +9,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::http::{
-    join_url, normalize_base_url, send_measured_deferred, validate_target_url, IntegrationOutcome,
-    IntegrationTarget,
+    classify_reqwest_error, compute_backoff_delay, drain_and_discard, is_retryable_reqwest_error,
+    is_retryable_status, join_url, normalize_base_url, read_bounded_text, resolve_retry_delay,
+    send_measured_deferred, validate_target_url, CancelSignal, IntegrationOutcome,
+    IntegrationTarget, RetryPolicy, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
 };
 use super::notifications::{
     build_emby_header_parts, format_emby_rating, truncate_chars_with_ellipsis, EmbyMediaNotifyCard,
@@ -27,6 +29,8 @@ pub(super) const WECHAT_TOKEN_CACHE_MAX_ENTRIES: usize = 64;
 const WECHAT_APP_SAFE_BYTES: usize = 1950;
 const WECHAT_BOT_TEXT_SAFE_BYTES: usize = 1950;
 const WECHAT_BOT_MD_SAFE_BYTES: usize = 3900;
+const WECHAT_TOKEN_TIMEOUT: Duration = Duration::from_secs(15);
+const WECHAT_SEND_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct WeChatTokenKey {
@@ -179,12 +183,22 @@ pub(super) fn invalidate_wechat_token(
     }
 }
 
+fn is_wechat_rate_limit_errcode(errcode: i64) -> bool {
+    matches!(errcode, 45009 | 45033)
+}
+
+fn is_wechat_token_expired_errcode(errcode: i64) -> bool {
+    matches!(errcode, 40001 | 40014 | 42001)
+}
+
 async fn get_wechat_access_token(
     dispatcher: &IntegrationDispatcher,
     proxy: &str,
     corpid: &str,
     appsecret: &str,
     failed_token: Option<&str>,
+    policy: RetryPolicy,
+    cancel: &mut CancelSignal<'_>,
 ) -> Result<String> {
     let key = WeChatTokenKey {
         proxy: proxy.to_string(),
@@ -197,75 +211,144 @@ async fn get_wechat_access_token(
     if let Some(token) = read_cached_wechat_token(dispatcher, &key, failed_token) {
         return Ok(token);
     }
+    if cancel.is_cancelled() {
+        bail!("企微推送已取消");
+    }
     let key_lock = get_wechat_token_lock(dispatcher, &key);
-    let _flight_guard = key_lock.lock().await;
+    let _flight_guard = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("企微推送已取消"),
+        guard = key_lock.lock() => guard,
+    };
     if let Some(token) = read_cached_wechat_token(dispatcher, &key, failed_token) {
         return Ok(token);
     }
 
-    let tok_req = dispatcher
-        .lan_client
-        .get(&tok_url)
-        .query(&[("corpid", corpid), ("corpsecret", appsecret)]);
-    let (tok_resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::Wechat, tok_req)
-        .await
-        .map_err(|e| anyhow!("获取企微 access_token 请求失败: {}", e.without_url()))?;
-    let tok_status = tok_resp.status();
-    let tok_body = tok_resp.text().await.unwrap_or_default();
-    if !tok_status.is_success() {
-        tracing::warn!(
-            status = tok_status.as_u16(),
-            body_snippet = %truncate_body_for_log(&tok_body, 256),
-            "WeChat gettoken returned non-success status"
-        );
-        bail!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16());
-    }
-    let tok_val: Value = match serde_json::from_str(&tok_body) {
-        Ok(val) => val,
-        Err(_) => {
-            if let Some(m) = pending_metric.take() {
-                m.record(IntegrationOutcome::AppError);
+    let max_attempts = policy.max_attempts.max(1);
+    let mut access_token = None;
+    let mut tok_val = Value::Null;
+
+    for attempt in 1..=max_attempts {
+        if cancel.is_cancelled() {
+            bail!("企微推送已取消");
+        }
+        let tok_req = dispatcher
+            .lan_client
+            .get(&tok_url)
+            .timeout(WECHAT_TOKEN_TIMEOUT)
+            .query(&[("corpid", corpid), ("corpsecret", appsecret)]);
+        let send_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("企微推送已取消"),
+            res = send_measured_deferred(IntegrationTarget::Wechat, tok_req) => res,
+        };
+        let (tok_resp, mut pending_metric) = match send_res {
+            Ok(res) => res,
+            Err(e) => {
+                if attempt < max_attempts && is_retryable_reqwest_error(&e) {
+                    let delay = compute_backoff_delay(policy, attempt);
+                    if !cancel.sleep_cancellable(delay).await {
+                        bail!("企微推送已取消");
+                    }
+                    continue;
+                }
+                return Err(anyhow!(
+                    "获取企微 access_token 请求失败: {}",
+                    e.without_url()
+                ));
             }
+        };
+        let tok_status = tok_resp.status();
+        if is_retryable_status(tok_status) && attempt < max_attempts {
+            if let Some(delay) =
+                resolve_retry_delay(policy, attempt, Some(tok_resp.headers()), Utc::now())
+            {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => bail!("企微推送已取消"),
+                    _ = drain_and_discard(tok_resp, MAX_DRAIN_BYTES) => {}
+                }
+                if !cancel.sleep_cancellable(delay).await {
+                    bail!("企微推送已取消");
+                }
+                continue;
+            }
+        }
+        let tok_body = match read_bounded_text(tok_resp, MAX_CONTROL_RESPONSE_BYTES).await {
+            Ok(text) => text,
+            Err(e) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(classify_reqwest_error(&e));
+                }
+                return Err(anyhow!("读取企微 access_token 响应失败: {}", e));
+            }
+        };
+        if !tok_status.is_success() {
             tracing::warn!(
                 status = tok_status.as_u16(),
                 body_snippet = %truncate_body_for_log(&tok_body, 256),
-                "WeChat gettoken returned non-JSON response"
+                "WeChat gettoken returned non-success status"
             );
             bail!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16());
         }
-    };
-    let tok_errcode = tok_val.get("errcode").and_then(|v| v.as_i64());
-    let access_token = match tok_val
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        Some(token) => {
-            if let Some(m) = pending_metric.take() {
-                m.record(IntegrationOutcome::Success);
+        let parsed_val: Value = match serde_json::from_str(&tok_body) {
+            Ok(val) => val,
+            Err(_) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(IntegrationOutcome::AppError);
+                }
+                tracing::warn!(
+                    status = tok_status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&tok_body, 256),
+                    "WeChat gettoken returned non-JSON response"
+                );
+                bail!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16());
             }
-            token.to_string()
+        };
+        let tok_errcode = parsed_val.get("errcode").and_then(|v| v.as_i64());
+        match parsed_val
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            Some(token) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(IntegrationOutcome::Success);
+                }
+                access_token = Some(token.to_string());
+                tok_val = parsed_val;
+                break;
+            }
+            None => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(IntegrationOutcome::AppError);
+                }
+                if tok_errcode.is_some_and(is_wechat_rate_limit_errcode) && attempt < max_attempts {
+                    let delay = compute_backoff_delay(policy, attempt);
+                    if !cancel.sleep_cancellable(delay).await {
+                        bail!("企微推送已取消");
+                    }
+                    continue;
+                }
+                tracing::warn!(
+                    status = tok_status.as_u16(),
+                    errcode = ?tok_errcode,
+                    body_snippet = %truncate_body_for_log(&tok_body, 256),
+                    "WeChat gettoken response missing access_token"
+                );
+                match tok_errcode {
+                    Some(code) => bail!(
+                        "获取企微 access_token 失败 (HTTP {}, 错误码 {})",
+                        tok_status.as_u16(),
+                        code
+                    ),
+                    None => bail!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16()),
+                }
+            }
         }
-        None => {
-            if let Some(m) = pending_metric.take() {
-                m.record(IntegrationOutcome::AppError);
-            }
-            tracing::warn!(
-                status = tok_status.as_u16(),
-                errcode = ?tok_errcode,
-                body_snippet = %truncate_body_for_log(&tok_body, 256),
-                "WeChat gettoken response missing access_token"
-            );
-            match tok_errcode {
-                Some(code) => bail!(
-                    "获取企微 access_token 失败 (HTTP {}, 错误码 {})",
-                    tok_status.as_u16(),
-                    code
-                ),
-                None => bail!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16()),
-            }
-        }
-    };
+    }
+
+    let access_token = access_token.ok_or_else(|| anyhow!("获取企微 access_token 失败"))?;
 
     let expires_in_secs = tok_val
         .get("expires_in")
@@ -403,6 +486,16 @@ pub(super) async fn send_wechat_payload(
     wc: &WeChatChannelConfig,
     payload: &WeChatPayload,
 ) -> Result<String> {
+    send_wechat_payload_with_policy(dispatcher, wc, payload, RetryPolicy::outbound_default()).await
+}
+
+pub(super) async fn send_wechat_payload_with_policy(
+    dispatcher: &IntegrationDispatcher,
+    wc: &WeChatChannelConfig,
+    payload: &WeChatPayload,
+    policy: RetryPolicy,
+) -> Result<String> {
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
     let proxy = if wc.proxy_url.trim().is_empty() {
         "https://qyapi.weixin.qq.com"
     } else {
@@ -413,49 +506,142 @@ pub(super) async fn send_wechat_payload(
             bail!("未填写企业微信群机器人 Webhook Key");
         }
         let url = join_url(proxy, "/cgi-bin/webhook/send");
-        validate_target_url(dispatcher, IntegrationTarget::Wechat, &url)?;
+        if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::Wechat, &url) {
+            tracing::warn!(
+                mode = "webhook_bot",
+                error = %e,
+                "WeChat webhook_bot target URL validation failed"
+            );
+            return Err(e);
+        }
         let bodies = build_wechat_body_chunks(payload, true, "", 0);
+        let max_attempts = policy.max_attempts.max(1);
         for body_json in bodies {
-            let req = dispatcher
-                .lan_client
-                .post(&url)
-                .query(&[("key", wc.bot_webhook_key.trim())])
-                .json(&body_json);
-            let (r, mut pending_metric) = send_measured_deferred(IntegrationTarget::Wechat, req)
-                .await
-                .map_err(|e| anyhow!("企微机器人请求失败: {}", e.without_url()))?;
-            let status = r.status();
-            let body = r.text().await.unwrap_or_default();
-            if !status.is_success() {
-                tracing::warn!(
-                    status = status.as_u16(),
-                    body_snippet = %truncate_body_for_log(&body, 256),
-                    "WeChat webhook_bot returned non-success status"
-                );
-                bail!("企微机器人返回错误 (HTTP {})", status.as_u16());
-            }
-            let val: Value = match serde_json::from_str(&body) {
-                Ok(val) => val,
-                Err(_) => {
-                    if let Some(m) = pending_metric.take() {
-                        m.record(IntegrationOutcome::AppError);
-                    }
-                    bail!("企微机器人返回无效响应 (HTTP {})", status.as_u16());
+            let mut delivered = false;
+            for attempt in 1..=max_attempts {
+                if cancel.is_cancelled() {
+                    bail!("企微推送已取消");
                 }
-            };
-            let errcode = val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1);
-            if errcode != 0 {
+                let req = dispatcher
+                    .lan_client
+                    .post(&url)
+                    .timeout(WECHAT_SEND_TIMEOUT)
+                    .query(&[("key", wc.bot_webhook_key.trim())])
+                    .json(&body_json);
+                let send_res = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => bail!("企微推送已取消"),
+                    res = send_measured_deferred(IntegrationTarget::Wechat, req) => res,
+                };
+                let (r, mut pending_metric) = match send_res {
+                    Ok(res) => res,
+                    Err(e) => {
+                        if attempt < max_attempts && is_retryable_reqwest_error(&e) {
+                            let delay = compute_backoff_delay(policy, attempt);
+                            if !cancel.sleep_cancellable(delay).await {
+                                bail!("企微推送已取消");
+                            }
+                            continue;
+                        }
+                        let safe_err = e.without_url();
+                        tracing::warn!(
+                            mode = "webhook_bot",
+                            error = %safe_err,
+                            "WeChat webhook_bot request failed"
+                        );
+                        return Err(anyhow!("企微机器人请求失败: {}", safe_err));
+                    }
+                };
+                let status = r.status();
+                if is_retryable_status(status) && attempt < max_attempts {
+                    if let Some(delay) =
+                        resolve_retry_delay(policy, attempt, Some(r.headers()), Utc::now())
+                    {
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => bail!("企微推送已取消"),
+                            _ = drain_and_discard(r, MAX_DRAIN_BYTES) => {}
+                        }
+                        if !cancel.sleep_cancellable(delay).await {
+                            bail!("企微推送已取消");
+                        }
+                        continue;
+                    }
+                }
+                let body = match read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES).await {
+                    Ok(text) => text,
+                    Err(e) => {
+                        if let Some(m) = pending_metric.take() {
+                            m.record(classify_reqwest_error(&e));
+                        }
+                        let safe_err = e.without_url();
+                        tracing::warn!(
+                            mode = "webhook_bot",
+                            status = status.as_u16(),
+                            error = %safe_err,
+                            "Failed to read WeChat webhook_bot response body"
+                        );
+                        return Err(anyhow!("读取企微机器人响应失败: {}", safe_err));
+                    }
+                };
+                if !status.is_success() {
+                    tracing::warn!(
+                        mode = "webhook_bot",
+                        status = status.as_u16(),
+                        body_snippet = %truncate_body_for_log(&body, 256),
+                        "WeChat webhook_bot returned non-success status"
+                    );
+                    bail!("企微机器人返回错误 (HTTP {})", status.as_u16());
+                }
+                let val: Value = match serde_json::from_str(&body) {
+                    Ok(val) => val,
+                    Err(e) => {
+                        if let Some(m) = pending_metric.take() {
+                            m.record(IntegrationOutcome::AppError);
+                        }
+                        tracing::warn!(
+                            mode = "webhook_bot",
+                            status = status.as_u16(),
+                            error = %e,
+                            body_snippet = %truncate_body_for_log(&body, 256),
+                            "WeChat webhook_bot returned invalid JSON response"
+                        );
+                        bail!("企微机器人返回无效响应 (HTTP {})", status.as_u16());
+                    }
+                };
+                let errcode = val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+                if errcode == 0 {
+                    if let Some(m) = pending_metric.take() {
+                        m.record(IntegrationOutcome::Success);
+                    }
+                    delivered = true;
+                    break;
+                }
                 if let Some(m) = pending_metric.take() {
                     m.record(IntegrationOutcome::AppError);
                 }
+                if is_wechat_rate_limit_errcode(errcode) && attempt < max_attempts {
+                    let delay = compute_backoff_delay(policy, attempt);
+                    if !cancel.sleep_cancellable(delay).await {
+                        bail!("企微推送已取消");
+                    }
+                    continue;
+                }
+                tracing::warn!(
+                    mode = "webhook_bot",
+                    status = status.as_u16(),
+                    errcode,
+                    body_snippet = %truncate_body_for_log(&body, 256),
+                    "WeChat webhook_bot returned API error"
+                );
                 bail!(
                     "企微机器人返回错误 (HTTP {}, 错误码 {})",
                     status.as_u16(),
                     errcode
                 );
             }
-            if let Some(m) = pending_metric.take() {
-                m.record(IntegrationOutcome::Success);
+            if !delivered {
+                bail!("企微机器人返回错误");
             }
         }
         return Ok("企业微信群机器人推送成功".to_string());
@@ -473,34 +659,129 @@ pub(super) async fn send_wechat_payload(
         wc.touser.trim()
     };
     let send_url = join_url(proxy, "/cgi-bin/message/send");
-    validate_target_url(dispatcher, IntegrationTarget::Wechat, &send_url)?;
+    if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::Wechat, &send_url) {
+        tracing::warn!(
+            mode = "app",
+            error = %e,
+            "WeChat app target URL validation failed"
+        );
+        return Err(e);
+    }
 
     let bodies = build_wechat_body_chunks(payload, false, touser, agent_id);
+    let max_attempts = policy.max_attempts.max(1);
     for body_json in bodies {
-        let mut access_token =
-            get_wechat_access_token(dispatcher, proxy, corpid, appsecret, None).await?;
-        let mut sent = false;
-        for attempt in 0..2 {
+        let mut access_token = get_wechat_access_token(
+            dispatcher,
+            proxy,
+            corpid,
+            appsecret,
+            None,
+            policy,
+            &mut cancel,
+        )
+        .await?;
+        let mut token_refreshed = false;
+        let mut transient_attempt = 0usize;
+        loop {
+            if cancel.is_cancelled() {
+                bail!("企微推送已取消");
+            }
             let send_req = dispatcher
                 .lan_client
                 .post(&send_url)
+                .timeout(WECHAT_SEND_TIMEOUT)
                 .query(&[("access_token", access_token.as_str())])
                 .json(&body_json);
-            let (send_resp, mut pending_metric) =
-                send_measured_deferred(IntegrationTarget::Wechat, send_req)
-                    .await
-                    .map_err(|e| anyhow!("企微消息请求失败: {}", e.without_url()))?;
+            let send_res = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => bail!("企微推送已取消"),
+                res = send_measured_deferred(IntegrationTarget::Wechat, send_req) => res,
+            };
+            let (send_resp, mut pending_metric) = match send_res {
+                Ok(res) => res,
+                Err(e) => {
+                    transient_attempt += 1;
+                    if transient_attempt < max_attempts && is_retryable_reqwest_error(&e) {
+                        let delay = compute_backoff_delay(policy, transient_attempt);
+                        if !cancel.sleep_cancellable(delay).await {
+                            bail!("企微推送已取消");
+                        }
+                        continue;
+                    }
+                    let safe_err = e.without_url();
+                    tracing::warn!(
+                        mode = "app",
+                        attempt = transient_attempt,
+                        error = %safe_err,
+                        "WeChat app message request failed"
+                    );
+                    return Err(anyhow!("企微消息请求失败: {}", safe_err));
+                }
+            };
             let send_status = send_resp.status();
-            let send_body = send_resp.text().await.unwrap_or_default();
+            if is_retryable_status(send_status) {
+                transient_attempt += 1;
+                if transient_attempt < max_attempts {
+                    if let Some(delay) = resolve_retry_delay(
+                        policy,
+                        transient_attempt,
+                        Some(send_resp.headers()),
+                        Utc::now(),
+                    ) {
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => bail!("企微推送已取消"),
+                            _ = drain_and_discard(send_resp, MAX_DRAIN_BYTES) => {}
+                        }
+                        if !cancel.sleep_cancellable(delay).await {
+                            bail!("企微推送已取消");
+                        }
+                        continue;
+                    }
+                }
+            }
+            let send_body = match read_bounded_text(send_resp, MAX_CONTROL_RESPONSE_BYTES).await {
+                Ok(text) => text,
+                Err(e) => {
+                    if let Some(m) = pending_metric.take() {
+                        m.record(classify_reqwest_error(&e));
+                    }
+                    let safe_err = e.without_url();
+                    tracing::warn!(
+                        mode = "app",
+                        attempt = transient_attempt,
+                        status = send_status.as_u16(),
+                        error = %safe_err,
+                        "Failed to read WeChat app message response body"
+                    );
+                    return Err(anyhow!("读取企微消息响应失败: {}", safe_err));
+                }
+            };
             if !send_status.is_success() {
+                tracing::warn!(
+                    mode = "app",
+                    attempt = transient_attempt,
+                    status = send_status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&send_body, 256),
+                    "WeChat app message returned non-success status"
+                );
                 bail!("企微发送失败 (HTTP {})", send_status.as_u16());
             }
             let send_val: Value = match serde_json::from_str(&send_body) {
                 Ok(val) => val,
-                Err(_) => {
+                Err(e) => {
                     if let Some(m) = pending_metric.take() {
                         m.record(IntegrationOutcome::AppError);
                     }
+                    tracing::warn!(
+                        mode = "app",
+                        attempt = transient_attempt,
+                        status = send_status.as_u16(),
+                        error = %e,
+                        body_snippet = %truncate_body_for_log(&send_body, 256),
+                        "WeChat app message returned invalid JSON response"
+                    );
                     bail!("企微发送失败 (HTTP {})", send_status.as_u16());
                 }
             };
@@ -512,34 +793,50 @@ pub(super) async fn send_wechat_payload(
                 if let Some(m) = pending_metric.take() {
                     m.record(IntegrationOutcome::Success);
                 }
-                sent = true;
                 break;
             }
             if let Some(m) = pending_metric.take() {
                 m.record(IntegrationOutcome::AppError);
             }
-            if matches!(errcode, 40001 | 40014 | 42001) {
+            if is_wechat_token_expired_errcode(errcode) {
                 invalidate_wechat_token(dispatcher, proxy, corpid, appsecret, &access_token);
-                if attempt == 0 {
+                if !token_refreshed {
+                    token_refreshed = true;
                     access_token = get_wechat_access_token(
                         dispatcher,
                         proxy,
                         corpid,
                         appsecret,
                         Some(&access_token),
+                        policy,
+                        &mut cancel,
                     )
                     .await?;
                     continue;
                 }
+            } else if is_wechat_rate_limit_errcode(errcode) {
+                transient_attempt += 1;
+                if transient_attempt < max_attempts {
+                    let delay = compute_backoff_delay(policy, transient_attempt);
+                    if !cancel.sleep_cancellable(delay).await {
+                        bail!("企微推送已取消");
+                    }
+                    continue;
+                }
             }
+            tracing::warn!(
+                mode = "app",
+                attempt = transient_attempt,
+                status = send_status.as_u16(),
+                errcode,
+                body_snippet = %truncate_body_for_log(&send_body, 256),
+                "WeChat app message returned API error"
+            );
             bail!(
                 "企微发送失败 (HTTP {}, 错误码 {})",
                 send_status.as_u16(),
                 errcode
             );
-        }
-        if !sent {
-            bail!("企微发送失败");
         }
     }
 
@@ -644,10 +941,20 @@ pub(super) fn build_wechat_sync_payload(
     WeChatPayload::Markdown(lines.join("\n"))
 }
 
+#[cfg(test)]
 pub(super) fn build_wechat_emby_payload(
     wc: &WeChatChannelConfig,
     card: &EmbyMediaNotifyCard,
     plain_fallback: &str,
+) -> WeChatPayload {
+    build_wechat_emby_payload_with_mp(wc, card, plain_fallback, None)
+}
+
+pub(super) fn build_wechat_emby_payload_with_mp(
+    wc: &WeChatChannelConfig,
+    card: &EmbyMediaNotifyCard,
+    plain_fallback: &str,
+    mp: Option<&crate::models::MoviePilotConfig>,
 ) -> WeChatPayload {
     let kind = wechat_mode_kind(wc);
     if kind == "text" {
@@ -699,8 +1006,20 @@ pub(super) fn build_wechat_emby_payload(
         release_group: card.release_group.trim().to_string(),
         language: card.language.trim().to_string(),
     };
-    if !card.item_path.trim().is_empty() {
-        specs.merge_fallback(crate::models::parse_media_specs(&card.item_path));
+    if !card.suppress_path_spec_fallback && !card.item_path.trim().is_empty() {
+        let parsed = match mp {
+            Some(cfg) => {
+                crate::models::parse_media_specs_with_templates(
+                    &card.item_path,
+                    &card.media_kind,
+                    &cfg.movie_rename_format,
+                    &cfg.tv_rename_format,
+                )
+                .specs
+            }
+            None => crate::models::parse_media_specs(&card.item_path),
+        };
+        specs.merge_fallback(parsed);
     }
     let quality_line = specs.quality_label();
     let spec_badge = match (quality_line.is_empty(), specs.release_group.is_empty()) {
@@ -860,5 +1179,76 @@ mod tests {
         };
         let sync_p = build_wechat_sync_payload(&wc, "realtime_strm", &stats, &[], "plain");
         assert!(matches!(sync_p, WeChatPayload::Markdown(_)));
+    }
+
+    #[test]
+    fn test_wechat_emby_payload_uses_moviepilot_template_for_release_group() {
+        let wc = WeChatChannelConfig::default();
+        let mp = crate::models::MoviePilotConfig {
+            tv_rename_format: "{{title}} ({{year}})/Season {{season}}/{{title}} - {{season_episode}}{% if videoFormat %} - {{videoFormat}}{% endif %}{% if resourceTeam %} [{{resourceTeam}}]{% endif %}{{fileExt}}".into(),
+            ..Default::default()
+        };
+        let card = EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "葬送的芙莉莲".into(),
+            episode_label: "S01 E09".into(),
+            public_link: "https://emby.example.com".into(),
+            item_path:
+                "/strm/葬送的芙莉莲 (2023)/Season 1/葬送的芙莉莲 - S01E09 - 1080p [CustomTeam].strm"
+                    .into(),
+            ..Default::default()
+        };
+        let payload = build_wechat_emby_payload_with_mp(&wc, &card, "plain", Some(&mp));
+        match payload {
+            WeChatPayload::News { description, .. } => {
+                assert!(description.contains("1080p"));
+                assert!(description.contains("CustomTeam"));
+            }
+            _ => panic!("expected News payload"),
+        }
+    }
+
+    #[test]
+    fn test_wechat_emby_payload_honors_suppress_path_spec_fallback() {
+        let card = EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "葬送的芙莉莲".into(),
+            episode_label: "S01 E01-E02".into(),
+            public_link: "https://emby.example.com".into(),
+            resolution: "1080p".into(),
+            media_source: "WEB-DL".into(),
+            release_group: String::new(),
+            suppress_path_spec_fallback: true,
+            item_path:
+                "/strm/葬送的芙莉莲 (2023)/Season 1/葬送的芙莉莲 S01E01 2160p.BDRip.LoliHouse.strm"
+                    .into(),
+            ..Default::default()
+        };
+
+        let wc_news = WeChatChannelConfig {
+            msg_type: "news".into(),
+            ..Default::default()
+        };
+        match build_wechat_emby_payload(&wc_news, &card, "plain") {
+            WeChatPayload::News { description, .. } => {
+                assert!(description.contains("1080p"));
+                assert!(!description.contains("LoliHouse"));
+                assert!(!description.contains("2160p"));
+            }
+            _ => panic!("expected News payload"),
+        }
+
+        let wc_md = WeChatChannelConfig {
+            msg_type: "markdown".into(),
+            ..Default::default()
+        };
+        match build_wechat_emby_payload(&wc_md, &card, "plain") {
+            WeChatPayload::Markdown(md) => {
+                assert!(md.contains("1080p"));
+                assert!(!md.contains("LoliHouse"));
+                assert!(!md.contains("2160p"));
+            }
+            _ => panic!("expected Markdown payload"),
+        }
     }
 }

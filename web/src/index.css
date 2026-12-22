@@ -57,6 +57,7 @@
     --btn-primary-border: transparent;
     --workflow-canvas-bg: #f5faf7;
     --surface-terminal: 245 246 248;
+    --surface-scrim: 15 23 42;
 
     /* Border contrast scale */
     --border-subtle: rgba(9, 9, 11, 0.055);
@@ -97,19 +98,28 @@
     --control-border-hover: 82 82 91;
     --control-track-off: 118 118 128;
 
+    /* Semantic graphical indicator fill tokens (WCAG 2.2 SC 1.4.11 >= 3:1 vs surface-subtle) */
+    --indicator-good: 5 150 105;
+    --indicator-warn: 180 83 9;
+    --indicator-bad: 220 38 38;
+    --indicator-neutral: 106 106 116;
+
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #18181b;
     --focus-ring-danger: 220 38 38;
 
-    /* Workflow canvas edge strokes & markers */
-    --edge-default: #8ba399;
-    --edge-active: #059669;
-    --edge-active-glow: #10b981;
-    --edge-true: #10b981;
-    --edge-false: #f59e0b;
+    /* Workflow canvas edge strokes & markers (WCAG 2.2 SC 1.4.11 >= 3:1 vs #f5faf7) */
+    --edge-default: #5b7368;
+    --edge-active: #047857;
+    --edge-active-glow: #059669;
+    --edge-true: #059669;
+    --edge-false: #b45309;
+    --workflow-node-border: #76827c;
+    --workflow-node-border-hover: #525d58;
 
-    /* Scroll padding offset to clear sticky UnsavedChangesBar + focus ring + mobile safe area (WCAG 2.2 SC 2.4.11) */
+    /* Scroll padding offsets to clear sticky bars/docks + focus ring + mobile safe area (WCAG 2.2 SC 2.4.11) */
     --scroll-pad-unsaved-bar: calc(7rem + env(safe-area-inset-bottom, 0px));
+    --scroll-pad-floating-dock: 0px;
   }
 
   :root[data-theme='mist-light'] {
@@ -139,7 +149,10 @@
     --skeleton-base: #e7eeea;
     --skeleton-highlight: #f3f7f5;
     --surface-terminal: 241 246 243;
+    --indicator-neutral: 102 112 107;
     --focus-ring-color: #141816;
+    --workflow-node-border: #76827c;
+    --workflow-node-border-hover: #525d58;
   }
 
   .dark,
@@ -147,21 +160,21 @@
     color-scheme: dark;
 
     /* Carbon Dark: pure neutral obsidian with calibrated legible contrast */
-    --surface-canvas: 10 10 12;
-    --surface-sidebar: 15 15 18;
-    --surface-header: rgba(10, 10, 12, 0.88);
-    --surface-card: 20 20 23;
-    --surface-subtle: 28 28 33;
-    --surface-elevated: 37 37 44;
+    --surface-canvas: 15 16 19;
+    --surface-sidebar: 20 21 25;
+    --surface-header: rgba(15, 16, 19, 0.88);
+    --surface-card: 26 27 32;
+    --surface-subtle: 34 36 42;
+    --surface-elevated: 43 45 53;
 
-    /* Calibrated high-legibility off-white ladder (primary ~16:1, secondary ~8.7:1, muted >= 5.0:1) */
-    --ink-primary: 243 243 245;
+    /* Calibrated high-legibility off-white ladder (primary ~16:1, secondary ~8.7:1, muted >= 4.99:1 on elevated) */
+    --ink-primary: 235 236 240;
     --ink-secondary: 180 180 190;
-    --ink-muted: 146 146 158;
-    --ink-subtle: 146 146 158;
-    --surface-badge: 30 30 36;
+    --ink-muted: 154 155 168;
+    --ink-subtle: 154 155 168;
+    --surface-badge: 36 38 46;
     --ink-badge: 210 210 218;
-    --border-badge: 50 50 60;
+    --border-badge: 56 58 68;
 
     /* Desaturated semantic status tokens (WCAG 2.2 AA >= 4.5:1) */
     --ink-danger: 248 130 130;
@@ -188,14 +201,15 @@
     --border-info: 50 98 82;
     --surface-info-solid: 27 118 86;
     --surface-accent: 237 237 239;
-    --surface-accent-hover: 255 255 255;
-    --ink-accent: 11 11 13;
+    --surface-accent-hover: 242 243 246;
+    --ink-accent: 17 18 22;
     --btn-primary-bg: #0f6b4e;
     --btn-primary-hover: #12805d;
     --btn-primary-fg: #ecfdf5;
     --btn-primary-border: rgba(52, 211, 153, 0.28);
     --workflow-canvas-bg: #0d1210;
     --surface-terminal: 12 12 15;
+    --surface-scrim: 0 0 0;
 
     /* Crisp hairline borders calibrated for dark surfaces */
     --border-subtle: rgba(255, 255, 255, 0.062);
@@ -216,13 +230,19 @@
     --hero-grid: rgba(255, 255, 255, 0.025);
 
     /* Skeleton shimmer colors */
-    --skeleton-base: #1b1b20;
-    --skeleton-highlight: #26262d;
+    --skeleton-base: #22242b;
+    --skeleton-highlight: #2d303a;
 
     /* Semantic control contrast tokens (WCAG 2.2 SC 1.4.11 >= 3:1) */
     --control-border: 118 118 130;
     --control-border-hover: 162 162 174;
     --control-track-off: 118 118 130;
+
+    /* Desaturated dark-mode graphical indicator fill tokens (WCAG 2.2 SC 1.4.11 >= 3:1 vs surface-subtle) */
+    --indicator-good: 52 199 144;
+    --indicator-warn: 232 182 88;
+    --indicator-bad: 235 112 112;
+    --indicator-neutral: 146 146 158;
 
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #ededef;
@@ -234,6 +254,8 @@
     --edge-active-glow: #10b981;
     --edge-true: #66bf96;
     --edge-false: #e0b05e;
+    --workflow-node-border: #6e7582;
+    --workflow-node-border-hover: #8f97a6;
   }
 
   .dark[data-theme='soft-graphite'] {
@@ -252,7 +274,7 @@
     --ink-badge: 214 218 228;
     --border-badge: 58 63 76;
     --surface-accent: 234 237 242;
-    --surface-accent-hover: 255 255 255;
+    --surface-accent-hover: 242 243 246;
     --ink-accent: 17 19 23;
     --btn-primary-bg: #0f6b4e;
     --btn-primary-hover: #12805d;
@@ -267,7 +289,13 @@
     --hero-grid: rgba(255, 255, 255, 0.025);
     --skeleton-base: #23262e;
     --skeleton-highlight: #2e323d;
+    --control-border: 132 138 152;
+    --control-border-hover: 172 178 192;
+    --control-track-off: 132 138 152;
+    --indicator-neutral: 148 156 172;
     --focus-ring-color: #eaedf2;
+    --workflow-node-border: #788090;
+    --workflow-node-border-hover: #98a1b3;
   }
 
   html,
@@ -519,11 +547,107 @@
     box-shadow: var(--shadow-popover);
   }
   .scroll-pb-unsaved-bar {
-    scroll-padding-bottom: var(--scroll-pad-unsaved-bar);
+    scroll-padding-bottom: max(var(--scroll-pad-unsaved-bar), var(--scroll-pad-floating-dock, 0px));
+  }
+  .scroll-pb-floating-dock {
+    scroll-padding-bottom: var(--scroll-pad-floating-dock, 0px);
+    padding-bottom: var(--scroll-pad-floating-dock, 0px);
   }
   .sf-app-shell {
     height: 100vh;
-    height: 100dvh;
+  }
+  .sf-min-h-viewport {
+    min-height: 100vh;
+  }
+  .sf-h-viewport {
+    height: 100vh;
+  }
+  .sf-h-90vh {
+    height: 90vh;
+  }
+  .sf-max-h-90vh {
+    max-height: 90vh;
+  }
+  .sf-max-h-70vh {
+    max-height: 70vh;
+  }
+  .sf-max-h-62vh {
+    max-height: 62vh;
+  }
+  .sf-modal-max-h {
+    max-height: calc(
+      100vh - 1rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+    );
+  }
+  .sf-modal-h-580 {
+    height: min(580px, 82vh);
+  }
+  .sf-modal-h-640 {
+    height: min(640px, 82vh);
+  }
+  .sf-modal-h-660 {
+    height: min(660px, 84vh);
+  }
+  .sf-modal-h-680 {
+    height: min(680px, 84vh);
+  }
+  .sf-palette-pt {
+    padding-top: max(3.5rem, calc(10vh + env(safe-area-inset-top, 0px)));
+  }
+  .sf-palette-list-max-h {
+    max-height: min(340px, 55vh);
+  }
+  .sf-drive-tree-h {
+    height: calc(100vh - 230px);
+  }
+  @supports (height: 100dvh) {
+    .sf-app-shell {
+      height: 100dvh;
+    }
+    .sf-min-h-viewport {
+      min-height: 100dvh;
+    }
+    .sf-h-viewport {
+      height: 100dvh;
+    }
+    .sf-h-90vh {
+      height: 90dvh;
+    }
+    .sf-max-h-90vh {
+      max-height: 90dvh;
+    }
+    .sf-max-h-70vh {
+      max-height: 70dvh;
+    }
+    .sf-max-h-62vh {
+      max-height: 62dvh;
+    }
+    .sf-modal-max-h {
+      max-height: calc(
+        100dvh - 1rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+      );
+    }
+    .sf-modal-h-580 {
+      height: min(580px, 82dvh);
+    }
+    .sf-modal-h-640 {
+      height: min(640px, 82dvh);
+    }
+    .sf-modal-h-660 {
+      height: min(660px, 84dvh);
+    }
+    .sf-modal-h-680 {
+      height: min(680px, 84dvh);
+    }
+    .sf-palette-pt {
+      padding-top: max(3.5rem, calc(10dvh + env(safe-area-inset-top, 0px)));
+    }
+    .sf-palette-list-max-h {
+      max-height: min(340px, 55dvh);
+    }
+    .sf-drive-tree-h {
+      height: calc(100dvh - 230px);
+    }
   }
   .sf-safe-top {
     padding-top: env(safe-area-inset-top, 0px);

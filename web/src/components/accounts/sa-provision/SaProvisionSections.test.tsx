@@ -95,6 +95,7 @@ function makeController(
     report: null,
     selectedProject: undefined,
     projectedProjectSas: 20,
+    fieldErrors: {},
     runButtonLabel: '开始签发 20 个 SA（仅入池不授权）',
     handleLoadProjects: vi.fn().mockResolvedValue(undefined),
     handleLoadExistingPoolEmails: vi.fn().mockResolvedValue(undefined),
@@ -165,7 +166,15 @@ describe('SaProvisionSections', () => {
           onOpenAddOAuth={onOpenAddOAuth}
         />
       );
-      expect(screen.queryByText(/宿主 GCP 项目 API 检查（123456）/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /宿主 GCP 项目 API 检查（123456）/ })
+      ).not.toBeInTheDocument();
+      const collapsedWrapper = screen
+        .getByText(/宿主 GCP 项目 API 检查（123456）/)
+        .closest('[data-state]');
+      expect(collapsedWrapper).toHaveAttribute('data-state', 'closed');
+      expect(collapsedWrapper).toHaveAttribute('aria-hidden', 'true');
+      expect(collapsedWrapper).toHaveAttribute('inert');
     });
   });
 

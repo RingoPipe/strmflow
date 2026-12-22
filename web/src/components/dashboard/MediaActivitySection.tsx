@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { memo, useId, useState } from 'react';
 import { ArrowRight, ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { DashboardMediaResp, MediaActivityRecord, ModuleTabKey } from '../../types';
 import { formatShortTime } from '../../utils/format';
-import { Skeleton } from '../UiPrimitives';
+import { CollapsiblePanel, Skeleton } from '../UiPrimitives';
 import { formatActivitySecondaryLabel, formatDashboardBytes } from './dashboardHelpers';
 
 function PosterThumb({
@@ -42,6 +42,7 @@ function PosterThumb({
 
 function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 'deleted' }) {
   const [expanded, setExpanded] = useState(false);
+  const pathPanelId = useId();
   const isFolderDel = rec.action === 'folder_deleted';
   const isSpared = rec.action === 'spared';
   const isWash = rec.action === 'updated';
@@ -115,35 +116,42 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
               <button
                 type="button"
                 aria-expanded={expanded}
+                aria-controls={expanded ? pathPanelId : undefined}
                 onClick={() => setExpanded((v) => !v)}
-                className="truncate text-left hover:text-ink-secondary transition-colors cursor-pointer focus-visible:outline-none focus-visible:underline"
+                className="min-w-0 truncate text-left hover:text-ink-secondary transition-colors cursor-pointer rounded-sm focus-visible:underline"
               >
                 {secondaryLabel}
               </button>
             ) : (
-              <span className="truncate">{secondaryLabel}</span>
+              <span className="min-w-0 truncate">{secondaryLabel}</span>
             ))}
           {rec.task_name && (
             <>
-              <span aria-hidden="true" className="shrink-0">
-                ·
-              </span>
-              <span className="shrink-0">{rec.task_name}</span>
+              {secondaryLabel && (
+                <span aria-hidden="true" className="shrink-0">
+                  ·
+                </span>
+              )}
+              <span className="min-w-0 truncate">{rec.task_name}</span>
             </>
           )}
           {rec.file_size > 0 && (
             <>
-              <span aria-hidden="true" className="shrink-0">
-                ·
-              </span>
+              {(secondaryLabel || rec.task_name) && (
+                <span aria-hidden="true" className="shrink-0">
+                  ·
+                </span>
+              )}
               <span className="shrink-0">{formatDashboardBytes(rec.file_size)}</span>
             </>
           )}
         </div>
-        {expanded && fullPathLabel && (
-          <div className="mt-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2 py-1 font-mono text-[11px] text-ink-secondary break-all select-all">
-            {fullPathLabel}
-          </div>
+        {fullPathLabel && (
+          <CollapsiblePanel open={expanded} id={pathPanelId}>
+            <div className="mt-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2 py-1 font-mono text-[11px] text-ink-secondary break-all select-all">
+              {fullPathLabel}
+            </div>
+          </CollapsiblePanel>
         )}
       </div>
 
@@ -231,7 +239,7 @@ interface MediaActivitySectionProps {
   onNavigate: (tab: ModuleTabKey) => void;
 }
 
-export function MediaActivitySection({
+export const MediaActivitySection = memo(function MediaActivitySection({
   mediaData,
   loadingMedia,
   onNavigate,
@@ -262,4 +270,4 @@ export function MediaActivitySection({
       />
     </div>
   );
-}
+});

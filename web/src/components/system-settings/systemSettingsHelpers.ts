@@ -56,17 +56,11 @@ export function computeSectionDirty(
         auth: draft.auth,
         brand_icon: normalizeBrandIcon(draft.server.brand_icon),
         restrict_to_domain: draft.server.restrict_to_domain ?? false,
-        ssl_enabled: draft.server.ssl_enabled ?? false,
-        ssl_cert_path: draft.server.ssl_cert_path || '',
-        ssl_key_path: draft.server.ssl_key_path || '',
       }) !==
       serializeNormalized({
         auth: config.auth,
         brand_icon: normalizeBrandIcon(config.server.brand_icon),
         restrict_to_domain: config.server.restrict_to_domain ?? false,
-        ssl_enabled: config.server.ssl_enabled ?? false,
-        ssl_cert_path: config.server.ssl_cert_path || '',
-        ssl_key_path: config.server.ssl_key_path || '',
       }),
     network:
       serializeNormalized({

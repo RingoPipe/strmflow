@@ -7,6 +7,8 @@ import {
   FormRow,
   Modal,
   Switch,
+  ToggleButton,
+  ToggleButtonGroup,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
@@ -156,7 +158,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               <>
                 <span
                   title={writeSourceDesc}
-                  className="inline-flex items-center gap-1 rounded-full border border-amber-200/80 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/40 px-2 py-0.5 text-amber-700 dark:text-amber-300 font-medium"
+                  className="inline-flex items-center gap-1 rounded-full border border-border-warning bg-surface-warning/80 px-2 py-0.5 text-ink-warning font-medium"
                 >
                   <AlertTriangle className="h-3 w-3 shrink-0" />
                   无可用可写账号 · 仅预览
@@ -347,13 +349,16 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
           tip="先排除 0B 空文件，再按策略保留正常文件"
           group
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          <ToggleButtonGroup
+            ariaLabel="同名但内容或大小不同文件的处理方式"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"
+          >
             {SIZE_MISMATCH_OPTIONS.map((opt) => {
               const active = dedupeOpts.size_mismatch_policy === opt.value;
               return (
-                <button
+                <ToggleButton
                   key={opt.value}
-                  type="button"
+                  pressed={active}
                   onClick={() => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, size_mismatch_policy: opt.value });
@@ -367,11 +372,11 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   <div className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
                     {opt.title}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-ink-muted">{opt.desc}</div>
-                </button>
+                  <div className="mt-0.5 text-[11px] text-ink-secondary">{opt.desc}</div>
+                </ToggleButton>
               );
             })}
-          </div>
+          </ToggleButtonGroup>
         </FormRow>
 
         <StreamPolicyField

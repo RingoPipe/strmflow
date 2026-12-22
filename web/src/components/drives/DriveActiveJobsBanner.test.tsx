@@ -1,8 +1,9 @@
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../types';
+import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
 import { makeDrive } from '../../test/fixtures';
 import { DriveActiveJobsBanner } from './DriveActiveJobsBanner';
 
@@ -26,6 +27,10 @@ function makeJob(overrides: Partial<ActiveJob> = {}): ActiveJob {
 }
 
 describe('DriveActiveJobsBanner', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('returns null when there are no active or pending drive jobs', () => {
     const { container } = render(
       <DriveActiveJobsBanner
@@ -152,5 +157,119 @@ describe('DriveActiveJobsBanner', () => {
     );
 
     expect(screen.getByText('~98%')).toBeInTheDocument();
+  });
+
+  it('retains last visible drive job snapshot while exiting, disables controls, and unmounts on animationEnd or fallback timer', () => {
+    vi.useFakeTimers();
+    const controlDriveJob = vi.fn().mockResolvedValue(undefined);
+    const job = makeJob({ id: 'job-exit', target_id: 'drv-1', target_name: 'Movies Drive' });
+    const now = Date.now();
+
+    const { container, rerender } = render(
+      <DriveActiveJobsBanner
+        drives={[makeDrive({ drive_id: 'drv-1', drive_name: 'Movies Drive' })]}
+        driveActiveJobs={[job]}
+        driveJobById={new Map([[job.target_id, job]])}
+        pendingJobs={{}}
+        jobsFetchedAt={now}
+        controlDriveJob={controlDriveJob}
+      />
+    );
+
+    const openBanner = screen.getByRole('region', { name: '网盘同步进行中' });
+    expect(openBanner).toHaveAttribute('data-state', 'open');
+
+    rerender(
+      <DriveActiveJobsBanner
+        drives={[makeDrive({ drive_id: 'drv-1', drive_name: 'Movies Drive' })]}
+        driveActiveJobs={[]}
+        driveJobById={new Map()}
+        pendingJobs={{}}
+        jobsFetchedAt={now}
+        controlDriveJob={controlDriveJob}
+      />
+    );
+
+    const closingBanner = container.querySelector('[data-state="closed"]') as HTMLElement | null;
+    expect(closingBanner).not.toBeNull();
+    expect(closingBanner).toHaveAttribute('aria-hidden', 'true');
+    expect(closingBanner?.className).toContain('pointer-events-none');
+    expect(closingBanner).toHaveTextContent('Movies Drive');
+    expect(closingBanner).toHaveTextContent('网盘同步进行中（1 个活跃任务）');
+    expect(screen.getByRole('button', { name: /暂停/, hidden: true })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /停止/, hidden: true })).toBeDisabled();
+
+    fireEvent.animationEnd(closingBanner!);
+    expect(container).toBeEmptyDOMElement();
+
+    rerender(
+      <DriveActiveJobsBanner
+        drives={[makeDrive({ drive_id: 'drv-1', drive_name: 'Movies Drive' })]}
+        driveActiveJobs={[job]}
+        driveJobById={new Map([[job.target_id, job]])}
+        pendingJobs={{}}
+        jobsFetchedAt={now}
+        controlDriveJob={controlDriveJob}
+      />
+    );
+    rerender(
+      <DriveActiveJobsBanner
+        drives={[makeDrive({ drive_id: 'drv-1', drive_name: 'Movies Drive' })]}
+        driveActiveJobs={[]}
+        driveJobById={new Map()}
+        pendingJobs={{}}
+        jobsFetchedAt={now}
+        controlDriveJob={controlDriveJob}
+      />
+    );
+    expect(container.querySelector('[data-state="closed"]')).toHaveTextContent('Movies Drive');
+
+    act(() => {
+      vi.advanceTimersByTime(MODAL_EXIT_DURATION_MS);
+    });
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('unmounts immediately when prefers-reduced-motion: reduce matches', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    });
+
+    try {
+      const job = makeJob({ id: 'job-rm', target_id: 'drv-1', target_name: 'Movies Drive' });
+      const { container, rerender } = render(
+        <DriveActiveJobsBanner
+          drives={[makeDrive({ drive_id: 'drv-1', drive_name: 'Movies Drive' })]}
+          driveActiveJobs={[job]}
+          driveJobById={new Map([[job.target_id, job]])}
+          pendingJobs={{}}
+          jobsFetchedAt={Date.now()}
+          controlDriveJob={vi.fn().mockResolvedValue(undefined)}
+        />
+      );
+      expect(screen.getByRole('region', { name: '网盘同步进行中' })).toBeInTheDocument();
+
+      rerender(
+        <DriveActiveJobsBanner
+          drives={[makeDrive({ drive_id: 'drv-1', drive_name: 'Movies Drive' })]}
+          driveActiveJobs={[]}
+          driveJobById={new Map()}
+          pendingJobs={{}}
+          jobsFetchedAt={Date.now()}
+          controlDriveJob={vi.fn().mockResolvedValue(undefined)}
+        />
+      );
+      expect(container).toBeEmptyDOMElement();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

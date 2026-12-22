@@ -80,12 +80,12 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         className={
           isPanel
             ? 'mx-auto my-8 flex items-center justify-center p-4 text-slate-900 dark:text-zinc-100'
-            : 'min-h-dvh flex items-center justify-center surface-canvas p-6 text-slate-900 dark:text-zinc-100'
+            : 'sf-min-h-viewport flex items-center justify-center surface-canvas p-6 text-slate-900 dark:text-zinc-100'
         }
       >
         <div className="w-full max-w-md rounded-xl border border-red-200/90 dark:border-red-900/60 surface-elevated p-6 shadow-modal space-y-4">
           <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-danger text-ink-danger">
               <AlertTriangle className="h-5 w-5" />
             </div>
             <div className="min-w-0">
@@ -106,7 +106,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             </div>
           </div>
 
-          <div className="rounded-lg border border-red-200/70 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/35 px-3 py-2 text-xs font-mono text-red-700 dark:text-red-300 break-words">
+          <div className="rounded-lg border border-border-danger/70 bg-surface-danger/70 px-3 py-2 text-xs font-mono text-ink-danger break-words">
             {this.state.errorMessage}
           </div>
 

@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::Parser;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -10,7 +11,10 @@ use std::time::Duration;
 use strmflow::api::{build_router, ApiState};
 use strmflow::cli::CliArgs;
 use strmflow::db::{Database, DEFAULT_SELF_UPLOAD_TTL_SECS};
-use strmflow::engine::{renew_drive_watch_channel, should_renew_watch_channel, SyncCoordinator};
+use strmflow::engine::{
+    prune_watch_renewal_throttles, renew_drive_watch_channel_scheduled, should_renew_watch_channel,
+    ShutdownReason, SyncCoordinator,
+};
 use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
 use strmflow::metrics::MetricsRuntimeOverrides;
@@ -103,6 +107,7 @@ struct ShutdownTeardownReport {
     webhooks_drained: bool,
     background_tasks_drained: bool,
     coord_drained: bool,
+    notify_drained: bool,
     log_writer_drained: bool,
     wal_checkpoint_ok: bool,
     wal_checkpoint: Option<(i64, i64, i64)>,
@@ -145,7 +150,18 @@ async fn checkpoint_wal_for_shutdown(
     db: &Database,
     timeout: Duration,
 ) -> (bool, Option<(i64, i64, i64)>) {
-    match db.checkpoint_wal_with_timeout(timeout).await {
+    let deadline = Instant::now() + timeout;
+    let reader_drain_budget = timeout / 2;
+    let readers_drained = db.drain_and_close_readers(reader_drain_budget).await;
+    if !readers_drained {
+        tracing::warn!(
+            "Timed out draining active SQLite readers after {:?}; proceeding with shutdown WAL checkpoint",
+            reader_drain_budget
+        );
+    }
+
+    let checkpoint_budget = deadline.saturating_duration_since(Instant::now());
+    match db.checkpoint_wal_with_timeout(checkpoint_budget).await {
         Ok((busy, log_frames, checkpointed_frames)) => {
             if busy != 0 {
                 tracing::warn!(
@@ -186,16 +202,18 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
     let mut pending_webhook_tasks = std::mem::take(&mut *ctx.webhook_tasks.lock());
 
     let scheduler_fut = async {
-        if tokio::time::timeout(bg_budget, &mut scheduler_handle)
-            .await
-            .is_err()
-        {
-            tracing::warn!("Timed out waiting for background scheduler task; aborting");
-            scheduler_handle.abort();
-            let _ = scheduler_handle.await;
-            false
-        } else {
-            true
+        match tokio::time::timeout(bg_budget, &mut scheduler_handle).await {
+            Ok(res) => {
+                strmflow::metrics::record_join_result("scheduler", res, Some(&ctx.coord));
+                true
+            }
+            Err(_) => {
+                tracing::warn!("Timed out waiting for background scheduler task; aborting");
+                scheduler_handle.abort();
+                let res = scheduler_handle.await;
+                strmflow::metrics::record_join_result("scheduler", res, Some(&ctx.coord));
+                false
+            }
         }
     };
     let webhook_fut = strmflow::metrics::drain_join_set(
@@ -219,6 +237,11 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
     let (scheduler_drained, webhooks_drained, background_tasks_drained, coord_drained) =
         tokio::join!(scheduler_fut, webhook_fut, bg_tasks_fut, coord_drain_fut);
 
+    // Flush buffered Emby batches, close the notification queue, and drain queued deliveries
+    // within the remaining pre-finalization budget before flushing logs and checkpointing WAL.
+    let notify_budget = bg_deadline.saturating_duration_since(Instant::now());
+    let notify_drained = ctx.coord.dispatcher.shutdown_drain(notify_budget).await;
+
     // Reserve finalization budget for buffered log writer and SQLite WAL checkpoint.
     let remaining = || drain_deadline.saturating_duration_since(Instant::now());
     let log_budget = ctx.budgets.log_flush_timeout.min(remaining());
@@ -233,6 +256,7 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
         webhooks_drained,
         background_tasks_drained,
         coord_drained,
+        notify_drained,
         log_writer_drained,
         wal_checkpoint_ok,
         wal_checkpoint,
@@ -327,6 +351,7 @@ fn shutdown_runtime_bounded(
             webhooks_drained = report.map(|r| r.webhooks_drained),
             background_tasks_drained = report.map(|r| r.background_tasks_drained),
             coord_drained = report.map(|r| r.coord_drained),
+            notify_drained = report.map(|r| r.notify_drained),
             log_writer_drained = report.map(|r| r.log_writer_drained),
             wal_checkpoint_ok = report.map(|r| r.wal_checkpoint_ok),
             "Tokio runtime teardown reached grace cap with stalled blocking tasks still active; proceeding with process exit"
@@ -335,7 +360,15 @@ fn shutdown_runtime_bounded(
     !reached_cap
 }
 
+struct ServerExit {
+    shutdown_started_at: Option<std::time::Instant>,
+    report: ShutdownTeardownReport,
+    reason: ShutdownReason,
+}
+
 fn main() -> Result<()> {
+    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let canonical_exe = strmflow::updater::binary::resolve_canonical_current_exe();
     let args = CliArgs::parse();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -353,6 +386,11 @@ fn main() -> Result<()> {
     }
 
     if args.docker_self_update {
+        let rust_log_env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
+        let (_, initial_filter) =
+            resolve_startup_log_level_override(rust_log_env.as_deref(), args.log_level.as_deref());
+        let _log_filter_reloader = strmflow::logging::init_tracing(args.log_format, initial_filter);
+
         let cid = args
             .container_id
             .as_deref()
@@ -369,27 +407,94 @@ fn main() -> Result<()> {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH.to_string());
+        tracing::info!(
+            component = "docker_updater",
+            stage = "helper_start",
+            container_id = %cid,
+            target_image = %img,
+            socket_path = %sock,
+            "Starting Docker self-update helper"
+        );
         let res = runtime.block_on(strmflow::updater::docker::run_docker_self_update_helper(
             &sock, cid, img,
         ));
         let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
-        if let Err(err) = res {
-            eprintln!("StrmFlow docker self-update helper failed: {}", err);
-            std::process::exit(1);
+        let exit_code = strmflow::updater::docker::HelperOutcome::process_exit_code(&res);
+        match res {
+            Ok(strmflow::updater::docker::HelperOutcome::Completed) => {}
+            Ok(strmflow::updater::docker::HelperOutcome::RecoveredRollback(reason)) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "helper_recovered_rollback",
+                    container_id = %cid,
+                    target_image = %img,
+                    reason = %reason,
+                    "StrmFlow docker self-update failed; original container recovered"
+                );
+                eprintln!(
+                    "StrmFlow docker self-update failed (original container recovered): {}",
+                    reason
+                );
+            }
+            Ok(strmflow::updater::docker::HelperOutcome::Aborted(reason)) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "helper_aborted",
+                    container_id = %cid,
+                    target_image = %img,
+                    reason = %reason,
+                    "StrmFlow docker self-update aborted before cutover"
+                );
+                eprintln!("StrmFlow docker self-update aborted: {}", reason);
+            }
+            Err(err) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "helper_failed",
+                    container_id = %cid,
+                    target_image = %img,
+                    error = %err,
+                    "StrmFlow docker self-update helper failed"
+                );
+                eprintln!("StrmFlow docker self-update helper failed: {}", err);
+            }
+        }
+        if exit_code != 0 {
+            std::process::exit(exit_code);
         }
         return Ok(());
     }
 
-    let run_result = runtime.block_on(run_server(args));
+    let startup_exe = canonical_exe.as_ref().ok().cloned();
+    let run_result = runtime.block_on(run_server(args, startup_exe));
     match run_result {
-        Ok((shutdown_started_at, report)) => {
+        Ok(exit) => {
             let grace = compute_runtime_teardown_grace(
-                shutdown_started_at,
+                exit.shutdown_started_at,
                 std::time::Instant::now(),
                 SHUTDOWN_DRAIN_TIMEOUT,
                 SHUTDOWN_RUNTIME_TEARDOWN_BUFFER,
             );
-            let _ = shutdown_runtime_bounded(runtime, grace, Some(report));
+            let _ = shutdown_runtime_bounded(runtime, grace, Some(exit.report));
+            if exit.reason == ShutdownReason::UpdateRestart {
+                match canonical_exe {
+                    Ok(exe_path) => {
+                        if let Err(err) =
+                            strmflow::updater::binary::perform_self_restart(&exe_path, &raw_args)
+                        {
+                            eprintln!("StrmFlow self-restart failed: {}", err);
+                            std::process::exit(1);
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "StrmFlow self-restart failed: unable to resolve executable path: {}",
+                            err
+                        );
+                        std::process::exit(1);
+                    }
+                }
+            }
             Ok(())
         }
         Err(err) => {
@@ -399,7 +504,7 @@ fn main() -> Result<()> {
     }
 }
 
-async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, ShutdownTeardownReport)> {
+async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<ServerExit> {
     let rust_log_env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
     let (startup_log_level_override, initial_filter) =
         resolve_startup_log_level_override(rust_log_env.as_deref(), args.log_level.as_deref());
@@ -425,11 +530,12 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     )?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let dispatcher = IntegrationDispatcher::new_with_policy(
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
-    )?;
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    )?
+    .with_shutdown_rx(shutdown_rx.clone());
     let budgets = ShutdownBudgets::default();
 
     let mut coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
@@ -443,6 +549,58 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
         coord = coord.with_log_filter_reloader(log_filter_reloader);
     }
 
+    let startup_data_dir = args.data_dir.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || {
+        let updater_report = strmflow::updater::binary::cleanup_stale_update_artifacts();
+        let rename_report =
+            strmflow::filemanager::recover_local_batch_rename_journals(&startup_data_dir);
+        if updater_report.removed_files > 0
+            || updater_report.removed_dirs > 0
+            || rename_report.rolled_back > 0
+            || rename_report.collisions > 0
+            || rename_report.errors > 0
+        {
+            tracing::info!(
+                updater_files = updater_report.removed_files,
+                updater_dirs = updater_report.removed_dirs,
+                rename_rolled_back = rename_report.rolled_back,
+                rename_collisions = rename_report.collisions,
+                rename_errors = rename_report.errors,
+                "Completed startup updater cleanup and batch-rename recovery"
+            );
+        }
+    })
+    .await
+    {
+        tracing::warn!(error = %err, "Startup recovery task failed");
+    }
+
+    match db.recover_interrupted_workflow_runs().await {
+        Ok(report) if report.interrupted_runs > 0 => {
+            tracing::info!(
+                interrupted_runs = report.interrupted_runs,
+                updated_workflows = report.updated_workflows,
+                "Recovered interrupted workflow runs from previous shutdown"
+            );
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Failed to recover interrupted workflow runs during startup"
+            );
+        }
+    }
+
+    let startup_tasks = db.list_tasks().await.unwrap_or_else(|err| {
+        tracing::warn!(
+            error = %err,
+            "Failed to list sync tasks for background STRM artifact cleanup"
+        );
+        Vec::new()
+    });
+    coord.spawn_startup_strm_artifact_cleanup(startup_tasks);
+
     // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
     let scheduler_handle = spawn_background_schedulers(
         coord.clone(),
@@ -455,6 +613,7 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::clone(&webhook_tasks),
+        webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -473,8 +632,9 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
             strmflow::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
         workflow_webhook_semaphore: coord.workflow_semaphore(),
-        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            strmflow::api::BLOCKING_FS_CONCURRENCY,
+        blocking_fs_semaphore: coord.blocking_fs_semaphore(),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::ARCHIVE_DOWNLOAD_CONCURRENCY,
         )),
         shutdown_rx: shutdown_rx.clone(),
     };
@@ -499,6 +659,9 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    if let Some(exe_path) = canonical_exe.or_else(|| std::env::current_exe().ok()) {
+        strmflow::updater::binary::spawn_stale_backup_cleanup(exe_path);
+    }
     let server_fut = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -524,6 +687,7 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
     serve_with_bounded_shutdown(server_fut, signal_fired_rx, budgets.http_drain_cap).await?;
 
     let started_at = *shutdown_started_at.lock();
+    let reason = coord.shutdown_reason();
     let report = run_shutdown_teardown(ShutdownTeardownContext {
         shutdown_tx,
         coord,
@@ -535,7 +699,11 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
     })
     .await;
 
-    Ok((started_at.map(Instant::into_std), report))
+    Ok(ServerExit {
+        shutdown_started_at: started_at.map(Instant::into_std),
+        report,
+        reason,
+    })
 }
 
 #[derive(Clone, Default)]
@@ -877,7 +1045,7 @@ fn spawn_background_schedulers(
                                                     false,
                                                     false,
                                                     coord_bg.has_active_work(),
-                                                    move || coord_sd.request_graceful_shutdown(),
+                                                    move || coord_sd.request_update_restart(),
                                                 )
                                                 .await
                                             {
@@ -901,7 +1069,16 @@ fn spawn_background_schedulers(
                                 }
                             }
                             Err(err) => {
-                                tracing::debug!("Scheduled update check failed: {}", err);
+                                tracing::warn!(
+                                    component = "updater",
+                                    kind = "scheduled_check",
+                                    error = %err,
+                                    "Scheduled update check failed"
+                                );
+                                strmflow::metrics::record_background_error(
+                                    "updater",
+                                    "scheduled_check",
+                                );
                             }
                         }
                     }) {
@@ -1010,6 +1187,13 @@ fn spawn_background_schedulers(
             // Fallback poll for webhook-watched drives and 6-day channel renewal
             let fallback_secs = cfg.server.fallback_poll_minutes.saturating_mul(60);
             let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
+            prune_watch_renewal_throttles(
+                &coord,
+                drives
+                    .iter()
+                    .filter(|d| !d.watch_channel_id.is_empty())
+                    .map(|d| d.drive_id.as_str()),
+            );
 
             for d in drives {
                 if !d.watch_channel_id.is_empty() {
@@ -1074,7 +1258,7 @@ fn spawn_background_schedulers(
                         let gd_webhook_secret = cfg.server.gd_webhook_secret.clone();
                         let key = format!("watch_renew:{}", drive_id);
                         in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
-                            let _ = renew_drive_watch_channel(
+                            let _ = renew_drive_watch_channel_scheduled(
                                 &coord_bg,
                                 &drive_id,
                                 &public_url,

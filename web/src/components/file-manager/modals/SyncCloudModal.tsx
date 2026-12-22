@@ -5,6 +5,8 @@ import {
   FieldSelect,
   FormField,
   Modal,
+  ToggleButton,
+  ToggleButtonGroup,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
@@ -32,15 +34,23 @@ export function SyncCloudModal({
   onDone?: () => void;
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
-  const { driveTasks, state, setField, toggleAdvanced, applyPreset, handleTaskSelect, runSync } =
-    useSyncCloudModal({
-      driveId,
-      selectedItems,
-      tasks,
-      defaultOutputDir,
-      onDone,
-      notify,
-    });
+  const {
+    driveTasks,
+    state,
+    isDirty,
+    setField,
+    toggleAdvanced,
+    applyPreset,
+    handleTaskSelect,
+    runSync,
+  } = useSyncCloudModal({
+    driveId,
+    selectedItems,
+    tasks,
+    defaultOutputDir,
+    onDone,
+    notify,
+  });
 
   const presetCards: { key: SyncPresetKey; title: string; desc: string; disabled?: boolean }[] = [
     {
@@ -71,14 +81,19 @@ export function SyncCloudModal({
       open={open}
       title={`同步到本地（已选 ${selectedItems.length} 项）`}
       widthCls="max-w-3xl"
+      dirty={isDirty && !state.running}
       onClose={onClose}
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-ink-muted">
             可先点「预演」核对将生成的 STRM 与元数据变动，再执行落盘。
           </span>
           <div className="flex items-center gap-2 shrink-0">
-            <button type="button" onClick={onClose} className={btnSecondaryCls}>
+            <button
+              type="button"
+              onClick={state.running ? onClose : requestClose}
+              className={btnSecondaryCls}
+            >
               {state.running ? '后台运行并关闭' : '关闭'}
             </button>
             <button
@@ -109,20 +124,23 @@ export function SyncCloudModal({
             </button>
           </div>
         </div>
-      }
+      )}
     >
       <div className="space-y-4">
         <div>
           <div className="text-xs font-medium text-ink-muted mb-2">
             快速选择同步预设（下方所有参数均可继续微调）
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          <ToggleButtonGroup
+            ariaLabel="快速选择同步预设"
+            className="grid grid-cols-2 lg:grid-cols-4 gap-2"
+          >
             {presetCards.map((p) => {
               const active = state.preset === p.key;
               return (
-                <button
+                <ToggleButton
                   key={p.key}
-                  type="button"
+                  pressed={active}
                   disabled={p.disabled}
                   onClick={() => applyPreset(p.key)}
                   className={`rounded-lg border p-2.5 text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
@@ -139,10 +157,10 @@ export function SyncCloudModal({
                     {p.title}
                   </div>
                   <div className="text-[11px] text-ink-muted mt-0.5 leading-snug">{p.desc}</div>
-                </button>
+                </ToggleButton>
               );
             })}
-          </div>
+          </ToggleButtonGroup>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/70 p-3.5">

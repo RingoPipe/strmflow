@@ -1,4 +1,8 @@
-use super::http::{normalize_base_url, send_measured, validate_target_url, IntegrationTarget};
+use super::http::{
+    classify_reqwest_error, normalize_base_url, read_bounded_text, send_measured_deferred,
+    validate_target_url, IntegrationOutcome, IntegrationTarget, PendingMeasurement,
+    MAX_CONTROL_RESPONSE_BYTES,
+};
 use super::telegram_fmt::{
     split_telegram_html_chunks, split_telegram_markdown_v2_chunks, strip_telegram_html,
     strip_telegram_markdown_v2, TELEGRAM_CAPTION_SAFE_CHARS, TELEGRAM_MESSAGE_SAFE_CHARS,
@@ -28,15 +32,18 @@ pub(crate) fn resolve_target_for_category(
     tg: &TelegramChannelConfig,
     category: &str,
 ) -> ResolvedTelegramTarget {
+    let default_chat_id = tg.chat_id.trim();
     let route = tg.category_routes.get(category);
-    let chat_id = route
-        .map(|r| r.chat_id.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| tg.chat_id.trim())
-        .to_string();
-    let message_thread_id = route
-        .and_then(|r| r.message_thread_id)
-        .or(tg.message_thread_id);
+    let route_chat_id = route.map(|r| r.chat_id.trim()).filter(|s| !s.is_empty());
+    let chat_id = route_chat_id.unwrap_or(default_chat_id).to_string();
+    let overrides_chat = route_chat_id.is_some_and(|override_id| override_id != default_chat_id);
+    let message_thread_id = if overrides_chat {
+        route.and_then(|r| r.message_thread_id)
+    } else {
+        route
+            .and_then(|r| r.message_thread_id)
+            .or(tg.message_thread_id)
+    };
     let disable_notification = route
         .and_then(|r| r.disable_notification)
         .unwrap_or(tg.disable_notification);
@@ -80,11 +87,18 @@ pub(crate) enum TelegramSendError {
     EntityParseFailed(String),
     ClientError(u16, String),
     Transient(String),
+    PartialDelivery(String),
 }
 
 impl TelegramSendError {
-    pub(crate) fn is_rate_limited(&self) -> bool {
-        matches!(self, Self::RateLimited { .. })
+    pub(crate) fn allows_format_fallback(&self) -> bool {
+        match self {
+            Self::EntityParseFailed(_) => true,
+            Self::ClientError(code, _) => {
+                (400..500).contains(code) && !matches!(code, 401 | 403 | 429)
+            }
+            Self::RateLimited { .. } | Self::Transient(_) | Self::PartialDelivery(_) => false,
+        }
     }
 
     pub(crate) fn into_anyhow(self) -> anyhow::Error {
@@ -100,6 +114,7 @@ impl TelegramSendError {
             Self::EntityParseFailed(d) => anyhow!("Telegram 富文本格式校验失败: {}", d),
             Self::ClientError(code, d) => anyhow!("Telegram 推送失败 (HTTP {}): {}", code, d),
             Self::Transient(d) => anyhow!("Telegram 请求异常: {}", d),
+            Self::PartialDelivery(d) => anyhow!("{}", d),
         }
     }
 }
@@ -159,6 +174,68 @@ fn classify_telegram_http_failure(
     TelegramSendError::ClientError(status.as_u16(), safe_body)
 }
 
+async fn handle_telegram_response(
+    endpoint: &str,
+    resp: reqwest::Response,
+    mut pending_metric: Option<PendingMeasurement>,
+    token: &str,
+) -> std::result::Result<(), TelegramSendError> {
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let body = match read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES).await {
+        Ok(text) => text,
+        Err(e) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(classify_reqwest_error(&e));
+            }
+            let safe_err = redact_bot_token(&e.without_url().to_string(), token);
+            tracing::warn!(
+                endpoint,
+                status = status.as_u16(),
+                error = %safe_err,
+                "Failed to read Telegram API response body"
+            );
+            return Err(TelegramSendError::Transient(safe_err));
+        }
+    };
+    if status.is_success() {
+        if let Ok(val) = serde_json::from_str::<Value>(&body) {
+            if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                if let Some(m) = pending_metric.take() {
+                    m.record(IntegrationOutcome::AppError);
+                }
+                let effective_status = val
+                    .get("error_code")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|c| u16::try_from(c).ok())
+                    .and_then(|c| StatusCode::from_u16(c).ok())
+                    .unwrap_or(StatusCode::BAD_REQUEST);
+                let err = classify_telegram_http_failure(effective_status, &headers, &body, token);
+                tracing::warn!(
+                    endpoint,
+                    http_status = status.as_u16(),
+                    error_code = effective_status.as_u16(),
+                    body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
+                    "Telegram API returned ok=false on HTTP 2xx"
+                );
+                return Err(err);
+            }
+        }
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::Success);
+        }
+        return Ok(());
+    }
+    let err = classify_telegram_http_failure(status, &headers, &body, token);
+    tracing::warn!(
+        endpoint,
+        status = status.as_u16(),
+        body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
+        "Telegram API returned non-success status"
+    );
+    Err(err)
+}
+
 async fn post_telegram_message_once(
     client: &Client,
     url: &str,
@@ -192,24 +269,18 @@ async fn post_telegram_message_once(
         .post(url)
         .timeout(Duration::from_secs(20))
         .json(&payload);
-    let resp = send_measured(IntegrationTarget::Telegram, req)
+    let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
         .await
         .map_err(|e| {
-            TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
+            let safe_err = redact_bot_token(&e.without_url().to_string(), token);
+            tracing::warn!(
+                endpoint = "sendMessage",
+                error = %safe_err,
+                "Telegram API request failed"
+            );
+            TelegramSendError::Transient(safe_err)
         })?;
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let body = resp.text().await.unwrap_or_default();
-    if status.is_success() {
-        return Ok(());
-    }
-    let err = classify_telegram_http_failure(status, &headers, &body, token);
-    tracing::warn!(
-        status = status.as_u16(),
-        body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
-        "Telegram sendMessage returned non-success status"
-    );
-    Err(err)
+    handle_telegram_response("sendMessage", resp, pending_metric, token).await
 }
 
 async fn send_message_with_retry(
@@ -232,6 +303,13 @@ async fn send_message_with_retry(
                 detail,
             }) => {
                 if attempt >= MAX_RETRY_ATTEMPTS {
+                    tracing::warn!(
+                        endpoint = "sendMessage",
+                        attempts = attempt + 1,
+                        retry_after_secs,
+                        detail = %redact_bot_token(&detail, token),
+                        "Telegram sendMessage exhausted retries after rate limiting"
+                    );
                     return Err(TelegramSendError::RateLimited {
                         retry_after_secs,
                         detail,
@@ -242,6 +320,12 @@ async fn send_message_with_retry(
             }
             Err(TelegramSendError::Transient(detail)) => {
                 if attempt >= MAX_RETRY_ATTEMPTS {
+                    tracing::warn!(
+                        endpoint = "sendMessage",
+                        attempts = attempt + 1,
+                        detail = %redact_bot_token(&detail, token),
+                        "Telegram sendMessage exhausted retries after transient errors"
+                    );
                     return Err(TelegramSendError::Transient(detail));
                 }
                 attempt += 1;
@@ -413,24 +497,18 @@ async fn post_telegram_photo_once(
             format!("multipart/form-data; boundary={}", boundary),
         )
         .body(multipart_body);
-    let resp = send_measured(IntegrationTarget::Telegram, req)
+    let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
         .await
         .map_err(|e| {
-            TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
+            let safe_err = redact_bot_token(&e.without_url().to_string(), token);
+            tracing::warn!(
+                endpoint = "sendPhoto",
+                error = %safe_err,
+                "Telegram API request failed"
+            );
+            TelegramSendError::Transient(safe_err)
         })?;
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let body = resp.text().await.unwrap_or_default();
-    if status.is_success() {
-        return Ok(());
-    }
-    let err = classify_telegram_http_failure(status, &headers, &body, token);
-    tracing::warn!(
-        status = status.as_u16(),
-        body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
-        "Telegram sendPhoto returned non-success status"
-    );
-    Err(err)
+    handle_telegram_response("sendPhoto", resp, pending_metric, token).await
 }
 
 pub(crate) async fn send_telegram_rich_photo(
@@ -545,7 +623,7 @@ pub(crate) async fn send_telegram_rich_photo(
             } else {
                 None
             };
-            let _ = send_message_with_retry(
+            if let Err(err) = send_message_with_retry(
                 client,
                 &msg_url,
                 token,
@@ -554,7 +632,18 @@ pub(crate) async fn send_telegram_rich_photo(
                 photo.parse_mode,
                 markup,
             )
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    chunk_index = idx,
+                    total_chunks = chunks.len(),
+                    error = ?err,
+                    "Telegram sendPhoto overflow continuation chunk failed"
+                );
+                return Err(TelegramSendError::PartialDelivery(
+                    err.into_anyhow().to_string(),
+                ));
+            }
         }
     }
 
@@ -750,24 +839,12 @@ async fn post_telegram_rich_document_once(
             .json(&payload)
     };
 
-    let resp = send_measured(IntegrationTarget::Telegram, req)
+    let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
         .await
         .map_err(|e| {
             TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
         })?;
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let body = resp.text().await.unwrap_or_default();
-    if status.is_success() {
-        return Ok(());
-    }
-    let err = classify_telegram_http_failure(status, &headers, &body, token);
-    tracing::warn!(
-        status = status.as_u16(),
-        body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
-        "Telegram sendRichMessage returned non-success status"
-    );
-    Err(err)
+    handle_telegram_response("sendRichMessage", resp, pending_metric, token).await
 }
 
 pub(crate) async fn send_telegram_rich_document(
@@ -822,5 +899,340 @@ pub(crate) async fn send_telegram_rich_document(
             }
             Err(other) => return Err(other),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::TelegramTopicRouting;
+
+    #[test]
+    fn test_resolve_target_for_category_thread_inheritance_rules() {
+        let mut tg = TelegramChannelConfig {
+            chat_id: "-100100".to_string(),
+            message_thread_id: Some(42),
+            ..Default::default()
+        };
+
+        let unrouted = resolve_target_for_category(&tg, "sync_task");
+        assert_eq!(unrouted.chat_id, "-100100");
+        assert_eq!(unrouted.message_thread_id, Some(42));
+
+        tg.category_routes.insert(
+            "same_chat".to_string(),
+            TelegramTopicRouting {
+                chat_id: " -100100 ".to_string(),
+                message_thread_id: None,
+                disable_notification: Some(true),
+            },
+        );
+        let same_chat = resolve_target_for_category(&tg, "same_chat");
+        assert_eq!(same_chat.chat_id, "-100100");
+        assert_eq!(same_chat.message_thread_id, Some(42));
+        assert!(same_chat.disable_notification);
+
+        tg.category_routes.insert(
+            "empty_chat".to_string(),
+            TelegramTopicRouting {
+                chat_id: String::new(),
+                message_thread_id: None,
+                disable_notification: None,
+            },
+        );
+        let empty_chat = resolve_target_for_category(&tg, "empty_chat");
+        assert_eq!(empty_chat.chat_id, "-100100");
+        assert_eq!(empty_chat.message_thread_id, Some(42));
+
+        tg.category_routes.insert(
+            "emby_event".to_string(),
+            TelegramTopicRouting {
+                chat_id: "-100999".to_string(),
+                message_thread_id: None,
+                disable_notification: None,
+            },
+        );
+        let overridden_without_thread = resolve_target_for_category(&tg, "emby_event");
+        assert_eq!(overridden_without_thread.chat_id, "-100999");
+        assert_eq!(overridden_without_thread.message_thread_id, None);
+
+        tg.category_routes.insert(
+            "circuit_breaker".to_string(),
+            TelegramTopicRouting {
+                chat_id: "-100999".to_string(),
+                message_thread_id: Some(99),
+                disable_notification: None,
+            },
+        );
+        let overridden_with_thread = resolve_target_for_category(&tg, "circuit_breaker");
+        assert_eq!(overridden_with_thread.chat_id, "-100999");
+        assert_eq!(overridden_with_thread.message_thread_id, Some(99));
+    }
+
+    #[test]
+    fn test_parse_retry_after_secs_clamping_and_fallback() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(parse_retry_after_secs(&headers, ""), 3);
+        assert_eq!(parse_retry_after_secs(&headers, "not-json"), 3);
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("0"),
+        );
+        assert_eq!(parse_retry_after_secs(&headers, ""), 1);
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("12"),
+        );
+        assert_eq!(
+            parse_retry_after_secs(&headers, r#"{"parameters":{"retry_after":45}}"#),
+            12
+        );
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("999"),
+        );
+        assert_eq!(parse_retry_after_secs(&headers, ""), 60);
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("invalid"),
+        );
+        assert_eq!(
+            parse_retry_after_secs(&headers, r#"{"parameters":{"retry_after":0}}"#),
+            1
+        );
+        assert_eq!(
+            parse_retry_after_secs(&headers, r#"{"parameters":{"retry_after":25}}"#),
+            25
+        );
+        assert_eq!(
+            parse_retry_after_secs(&headers, r#"{"parameters":{"retry_after":180}}"#),
+            60
+        );
+        assert_eq!(parse_retry_after_secs(&headers, r#"{"parameters":{}}"#), 3);
+    }
+
+    #[test]
+    fn test_classify_telegram_http_failure_variants_and_redaction() {
+        let mut headers = reqwest::header::HeaderMap::new();
+
+        let err_entities = classify_telegram_http_failure(
+            StatusCode::BAD_REQUEST,
+            &headers,
+            r#"{"ok":false,"description":"Bad Request: can't parse entities for SECRET_TOK"}"#,
+            "SECRET_TOK",
+        );
+        assert!(matches!(
+            err_entities,
+            TelegramSendError::EntityParseFailed(_)
+        ));
+        assert!(err_entities.allows_format_fallback());
+        let msg = err_entities.into_anyhow().to_string();
+        assert!(!msg.contains("SECRET_TOK"));
+        assert!(msg.contains("***"));
+
+        let err_tag = classify_telegram_http_failure(
+            StatusCode::BAD_REQUEST,
+            &headers,
+            r#"{"ok":false,"description":"Bad Request: Unsupported start tag \"div\""}"#,
+            "SECRET_TOK",
+        );
+        assert!(matches!(err_tag, TelegramSendError::EntityParseFailed(_)));
+        assert!(err_tag.allows_format_fallback());
+
+        let err_401 = classify_telegram_http_failure(
+            StatusCode::UNAUTHORIZED,
+            &headers,
+            r#"{"ok":false,"description":"Unauthorized SECRET_TOK"}"#,
+            "SECRET_TOK",
+        );
+        assert!(matches!(err_401, TelegramSendError::ClientError(401, _)));
+        assert!(!err_401.allows_format_fallback());
+        assert!(!err_401.into_anyhow().to_string().contains("SECRET_TOK"));
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("120"),
+        );
+        let err_429 = classify_telegram_http_failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            &headers,
+            r#"{"ok":false,"description":"Too Many Requests"}"#,
+            "SECRET_TOK",
+        );
+        assert!(matches!(
+            err_429,
+            TelegramSendError::RateLimited {
+                retry_after_secs: 60,
+                ..
+            }
+        ));
+        assert!(!err_429.allows_format_fallback());
+
+        let err_502 = classify_telegram_http_failure(
+            StatusCode::BAD_GATEWAY,
+            &headers,
+            "Bad Gateway SECRET_TOK",
+            "SECRET_TOK",
+        );
+        assert!(matches!(err_502, TelegramSendError::Transient(_)));
+        assert!(!err_502.allows_format_fallback());
+        assert!(!err_502.into_anyhow().to_string().contains("SECRET_TOK"));
+    }
+
+    #[test]
+    fn test_build_rich_message_json_truncation_and_inline_photo() {
+        let short_html = build_rich_message_json(&TelegramRichDocumentPayload {
+            is_markdown: false,
+            content: "<p><b>Hello</b></p>",
+            reply_markup: None,
+            inline_photo: None,
+        });
+        assert_eq!(short_html["html"], "<p><b>Hello</b></p>");
+        assert!(short_html.get("media").is_none());
+
+        let photo = [0xFFu8, 0xD8, 0xFF, 0xE0];
+        let short_md = build_rich_message_json(&TelegramRichDocumentPayload {
+            is_markdown: true,
+            content: "*Hello*",
+            reply_markup: None,
+            inline_photo: Some((&photo, "image/jpeg")),
+        });
+        assert_eq!(short_md["markdown"], "*Hello*");
+        assert_eq!(short_md["media"][0]["id"], "poster");
+        assert_eq!(short_md["media"][0]["media"]["type"], "photo");
+        assert_eq!(short_md["media"][0]["media"]["media"], "attach://poster");
+
+        let long_html_src = "<p>item line 0123456789</p>\n".repeat(1500);
+        assert!(long_html_src.chars().count() > TELEGRAM_RICH_SAFE_CHARS);
+        let long_html = build_rich_message_json(&TelegramRichDocumentPayload {
+            is_markdown: false,
+            content: &long_html_src,
+            reply_markup: None,
+            inline_photo: None,
+        });
+        let truncated_html = long_html["html"].as_str().expect("html field");
+        assert!(!truncated_html.is_empty());
+        assert!(truncated_html.chars().count() <= TELEGRAM_RICH_SAFE_CHARS);
+
+        let long_md_src = "markdown line 0123456789\n".repeat(1500);
+        assert!(long_md_src.chars().count() > TELEGRAM_RICH_SAFE_CHARS);
+        let long_md = build_rich_message_json(&TelegramRichDocumentPayload {
+            is_markdown: true,
+            content: &long_md_src,
+            reply_markup: None,
+            inline_photo: None,
+        });
+        let truncated_md = long_md["markdown"].as_str().expect("markdown field");
+        assert!(!truncated_md.is_empty());
+        assert!(truncated_md.chars().count() <= TELEGRAM_RICH_SAFE_CHARS);
+    }
+
+    #[test]
+    fn test_build_rich_message_multipart_fields_and_extensions() {
+        let target = ResolvedTelegramTarget {
+            chat_id: "-100555".to_string(),
+            message_thread_id: Some(77),
+            disable_notification: true,
+            protect_content: true,
+        };
+        let markup = json!({
+            "inline_keyboard": [[{"text": "Open", "url": "https://example.com"}]]
+        });
+        let photo_bytes = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A];
+        let body = build_rich_message_multipart(
+            "TESTBOUNDARY",
+            &target,
+            r#"{"html":"<p>Hi</p>"}"#,
+            Some(&markup),
+            &photo_bytes,
+            "image/png",
+        );
+        let body_lossy = String::from_utf8_lossy(&body);
+        assert!(body_lossy.contains("--TESTBOUNDARY\r\n"));
+        assert!(body_lossy.contains("name=\"chat_id\"\r\n\r\n-100555\r\n"));
+        assert!(body_lossy.contains("name=\"rich_message\"\r\n\r\n{\"html\":\"<p>Hi</p>\"}\r\n"));
+        assert!(body_lossy.contains("name=\"message_thread_id\"\r\n\r\n77\r\n"));
+        assert!(body_lossy.contains("name=\"disable_notification\"\r\n\r\ntrue\r\n"));
+        assert!(body_lossy.contains("name=\"protect_content\"\r\n\r\ntrue\r\n"));
+        assert!(body_lossy.contains("name=\"reply_markup\"\r\n\r\n"));
+        assert!(body_lossy.contains("https://example.com"));
+        assert!(body_lossy.contains(
+            "Content-Disposition: form-data; name=\"poster\"; filename=\"poster.png\"\r\n"
+        ));
+        assert!(body_lossy.contains("Content-Type: image/png\r\n\r\n"));
+        assert!(body_lossy.ends_with("--TESTBOUNDARY--\r\n"));
+        assert!(body.windows(photo_bytes.len()).any(|w| w == photo_bytes));
+
+        for (ctype, expected_name) in [
+            ("image/webp", "filename=\"poster.webp\""),
+            ("image/gif", "filename=\"poster.gif\""),
+            ("image/jpeg", "filename=\"poster.jpg\""),
+        ] {
+            let mp = build_rich_message_multipart(
+                "B2",
+                &target,
+                r#"{"html":"<p>x</p>"}"#,
+                None,
+                b"IMG",
+                ctype,
+            );
+            let s = String::from_utf8_lossy(&mp);
+            assert!(
+                s.contains(expected_name),
+                "expected {} for {}",
+                expected_name,
+                ctype
+            );
+        }
+    }
+
+    #[test]
+    fn test_split_telegram_plain_chunks_boundaries_and_utf8() {
+        assert_eq!(split_telegram_plain_chunks("   \n ", 10, 10), vec![""]);
+        assert_eq!(
+            split_telegram_plain_chunks("  hello world  ", 20, 10),
+            vec!["hello world"]
+        );
+
+        let with_nl = "line1234\nline5678\nline9012";
+        let nl_chunks = split_telegram_plain_chunks(with_nl, 12, 12);
+        assert_eq!(nl_chunks, vec!["line1234", "line5678", "line9012"]);
+
+        let utf8 = "中".repeat(15);
+        let utf8_chunks = split_telegram_plain_chunks(&utf8, 4, 6);
+        assert_eq!(
+            utf8_chunks,
+            vec!["中".repeat(4), "中".repeat(6), "中".repeat(5)]
+        );
+    }
+
+    #[test]
+    fn test_resolve_telegram_api_base_defaults_and_rejects_query_or_fragment() {
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let mut tg = TelegramChannelConfig::default();
+
+        assert_eq!(
+            resolve_telegram_api_base(&dispatcher, &tg).unwrap(),
+            DEFAULT_TELEGRAM_API_BASE
+        );
+
+        tg.api_base_url = "https://tg-proxy.example.com/custom/".to_string();
+        assert_eq!(
+            resolve_telegram_api_base(&dispatcher, &tg).unwrap(),
+            "https://tg-proxy.example.com/custom"
+        );
+
+        tg.api_base_url = "https://tg-proxy.example.com?token=leak".to_string();
+        assert!(resolve_telegram_api_base(&dispatcher, &tg).is_err());
+
+        tg.api_base_url = "https://tg-proxy.example.com#frag".to_string();
+        assert!(resolve_telegram_api_base(&dispatcher, &tg).is_err());
+
+        tg.api_base_url = "not-a-valid-url".to_string();
+        assert!(resolve_telegram_api_base(&dispatcher, &tg).is_err());
     }
 }

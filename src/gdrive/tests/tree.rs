@@ -238,13 +238,7 @@ fn test_incomplete_search_and_drive_change_scope_guards() {
 async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_flag() {
     let hub = GoogleDriveHub::new("", 20.0).unwrap();
     let acc = make_acc("shard-acc-1", true);
-    let shard = TimeShard {
-        start_ts: None,
-        end_ts: None,
-        start_iso: None,
-        end_iso: None,
-        depth: 0,
-    };
+    let shard = TimeShard::new(None, None, 0);
     let pages_counter = AtomicUsize::new(0);
     let nodes_counter = AtomicUsize::new(0);
     let ctrl = crate::job_control::JobControl::new();
@@ -440,4 +434,206 @@ async fn test_finalize_pull_result_moves_collected_nodes_without_cloning() {
     assert_eq!(res2.nodes.len(), 1);
     assert_eq!(res2.nodes[0].id.as_ptr() as usize, orig_id_ptr);
     assert_eq!(res2.nodes[0].name.as_ptr() as usize, orig_name_ptr);
+}
+
+#[tokio::test]
+async fn test_single_account_tree_pull_requeues_transient_shard_without_aborting_peers() {
+    use axum::extract::{Query, State as AxState};
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::get;
+
+    #[derive(Clone, Default)]
+    struct TreeRequeueState {
+        failed_shard_hits: Arc<AtomicUsize>,
+        peer_shard_hits: Arc<AtomicUsize>,
+    }
+
+    async fn handle_files(
+        AxState(st): AxState<TreeRequeueState>,
+        Query(params): Query<StdHashMap<String, String>>,
+    ) -> (AxumStatus, String) {
+        let q = params.get("q").map(String::as_str).unwrap_or("");
+        let order = params.get("orderBy").map(String::as_str).unwrap_or("");
+        // Probe min and max modifiedTime
+        if params.get("pageSize").map(String::as_str) == Some("1") {
+            let ts = if order.contains("asc") {
+                "2024-01-01T00:00:00Z"
+            } else {
+                "2024-01-10T00:00:00Z"
+            };
+            return (
+                AxumStatus::OK,
+                format!(r#"{{"files":[{{"modifiedTime":"{}"}}]}}"#, ts),
+            );
+        }
+        // Fail the newest open-top shard (has >= but no <) across all internal HTTP retries once
+        let is_top_shard = q.contains("modifiedTime >=") && !q.contains("modifiedTime <");
+        if is_top_shard {
+            let hit = st.failed_shard_hits.fetch_add(1, Ordering::SeqCst);
+            if hit < 5 {
+                return (
+                    AxumStatus::SERVICE_UNAVAILABLE,
+                    r#"{"error":{"code":503,"message":"transient shard outage"}}"#.to_string(),
+                );
+            }
+            return (
+                AxumStatus::OK,
+                r#"{"files":[{"id":"node-top","name":"top.mkv","parents":["drv-requeue"],"mimeType":"video/x-matroska","size":"1024","modifiedTime":"2024-01-09T00:00:00Z"}]}"#
+                    .to_string(),
+            );
+        }
+        let peer_idx = st.peer_shard_hits.fetch_add(1, Ordering::SeqCst);
+        (
+            AxumStatus::OK,
+            format!(
+                r#"{{"files":[{{"id":"node-peer-{}","name":"peer-{}.mkv","parents":["drv-requeue"],"mimeType":"video/x-matroska","size":"512","modifiedTime":"2024-01-03T00:00:00Z"}}]}}"#,
+                peer_idx, peer_idx
+            ),
+        )
+    }
+
+    let state = TreeRequeueState::default();
+    let router = axum::Router::new()
+        .route(
+            "/drive/v3/changes/startPageToken",
+            get(|| async { (AxumStatus::OK, r#"{"startPageToken":"tok-requeue"}"#) }),
+        )
+        .route("/drive/v3/files", get(handle_files))
+        .with_state(state.clone());
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    hub.set_test_rate_limit_cooldown(Duration::from_millis(20));
+
+    let mut acc = make_acc("single-tree-1", true);
+    acc.qps_limit = Some(200.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let res = hub
+        .pull_full_drive_tree_pooled(
+            &acc,
+            std::slice::from_ref(&acc),
+            "pool-tree-requeue",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 4,
+                max_streams: 4,
+                calibrate: false,
+            },
+            5,
+            "drv-requeue",
+            true,
+            None,
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
+        .expect("single-account tree pull should re-queue transiently failed shard and succeed")
+        .expect("pull should not be cancelled");
+
+    assert_eq!(res.start_token, "tok-requeue");
+    assert!(
+        state.failed_shard_hits.load(Ordering::SeqCst) >= 6,
+        "failed shard must be re-queued after initial HTTP retry exhaustion"
+    );
+    assert!(
+        state.peer_shard_hits.load(Ordering::SeqCst) >= 1,
+        "peer shards must complete without being aborted"
+    );
+    let ids: HashSet<&str> = res.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert!(
+        ids.contains("node-top"),
+        "re-queued shard node must be present in final tree"
+    );
+    assert!(
+        ids.iter().any(|id| id.starts_with("node-peer-")),
+        "peer shard nodes must be present in final tree"
+    );
+}
+
+#[tokio::test]
+async fn test_pull_full_drive_tree_enforces_list_delay_and_aborts_interruptibly() {
+    use axum::extract::Query;
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::get;
+
+    let page_hits = Arc::new(AtomicUsize::new(0));
+    let page1_served = Arc::new(tokio::sync::Notify::new());
+    let hits_for_route = Arc::clone(&page_hits);
+    let served_for_route = Arc::clone(&page1_served);
+
+    let router = axum::Router::new()
+        .route(
+            "/drive/v3/changes/startPageToken",
+            get(|| async { (AxumStatus::OK, r#"{"startPageToken":"tok-delay"}"#) }),
+        )
+        .route(
+            "/drive/v3/files",
+            get(move |Query(params): Query<HashMap<String, String>>| {
+                let hits = Arc::clone(&hits_for_route);
+                let served = Arc::clone(&served_for_route);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    if !params.contains_key("pageToken") {
+                        served.notify_one();
+                        (
+                            AxumStatus::OK,
+                            r#"{"nextPageToken":"page-2","files":[{"id":"f1","name":"a.mkv","parents":["drv-d"],"mimeType":"video/x-matroska"}]}"#,
+                        )
+                    } else {
+                        (
+                            AxumStatus::OK,
+                            r#"{"files":[{"id":"f2","name":"b.mkv","parents":["drv-d"],"mimeType":"video/x-matroska"}]}"#,
+                        )
+                    }
+                }
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
+    assert_eq!(hub.list_delay_ms(), 0);
+    let mut acc = make_acc("delay-acc", true);
+    acc.qps_limit = Some(500.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    // Multi-page pull pauses for configured list_delay_ms between pages.
+    hub.set_list_delay_ms(120);
+    let started = Instant::now();
+    let res = hub
+        .pull_full_drive_tree_controlled(&acc, "drv-d", true, None, |_, _| {})
+        .await
+        .unwrap()
+        .expect("pull should complete");
+    assert_eq!(res.1.len(), 2);
+    assert!(
+        started.elapsed() >= Duration::from_millis(100),
+        "expected inter-page delay >= 100ms, got {:?}",
+        started.elapsed()
+    );
+
+    // Cancelling during a long list_delay_ms sleep aborts promptly without waiting.
+    hub.set_list_delay_ms(5_000);
+    let control = Arc::new(crate::job_control::JobControl::new());
+    let control_for_cancel = Arc::clone(&control);
+    let notify_for_cancel = Arc::clone(&page1_served);
+    let cancel_task = tokio::spawn(async move {
+        notify_for_cancel.notified().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        control_for_cancel.cancel();
+    });
+
+    let cancel_started = Instant::now();
+    let cancelled = hub
+        .pull_full_drive_tree_controlled(&acc, "drv-d", true, Some(&control), |_, _| {})
+        .await
+        .unwrap();
+    cancel_task.await.unwrap();
+    assert!(cancelled.is_none(), "cancelled pull must return Ok(None)");
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(2),
+        "cancellation during list_delay_ms must abort promptly, took {:?}",
+        cancel_started.elapsed()
+    );
 }

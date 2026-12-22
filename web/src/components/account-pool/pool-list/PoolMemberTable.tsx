@@ -11,6 +11,7 @@ interface PoolMemberTableProps {
   members: GoogleAccount[];
   activeRoleDriveId: string;
   activeRoleDrive: DriveRecord | undefined;
+  driveNamesById?: Map<string, string>;
   healthMap: Map<string, AccountHealthSnapshot>;
   roleMap: Map<string, AccountDriveRole>;
 }
@@ -19,6 +20,7 @@ export function PoolMemberTable({
   members,
   activeRoleDriveId,
   activeRoleDrive,
+  driveNamesById,
   healthMap,
   roleMap,
 }: PoolMemberTableProps) {
@@ -69,7 +71,7 @@ export function PoolMemberTable({
                 <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
                   <div className="flex items-center gap-1.5">
                     <MetaTag>{isSa ? 'SA' : 'OAuth'}</MetaTag>
-                    <span className="font-mono text-xs text-ink-muted">
+                    <span className="font-mono tabular-nums text-xs text-ink-muted">
                       {m.qps_limit ? `${m.qps_limit} QPS` : '全局 QPS'}
                     </span>
                   </div>
@@ -78,9 +80,15 @@ export function PoolMemberTable({
                   <DriveRoleBadge role={roleRec} readOnlyLock={m.read_only_lock} />
                 </td>
                 <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
-                  <HealthBadge health={h} />
+                  <HealthBadge
+                    health={h}
+                    activeDriveId={activeRoleDriveId}
+                    driveNamesById={driveNamesById}
+                  />
                 </td>
-                <td className={`${tableTdCls} border-b-0 font-mono text-xs whitespace-nowrap`}>
+                <td
+                  className={`${tableTdCls} border-b-0 font-mono tabular-nums text-xs whitespace-nowrap`}
+                >
                   <span
                     className={
                       (h?.inflight ?? 0) > 0
@@ -92,7 +100,9 @@ export function PoolMemberTable({
                   </span>{' '}
                   / <span className="text-ink-muted">{h?.total_requests ?? 0}</span>
                 </td>
-                <td className={`${tableTdCls} border-b-0 font-mono text-xs whitespace-nowrap`}>
+                <td
+                  className={`${tableTdCls} border-b-0 font-mono tabular-nums text-xs whitespace-nowrap`}
+                >
                   <span
                     className={
                       (h?.total_errors ?? 0) > 0 ? 'text-ink-danger font-medium' : 'text-ink-muted'

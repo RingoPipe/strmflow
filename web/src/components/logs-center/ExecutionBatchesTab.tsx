@@ -5,8 +5,10 @@ import { formatCompactTime, formatDuration } from '../../utils/format';
 import {
   Checkbox,
   FilterSelect,
+  LiveStatus,
   MetaTag,
   ScrollableTable,
+  SkeletonListRows,
   SkeletonTableRows,
   TabPanel,
   Toolbar,
@@ -44,6 +46,51 @@ interface ExecutionBatchesTabProps {
   onSelectDetail: (detail: ExecutionDetailItem) => void;
 }
 
+export function BatchChangeBadges({
+  stats,
+  hasAny,
+}: {
+  stats: SyncExecutionStats;
+  hasAny: boolean;
+}) {
+  return (
+    <>
+      {stats.strm_created > 0 && (
+        <span className="font-semibold text-ink-success">
+          +{stats.strm_created.toLocaleString()} 新增
+        </span>
+      )}
+      {stats.strm_updated > 0 && (
+        <span className="font-medium text-ink-secondary">
+          ~{stats.strm_updated.toLocaleString()} 改写
+        </span>
+      )}
+      {stats.strm_deleted > 0 && (
+        <span className="font-semibold text-ink-danger">
+          -{stats.strm_deleted.toLocaleString()} 删除
+        </span>
+      )}
+      {stats.folders_fast_deleted > 0 && <MetaTag>整目录×{stats.folders_fast_deleted}</MetaTag>}
+      {stats.meta_downloaded > 0 && <MetaTag>元数据 +{stats.meta_downloaded}</MetaTag>}
+      {stats.meta_deleted_or_gc > 0 && <MetaTag>GC {stats.meta_deleted_or_gc}</MetaTag>}
+      {stats.duplicate_siblings_spared > 0 && (
+        <MetaTag>同名保护×{stats.duplicate_siblings_spared}</MetaTag>
+      )}
+      {(stats.meta_oversize_skipped ?? 0) > 0 && (
+        <MetaTag className="border-border-warning bg-surface-warning text-ink-warning">
+          超大跳过 {stats.meta_oversize_skipped}
+        </MetaTag>
+      )}
+      {(stats.errors?.length ?? 0) > 0 && (
+        <MetaTag className="border-border-danger bg-surface-danger text-ink-danger">
+          异常 {stats.errors.length}
+        </MetaTag>
+      )}
+      {!hasAny && <span className="text-ink-muted">无变更</span>}
+    </>
+  );
+}
+
 export function ExecutionBatchesTab({
   panelId,
   labelledBy,
@@ -61,9 +108,21 @@ export function ExecutionBatchesTab({
   onSelectDetail,
 }: ExecutionBatchesTabProps) {
   const isMobile = useIsMobile();
+  const emptyMessage =
+    onlyEffective && historyCount > 0
+      ? '当前筛选条件下暂无有效变更（取消勾选“隐藏无变更空跑”可查看全部批次）'
+      : '暂无执行记录';
+  const statusMessage = loading
+    ? ''
+    : filteredHistory.length === 0
+      ? emptyMessage
+      : `当前显示 ${filteredHistory.length} 条执行批次记录`;
+
   return (
-    <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
+    <TabPanel id={panelId} labelledBy={labelledBy} className="relative space-y-4">
       <Toolbar
+        title="执行批次记录"
+        count={filteredHistory.length}
         left={
           <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 w-full sm:w-auto">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
@@ -120,7 +179,12 @@ export function ExecutionBatchesTab({
       <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
         {isMobile ? (
           loading ? (
-            <div className="py-10 text-center text-xs text-ink-muted">加载执行记录...</div>
+            <SkeletonListRows
+              rows={5}
+              variant="card"
+              label="加载执行记录..."
+              className="p-3 space-y-2.5"
+            />
           ) : filteredHistory.length === 0 ? (
             <div className="py-12 px-4 text-center text-sm text-ink-muted">
               {onlyEffective && historyCount > 0
@@ -142,13 +206,22 @@ export function ExecutionBatchesTab({
                 return (
                   <div
                     key={i}
-                    className="p-3.5 space-y-2 hover:bg-surface-subtle/55 transition-colors"
+                    data-testid={`batch-mobile-card-${i}`}
+                    onClick={() => onSelectDetail({ ts, st })}
+                    className="p-3.5 space-y-2 cursor-pointer hover:bg-surface-subtle/55 transition-colors"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-semibold text-sm text-ink-primary break-words">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectDetail({ ts, st });
+                          }}
+                          className="font-semibold text-sm text-left text-ink-primary hover:underline break-words rounded transition-colors"
+                        >
                           {st.task_name}
-                        </div>
+                        </button>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
                           <ExecutionModeBadge mode={st.mode} dryRun={st.dry_run} />
                           <span className="font-mono text-[11px] text-ink-muted tabular-nums">
@@ -159,39 +232,17 @@ export function ExecutionBatchesTab({
                       <button
                         type="button"
                         aria-label={`查看 ${st.task_name} (${t.main}) 执行明细`}
-                        onClick={() => onSelectDetail({ ts, st })}
-                        className={btnGhostCls}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectDetail({ ts, st });
+                        }}
+                        className={`${btnGhostCls} shrink-0`}
                       >
                         明细
                       </button>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs tabular-nums">
-                      {st.strm_created > 0 && (
-                        <span className="font-semibold text-ink-success">
-                          +{st.strm_created.toLocaleString()} 新增
-                        </span>
-                      )}
-                      {st.strm_updated > 0 && (
-                        <span className="font-medium text-ink-secondary">
-                          ~{st.strm_updated.toLocaleString()} 改写
-                        </span>
-                      )}
-                      {st.strm_deleted > 0 && (
-                        <span className="font-semibold text-ink-danger">
-                          -{st.strm_deleted.toLocaleString()} 删除
-                        </span>
-                      )}
-                      {(st.meta_oversize_skipped ?? 0) > 0 && (
-                        <MetaTag className="border-border-warning bg-surface-warning text-ink-warning">
-                          超大跳过 {st.meta_oversize_skipped}
-                        </MetaTag>
-                      )}
-                      {(st.errors?.length ?? 0) > 0 && (
-                        <MetaTag className="border-border-danger bg-surface-danger text-ink-danger">
-                          异常 {st.errors.length}
-                        </MetaTag>
-                      )}
-                      {!hasAny && <span className="text-ink-muted">无变更</span>}
+                      <BatchChangeBadges stats={st} hasAny={hasAny} />
                       <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-ink-muted">
                         <Clock className="h-3 w-3 opacity-60" aria-hidden="true" />
                         {formatDuration(st.duration_ms)}
@@ -283,44 +334,7 @@ export function ExecutionBatchesTab({
 
                       <td className={`${tableTdCls} border-b-0`}>
                         <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs tabular-nums">
-                          {st.strm_created > 0 && (
-                            <span className="font-semibold text-ink-success">
-                              +{st.strm_created.toLocaleString()} 新增
-                            </span>
-                          )}
-                          {st.strm_updated > 0 && (
-                            <span className="font-medium text-ink-secondary">
-                              ~{st.strm_updated.toLocaleString()} 改写
-                            </span>
-                          )}
-                          {st.strm_deleted > 0 && (
-                            <span className="font-semibold text-ink-danger">
-                              -{st.strm_deleted.toLocaleString()} 删除
-                            </span>
-                          )}
-                          {st.folders_fast_deleted > 0 && (
-                            <MetaTag>整目录×{st.folders_fast_deleted}</MetaTag>
-                          )}
-                          {st.meta_downloaded > 0 && (
-                            <MetaTag>元数据 +{st.meta_downloaded}</MetaTag>
-                          )}
-                          {st.meta_deleted_or_gc > 0 && (
-                            <MetaTag>GC {st.meta_deleted_or_gc}</MetaTag>
-                          )}
-                          {st.duplicate_siblings_spared > 0 && (
-                            <MetaTag>同名保护×{st.duplicate_siblings_spared}</MetaTag>
-                          )}
-                          {(st.meta_oversize_skipped ?? 0) > 0 && (
-                            <MetaTag className="border-border-warning bg-surface-warning text-ink-warning">
-                              超大跳过 {st.meta_oversize_skipped}
-                            </MetaTag>
-                          )}
-                          {(st.errors?.length ?? 0) > 0 && (
-                            <MetaTag className="border-border-danger bg-surface-danger text-ink-danger">
-                              异常 {st.errors.length}
-                            </MetaTag>
-                          )}
-                          {!hasAny && <span className="text-ink-muted">无变更</span>}
+                          <BatchChangeBadges stats={st} hasAny={hasAny} />
                         </div>
                       </td>
 
@@ -370,6 +384,7 @@ export function ExecutionBatchesTab({
           </ScrollableTable>
         )}
       </div>
+      <LiveStatus visuallyHidden ready={!loading} message={statusMessage} />
     </TabPanel>
   );
 }

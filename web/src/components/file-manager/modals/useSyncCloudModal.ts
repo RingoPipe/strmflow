@@ -1,4 +1,4 @@
-import { useMemo, useReducer } from 'react';
+import { useMemo, useReducer, useState } from 'react';
 import type {
   CloudLinkType,
   FmEntry,
@@ -9,6 +9,7 @@ import type {
   SyncTask,
 } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
+import { serializeNormalized } from '../../../hooks/useConfigDraft';
 import { getErrorMessage } from '../../../utils/error';
 
 export type SyncPresetKey = 'task' | 'standard' | 'strm_only' | 'force_overwrite';
@@ -121,6 +122,11 @@ function createInitialSyncState({
   };
 }
 
+function serializeSyncEditableFields(state: SyncCloudState): string {
+  const { showAdvanced: _showAdvanced, running: _running, result: _result, ...editable } = state;
+  return serializeNormalized(editable);
+}
+
 function syncCloudReducer(state: SyncCloudState, action: SyncCloudAction): SyncCloudState {
   switch (action.type) {
     case 'SET_FIELD':
@@ -208,6 +214,11 @@ export function useSyncCloudModal({
     { initialTask, defaultOutputDir },
     createInitialSyncState
   );
+  const [baselineSnapshot, setBaselineSnapshot] = useState(() =>
+    serializeSyncEditableFields(state)
+  );
+  const currentSnapshot = useMemo(() => serializeSyncEditableFields(state), [state]);
+  const isDirty = currentSnapshot !== baselineSnapshot;
 
   const setField = <K extends keyof SyncCloudFormFields>(
     field: K,
@@ -232,6 +243,7 @@ export function useSyncCloudModal({
   };
 
   const runSync = async (dryRun: boolean) => {
+    const submittedSnapshot = currentSnapshot;
     dispatch({ type: 'SYNC_START' });
     try {
       const res = await fileManagerApi.fmSync({
@@ -270,6 +282,7 @@ export function useSyncCloudModal({
         if (res.failed > 0) {
           notify('error', `同步完成（存在失败）：成功 ${res.succeeded}，失败 ${res.failed}`);
         } else {
+          setBaselineSnapshot(submittedSnapshot);
           notify(
             'success',
             `同步完成：STRM +${res.strm_created}/~${res.strm_updated}，元数据下载 ${res.meta_downloaded}/上传 ${res.meta_uploaded}`
@@ -286,6 +299,7 @@ export function useSyncCloudModal({
   return {
     driveTasks,
     state,
+    isDirty,
     setField,
     toggleAdvanced,
     applyPreset,

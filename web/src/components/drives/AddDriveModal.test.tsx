@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { GoogleAccount } from '../../types';
+import type { DriveRecord, GoogleAccount } from '../../types';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive } from '../../test/fixtures';
+import { ConfirmProvider } from '../UiPrimitives';
 import type { DriveTreeController } from './useDriveTree';
 import { AddDriveModal } from './AddDriveModal';
 
@@ -116,18 +117,56 @@ describe('AddDriveModal', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('keeps modal open and notifies error when saveDrive fails', async () => {
+  it('validates required fields inline, moves focus to first invalid control, and prunes errors on edit', async () => {
     const user = userEvent.setup();
-    vi.spyOn(drivesApi, 'saveDrive').mockRejectedValue(new Error('Drive ID 不能为空'));
+    const saveSpy = vi.spyOn(drivesApi, 'saveDrive').mockResolvedValue(makeDrive());
+
+    render(<AddDriveHarness />);
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    const accountSelect = within(dialog).getByRole('combobox', { name: /授权账号/ });
+    await user.selectOptions(accountSelect, '');
+    await user.click(within(dialog).getByRole('button', { name: '确定' }));
+
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
+
+    const driveIdInput = within(dialog).getByRole('textbox', { name: /Drive ID/ });
+    const nameInput = within(dialog).getByRole('textbox', { name: /显示名称/ });
+
+    expect(accountSelect).toHaveAttribute('aria-invalid', 'true');
+    expect(driveIdInput).toHaveAttribute('aria-invalid', 'true');
+    expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+    expect(document.activeElement).toBe(accountSelect);
+
+    const alerts = within(dialog).getAllByRole('alert');
+    expect(alerts.map((el) => el.textContent)).toEqual(
+      expect.arrayContaining(['请选择授权账号', '请填写 Drive ID', '请填写显示名称'])
+    );
+
+    await user.selectOptions(accountSelect, 'acc-oauth');
+    expect(accountSelect).not.toHaveAttribute('aria-invalid', 'true');
+    expect(within(dialog).queryByText('请选择授权账号')).not.toBeInTheDocument();
+  });
+
+  it('keeps modal open and shows error banner when saveDrive fails', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(drivesApi, 'saveDrive').mockRejectedValue(new Error('Drive ID 已存在'));
     const notify = vi.fn();
 
     render(<AddDriveHarness notify={notify} />);
 
     const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: /授权账号/ }),
+      'acc-oauth'
+    );
+    await user.type(within(dialog).getByRole('textbox', { name: /Drive ID/ }), '0ADrive123');
+    await user.type(within(dialog).getByRole('textbox', { name: /显示名称/ }), '4K Cinema');
     await user.click(within(dialog).getByRole('button', { name: '确定' }));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'Drive ID 不能为空');
+      expect(within(dialog).getByRole('alert')).toHaveTextContent('Drive ID 已存在');
     });
     expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
   });
@@ -145,5 +184,69 @@ describe('AddDriveModal', () => {
     expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('confirms before discarding dirty edits and resets fields after confirmed close', async () => {
+    const user = userEvent.setup();
+    render(
+      <ConfirmProvider>
+        <AddDriveHarness />
+      </ConfirmProvider>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    await user.type(within(dialog).getByRole('textbox', { name: /Drive ID/ }), '0ADirtyDrive');
+
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('prevents duplicate submissions and blocks close while saveDrive is in flight', async () => {
+    const user = userEvent.setup();
+    let resolveSave!: (value: DriveRecord) => void;
+    const saveSpy = vi.spyOn(drivesApi, 'saveDrive').mockImplementation(
+      () =>
+        new Promise<DriveRecord>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    render(
+      <ConfirmProvider>
+        <AddDriveHarness />
+      </ConfirmProvider>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: /授权账号/ }),
+      'acc-oauth'
+    );
+    await user.type(within(dialog).getByRole('textbox', { name: /Drive ID/ }), '0ASubmitOnce');
+    await user.type(within(dialog).getByRole('textbox', { name: /显示名称/ }), 'Submit Once');
+    const submitBtn = within(dialog).getByRole('button', { name: '确定' });
+
+    fireEvent.click(submitBtn);
+    fireEvent.click(submitBtn);
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByRole('button', { name: '提交中...' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '关闭弹窗' })).toBeDisabled();
+
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
+
+    resolveSave(makeDrive());
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
   });
 });

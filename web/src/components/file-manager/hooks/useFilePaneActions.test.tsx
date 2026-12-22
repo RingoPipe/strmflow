@@ -107,6 +107,7 @@ function setupActions(
 
 describe('useFilePaneActions', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -338,5 +339,247 @@ describe('useFilePaneActions', () => {
       await result.current.handleCopyPath('/data/strm/Fail');
     });
     expect(notify).toHaveBeenCalledWith('error', '复制路径失败：/data/strm/Fail');
+  });
+
+  it('guards handleDownloadArchive and handleDownloadDirect when activeMedium is null or items are empty', async () => {
+    const prepareSpy = vi.spyOn(fileManagerApi, 'fmPrepareArchive');
+    const downloadUrlSpy = vi.spyOn(fileManagerApi, 'fmDownloadUrl');
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const noMedium = setupActions({ activeMedium: null });
+    await act(async () => {
+      await noMedium.result.current.handleDownloadArchive([item1]);
+      await noMedium.result.current.handleDownloadDirect([item1]);
+    });
+    expect(prepareSpy).not.toHaveBeenCalled();
+    expect(downloadUrlSpy).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+    expect(noMedium.setBusyAction).not.toHaveBeenCalled();
+    expect(noMedium.notify).not.toHaveBeenCalled();
+    noMedium.unmount();
+
+    const emptyItems = setupActions({ activeMedium: localMedium });
+    await act(async () => {
+      await emptyItems.result.current.handleDownloadArchive([]);
+      await emptyItems.result.current.handleDownloadDirect([]);
+    });
+    expect(prepareSpy).not.toHaveBeenCalled();
+    expect(downloadUrlSpy).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+    expect(emptyItems.setBusyAction).not.toHaveBeenCalled();
+    expect(emptyItems.notify).not.toHaveBeenCalled();
+  });
+
+  it('prepares archive downloads with zip_store default, triggers and cleans up hidden anchor, and resets busy state on error', async () => {
+    vi.useFakeTimers();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const prepareSpy = vi
+      .spyOn(fileManagerApi, 'fmPrepareArchive')
+      .mockResolvedValueOnce({
+        token: 'tok-1',
+        download_url: '/api/fm/download-archive/tok-1',
+        filename: 'Movies.zip',
+        format: 'zip_store',
+        file_count: 2,
+        total_bytes: 2048,
+      })
+      .mockRejectedValueOnce(new Error('archive failed'));
+
+    const { result, setBusyAction, notify } = setupActions({ activeMedium: gdriveMedium });
+
+    await act(async () => {
+      await result.current.handleDownloadArchive([item1, item2]);
+    });
+
+    expect(prepareSpy).toHaveBeenCalledWith({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      item_ids: ['i1', 'i2'],
+      format: 'zip_store',
+    });
+    expect(setBusyAction).toHaveBeenNthCalledWith(1, true);
+    expect(setBusyAction).toHaveBeenLastCalledWith(false);
+    expect(notify).toHaveBeenCalledWith('success', '开始打包下载「Movies.zip」（共 2 个文件）');
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    const anchor = document.body.querySelector('a[download="Movies.zip"]') as HTMLAnchorElement;
+    expect(anchor).not.toBeNull();
+    expect(anchor.getAttribute('href')).toBe('/api/fm/download-archive/tok-1');
+    expect(anchor.rel).toBe('noopener');
+    expect(anchor.style.display).toBe('none');
+
+    act(() => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(document.body.contains(anchor)).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(document.body.contains(anchor)).toBe(false);
+
+    await act(async () => {
+      await result.current.handleDownloadArchive([item1], 'tar_gz');
+    });
+
+    expect(prepareSpy).toHaveBeenLastCalledWith({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      item_ids: ['i1'],
+      format: 'tar_gz',
+    });
+    expect(notify).toHaveBeenCalledWith('error', 'archive failed');
+    expect(setBusyAction).toHaveBeenLastCalledWith(false);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles direct single-file downloads immediately and staggers 2-5 file downloads with unmount timer cleanup', async () => {
+    vi.useFakeTimers();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const downloadUrlSpy = vi.spyOn(fileManagerApi, 'fmDownloadUrl');
+
+    const single = setupActions({ activeMedium: localMedium });
+    await act(async () => {
+      await single.result.current.handleDownloadDirect([item1]);
+    });
+
+    expect(downloadUrlSpy).toHaveBeenCalledWith({
+      medium: 'local',
+      drive_id: '',
+      item_id: 'i1',
+    });
+    expect(single.notify).toHaveBeenCalledWith('info', '开始下载「One.mkv」');
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    const singleAnchor = document.body.querySelector('a[download="One.mkv"]') as HTMLAnchorElement;
+    expect(singleAnchor).not.toBeNull();
+    expect(singleAnchor.getAttribute('href')).toBe('/api/fm/download?medium=local&item_id=i1');
+    expect(singleAnchor.rel).toBe('noopener');
+    expect(singleAnchor.style.display).toBe('none');
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(document.body.contains(singleAnchor)).toBe(false);
+    single.unmount();
+
+    const item3 = makeFmEntry({ id: 'i3', name: 'Three.mkv', path: '/data/strm/Movies/Three.mkv' });
+    const staggered = setupActions({ activeMedium: localMedium });
+    await act(async () => {
+      await staggered.result.current.handleDownloadDirect([item1, item2, item3]);
+    });
+    expect(staggered.notify).toHaveBeenCalledWith('info', '已发起 3 个文件的直接下载');
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+    expect(document.body.querySelector('a[download="One.mkv"]')).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(220);
+    });
+    expect(clickSpy).toHaveBeenCalledTimes(3);
+    expect(document.body.querySelector('a[download="Two.mkv"]')).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(220);
+    });
+    expect(clickSpy).toHaveBeenCalledTimes(4);
+    expect(document.body.querySelector('a[download="Three.mkv"]')).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(document.body.querySelectorAll('a')).toHaveLength(0);
+    staggered.unmount();
+
+    const cleanupHook = setupActions({ activeMedium: localMedium });
+    await act(async () => {
+      await cleanupHook.result.current.handleDownloadDirect([item1, item2, item3]);
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(clickSpy).toHaveBeenCalledTimes(5);
+
+    cleanupHook.unmount();
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(clickSpy).toHaveBeenCalledTimes(5);
+    expect(document.body.querySelectorAll('a')).toHaveLength(0);
+  });
+
+  it('falls back from handleDownloadDirect to zip_store archive for directories or batches over 5 items', async () => {
+    vi.useFakeTimers();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const downloadUrlSpy = vi.spyOn(fileManagerApi, 'fmDownloadUrl');
+    const prepareSpy = vi
+      .spyOn(fileManagerApi, 'fmPrepareArchive')
+      .mockResolvedValueOnce({
+        token: 'tok-dir',
+        download_url: '/api/fm/download-archive/tok-dir',
+        filename: 'Folder.zip',
+        format: 'zip_store',
+        file_count: 3,
+        total_bytes: 4096,
+      })
+      .mockResolvedValueOnce({
+        token: 'tok-batch',
+        download_url: '/api/fm/download-archive/tok-batch',
+        filename: 'Batch.zip',
+        format: 'zip_store',
+        file_count: 6,
+        total_bytes: 6144,
+      });
+
+    const dirItem = makeFmEntry({
+      id: 'dir-1',
+      name: 'Season 1',
+      path: '/data/strm/Movies/Season 1',
+      is_dir: true,
+    });
+    const sixItems = Array.from({ length: 6 }, (_, idx) =>
+      makeFmEntry({
+        id: `f-${idx + 1}`,
+        name: `File-${idx + 1}.mkv`,
+        path: `/data/strm/Movies/File-${idx + 1}.mkv`,
+      })
+    );
+
+    const { result, notify } = setupActions({ activeMedium: localMedium });
+
+    await act(async () => {
+      await result.current.handleDownloadDirect([item1, dirItem]);
+    });
+    expect(prepareSpy).toHaveBeenCalledWith({
+      medium: 'local',
+      drive_id: '',
+      item_ids: ['i1', 'dir-1'],
+      format: 'zip_store',
+    });
+    expect(notify).toHaveBeenCalledWith('success', '开始打包下载「Folder.zip」（共 3 个文件）');
+
+    await act(async () => {
+      await result.current.handleDownloadDirect(sixItems);
+    });
+    expect(prepareSpy).toHaveBeenLastCalledWith({
+      medium: 'local',
+      drive_id: '',
+      item_ids: sixItems.map((i) => i.id),
+      format: 'zip_store',
+    });
+    expect(notify).toHaveBeenCalledWith('success', '开始打包下载「Batch.zip」（共 6 个文件）');
+    expect(downloadUrlSpy).not.toHaveBeenCalled();
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(document.body.querySelectorAll('a')).toHaveLength(0);
   });
 });

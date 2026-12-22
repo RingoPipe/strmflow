@@ -4,6 +4,7 @@ import {
   MetricStrip,
   MetricStripCell,
   PageHeader,
+  Panel,
   ScrollableTable,
   StatusDotLabel,
   btnPrimaryCls,
@@ -13,6 +14,7 @@ import {
 } from '../UiPrimitives';
 import { stickyActionScrollCls } from '../ui/styles';
 import { useIsMobile } from '../../hooks/useMediaQuery';
+import { hasLocalMountTarget } from '../../utils/taskHelpers';
 import { TaskMobileCard, TaskTableRow } from './list/TaskTableRow';
 import { TasksListToolbar } from './list/TasksListToolbar';
 import { TasksTableEmptyRow } from './list/TasksTableEmptyRow';
@@ -65,7 +67,7 @@ export function TasksListTable({
   const summary = useMemo(() => {
     const enabledCount = tasks.filter((t) => t.enabled).length;
     const activeWatches = drives.filter((d) => Boolean(d.watch_channel_id)).length;
-    const localCount = tasks.filter((t) => Boolean(t.local_mount_root)).length;
+    const localCount = tasks.filter((t) => hasLocalMountTarget(t)).length;
     return { enabledCount, activeWatches, localCount };
   }, [drives, tasks]);
 
@@ -149,6 +151,7 @@ export function TasksListTable({
 
       <TasksListToolbar
         tasks={tasks}
+        filteredCount={filtered.length}
         drives={drives}
         kw={kw}
         statusFilter={statusFilter}
@@ -158,7 +161,7 @@ export function TasksListTable({
         onDriveFilterChange={onDriveFilterChange}
       />
 
-      <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
+      <Panel noPad title="同步任务清单" count={filtered.length}>
         {isMobile ? (
           filtered.length === 0 ? (
             <div className="py-12 px-4 text-center text-xs text-ink-muted">暂无匹配的同步任务</div>
@@ -236,7 +239,7 @@ export function TasksListTable({
             </tbody>
           </ScrollableTable>
         )}
-      </div>
+      </Panel>
     </div>
   );
 }

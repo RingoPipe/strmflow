@@ -1,5 +1,6 @@
 use super::config::validate_sync_task;
 use super::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
+use crate::engine::{ApprovalBatchInFlightError, ApprovalBatchNotFoundError};
 use crate::filemanager;
 use crate::models::*;
 use axum::{
@@ -22,6 +23,7 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/tasks/runs/:job_id", get(get_task_run_status))
         .route("/approvals", get(list_approvals))
         .route("/approvals/:id/approve", post(approve_batch))
+        .route("/approvals/:id/approve/start", post(start_approve_batch))
         .route("/approvals/:id", delete(reject_batch))
 }
 
@@ -29,27 +31,99 @@ async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
     Ok(Json(st.coord.db.list_tasks().await.map_err(internal_err)?))
 }
 
+fn normalize_task_mount_paths(task: &mut SyncTask) {
+    task.local_mount_root = task.local_mount_root.trim().to_string();
+    task.mount_check_group_id = task.mount_check_group_id.trim().to_string();
+    for mapping in &mut task.folder_mappings {
+        mapping.local_mount_path = mapping.local_mount_path.trim().to_string();
+    }
+}
+
+fn validate_task_mount_check_group_against_rules(
+    mount_checks: &[CloudStatusRule],
+    task: &SyncTask,
+) -> Result<(), String> {
+    let group_id = task.mount_check_group_id.trim();
+    if group_id.is_empty() {
+        return Ok(());
+    }
+    let exists = mount_checks.iter().any(|rule| rule.id.trim() == group_id);
+    if !exists {
+        return Err(format!(
+            "掉盘检测规则 '{}' 不存在或已被删除，请重新选择有效的检测组或改为不启用",
+            group_id
+        ));
+    }
+    Ok(())
+}
+
+fn validate_task_mount_check_group(
+    st: &ApiState,
+    task: &SyncTask,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if task.mount_check_group_id.trim().is_empty() {
+        return Ok(());
+    }
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    validate_task_mount_check_group_against_rules(&cfg.mount_checks, task).map_err(bad_request_err)
+}
+
+async fn upsert_task_checked(
+    st: &ApiState,
+    task: &SyncTask,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let task_for_db = task.clone();
+    let check_outcome = st
+        .coord
+        .db
+        .run_blocking_write(move |db| -> anyhow::Result<Result<(), String>> {
+            if !task_for_db.mount_check_group_id.trim().is_empty() {
+                let live_cfg = db.load_config()?;
+                if let Err(msg) = validate_task_mount_check_group_against_rules(
+                    &live_cfg.mount_checks,
+                    &task_for_db,
+                ) {
+                    return Ok(Err(msg));
+                }
+            }
+            db.upsert_task(&task_for_db)?;
+            Ok(Ok(()))
+        })
+        .await
+        .map_err(internal_err)?;
+    check_outcome.map_err(bad_request_err)
+}
+
 async fn validate_task_local_roots(
     st: &ApiState,
     task: &SyncTask,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    let mut paths_to_validate: Vec<String> = Vec::new();
+    let mut paths_to_validate: Vec<(String, String)> = Vec::new();
     if !task.strm_output_dir.trim().is_empty() {
-        paths_to_validate.push(task.strm_output_dir.clone());
+        paths_to_validate.push(("strm_output_dir".to_string(), task.strm_output_dir.clone()));
     }
     if !task.local_mount_root.trim().is_empty() {
-        paths_to_validate.push(task.local_mount_root.clone());
+        paths_to_validate.push((
+            "local_mount_root".to_string(),
+            task.local_mount_root.clone(),
+        ));
     }
-    for m in &task.folder_mappings {
+    for (idx, m) in task.folder_mappings.iter().enumerate() {
         let sub = m.strm_sub_dir.trim();
         if !sub.is_empty()
             && (Path::new(sub).is_absolute() || Path::new(sub).has_root() || sub.contains(':'))
         {
-            paths_to_validate.push(sub.to_string());
+            paths_to_validate.push((
+                format!("folder_mappings[{}].strm_sub_dir", idx),
+                sub.to_string(),
+            ));
         }
         let mount_path = m.local_mount_path.trim();
         if !mount_path.is_empty() {
-            paths_to_validate.push(mount_path.to_string());
+            paths_to_validate.push((
+                format!("folder_mappings[{}].local_mount_path", idx),
+                mount_path.to_string(),
+            ));
         }
     }
     if paths_to_validate.is_empty() {
@@ -67,8 +141,9 @@ async fn validate_task_local_roots(
         })?;
         match tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let _permit = fs_permit;
-            for path in &paths_to_validate {
-                filemanager::validate_configured_local_root(&coord_bg, path, false)?;
+            for (field, path) in &paths_to_validate {
+                filemanager::validate_configured_local_root(&coord_bg, path, false)
+                    .map_err(|err| anyhow::anyhow!("{} ({})", err, field))?;
             }
             Ok(())
         })
@@ -98,12 +173,14 @@ async fn create_task(
     State(st): State<ApiState>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    normalize_task_mount_paths(&mut task);
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
+    validate_task_mount_check_group(&st, &task)?;
     validate_task_local_roots(&st, &task).await?;
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
     }
-    st.coord.db.upsert_task(&task).await.map_err(internal_err)?;
+    upsert_task_checked(&st, &task).await?;
     st.coord
         .emit_log("SUCCESS", "Task", format!("已保存同步任务 '{}'", task.name));
     Ok(Json(task))
@@ -114,10 +191,12 @@ async fn update_task(
     AxumPath(id): AxumPath<String>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    normalize_task_mount_paths(&mut task);
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
+    validate_task_mount_check_group(&st, &task)?;
     validate_task_local_roots(&st, &task).await?;
     task.id = id;
-    st.coord.db.upsert_task(&task).await.map_err(internal_err)?;
+    upsert_task_checked(&st, &task).await?;
     st.coord
         .emit_log("INFO", "Task", format!("已更新同步任务 '{}'", task.name));
     Ok(Json(task))
@@ -280,6 +359,28 @@ async fn approve_batch(
     Ok(Json(rep))
 }
 
+async fn start_approve_batch(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<ApproveBatchReq>>,
+) -> ApiResult<TaskRunStartResponse> {
+    let selected_keys = body.and_then(|Json(req)| req.selected_keys);
+    let resp = st
+        .coord
+        .spawn_approve_pending_batch_with_selection(&id, selected_keys)
+        .await
+        .map_err(|err| {
+            if let Some(conflict) = err.downcast_ref::<ApprovalBatchInFlightError>() {
+                err_resp(StatusCode::CONFLICT, conflict.to_string())
+            } else if let Some(not_found) = err.downcast_ref::<ApprovalBatchNotFoundError>() {
+                err_resp(StatusCode::NOT_FOUND, not_found.to_string())
+            } else {
+                bad_request_err(err)
+            }
+        })?;
+    Ok(Json(resp))
+}
+
 async fn reject_batch(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
@@ -288,7 +389,13 @@ async fn reject_batch(
     st.coord
         .reject_pending_batch(&id, q.mute)
         .await
-        .map_err(internal_err)?;
+        .map_err(|err| {
+            if let Some(conflict) = err.downcast_ref::<ApprovalBatchInFlightError>() {
+                err_resp(StatusCode::CONFLICT, conflict.to_string())
+            } else {
+                internal_err(err)
+            }
+        })?;
     Ok(Json(json!({ "ok": true })))
 }
 

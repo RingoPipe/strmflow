@@ -19,12 +19,23 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
-pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
+pub(crate) use emby::{
+    parse_emby_media_card_from_payload_with_mp, select_emby_public_link_for_webhook,
+};
+pub use emby::{
+    EmbyCoverFetchOptions, EmbyForceRefreshEntry, EmbyForceRefreshReport, EmbyLibraryBrief,
+    EmbyManualRefreshOptions, EmbyTestResult,
+};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
-pub(crate) use mapping::reverse_map_emby_path;
+pub(crate) use mapping::{
+    extract_emby_webhook_server_hints, resolve_emby_aggregate_server_key,
+    resolve_emby_enrichment_server, resolve_emby_webhook_server, reverse_map_emby_path,
+    EmbyServerResolution,
+};
 pub use moviepilot::MoviePilotTestResult;
 pub use notifications::EmbyMediaNotifyCard;
+pub(crate) use notify_queue::{resolve_emby_local_roots, DeferredEmbyBatchInput};
 pub use rclone::RcloneRefreshHint;
 pub use telegram_fmt::{
     transpile_standard_to_rich_html, validate_telegram_template_draft,
@@ -34,8 +45,14 @@ pub use telegram_fmt::{
 use crate::models::*;
 use crate::outbound::{build_redirect_policy, OutboundPolicy, ValidatingDnsResolver};
 use anyhow::Result;
-use emby_dashboard::{DashboardSnapshotCache, EmbyPosterCache};
+use emby::{CachedEmbyLibraryFolders, EmbyLibraryFoldersKey};
+use emby_dashboard::{
+    DashboardSnapshotCache, EmbyPosterCache, MAX_CONCURRENT_REMOTE_COVER_FETCHES,
+};
 use mapping::InFlightLocalProbes;
+use moviepilot::{
+    CachedMoviePilotRecognize, MoviePilotRecognizeKey, MAX_CONCURRENT_MOVIEPILOT_RECOGNIZE,
+};
 use parking_lot::{Mutex, RwLock};
 use reqwest::Client;
 use std::collections::HashMap;
@@ -43,19 +60,100 @@ use std::sync::Arc;
 use std::time::Duration;
 use wechat::{CachedWeChatToken, WeChatTokenKey};
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DispatchReport {
+    pub logs: Vec<String>,
+    pub succeeded: usize,
+    pub failed: Vec<String>,
+}
+
+impl DispatchReport {
+    pub fn record_success(&mut self, msg: String) {
+        self.succeeded += 1;
+        self.logs.push(msg);
+    }
+
+    pub fn record_failure(&mut self, msg: String) {
+        self.failed.push(msg.clone());
+        self.logs.push(msg);
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.succeeded += other.succeeded;
+        self.logs.extend(other.logs);
+        self.failed.extend(other.failed);
+    }
+
+    pub fn has_failures(&self) -> bool {
+        !self.failed.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.logs.is_empty()
+    }
+
+    pub fn into_logs(self) -> Vec<String> {
+        self.logs
+    }
+
+    pub fn into_classified_logs(self) -> Vec<(bool, String)> {
+        let mut failed_counts: HashMap<String, usize> = HashMap::new();
+        for msg in self.failed {
+            *failed_counts.entry(msg).or_insert(0) += 1;
+        }
+        self.logs
+            .into_iter()
+            .map(|msg| {
+                let is_failure = if let Some(count) = failed_counts.get_mut(&msg) {
+                    if *count > 0 {
+                        *count -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                (is_failure, msg)
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone)]
 pub struct IntegrationDispatcher {
     pub lan_client: Client,
     in_flight_local_probes: InFlightLocalProbes,
     outbound_policy: Arc<RwLock<OutboundPolicy>>,
+    circuit_breakers: Arc<http::CircuitBreakerRegistry>,
     wechat_token_cache: Arc<RwLock<HashMap<WeChatTokenKey, CachedWeChatToken>>>,
     wechat_token_locks: Arc<Mutex<HashMap<WeChatTokenKey, Arc<tokio::sync::Mutex<()>>>>>,
+    emby_library_folders_cache:
+        Arc<RwLock<HashMap<EmbyLibraryFoldersKey, CachedEmbyLibraryFolders>>>,
+    emby_library_folders_locks:
+        Arc<Mutex<HashMap<EmbyLibraryFoldersKey, Arc<tokio::sync::Mutex<()>>>>>,
+    moviepilot_recognize_cache:
+        Arc<RwLock<HashMap<MoviePilotRecognizeKey, CachedMoviePilotRecognize>>>,
+    moviepilot_recognize_locks:
+        Arc<Mutex<HashMap<MoviePilotRecognizeKey, Arc<tokio::sync::Mutex<()>>>>>,
+    moviepilot_recognize_semaphore: Arc<tokio::sync::Semaphore>,
     poster_cache: Arc<Mutex<EmbyPosterCache>>,
+    poster_fetch_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    remote_cover_semaphore: Arc<tokio::sync::Semaphore>,
     dashboard_snapshot_cache: Arc<Mutex<DashboardSnapshotCache>>,
     pub(crate) notify_runtime: Arc<notify_queue::NotifyRuntime>,
+    deferred_subtitle_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     #[cfg(test)]
     telegram_api_base: Option<String>,
+    #[cfg(test)]
+    tmdb_api_base: Option<String>,
+    #[cfg(test)]
+    tmdb_image_base: Option<String>,
+    #[cfg(test)]
+    workflow_http_timeout: Option<Duration>,
 }
+
+const DEFAULT_WORKFLOW_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl IntegrationDispatcher {
     #[allow(dead_code)]
@@ -94,14 +192,107 @@ impl IntegrationDispatcher {
             lan_client,
             in_flight_local_probes: Arc::new(Mutex::new(HashMap::new())),
             outbound_policy,
+            circuit_breakers: Arc::new(http::CircuitBreakerRegistry::new()),
             wechat_token_cache: Arc::new(RwLock::new(HashMap::new())),
             wechat_token_locks: Arc::new(Mutex::new(HashMap::new())),
+            emby_library_folders_cache: Arc::new(RwLock::new(HashMap::new())),
+            emby_library_folders_locks: Arc::new(Mutex::new(HashMap::new())),
+            moviepilot_recognize_cache: Arc::new(RwLock::new(HashMap::new())),
+            moviepilot_recognize_locks: Arc::new(Mutex::new(HashMap::new())),
+            moviepilot_recognize_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_MOVIEPILOT_RECOGNIZE,
+            )),
             poster_cache: Arc::new(Mutex::new(EmbyPosterCache::default())),
+            poster_fetch_locks: Arc::new(Mutex::new(HashMap::new())),
+            remote_cover_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_REMOTE_COVER_FETCHES,
+            )),
             dashboard_snapshot_cache: Arc::new(Mutex::new(DashboardSnapshotCache::default())),
-            notify_runtime: Arc::new(notify_queue::NotifyRuntime::default()),
+            notify_runtime: Arc::new(notify_queue::NotifyRuntime::new()),
+            deferred_subtitle_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             #[cfg(test)]
             telegram_api_base: None,
+            #[cfg(test)]
+            tmdb_api_base: None,
+            #[cfg(test)]
+            tmdb_image_base: None,
+            #[cfg(test)]
+            workflow_http_timeout: None,
         })
+    }
+
+    pub fn with_shutdown_rx(self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.notify_runtime.set_shutdown_rx(shutdown_rx);
+        self
+    }
+
+    pub fn set_shutdown_rx(&self, shutdown_rx: tokio::sync::watch::Receiver<bool>) {
+        self.notify_runtime.set_shutdown_rx(shutdown_rx);
+    }
+
+    pub(crate) fn shutdown_rx(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.notify_runtime.shutdown_rx()
+    }
+
+    pub(crate) fn is_notify_closed(&self) -> bool {
+        self.notify_runtime.is_closed()
+    }
+
+    /// Returns a clone sharing HTTP/cache state without holding a strong reference to the
+    /// live `NotifyRuntime` or `deferred_subtitle_tasks`, preventing `Arc` / `mpsc::Sender`
+    /// reference cycles in background workers.
+    pub(crate) fn detached_for_delivery(&self) -> Self {
+        Self {
+            lan_client: self.lan_client.clone(),
+            in_flight_local_probes: Arc::clone(&self.in_flight_local_probes),
+            outbound_policy: Arc::clone(&self.outbound_policy),
+            circuit_breakers: Arc::clone(&self.circuit_breakers),
+            wechat_token_cache: Arc::clone(&self.wechat_token_cache),
+            wechat_token_locks: Arc::clone(&self.wechat_token_locks),
+            emby_library_folders_cache: Arc::clone(&self.emby_library_folders_cache),
+            emby_library_folders_locks: Arc::clone(&self.emby_library_folders_locks),
+            moviepilot_recognize_cache: Arc::clone(&self.moviepilot_recognize_cache),
+            moviepilot_recognize_locks: Arc::clone(&self.moviepilot_recognize_locks),
+            moviepilot_recognize_semaphore: Arc::clone(&self.moviepilot_recognize_semaphore),
+            poster_cache: Arc::clone(&self.poster_cache),
+            poster_fetch_locks: Arc::clone(&self.poster_fetch_locks),
+            remote_cover_semaphore: Arc::clone(&self.remote_cover_semaphore),
+            dashboard_snapshot_cache: Arc::clone(&self.dashboard_snapshot_cache),
+            notify_runtime: Arc::new(notify_queue::NotifyRuntime::new_closed()),
+            deferred_subtitle_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            #[cfg(test)]
+            telegram_api_base: self.telegram_api_base.clone(),
+            #[cfg(test)]
+            tmdb_api_base: self.tmdb_api_base.clone(),
+            #[cfg(test)]
+            tmdb_image_base: self.tmdb_image_base.clone(),
+            #[cfg(test)]
+            workflow_http_timeout: self.workflow_http_timeout,
+        }
+    }
+
+    pub(crate) fn spawn_deferred_subtitle_task<F>(&self, fut: F) -> bool
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let mut tasks = self.deferred_subtitle_tasks.lock();
+        crate::metrics::reap_join_set_finished(&mut tasks, "emby_subtitle_recheck", None);
+        if self.notify_runtime.is_shutting_down() || self.notify_runtime.is_closed() {
+            return false;
+        }
+        tasks.spawn(fut);
+        true
+    }
+
+    pub async fn shutdown_drain(&self, timeout: Duration) -> bool {
+        let notify_fut = self.notify_runtime.shutdown_drain(self, timeout);
+        let subtitle_fut = async {
+            let mut pending = std::mem::take(&mut *self.deferred_subtitle_tasks.lock());
+            crate::metrics::drain_join_set(&mut pending, timeout, "emby_subtitle_recheck", None)
+                .await
+        };
+        let (notify_ok, subtitle_ok) = tokio::join!(notify_fut, subtitle_fut);
+        notify_ok && subtitle_ok
     }
 
     #[cfg(test)]
@@ -110,15 +301,46 @@ impl IntegrationDispatcher {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn with_tmdb_bases(
+        mut self,
+        api_base: impl Into<String>,
+        image_base: impl Into<String>,
+    ) -> Self {
+        self.tmdb_api_base = Some(api_base.into());
+        self.tmdb_image_base = Some(image_base.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_notify_queue_capacity(mut self, capacity: usize) -> Self {
+        self.notify_runtime = Arc::new(notify_queue::NotifyRuntime::with_capacity(capacity));
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_workflow_http_timeout(mut self, timeout: Duration) -> Self {
+        self.workflow_http_timeout = Some(timeout);
+        self
+    }
+
     pub fn update_outbound_policy(&self, block_private_outbound: bool, allowlist: &[String]) {
         *self.outbound_policy.write() =
             OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
         self.poster_cache.lock().clear();
         self.dashboard_snapshot_cache.lock().clear();
+        self.emby_library_folders_cache.write().clear();
+        self.moviepilot_recognize_cache.write().clear();
+        self.circuit_breakers.clear();
     }
 
     pub fn validate_outbound_url(&self, raw_url: &str) -> Result<url::Url> {
         self.outbound_policy.read().validate_url(raw_url)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_outbound_policy(&self) -> OutboundPolicy {
+        self.outbound_policy.read().clone()
     }
 
     pub async fn send_workflow_http_request(
@@ -128,13 +350,28 @@ impl IntegrationDispatcher {
         headers: &[(&str, &str)],
         body: Option<String>,
     ) -> Result<(reqwest::StatusCode, String)> {
-        self.validate_outbound_url(url)?;
+        http::validate_target_url(self, http::IntegrationTarget::WorkflowHttp, url).inspect_err(
+            |e| {
+                tracing::warn!(
+                    method = %method,
+                    error = %e,
+                    "Workflow HTTP request blocked by outbound policy"
+                );
+            },
+        )?;
+        #[cfg(test)]
+        let req_timeout = self
+            .workflow_http_timeout
+            .unwrap_or(DEFAULT_WORKFLOW_HTTP_TIMEOUT);
+        #[cfg(not(test))]
+        let req_timeout = DEFAULT_WORKFLOW_HTTP_TIMEOUT;
         let mut req = match method {
             "GET" => self.lan_client.get(url),
             "PUT" => self.lan_client.put(url),
             "DELETE" => self.lan_client.delete(url),
             _ => self.lan_client.post(url),
-        };
+        }
+        .timeout(req_timeout);
         for &(k, v) in headers {
             req = req.header(k, v);
         }
@@ -143,9 +380,39 @@ impl IntegrationDispatcher {
                 req = req.header("Content-Type", "application/json").body(b);
             }
         }
-        let resp = req.send().await.map_err(|e| e.without_url())?;
+        let (resp, mut pending_metric) =
+            http::send_measured_deferred(http::IntegrationTarget::WorkflowHttp, req)
+                .await
+                .map_err(|e| {
+                    let sanitized = e.without_url();
+                    tracing::warn!(
+                        method = %method,
+                        error = %sanitized,
+                        "Workflow HTTP request failed"
+                    );
+                    sanitized
+                })?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = match http::read_bounded_text(resp, http::MAX_WORKFLOW_RESPONSE_BYTES).await {
+            Ok(text) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(http::IntegrationOutcome::Success);
+                }
+                text
+            }
+            Err(e) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(http::classify_reqwest_error(&e));
+                }
+                tracing::warn!(
+                    method = %method,
+                    status = status.as_u16(),
+                    error = %e,
+                    "Workflow HTTP response body read failed"
+                );
+                return Err(e.into());
+            }
+        };
         Ok((status, text))
     }
 
@@ -210,6 +477,43 @@ impl IntegrationDispatcher {
         rclone::plan_rclone_refreshes(shared_regex, target, hints)
     }
 
+    pub async fn notify_rclone_report(
+        &self,
+        shared_regex: &[RegexMappingRule],
+        targets: &[RcloneTarget],
+        hints: &[RcloneRefreshHint],
+        force_sync_wait: bool,
+    ) -> DispatchReport {
+        rclone::notify_rclone_report_with_control(
+            self,
+            shared_regex,
+            targets,
+            hints,
+            force_sync_wait,
+            None,
+        )
+        .await
+    }
+
+    pub async fn notify_rclone_report_with_control(
+        &self,
+        shared_regex: &[RegexMappingRule],
+        targets: &[RcloneTarget],
+        hints: &[RcloneRefreshHint],
+        force_sync_wait: bool,
+        ctrl: Option<&crate::job_control::JobControl>,
+    ) -> DispatchReport {
+        rclone::notify_rclone_report_with_control(
+            self,
+            shared_regex,
+            targets,
+            hints,
+            force_sync_wait,
+            ctrl,
+        )
+        .await
+    }
+
     pub async fn notify_rclone(
         &self,
         shared_regex: &[RegexMappingRule],
@@ -226,6 +530,13 @@ impl IntegrationDispatcher {
         full_refresh: bool,
     ) -> Result<String> {
         rclone::test_or_full_refresh_rclone(self, target, full_refresh).await
+    }
+
+    pub async fn full_refresh_rclone_targets_report(
+        &self,
+        targets: &[RcloneTarget],
+    ) -> DispatchReport {
+        rclone::full_refresh_rclone_targets_report(self, targets).await
     }
 
     pub async fn full_refresh_rclone_targets(&self, targets: &[RcloneTarget]) -> Vec<String> {
@@ -299,6 +610,16 @@ impl IntegrationDispatcher {
             replace_all_images,
         )
         .await
+    }
+
+    pub async fn manual_force_refresh_emby_report(
+        &self,
+        servers: &[EmbyServerConfig],
+        server_id: Option<&str>,
+        target_path: &str,
+        opts: EmbyManualRefreshOptions,
+    ) -> Result<EmbyForceRefreshReport> {
+        emby::manual_force_refresh_emby_report(self, servers, server_id, target_path, opts).await
     }
 
     pub async fn manual_force_refresh_emby_with_options(
@@ -427,6 +748,25 @@ impl IntegrationDispatcher {
         notifications::format_tree_summary(title, stats, events)
     }
 
+    pub async fn broadcast_notification_report(
+        &self,
+        cfg: &AppConfig,
+        proxy_client: &Client,
+        category: &str,
+        title: &str,
+        content: &str,
+    ) -> DispatchReport {
+        notifications::broadcast_notification_report(
+            self,
+            cfg,
+            proxy_client,
+            category,
+            title,
+            content,
+        )
+        .await
+    }
+
     pub async fn broadcast_notification(
         &self,
         cfg: &AppConfig,
@@ -467,6 +807,10 @@ impl IntegrationDispatcher {
         card: EmbyMediaNotifyCard,
     ) {
         notify_queue::enqueue_emby_media_with_debounce(self, cfg, proxy_client, card);
+    }
+
+    pub(crate) fn enqueue_deferred_emby_media_notification(&self, input: DeferredEmbyBatchInput) {
+        notify_queue::enqueue_deferred_emby_media_with_debounce(self, input);
     }
 
     #[allow(dead_code)]
@@ -551,6 +895,7 @@ impl IntegrationDispatcher {
         uploaded_image: Option<(Vec<u8>, &'static str)>,
         http_client: Option<&Client>,
         cover_opts: Option<&emby::EmbyCoverFetchOptions<'_>>,
+        server_id_hint: Option<&str>,
     ) -> EmbyMediaNotifyCard {
         emby::enrich_emby_media_card_with_options(
             self,
@@ -559,6 +904,7 @@ impl IntegrationDispatcher {
             uploaded_image,
             http_client,
             cover_opts,
+            server_id_hint,
         )
         .await
     }
@@ -593,7 +939,8 @@ impl IntegrationDispatcher {
     ) -> Result<String> {
         let plain = format!("{}\n{}", title, content);
         let payload = wechat::build_wechat_generic_payload(wc, "test", title, content, &plain);
-        wechat::send_wechat_payload(self, wc, &payload).await
+        wechat::send_wechat_payload_with_policy(self, wc, &payload, http::RetryPolicy::no_retry())
+            .await
     }
 
     pub async fn send_custom_notify(

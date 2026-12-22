@@ -11,7 +11,7 @@ import type {
   OutboundWebhookConfig,
   RcloneTarget,
 } from '../types/config';
-import { req } from './client';
+import { type ApiRequestOptions, req } from './client';
 
 export interface TelegramTemplateDiagnostic {
   line: number;
@@ -40,10 +40,11 @@ export interface TelegramTemplateValidationResult {
 
 export const integrationsApi = {
   // Emby Plugin & Testers
-  testEmbyServer: (srv: EmbyServerConfig) =>
+  testEmbyServer: (srv: EmbyServerConfig, opts?: ApiRequestOptions) =>
     req<EmbyTestResult>('/api/emby/test', {
       method: 'POST',
       body: JSON.stringify(srv),
+      signal: opts?.signal,
     }),
   embyForceRefresh: (payload: {
     server_id?: string;
@@ -53,7 +54,13 @@ export const integrationsApi = {
     sync_external_subtitles?: boolean;
     extract_missing_media_info?: boolean;
   }) =>
-    req<{ results: string[] }>('/api/emby/force-refresh', {
+    req<{
+      results: string[];
+      resolved_path?: string;
+      rewritten_from?: string | null;
+      failed_count?: number;
+      partial_failure?: boolean;
+    }>('/api/emby/force-refresh', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -62,10 +69,11 @@ export const integrationsApi = {
       method: 'POST',
       body: JSON.stringify(cfg),
     }),
-  syncMoviePilotTemplates: (cfg: MoviePilotConfig) =>
+  syncMoviePilotTemplates: (cfg: MoviePilotConfig, opts?: ApiRequestOptions) =>
     req<MoviePilotTestResult>('/api/moviepilot/sync-templates', {
       method: 'POST',
       body: JSON.stringify(cfg),
+      signal: opts?.signal,
     }),
   testMoviePilotParse: (payload: {
     sample: string;

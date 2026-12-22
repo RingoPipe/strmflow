@@ -4,23 +4,25 @@ import { DriveAccountCell } from './DriveAccountCell';
 import { formatCursorToken, getDriveTypeLabel, getWatchStatusLabel } from './driveListHelpers';
 import type { DriveRowActionHandlers, DriveRowViewModel } from './driveListTypes';
 import { DriveRowActionButtons, DriveRowActions } from './DriveRowActions';
-import { DriveSyncProgressCell } from './DriveSyncProgressCell';
+import { DriveSyncProgressCell, DriveSyncProgressContent } from './DriveSyncProgressCell';
 
 export function DriveMobileCard({
   row,
+  jobsFetchedAt,
   actions,
 }: {
   row: DriveRowViewModel;
+  jobsFetchedAt: number;
   actions: DriveRowActionHandlers;
 }) {
-  const { drive, hasWatch, isBusy, busyLabel, carrierMeta } = row;
+  const { drive, hasWatch, activeJob, pendingJob, isBusy, busyLabel, progress, carrierMeta } = row;
   return (
     <div
       className={`p-3.5 space-y-2.5 ${isBusy ? 'sf-row-selected' : ''}`}
       data-testid={`drive-mobile-card-${drive.drive_id}`}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-[150px] flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-sm text-ink-primary break-words">
               {drive.drive_name}
@@ -37,8 +39,22 @@ export function DriveMobileCard({
             {drive.drive_id}
           </div>
         </div>
-        <DriveRowActionButtons row={row} actions={actions} />
+        <div className="ml-auto shrink-0">
+          <DriveRowActionButtons row={row} actions={actions} />
+        </div>
       </div>
+
+      {(activeJob || pendingJob) && (
+        <div className="rounded-lg bg-surface-subtle/50 border border-border-subtle px-2.5 py-2 text-xs">
+          <DriveSyncProgressContent
+            totalNodes={drive.total_nodes}
+            activeJob={activeJob}
+            pendingJob={pendingJob}
+            progress={progress}
+            jobsFetchedAt={jobsFetchedAt}
+          />
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ink-secondary">
         <StatusDotLabel
@@ -54,6 +70,14 @@ export function DriveMobileCard({
         </span>
         {carrierMeta.accountName && (
           <span className="text-ink-muted truncate max-w-full">{carrierMeta.accountName}</span>
+        )}
+        {carrierMeta.watchAccountName && (
+          <MetaTag title="专用 Webhook / 增量通知监听账号">
+            Push：{carrierMeta.watchAccountName}
+          </MetaTag>
+        )}
+        {carrierMeta.carrierBadge && (
+          <MetaTag title={carrierMeta.carrierBadge.title}>{carrierMeta.carrierBadge.label}</MetaTag>
         )}
       </div>
 

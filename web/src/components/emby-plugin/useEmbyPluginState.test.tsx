@@ -1,8 +1,14 @@
 import type { ReactNode } from 'react';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
-import type { AppConfig, EmbyServerConfig } from '../../types';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { integrationsApi } from '../../api/integrations';
+import type {
+  AppConfig,
+  EmbyServerConfig,
+  EmbyTestResult,
+  MoviePilotTestResult,
+} from '../../types';
 import { installFetchRouter, jsonResponse, makeConfig } from '../../test/fixtures';
 import { ConfirmProvider } from '../UiPrimitives';
 import { useEmbyPluginState } from './useEmbyPluginState';
@@ -29,6 +35,9 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 describe('useEmbyPluginState', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('handles adding, validating, editing, toggling, and saving Emby servers', async () => {
     const config = makeConfig({ emby_servers: [] });
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
@@ -298,5 +307,351 @@ describe('useEmbyPluginState', () => {
       await deletePromise;
     });
     expect(notify).toHaveBeenCalledWith('error', '删除 Emby 失败');
+  });
+
+  it('preserves concurrent user edits during syncMpTemplates via functional state merge', async () => {
+    let resolveSync!: (res: MoviePilotTestResult) => void;
+    let syncSignal: AbortSignal | undefined;
+    vi.spyOn(integrationsApi, 'syncMoviePilotTemplates').mockImplementation((_cfg, opts) => {
+      syncSignal = opts?.signal;
+      return new Promise<MoviePilotTestResult>((resolve) => {
+        resolveSync = resolve;
+      });
+    });
+
+    const config = makeConfig();
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+    const notify = vi.fn();
+
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    act(() => {
+      result.current.setMpCfg((prev) => ({
+        ...prev,
+        host: 'http://mp.local:3000',
+        tv_rename_format: 'initial-tv-format',
+      }));
+    });
+
+    let syncPromise!: Promise<void>;
+    act(() => {
+      syncPromise = result.current.syncMpTemplates();
+    });
+    expect(result.current.syncingMp).toBe(true);
+    expect(syncSignal?.aborted).toBe(false);
+
+    // Edit unrelated fields and TV template while sync request is in flight
+    act(() => {
+      result.current.setMpCfg((prev) => ({
+        ...prev,
+        host: 'http://mp.updated:3001',
+        api_key: 'live-edited-key',
+        tv_rename_format: 'user-edited-tv-format',
+      }));
+    });
+
+    await act(async () => {
+      resolveSync({
+        connected: true,
+        message: '模板同步成功',
+        movie_rename_format: '{{title}} ({{year}})',
+        tv_rename_format: '',
+      });
+      await syncPromise;
+    });
+
+    expect(result.current.syncingMp).toBe(false);
+    expect(result.current.mpCfg.host).toBe('http://mp.updated:3001');
+    expect(result.current.mpCfg.api_key).toBe('live-edited-key');
+    expect(result.current.mpCfg.movie_rename_format).toBe('{{title}} ({{year}})');
+    expect(result.current.mpCfg.tv_rename_format).toBe('user-edited-tv-format');
+    expect(notify).toHaveBeenCalledWith('success', '模板同步成功（请点击保存使其生效）');
+  });
+
+  it('aborts stale inline and modal Emby server tests and prevents stale state updates', async () => {
+    const serverA = makeServer({ id: 'emby-a', name: 'Server A' });
+    const serverB = makeServer({ id: 'emby-b', name: 'Server B' });
+    const config = makeConfig({ emby_servers: [serverA, serverB] });
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+    const notify = vi.fn();
+
+    const resolvers: Array<(res: EmbyTestResult) => void> = [];
+    const signals: Array<AbortSignal | undefined> = [];
+    vi.spyOn(integrationsApi, 'testEmbyServer').mockImplementation((_srv, opts) => {
+      signals.push(opts?.signal);
+      return new Promise<EmbyTestResult>((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    // Trigger inline test for server A then immediately server B
+    let inlineA!: Promise<void>;
+    let inlineB!: Promise<void>;
+    act(() => {
+      inlineA = result.current.testServerInline(serverA);
+    });
+    expect(result.current.testingServerId).toBe('emby-a');
+    expect(signals[0]?.aborted).toBe(false);
+
+    act(() => {
+      inlineB = result.current.testServerInline(serverB);
+    });
+    expect(result.current.testingServerId).toBe('emby-b');
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+
+    // Late resolution for server A is ignored and does not clear server B busy state
+    await act(async () => {
+      resolvers[0]({
+        server_name: 'Stale A',
+        version: '4.7.0',
+        operating_system: 'Linux',
+        libraries: [],
+      });
+      await inlineA;
+    });
+    expect(result.current.testingServerId).toBe('emby-b');
+    expect(notify).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolvers[1]({
+        server_name: 'Fresh B',
+        version: '4.8.10',
+        operating_system: 'Linux',
+        libraries: [{ item_id: 'lib-1', name: 'TV', locations: ['/mnt/tv'] }],
+      });
+      await inlineB;
+    });
+    expect(result.current.testingServerId).toBeNull();
+    expect(notify).toHaveBeenCalledWith('success', 'Fresh B v4.8.10 (1 个媒体库)');
+
+    // Modal test canceled when switching to another server modal
+    act(() => {
+      result.current.openEditServer(0, serverA);
+    });
+    let modalTestA!: Promise<void>;
+    act(() => {
+      modalTestA = result.current.testEditingServer();
+    });
+    expect(result.current.testingEditingServer).toBe(true);
+    expect(signals[2]?.aborted).toBe(false);
+
+    act(() => {
+      result.current.openEditServer(1, serverB);
+    });
+    expect(signals[2]?.aborted).toBe(true);
+    expect(result.current.testingEditingServer).toBe(false);
+
+    await act(async () => {
+      resolvers[2]({
+        server_name: 'Stale Modal A',
+        version: '4.7.0',
+        operating_system: 'Linux',
+        libraries: [],
+      });
+      await modalTestA;
+    });
+    expect(result.current.testInfo).toBeNull();
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves and discards combined dirty webhook and MoviePilot drafts together', async () => {
+    const config = makeConfig();
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+    const notify = vi.fn();
+
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    act(() => {
+      result.current.resetWebhookSecret();
+      result.current.setMpCfg((prev) => ({ ...prev, host: 'http://mp.internal:3000' }));
+    });
+
+    expect(result.current.hasUnsavedChanges).toBe(true);
+    expect(result.current.unsavedChangesMessage).toBe('Webhook 与 MoviePilot 配置有未保存的修改');
+
+    await act(async () => {
+      await result.current.saveAllDirtyConfigs();
+    });
+
+    expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    expect(onSaveConfig.mock.calls[0][0].moviepilot?.host).toBe('http://mp.internal:3000');
+    expect(onSaveConfig.mock.calls[0][0].emby_webhook.callback_secret).toMatch(/^[0-9a-f]{32}$/);
+    expect(notify).toHaveBeenCalledWith('success', 'Webhook 与 MoviePilot 配置已保存');
+
+    // Dirty both again and discard both at once
+    act(() => {
+      result.current.resetWebhookSecret();
+      result.current.setMpCfg((prev) => ({ ...prev, host: 'http://mp.temp:3000' }));
+    });
+    expect(result.current.hasUnsavedChanges).toBe(true);
+
+    act(() => {
+      result.current.discardAllDirtyConfigs();
+    });
+    expect(result.current.hasUnsavedChanges).toBe(false);
+    expect(result.current.isWebhookDirty).toBe(false);
+    expect(result.current.isMpDirty).toBe(false);
+  });
+
+  it('resets forceServerId when the selected server is deleted or removed from config', async () => {
+    const user = userEvent.setup();
+    const serverA = makeServer({ id: 'emby-a', name: 'Emby A' });
+    const serverB = makeServer({ id: 'emby-b', name: 'Emby B' });
+    let currentConfig = makeConfig({ emby_servers: [serverA, serverB] });
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+    const notify = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ cfg }) => useEmbyPluginState({ config: cfg, onSaveConfig, notify }),
+      {
+        initialProps: { cfg: currentConfig },
+        wrapper,
+      }
+    );
+
+    act(() => {
+      result.current.setForceServerId('emby-a');
+    });
+    expect(result.current.forceServerId).toBe('emby-a');
+
+    // Deleting the selected server resets forceServerId immediately even before config prop updates
+    let deletePromise: Promise<void> | undefined;
+    act(() => {
+      deletePromise = result.current.deleteServer(0, serverA);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await deletePromise;
+    });
+    expect(result.current.forceServerId).toBe('');
+
+    // Selecting serverB then removing it from config prop also resets forceServerId
+    act(() => {
+      result.current.setForceServerId('emby-b');
+    });
+    expect(result.current.forceServerId).toBe('emby-b');
+
+    currentConfig = makeConfig({ emby_servers: [serverA] });
+    rerender({ cfg: currentConfig });
+    expect(result.current.forceServerId).toBe('');
+  });
+
+  it('preserves a newer forceServerId selection if switched while deleteServer is in flight', async () => {
+    const user = userEvent.setup();
+    const serverA = makeServer({ id: 'emby-a', name: 'Emby A' });
+    const serverB = makeServer({ id: 'emby-b', name: 'Emby B' });
+    const config = makeConfig({ emby_servers: [serverA, serverB] });
+    let resolveSave!: () => void;
+    const onSaveConfig = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+    const notify = vi.fn();
+
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    act(() => {
+      result.current.setForceServerId('emby-a');
+    });
+    expect(result.current.forceServerId).toBe('emby-a');
+
+    let deletePromise: Promise<void> | undefined;
+    act(() => {
+      deletePromise = result.current.deleteServer(0, serverA);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch target server while deleteServer save is still in flight
+    act(() => {
+      result.current.setForceServerId('emby-b');
+    });
+    expect(result.current.forceServerId).toBe('emby-b');
+
+    await act(async () => {
+      resolveSave();
+      await deletePromise;
+    });
+    expect(result.current.forceServerId).toBe('emby-b');
+  });
+
+  it('rejects unsaved server IDs in jumpToForceRefresh, blocks disabled servers, and notifies error on partial_failure', async () => {
+    const enabledSrv = makeServer({ id: 'emby-ok', name: 'Emby OK', enabled: true });
+    const disabledSrv = makeServer({ id: 'emby-off', name: 'Emby Off', enabled: false });
+    const config = makeConfig({ emby_servers: [enabledSrv, disabledSrv] });
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+    const notify = vi.fn();
+
+    installFetchRouter({
+      'POST /api/emby/force-refresh': () => ({
+        results: [
+          'Emby [Emby OK] 深度刷新成功 ItemId=[ep-1]',
+          'Emby [Emby Bad] 刷新失败: connection refused',
+        ],
+        failed_count: 1,
+        partial_failure: true,
+      }),
+    });
+
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    // Unsaved server modal stays open and forceServerId is not assigned
+    act(() => {
+      result.current.openAddServer();
+    });
+    const unsavedId = result.current.editSrv!.item.id;
+    act(() => {
+      result.current.jumpToForceRefresh(unsavedId, '/mnt/strm/Movies');
+    });
+    expect(result.current.editSrv).not.toBeNull();
+    expect(result.current.tab).toBe('servers');
+    expect(result.current.forceServerId).toBe('');
+    expect(notify).toHaveBeenCalledWith('error', '请先保存该 Emby 服务器后再跳转强制刷新');
+
+    // Disabled server cannot be submitted
+    notify.mockClear();
+    act(() => {
+      result.current.setForceServerId('emby-off');
+      result.current.setForcePath('/mnt/strm/Movies');
+    });
+    await act(async () => {
+      await result.current.runForceRefresh();
+    });
+    expect(notify).toHaveBeenCalledWith(
+      'error',
+      '服务器「Emby Off」已禁用，请先启用或切换目标服务器'
+    );
+    expect(result.current.forceLogs).toEqual([]);
+
+    // Partial failure keeps forceLogs and shows error toast
+    notify.mockClear();
+    act(() => {
+      result.current.setForceServerId('');
+    });
+    await act(async () => {
+      await result.current.runForceRefresh();
+    });
+    expect(result.current.forceLogs).toEqual([
+      'Emby [Emby OK] 深度刷新成功 ItemId=[ep-1]',
+      'Emby [Emby Bad] 刷新失败: connection refused',
+    ]);
+    expect(notify).toHaveBeenCalledWith('error', '部分服务器刷新失败（1 台失败），请查看下方日志');
   });
 });

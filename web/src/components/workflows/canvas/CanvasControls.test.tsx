@@ -26,7 +26,14 @@ describe('CanvasControls', () => {
     );
 
     expect(screen.getByText('85%')).toBeInTheDocument();
-    expect(screen.getByRole('group', { name: '画布平移控制' })).toBeInTheDocument();
+    const panGroup = screen.getByRole('group', { name: '画布平移控制' });
+    expect(panGroup).toBeInTheDocument();
+    expect(panGroup.className.split(/\s+/)).toContain('flex');
+    expect(panGroup.className.split(/\s+/)).not.toContain('hidden');
+    expect(panGroup.className.split(/\s+/)).not.toContain('sm:flex');
+    expect(panGroup.className.split(/\s+/)).toContain('gap-1');
+    expect(panGroup.parentElement?.className.split(/\s+/)).toContain('flex-wrap');
+    expect(panGroup.parentElement?.className.split(/\s+/)).toContain('gap-1');
 
     const zoomOutBtn = screen.getByRole('button', { name: '缩小画布' });
     const zoomInBtn = screen.getByRole('button', { name: '放大画布' });
@@ -35,6 +42,14 @@ describe('CanvasControls', () => {
 
     expect(zoomOutBtn.className).toContain('min-h-6');
     expect(zoomOutBtn.className).toContain('min-w-6');
+
+    for (const label of ['向上平移画布', '向下平移画布', '向左平移画布', '向右平移画布']) {
+      const panBtn = screen.getByRole('button', { name: label });
+      expect(panBtn.className).toContain('h-7');
+      expect(panBtn.className).toContain('w-7');
+      expect(panBtn.className).toContain('min-h-6');
+      expect(panBtn.className).toContain('min-w-6');
+    }
 
     // Stops pointerDown propagation to prevent canvas panning
     fireEvent.pointerDown(zoomOutBtn);

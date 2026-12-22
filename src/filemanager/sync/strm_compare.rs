@@ -1,3 +1,6 @@
+use super::super::blocking::{
+    check_blocking_fs_cancelled, run_blocking_fs_cancellable, BlockingFsTier,
+};
 use super::super::security::{
     check_symlink_confined_for_data_dir, collect_allowed_local_roots, path_to_display_slash,
     resolve_allowed_target_path_with_roots_for_data_dir,
@@ -7,10 +10,12 @@ use super::super::types::{
 };
 use crate::engine::SyncCoordinator;
 use crate::models::{CloudNode, DriveRecord, SyncTask};
+use crate::path_utils::PathLookupSet;
 use crate::strm::{file_ext_lower, parse_ext_set, ScopedRootValidator};
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use walkdir::WalkDir;
 
 async fn load_compare_context(
@@ -101,17 +106,19 @@ fn scan_expected_cloud_strms(
     sub: Vec<(CloudNode, String)>,
     strm_exts: &HashSet<String>,
     min_bytes: i64,
-) -> Result<(HashSet<String>, Vec<FmCompareMissingItem>, usize)> {
+    cancel: &AtomicBool,
+) -> Result<(PathLookupSet, Vec<FmCompareMissingItem>, usize)> {
     let mut validator = ScopedRootValidator::with_guards(
         local_strm_dir,
         Some(allowed_roots.to_vec()),
         data_dir.map(Path::to_path_buf),
     )?;
-    let mut expected_rel_strms: HashSet<String> = HashSet::new();
+    let mut expected_rel_strms = PathLookupSet::new();
     let mut missing_local: Vec<FmCompareMissingItem> = Vec::new();
     let mut matched_count = 0usize;
 
     for (node, rel_path) in sub {
+        check_blocking_fs_cancelled(cancel, "STRM 差异对比")?;
         if node.is_dir {
             continue;
         }
@@ -134,7 +141,7 @@ fn scan_expected_cloud_strms(
             .strip_prefix(local_strm_dir)
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| rel_path.clone());
-        if !expected_rel_strms.insert(strm_rel) {
+        if !expected_rel_strms.insert(&strm_rel) {
             continue;
         }
         if sp.exists() {
@@ -154,17 +161,19 @@ fn scan_orphan_local_strms(
     local_strm_dir: &Path,
     data_dir: Option<&Path>,
     allowed_roots: &[PathBuf],
-    expected_rel_strms: &HashSet<String>,
-) -> Vec<FmCompareOrphanItem> {
+    expected_rel_strms: &PathLookupSet,
+    cancel: &AtomicBool,
+) -> Result<Vec<FmCompareOrphanItem>> {
     let mut orphan_local = Vec::new();
     if !local_strm_dir.exists() {
-        return orphan_local;
+        return Ok(orphan_local);
     }
     for entry in WalkDir::new(local_strm_dir)
         .follow_links(false)
         .into_iter()
         .flatten()
     {
+        check_blocking_fs_cancelled(cancel, "STRM 差异对比")?;
         let p = entry.path();
         if check_symlink_confined_for_data_dir(data_dir, p, allowed_roots).is_err()
             || !entry.file_type().is_file()
@@ -182,7 +191,7 @@ fn scan_orphan_local_strms(
             }
         }
     }
-    orphan_local
+    Ok(orphan_local)
 }
 
 pub async fn compare_cloud_vs_local_strm(
@@ -195,34 +204,110 @@ pub async fn compare_cloud_vs_local_strm(
 
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let data_dir = coord.db.data_dir().map(Path::to_path_buf);
-    tokio::task::spawn_blocking(move || {
-        let local_strm_dir = resolve_allowed_target_path_with_roots_for_data_dir(
-            data_dir.as_deref(),
-            &local_strm_dir.to_string_lossy(),
-            &allowed_roots,
-        )?;
-        let (expected_rel_strms, missing_local, matched_count) = scan_expected_cloud_strms(
-            &local_strm_dir,
-            data_dir.as_deref(),
-            &allowed_roots,
-            sub,
-            &strm_exts,
-            min_bytes,
-        )?;
-        let orphan_local = scan_orphan_local_strms(
-            &local_strm_dir,
-            data_dir.as_deref(),
-            &allowed_roots,
-            &expected_rel_strms,
-        );
-        Ok(FmCompareStrmResp {
-            cloud_path,
-            local_strm_dir: path_to_display_slash(&local_strm_dir),
-            matched_count,
-            missing_local,
-            orphan_local,
-        })
-    })
+    run_blocking_fs_cancellable(
+        coord,
+        BlockingFsTier::Bulk,
+        "STRM 差异对比",
+        move |cancel| {
+            check_blocking_fs_cancelled(&cancel, "STRM 差异对比")?;
+            let local_strm_dir = resolve_allowed_target_path_with_roots_for_data_dir(
+                data_dir.as_deref(),
+                &local_strm_dir.to_string_lossy(),
+                &allowed_roots,
+            )?;
+            let (expected_rel_strms, missing_local, matched_count) = scan_expected_cloud_strms(
+                &local_strm_dir,
+                data_dir.as_deref(),
+                &allowed_roots,
+                sub,
+                &strm_exts,
+                min_bytes,
+                &cancel,
+            )?;
+            let orphan_local = scan_orphan_local_strms(
+                &local_strm_dir,
+                data_dir.as_deref(),
+                &allowed_roots,
+                &expected_rel_strms,
+                &cancel,
+            )?;
+            Ok(FmCompareStrmResp {
+                cloud_path,
+                local_strm_dir: path_to_display_slash(&local_strm_dir),
+                matched_count,
+                missing_local,
+                orphan_local,
+            })
+        },
+    )
     .await
-    .map_err(|e| anyhow!("compare strm task failed: {}", e))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::path_utils::PathLookupMode;
+
+    #[test]
+    fn test_scan_orphan_local_strms_case_modes_and_display_preservation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let strm_root = crate::path_utils::canonicalize_clean(tmp.path()).unwrap();
+        let show_dir = strm_root.join("movies").join("sci-fi");
+        std::fs::create_dir_all(&show_dir).unwrap();
+
+        let live_strm = show_dir.join("Dune.strm");
+        let trailing_strm = show_dir.join("Arrival.strm");
+        let orphan_strm = show_dir.join("TrueOrphan_DisplayCase.strm");
+        std::fs::write(&live_strm, b"/mnt/Dune.mkv").unwrap();
+        std::fs::write(&trailing_strm, b"/mnt/Arrival.mkv").unwrap();
+        std::fs::write(&orphan_strm, b"/mnt/TrueOrphan.mkv").unwrap();
+
+        let allowed_roots = vec![strm_root.clone()];
+        let cancel = AtomicBool::new(false);
+
+        // Windows mode matches case mismatches, verbatim-prefixed keys, and trailing dots/spaces.
+        let mut win_expected = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
+        win_expected.insert(r"\\?\Movies\Sci-Fi\dune.strm");
+        win_expected.insert("Movies. /Sci-Fi/arrival.strm ");
+        let win_orphans =
+            scan_orphan_local_strms(&strm_root, None, &allowed_roots, &win_expected, &cancel)
+                .unwrap();
+        assert_eq!(win_orphans.len(), 1);
+        assert_eq!(
+            win_orphans[0].rel_path,
+            "movies/sci-fi/TrueOrphan_DisplayCase.strm"
+        );
+        assert_eq!(
+            win_orphans[0].local_path,
+            orphan_strm.to_string_lossy().replace('\\', "/")
+        );
+
+        // macOS mode matches case mismatches and verbatim prefixes, but not trailing dots/spaces.
+        let mut mac_expected = PathLookupSet::with_mode(PathLookupMode::CaseInsensitive);
+        mac_expected.insert("Movies/Sci-Fi/dune.strm");
+        mac_expected.insert("Movies. /Sci-Fi/arrival.strm ");
+        let mac_orphans =
+            scan_orphan_local_strms(&strm_root, None, &allowed_roots, &mac_expected, &cancel)
+                .unwrap();
+        let mac_rel_paths: HashSet<&str> =
+            mac_orphans.iter().map(|i| i.rel_path.as_str()).collect();
+        assert_eq!(
+            mac_rel_paths,
+            [
+                "movies/sci-fi/Arrival.strm",
+                "movies/sci-fi/TrueOrphan_DisplayCase.strm",
+            ]
+            .into_iter()
+            .collect()
+        );
+
+        // Linux/Unix mode keeps strict case sensitivity so case-mismatched paths are reported.
+        let mut unix_expected = PathLookupSet::with_mode(PathLookupMode::CaseSensitive);
+        unix_expected.insert("Movies/Sci-Fi/dune.strm");
+        unix_expected.insert("Movies. /Sci-Fi/arrival.strm ");
+        let unix_orphans =
+            scan_orphan_local_strms(&strm_root, None, &allowed_roots, &unix_expected, &cancel)
+                .unwrap();
+        assert_eq!(unix_orphans.len(), 3);
+    }
 }

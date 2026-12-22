@@ -64,6 +64,13 @@ struct CachedSigningKey {
     signing_key: Arc<SigningKey<Sha256>>,
 }
 
+pub struct PreparedGDriveReconfigure {
+    outbound_policy: OutboundPolicy,
+    proxy_url: String,
+    qps_limit: f64,
+    rebuilt_clients: Option<(Client, Client)>,
+}
+
 struct TransportState {
     proxy_url: String,
     client: Client,
@@ -81,6 +88,12 @@ pub(in crate::gdrive) struct PoolState {
 struct TestOverrides {
     drive_api_base: Option<String>,
     token_uri_override: Option<String>,
+    iam_api_base: Option<String>,
+    admin_api_base: Option<String>,
+    cloud_identity_api_base: Option<String>,
+    cloud_resource_manager_api_base: Option<String>,
+    service_usage_api_base: Option<String>,
+    rate_limit_cooldown_override: Option<Duration>,
 }
 
 struct HubInner {
@@ -91,6 +104,7 @@ struct HubInner {
     outbound_policy: Arc<RwLock<OutboundPolicy>>,
     transport: RwLock<TransportState>,
     qps_limit: AtomicU64,
+    list_delay_ms: AtomicU64,
     calibration_interval: RwLock<Duration>,
     drive_denial_ttl: RwLock<Duration>,
     retry_backoff_override_ms: RwLock<Option<u64>>,
@@ -338,6 +352,7 @@ impl GoogleDriveHub {
                     transfer_client,
                 }),
                 qps_limit: AtomicU64::new(qps_limit.max(0.5).to_bits()),
+                list_delay_ms: AtomicU64::new(0),
                 calibration_interval: RwLock::new(DEFAULT_CALIBRATION_INTERVAL),
                 drive_denial_ttl: RwLock::new(DEFAULT_DRIVE_DENIAL_TTL),
                 retry_backoff_override_ms: RwLock::new(None),
@@ -381,6 +396,64 @@ impl GoogleDriveHub {
         self.api_url(&format!("/drive/v3{}", path))
     }
 
+    pub(in crate::gdrive) fn iam_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self.inner.test_overrides.read().iam_api_base.as_deref() {
+            return format!("{}/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://iam.googleapis.com/v1{}", path)
+    }
+
+    pub(in crate::gdrive) fn admin_directory_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self.inner.test_overrides.read().admin_api_base.as_deref() {
+            return format!("{}/admin/directory/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://admin.googleapis.com/admin/directory/v1{}", path)
+    }
+
+    pub(in crate::gdrive) fn cloud_identity_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self
+            .inner
+            .test_overrides
+            .read()
+            .cloud_identity_api_base
+            .as_deref()
+        {
+            return format!("{}/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://cloudidentity.googleapis.com/v1{}", path)
+    }
+
+    pub(in crate::gdrive) fn cloud_resource_manager_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self
+            .inner
+            .test_overrides
+            .read()
+            .cloud_resource_manager_api_base
+            .as_deref()
+        {
+            return format!("{}/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://cloudresourcemanager.googleapis.com/v1{}", path)
+    }
+
+    pub(in crate::gdrive) fn service_usage_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self
+            .inner
+            .test_overrides
+            .read()
+            .service_usage_api_base
+            .as_deref()
+        {
+            return format!("{}/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://serviceusage.googleapis.com/v1{}", path)
+    }
+
     /// Pre-seeds a cached OAuth access token for an account so integration tests can exercise
     /// Drive HTTP serialization, pagination, and retry paths without external OAuth signing.
     pub fn seed_access_token(&self, account_id: &str, access_token: &str) {
@@ -401,6 +474,34 @@ impl GoogleDriveHub {
     #[cfg(test)]
     pub fn set_test_token_uri_override(&self, token_uri: impl Into<String>) {
         self.inner.test_overrides.write().token_uri_override = Some(token_uri.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_iam_api_base(&self, base_url: impl Into<String>) {
+        self.inner.test_overrides.write().iam_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_admin_api_base(&self, base_url: impl Into<String>) {
+        self.inner.test_overrides.write().admin_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_cloud_identity_api_base(&self, base_url: impl Into<String>) {
+        self.inner.test_overrides.write().cloud_identity_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_cloud_resource_manager_api_base(&self, base_url: impl Into<String>) {
+        self.inner
+            .test_overrides
+            .write()
+            .cloud_resource_manager_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_service_usage_api_base(&self, base_url: impl Into<String>) {
+        self.inner.test_overrides.write().service_usage_api_base = Some(base_url.into());
     }
 
     #[cfg(test)]
@@ -465,13 +566,13 @@ impl GoogleDriveHub {
         Ok(builder.build()?)
     }
 
-    pub fn reconfigure(
+    pub fn prepare_reconfigure(
         &self,
         proxy_url: &str,
         qps_limit: f64,
         block_private_outbound: bool,
         allowlist: &[String],
-    ) -> Result<()> {
+    ) -> Result<PreparedGDriveReconfigure> {
         let new_policy = OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
         let trimmed = proxy_url.trim();
         if !trimmed.is_empty() {
@@ -480,10 +581,8 @@ impl GoogleDriveHub {
                 .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
         }
 
-        let _reconfig_guard = self.inner.reconfigure_lock.lock();
         let proxy_changed = { self.inner.transport.read().proxy_url != trimmed };
-
-        let rebuilt = if proxy_changed {
+        let rebuilt_clients = if proxy_changed {
             let client =
                 Self::build_http_client(trimmed, self.inner.outbound_policy.clone(), &new_policy)?;
             let transfer_client = Self::build_transfer_http_client(
@@ -496,18 +595,103 @@ impl GoogleDriveHub {
             None
         };
 
-        *self.inner.outbound_policy.write() = new_policy;
-        if let Some((client, transfer_client)) = rebuilt {
+        Ok(PreparedGDriveReconfigure {
+            outbound_policy: new_policy,
+            proxy_url: trimmed.to_string(),
+            qps_limit,
+            rebuilt_clients,
+        })
+    }
+
+    pub fn apply_reconfigured(&self, prepared: PreparedGDriveReconfigure) {
+        let _reconfig_guard = self.inner.reconfigure_lock.lock();
+        let PreparedGDriveReconfigure {
+            outbound_policy,
+            proxy_url,
+            qps_limit,
+            rebuilt_clients,
+        } = prepared;
+
+        let clients_to_swap = match rebuilt_clients {
+            Some(clients) => Some(clients),
+            None if self.inner.transport.read().proxy_url != proxy_url => {
+                // Handle ABA proxy transitions where live transport changed between prepare and apply.
+                match (
+                    Self::build_http_client(
+                        &proxy_url,
+                        self.inner.outbound_policy.clone(),
+                        &outbound_policy,
+                    ),
+                    Self::build_transfer_http_client(
+                        &proxy_url,
+                        self.inner.outbound_policy.clone(),
+                        &outbound_policy,
+                    ),
+                ) {
+                    (Ok(client), Ok(transfer_client)) => Some((client, transfer_client)),
+                    (Err(err), _) | (_, Err(err)) => {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed to rebuild GoogleDriveHub transport during post-commit apply"
+                        );
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+
+        *self.inner.outbound_policy.write() = outbound_policy;
+        if let Some((client, transfer_client)) = clients_to_swap {
             let mut transport = self.inner.transport.write();
             transport.client = client;
             transport.transfer_client = transfer_client;
-            transport.proxy_url = trimmed.to_string();
+            transport.proxy_url = proxy_url;
         }
         self.inner
             .qps_limit
             .store(qps_limit.max(0.5).to_bits(), Ordering::Release);
         self.reset_all_account_slots();
+    }
+
+    pub fn reconfigure(
+        &self,
+        proxy_url: &str,
+        qps_limit: f64,
+        block_private_outbound: bool,
+        allowlist: &[String],
+    ) -> Result<()> {
+        let prepared =
+            self.prepare_reconfigure(proxy_url, qps_limit, block_private_outbound, allowlist)?;
+        self.apply_reconfigured(prepared);
         Ok(())
+    }
+
+    pub fn list_delay_ms(&self) -> u64 {
+        self.inner.list_delay_ms.load(Ordering::Acquire)
+    }
+
+    pub fn set_list_delay_ms(&self, delay_ms: u64) {
+        self.inner
+            .list_delay_ms
+            .store(delay_ms.min(60_000), Ordering::Release);
+    }
+
+    pub(in crate::gdrive) async fn sleep_list_delay(
+        &self,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Option<AbortReason> {
+        let delay_ms = self.list_delay_ms();
+        if delay_ms == 0 {
+            return abort_ctx.and_then(|ctx| ctx.check_aborted());
+        }
+        let dur = Duration::from_millis(delay_ms);
+        if let Some(ctx) = abort_ctx {
+            ctx.sleep_interruptible(dur).await
+        } else {
+            tokio::time::sleep(dur).await;
+            None
+        }
     }
 
     fn reset_all_account_slots(&self) {
@@ -598,15 +782,6 @@ impl GoogleDriveHub {
                     .map(|d| d.as_secs().max(1))
                     .unwrap_or(0);
                 let dead_reason = st.and_then(|s| s.dead_reason.clone());
-                let status = if !acc.enabled {
-                    "disabled".to_string()
-                } else if dead_reason.is_some() {
-                    "dead".to_string()
-                } else if cooldown_remaining_secs > 0 {
-                    "cooling".to_string()
-                } else {
-                    "healthy".to_string()
-                };
                 let mut denied: Vec<String> = st
                     .map(|s| {
                         s.read_denied_drives
@@ -617,6 +792,27 @@ impl GoogleDriveHub {
                     })
                     .unwrap_or_default();
                 denied.sort();
+                let mut write_denied: Vec<String> = st
+                    .map(|s| {
+                        s.write_denied_drives
+                            .iter()
+                            .filter(|(_, &until)| until > now)
+                            .map(|(drive_id, _)| drive_id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                write_denied.sort();
+                let status = if !acc.enabled {
+                    "disabled".to_string()
+                } else if dead_reason.is_some() {
+                    "dead".to_string()
+                } else if cooldown_remaining_secs > 0 {
+                    "cooling".to_string()
+                } else if !denied.is_empty() {
+                    "restricted".to_string()
+                } else {
+                    "healthy".to_string()
+                };
                 AccountHealthSnapshot {
                     account_id: acc.id.clone(),
                     status,
@@ -628,6 +824,7 @@ impl GoogleDriveHub {
                     cooldown_remaining_secs,
                     dead_reason,
                     denied_drives: denied,
+                    write_denied_drives: write_denied,
                 }
             })
             .collect()
@@ -679,7 +876,7 @@ impl GoogleDriveHub {
     }
 
     #[cfg(test)]
-    pub(in crate::gdrive) fn set_test_retry_backoff_ms(&self, ms: u64) {
+    pub(crate) fn set_test_retry_backoff_ms(&self, ms: u64) {
         self.set_retry_backoff_ms(ms);
     }
 
@@ -699,6 +896,37 @@ impl GoogleDriveHub {
 
     pub(in crate::gdrive) fn max_pool_cooldown_wait(&self) -> Duration {
         *self.inner.max_pool_cooldown_wait.read()
+    }
+
+    #[cfg(test)]
+    pub(in crate::gdrive) fn set_test_rate_limit_cooldown(&self, dur: Duration) {
+        self.inner
+            .test_overrides
+            .write()
+            .rate_limit_cooldown_override = Some(dur);
+    }
+
+    #[cfg(test)]
+    pub(in crate::gdrive) fn test_rate_limit_cooldown(&self) -> Option<Duration> {
+        self.inner
+            .test_overrides
+            .read()
+            .rate_limit_cooldown_override
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_proxy_url(&self) -> String {
+        self.inner.transport.read().proxy_url.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_qps_limit(&self) -> f64 {
+        f64::from_bits(self.inner.qps_limit.load(Ordering::Acquire))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_outbound_policy(&self) -> OutboundPolicy {
+        self.inner.outbound_policy.read().clone()
     }
 
     #[cfg(test)]

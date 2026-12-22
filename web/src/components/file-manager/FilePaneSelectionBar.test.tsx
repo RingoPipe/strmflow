@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
 import type { FmEntry, FmListResp } from '../../types';
 import { makeFmEntry } from '../../test/fixtures';
 import type { PaneLocation } from './fileManagerTypes';
@@ -35,6 +36,7 @@ const defaultListing: FmListResp = {
 
 function createMockController(overrides: Partial<FilePaneController> = {}): FilePaneController {
   const base = {
+    isActivePane: true,
     compact: false,
     peerLocation,
     anchorIdxRef: { current: 1 as number | null },
@@ -49,6 +51,8 @@ function createMockController(overrides: Partial<FilePaneController> = {}): File
     readOnly: false,
     isGdrive: false,
     handleDelete: vi.fn().mockResolvedValue(undefined),
+    handleDownloadDirect: vi.fn().mockResolvedValue(undefined),
+    handleDownloadArchive: vi.fn().mockResolvedValue(undefined),
     handleTransferSelectedTo: vi.fn().mockResolvedValue(undefined),
     canTransferToPeer: true,
   };
@@ -182,5 +186,39 @@ describe('FilePaneSelectionBar', () => {
     expect(screen.getByRole('button', { name: '复制到对侧' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '移动到对侧' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '删除' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '打包下载' })).toBeDisabled();
+  });
+
+  it('opens the archive download PopoverMenu with z-[95], preserves inset focus rings without outline-none, and triggers handleDownloadArchive', async () => {
+    const user = userEvent.setup();
+    const ctrl = createMockController();
+
+    render(<FilePaneSelectionBar ctrl={ctrl} />);
+
+    const trigger = screen.getByRole('button', { name: '打包下载' });
+    await user.click(trigger);
+
+    const menu = screen.getByRole('menu');
+    expect(menu).toHaveClass('z-[95]');
+    expect(menu).not.toHaveClass('z-[80]');
+
+    const items = screen.getAllByRole('menuitem');
+    expect(items).toHaveLength(FM_ARCHIVE_FORMATS.length);
+    expect(items[0]).toHaveFocus();
+
+    for (const item of items) {
+      expect(item).toHaveClass('focus-visible:outline-offset-[-2px]');
+      expect(item).not.toHaveClass('outline-none');
+      expect(item).not.toHaveClass('focus:outline-none');
+    }
+
+    await user.keyboard('{ArrowDown}');
+    expect(items[1]).toHaveFocus();
+    await user.keyboard('{Enter}');
+
+    expect(ctrl.handleDownloadArchive).toHaveBeenCalledWith(
+      selectedEntries,
+      FM_ARCHIVE_FORMATS[1].value
+    );
   });
 });

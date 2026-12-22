@@ -241,4 +241,68 @@ describe('useDriveTree', () => {
     });
     expect(onTriggerJobPoll).toHaveBeenCalledTimes(2);
   });
+
+  it('resets newDrive and importForm with the latest first account on open and close', () => {
+    const firstAccount = makeAccount({ id: 'acc-1', name: 'First OAuth' });
+    const secondAccount = makeAccount({ id: 'acc-2', name: 'Second OAuth' });
+
+    const { result, rerender } = renderHook(
+      ({ accounts }) => useDriveTree(makeParams({ accounts })),
+      {
+        wrapper,
+        initialProps: { accounts: [firstAccount] },
+      }
+    );
+
+    act(() => {
+      result.current.openAddDriveModal();
+      result.current.setNewDrive({
+        drive_id: '0AStaleDrive',
+        account_id: 'acc-1',
+        watch_account_id: 'acc-1',
+        drive_name: 'Stale Name',
+        remark: 'Stale Note',
+        is_team_drive: false,
+      });
+      result.current.openImportBenchDbModal();
+      result.current.setImportForm({
+        sqlite_path: '/tmp/stale.db',
+        account_id: 'acc-1',
+      });
+    });
+
+    rerender({ accounts: [secondAccount] });
+
+    act(() => {
+      result.current.closeAddDriveModal();
+      result.current.closeImportBenchDbModal();
+    });
+    expect(result.current.showAddModal).toBe(false);
+    expect(result.current.showImportModal).toBe(false);
+    expect(result.current.newDrive).toEqual({
+      drive_id: '',
+      account_id: 'acc-2',
+      watch_account_id: '',
+      drive_name: '',
+      remark: '',
+      is_team_drive: true,
+    });
+    expect(result.current.importForm).toEqual({
+      sqlite_path: '',
+      account_id: 'acc-2',
+    });
+
+    act(() => {
+      result.current.setNewDrive((prev) => ({ ...prev, drive_id: '0ALeaked' }));
+      result.current.setImportForm((prev) => ({ ...prev, sqlite_path: '/tmp/leaked.db' }));
+      result.current.openAddDriveModal();
+      result.current.openImportBenchDbModal();
+    });
+    expect(result.current.showAddModal).toBe(true);
+    expect(result.current.showImportModal).toBe(true);
+    expect(result.current.newDrive.drive_id).toBe('');
+    expect(result.current.newDrive.account_id).toBe('acc-2');
+    expect(result.current.importForm.sqlite_path).toBe('');
+    expect(result.current.importForm.account_id).toBe('acc-2');
+  });
 });

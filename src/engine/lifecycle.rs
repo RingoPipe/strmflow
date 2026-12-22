@@ -25,6 +25,7 @@ pub struct ActiveJobGuard {
     state: Arc<Mutex<ActiveJobsState>>,
     control: Arc<JobControl>,
     drain_notify: Arc<tokio::sync::Notify>,
+    shutdown_watcher: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ActiveJobGuard {
@@ -39,6 +40,9 @@ impl ActiveJobGuard {
 
 impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
+        if let Some(handle) = self.shutdown_watcher.take() {
+            handle.abort();
+        }
         self.control.cancel();
         {
             let mut state = self.state.lock();
@@ -58,6 +62,10 @@ pub struct ShutdownControlGuard {
 impl ShutdownControlGuard {
     pub fn control(&self) -> &JobControl {
         &self.control
+    }
+
+    pub fn control_arc(&self) -> Arc<JobControl> {
+        Arc::clone(&self.control)
     }
 }
 
@@ -112,6 +120,23 @@ impl SyncCoordinator {
         (id, job, control)
     }
 
+    fn link_job_control_to_shutdown(
+        &self,
+        control: &Arc<JobControl>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if self.is_shutting_down() {
+            control.cancel();
+            return None;
+        }
+        let handle = tokio::runtime::Handle::try_current().ok()?;
+        let mut rx = self.shutdown_rx();
+        let ctrl_bg = Arc::clone(control);
+        Some(handle.spawn(async move {
+            super::wait_for_shutdown(&mut rx).await;
+            ctrl_bg.cancel();
+        }))
+    }
+
     pub fn begin_job(
         &self,
         kind: &str,
@@ -120,13 +145,24 @@ impl SyncCoordinator {
         action_label: &str,
         phase: &str,
     ) -> ActiveJobGuard {
-        let (id, job, control) =
+        let (id, mut job, control) =
             Self::build_active_job(kind, target_id, target_name, action_label, phase);
+        let shutting_down = self.is_shutting_down();
+        if shutting_down {
+            job.state = "cancelling".to_string();
+            job.phase = "正在安全停止...".to_string();
+            control.cancel();
+        }
         {
             let mut state = self.active_jobs.lock();
             state.jobs.push(job);
             state.controls.insert(id.clone(), control.clone());
         }
+        let shutdown_watcher = if shutting_down {
+            None
+        } else {
+            self.link_job_control_to_shutdown(&control)
+        };
         crate::metrics::inc_active_job(kind);
         ActiveJobGuard {
             id,
@@ -134,6 +170,7 @@ impl SyncCoordinator {
             state: self.active_jobs.clone(),
             control,
             drain_notify: self.drain_notify.clone(),
+            shutdown_watcher,
         }
     }
 
@@ -162,6 +199,7 @@ impl SyncCoordinator {
             state.jobs.push(job);
             state.controls.insert(id.clone(), control.clone());
         }
+        let shutdown_watcher = self.link_job_control_to_shutdown(&control);
         crate::metrics::inc_active_job(kind);
         Some(ActiveJobGuard {
             id,
@@ -169,6 +207,7 @@ impl SyncCoordinator {
             state: self.active_jobs.clone(),
             control,
             drain_notify: self.drain_notify.clone(),
+            shutdown_watcher,
         })
     }
 
@@ -362,19 +401,9 @@ impl SyncCoordinator {
                 return true;
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let drained = tokio::time::timeout(remaining, async {
-                while pending.join_next().await.is_some() {}
-            })
-            .await
-            .is_ok();
-            if !drained {
-                let rem_count = pending.len();
-                tracing::warn!(
-                    "Timed out waiting for {} background task(s) to exit; aborting remaining tasks",
-                    rem_count
-                );
-                pending.abort_all();
-                while pending.join_next().await.is_some() {}
+            if !crate::metrics::drain_join_set(&mut pending, remaining, "background", Some(self))
+                .await
+            {
                 return false;
             }
         }

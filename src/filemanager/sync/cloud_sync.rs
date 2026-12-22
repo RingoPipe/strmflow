@@ -1,3 +1,4 @@
+use super::super::blocking::{run_blocking_fs, BlockingFsTier};
 use super::super::security::{
     collect_allowed_local_roots, path_to_display_slash, resolve_allowed_existing_path_with_roots,
     resolve_allowed_target_path_with_roots,
@@ -11,7 +12,7 @@ use super::cloud_transfer::{
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
-use crate::metadata_transfer::MetadataTransferPipeline;
+use crate::metadata_transfer::{MetaWritePool, MetadataTransferPipeline};
 use crate::models::*;
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
@@ -213,40 +214,92 @@ async fn validate_sync_local_dirs(
     allowed_roots: Arc<Vec<PathBuf>>,
     out_root_raw: PathBuf,
     base_task: &mut SyncTask,
-    dry_run: bool,
 ) -> Result<PathBuf> {
     let coord_init = coord.clone();
     let mount_root_raw = base_task.local_mount_root.clone();
     let need_local_mount = base_task.meta_download_source == MetaDownloadSource::LocalMount
         && !mount_root_raw.trim().is_empty();
-    let (out_root, validated_mount) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let out_root = resolve_allowed_target_path_with_roots(
-            &coord_init,
-            &out_root_raw.to_string_lossy(),
-            &allowed_roots,
-        )?;
-        let validated_mount = if need_local_mount {
-            let valid_mount = resolve_allowed_existing_path_with_roots(
+    let (out_root, validated_mount) = run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "同步输出目录校验",
+        move || -> Result<_> {
+            let out_root = resolve_allowed_target_path_with_roots(
                 &coord_init,
-                mount_root_raw.trim(),
+                &out_root_raw.to_string_lossy(),
                 &allowed_roots,
             )?;
-            Some(path_to_display_slash(&valid_mount))
-        } else {
-            None
-        };
-        if !dry_run {
-            std::fs::create_dir_all(&out_root)?;
-        }
-        Ok((out_root, validated_mount))
-    })
-    .await
-    .map_err(|e| anyhow!("同步输出目录校验任务异常: {}", e))??;
+            let validated_mount = if need_local_mount {
+                let valid_mount = resolve_allowed_existing_path_with_roots(
+                    &coord_init,
+                    mount_root_raw.trim(),
+                    &allowed_roots,
+                )?;
+                Some(path_to_display_slash(&valid_mount))
+            } else {
+                None
+            };
+            Ok((out_root, validated_mount))
+        },
+    )
+    .await?;
 
     if let Some(valid_mount) = validated_mount {
         base_task.local_mount_root = valid_mount;
     }
     Ok(out_root)
+}
+
+async fn reconcile_uploaded_metadata(
+    coord: &SyncCoordinator,
+    drive_id: &str,
+    uploaded_nodes: Vec<CloudNode>,
+    out: &mut FmSyncSelectedResp,
+) {
+    if uploaded_nodes.is_empty() {
+        return;
+    }
+    let should_fallback = match coord
+        .reconcile_drive_after_cloud_mutation(
+            drive_id,
+            "FileManagerSyncSelected",
+            uploaded_nodes.len(),
+        )
+        .await
+    {
+        Ok(outcome) => outcome.should_write_sqlite_fallback(),
+        Err(e) => {
+            coord.emit_log(
+                "WARN",
+                "FileManager",
+                format!(
+                    "文件管理同步回传 {} 个元数据后同步追平失败: {}",
+                    uploaded_nodes.len(),
+                    e
+                ),
+            );
+            false
+        }
+    };
+    if !should_fallback {
+        return;
+    }
+    let drive_id_w = drive_id.to_string();
+    let db_res = {
+        let drive_lock = coord.lock_for_drive(drive_id);
+        let _guard = drive_lock.lock().await;
+        coord
+            .db
+            .run_blocking_write(move |db| {
+                db.upsert_nodes_batch(&uploaded_nodes)?;
+                db.refresh_drive_node_count(&drive_id_w)?;
+                Ok(())
+            })
+            .await
+    };
+    if let Err(e) = db_res {
+        out.errors.push(format!("更新本地目录树失败: {}", e));
+    }
 }
 
 type SyncCandidatesResult = (Vec<(CloudNode, String)>, Vec<RcloneRefreshHint>);
@@ -340,13 +393,46 @@ pub async fn sync_selected_from_cloud(
     let out_root = validate_sync_local_dirs(
         coord,
         Arc::clone(&allowed_roots),
-        out_root_raw,
+        out_root_raw.clone(),
         &mut base_task,
-        req.dry_run,
     )
     .await?;
 
     let (candidates, rclone_hints) = collect_sync_candidates(coord, &drive, req).await?;
+    let (w_accts, w_pkey, w_strat, w_cd) = coord
+        .resolve_drive_write_pool(&drive, &acc, None, false)
+        .await;
+    let write_pool = MetaWritePool {
+        accounts: Arc::new(w_accts),
+        pool_key: w_pkey,
+        strategy: w_strat,
+        cooldown_base_secs: w_cd,
+    };
+
+    let fs_guard = if !req.dry_run {
+        let mut lock_dirs = vec![out_root_raw.clone()];
+        if !crate::path_utils::path_eq(&out_root_raw, &out_root) {
+            lock_dirs.push(out_root.clone());
+        }
+        let guard = coord
+            .lock_for_strm_dirs_cancellable(&lock_dirs, None)
+            .await?;
+        let out_root_mkdir = out_root.clone();
+        run_blocking_fs(
+            coord,
+            BlockingFsTier::Interactive,
+            "创建同步输出目录",
+            move || -> Result<()> {
+                crate::path_utils::create_dir_all_inheriting_perms(&out_root_mkdir)?;
+                Ok(())
+            },
+        )
+        .await?;
+        Some(guard)
+    } else {
+        None
+    };
+
     let mut plan = plan_strm_and_metadata_ops(SyncPlanInput {
         coord: coord.clone(),
         allowed_roots: Arc::clone(&allowed_roots),
@@ -354,7 +440,7 @@ pub async fn sync_selected_from_cloud(
         base_task: base_task.clone(),
         drive_name: drive.drive_name.clone(),
         monitor_prefix,
-        acc_read_only_lock: acc.read_only_lock,
+        has_writable_account: !write_pool.accounts.is_empty(),
         dry_run: req.dry_run,
         candidates,
     })
@@ -379,8 +465,14 @@ pub async fn sync_selected_from_cloud(
         )
         .await;
     }
+    // Release directory locks as soon as local writes finish so reconciliation never nests locks.
+    drop(fs_guard);
+
     if !req.dry_run && !plan.pending_ups.is_empty() {
-        run_pooled_meta_uploads(&transfer_ctx, plan.pending_ups, &mut plan.out).await;
+        let uploaded_nodes =
+            run_pooled_meta_uploads(&transfer_ctx, &write_pool, plan.pending_ups, &mut plan.out)
+                .await;
+        reconcile_uploaded_metadata(coord, &drive.drive_id, uploaded_nodes, &mut plan.out).await;
     }
 
     emit_sync_notifications(coord, &cfg, req, &rclone_hints, &plan.events, &out_root).await;

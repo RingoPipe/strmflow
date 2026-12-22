@@ -168,4 +168,110 @@ describe('ExecutionBatchesTab', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('pre-mounts a polite live region that stays silent initially and announces filtered counts and empty states without moving focus', () => {
+    const entry1: [string, SyncExecutionStats] = [
+      '2026-01-02T10:20:30Z',
+      makeStats({ task_name: 'Movies Sync', strm_created: 2 }),
+    ];
+    const entry2: [string, SyncExecutionStats] = [
+      '2026-01-02T09:00:00Z',
+      makeStats({ task_name: 'Shows Sync', strm_created: 1 }),
+    ];
+
+    const { rerender } = renderTab({
+      loading: true,
+      historyCount: 0,
+      filteredHistory: [],
+      onlyEffective: true,
+    });
+
+    const liveRegion = screen
+      .getAllByRole('status')
+      .find((el) => el.getAttribute('aria-busy') !== 'true');
+    expect(liveRegion).toBeDefined();
+    expect(liveRegion).toHaveAttribute('aria-live', 'polite');
+    expect(liveRegion).toHaveAttribute('aria-atomic', 'true');
+    expect(liveRegion).toHaveTextContent('');
+
+    rerender(
+      <div>
+        <button id="tab-batches" type="button">
+          执行批次记录
+        </button>
+        <ExecutionBatchesTab
+          panelId="panel-batches"
+          labelledBy="tab-batches"
+          loading={false}
+          historyCount={2}
+          filteredHistory={[entry1, entry2]}
+          taskNames={['Movies Sync', 'Shows Sync']}
+          taskFilter="ALL"
+          modeFilter="ALL"
+          onlyEffective={true}
+          onTaskFilterChange={vi.fn()}
+          onModeFilterChange={vi.fn()}
+          onOnlyEffectiveChange={vi.fn()}
+          onSelectDetail={vi.fn()}
+        />
+      </div>
+    );
+    expect(liveRegion).toHaveTextContent('');
+
+    const taskSelect = screen.getByLabelText('按任务筛选');
+    taskSelect.focus();
+    expect(document.activeElement).toBe(taskSelect);
+
+    rerender(
+      <div>
+        <button id="tab-batches" type="button">
+          执行批次记录
+        </button>
+        <ExecutionBatchesTab
+          panelId="panel-batches"
+          labelledBy="tab-batches"
+          loading={false}
+          historyCount={2}
+          filteredHistory={[entry1]}
+          taskNames={['Movies Sync', 'Shows Sync']}
+          taskFilter="Movies Sync"
+          modeFilter="ALL"
+          onlyEffective={true}
+          onTaskFilterChange={vi.fn()}
+          onModeFilterChange={vi.fn()}
+          onOnlyEffectiveChange={vi.fn()}
+          onSelectDetail={vi.fn()}
+        />
+      </div>
+    );
+    expect(liveRegion).toHaveTextContent('当前显示 1 条执行批次记录');
+    expect(document.activeElement).toBe(taskSelect);
+
+    rerender(
+      <div>
+        <button id="tab-batches" type="button">
+          执行批次记录
+        </button>
+        <ExecutionBatchesTab
+          panelId="panel-batches"
+          labelledBy="tab-batches"
+          loading={false}
+          historyCount={2}
+          filteredHistory={[]}
+          taskNames={['Movies Sync', 'Shows Sync']}
+          taskFilter="Shows Sync"
+          modeFilter="ALL"
+          onlyEffective={true}
+          onTaskFilterChange={vi.fn()}
+          onModeFilterChange={vi.fn()}
+          onOnlyEffectiveChange={vi.fn()}
+          onSelectDetail={vi.fn()}
+        />
+      </div>
+    );
+    expect(liveRegion).toHaveTextContent(
+      '当前筛选条件下暂无有效变更（取消勾选“隐藏无变更空跑”可查看全部批次）'
+    );
+    expect(document.activeElement).toBe(taskSelect);
+  });
 });

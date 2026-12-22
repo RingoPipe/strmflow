@@ -1,5 +1,6 @@
 import { ChevronDown } from 'lucide-react';
 import type { SyncTask, SyncTriggerMode } from '../../types';
+import { hasLocalMountTarget } from '../../utils/taskHelpers';
 import { btnGhostCls, PopoverMenu, PopoverMenuItem } from '../UiPrimitives';
 
 const dryRunItemCls =
@@ -43,7 +44,7 @@ export function DryRunMenu({
           </PopoverMenuItem>
         </>
       )}
-      {task.local_mount_root && (
+      {hasLocalMountTarget(task) && (
         <PopoverMenuItem onSelect={() => onRunDryRun(task, 'full_local')} className={dryRunItemCls}>
           演练 · 扫本地挂载
         </PopoverMenuItem>

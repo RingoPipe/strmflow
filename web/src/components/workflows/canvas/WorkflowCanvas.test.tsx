@@ -341,10 +341,10 @@ describe('WorkflowCanvas drag commit, cursor-anchored zoom, pinch, and post-rend
 
     render(<Harness />);
 
-    // Dark-mode hover styles on node delete button
+    // Semantic danger hover styles on node delete button
     const deleteBtn = screen.getByRole('button', { name: '删除节点 A' });
-    expect(deleteBtn.className).toContain('dark:hover:bg-rose-950/60');
-    expect(deleteBtn.className).toContain('dark:hover:text-rose-400');
+    expect(deleteBtn.className).toContain('hover:bg-surface-danger');
+    expect(deleteBtn.className).toContain('hover:text-ink-danger');
 
     const canvas = screen.getByRole('region', { name: '工作流画布' });
     vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({

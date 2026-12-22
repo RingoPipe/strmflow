@@ -35,7 +35,10 @@ mod workflows;
 mod test_support;
 
 pub use auth::{AuthSession, LoginRateLimiter, LOGIN_VERIFY_CONCURRENCY};
-pub use drives::DriveDebounceState;
+pub use drives::{
+    DriveDebounceState, WebhookGraceState, WEBHOOK_AUTH_REJECT_LOG_INTERVAL,
+    WEBHOOK_CONFIG_GRACE_WINDOW,
+};
 pub use oauth::PendingOAuthState;
 
 #[derive(RustEmbed)]
@@ -46,13 +49,15 @@ pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
 #[allow(dead_code)]
 pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize =
     crate::engine::DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY;
-pub const BLOCKING_FS_CONCURRENCY: usize = 8;
+pub const BLOCKING_FS_CONCURRENCY: usize = crate::engine::DEFAULT_BLOCKING_FS_CONCURRENCY;
+pub const ARCHIVE_DOWNLOAD_CONCURRENCY: usize = 4;
 
 #[derive(Clone)]
 pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     pub webhook_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
+    pub webhook_grace: Arc<Mutex<WebhookGraceState>>,
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub allowed_local_roots: Vec<PathBuf>,
     pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
@@ -64,6 +69,7 @@ pub struct ApiState {
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
     pub blocking_fs_semaphore: Arc<tokio::sync::Semaphore>,
+    pub archive_download_semaphore: Arc<tokio::sync::Semaphore>,
     pub shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -110,6 +116,10 @@ pub(super) fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json:
     let msg = e.to_string();
     if fm_ops::is_access_denied_error(&msg) {
         err_resp(StatusCode::FORBIDDEN, msg)
+    } else if fm_ops::is_blocking_fs_timeout_error(&msg) {
+        err_resp(StatusCode::GATEWAY_TIMEOUT, msg)
+    } else if fm_ops::is_blocking_fs_unavailable_error(&msg) {
+        err_resp(StatusCode::SERVICE_UNAVAILABLE, msg)
     } else {
         err_resp(StatusCode::BAD_REQUEST, msg)
     }
@@ -135,6 +145,14 @@ pub fn build_router_with_archive_token_config(
     if state.coord.allowed_local_roots.is_empty() && !state.allowed_local_roots.is_empty() {
         state.coord.allowed_local_roots = state.allowed_local_roots.clone();
         state.coord.refresh_validated_log_dir();
+    }
+    if !Arc::ptr_eq(
+        &state.coord.blocking_fs_semaphore(),
+        &state.blocking_fs_semaphore,
+    ) {
+        state.coord = state
+            .coord
+            .with_blocking_fs_semaphore(Arc::clone(&state.blocking_fs_semaphore));
     }
     let archive_tokens = Arc::new(filemanager::ArchiveTokenStore::new(
         archive_token_ttl,
@@ -168,6 +186,10 @@ pub fn build_router_with_archive_token_config(
         .merge(drives::public_router())
         .route_layer(middleware::from_fn(system::http_metrics_middleware))
         .fallback(fallback_router)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::domain_restriction_middleware,
+        ))
         .with_state(state)
 }
 
@@ -206,7 +228,10 @@ async fn fallback_router(
                     .into_response();
             }
         };
-        if path == cfg.server.gd_webhook_path {
+        let is_current_webhook_path = path == cfg.server.gd_webhook_path;
+        let is_grace_webhook_path =
+            !is_current_webhook_path && st.webhook_grace.lock().matches_grace_path(path);
+        if is_current_webhook_path || is_grace_webhook_path {
             return system::record_http_metrics_for_future(
                 req.method(),
                 "/gd-webhook",
@@ -214,6 +239,7 @@ async fn fallback_router(
             )
             .await;
         }
+        return (StatusCode::NOT_FOUND, "Not Found").into_response();
     }
 
     let rel = path.trim_start_matches('/');

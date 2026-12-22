@@ -119,7 +119,7 @@ Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to **G
 
 | Channel | Tags | Description |
 | :--- | :--- | :--- |
-| **Stable** | `:latest`, `:0.2.0`, `:0.2` | Tagged releases from `main` (recommended for production) |
+| **Stable** | `:latest`, `:0.3.3`, `:0.3` | Tagged releases from `main` (recommended for production) |
 | **Testing** | `:dev`, `:dev-<sha>` | Rolling preview builds from `dev` after CI passes |
 
 ```yaml
@@ -164,12 +164,13 @@ docker run -d \
 
 Then open `http://<server-ip>:8686` in your browser. See [USAGE.md](USAGE.md) for the complete environment variable matrix (`PUID`/`PGID`, `STRMFLOW_ADMIN_PASSWORD`, `STRMFLOW_METRICS_*`, `STRMFLOW_BLOCK_PRIVATE_OUTBOUND`, etc.).
 
-### Option 2: Prebuilt Single Binary (Linux / Windows)
+### Option 2: Prebuilt Single Binary (Linux / Windows / macOS)
 
-Download the latest archive and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/RingoPipe/strmflow/releases) (frontend assets and SQLite are statically embedded — zero external runtime dependencies):
+Download the archive for your platform (`linux-amd64`, `linux-arm64`, `windows-amd64`, `macos-arm64`, `macos-amd64`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/RingoPipe/strmflow/releases) (frontend assets and SQLite are statically embedded — zero external runtime dependencies):
 
 ```bash
-# Linux x86_64
+# Linux / macOS
+chmod +x ./strmflow
 ./strmflow --listen 0.0.0.0:8686 --data-dir ./data --log-level info
 ```
 

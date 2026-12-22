@@ -92,6 +92,42 @@ fn test_multi_folder_mapping_roots_and_mount_derivation() {
         SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &m),
         "/mnt/rclone/pilipili2/2026新番"
     );
+
+    // Whitespace-only local_mount_path falls back to task.local_mount_root on Unix and Windows
+    let whitespace_override = TaskFolderMapping {
+        local_mount_path: "   ".into(),
+        ..m.clone()
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &whitespace_override),
+        "/mnt/rclone/pilipili2/2026新番"
+    );
+
+    let mut win_task = task.clone();
+    win_task.local_mount_root = r"D:\Rclone\pilipili2\".into();
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&win_task, "pilipili2", &whitespace_override),
+        r"D:\Rclone\pilipili2\2026新番"
+    );
+
+    // Explicit per-mapping local_mount_path overrides task.local_mount_root
+    let explicit_unix = TaskFolderMapping {
+        local_mount_path: " /mnt/custom/anime ".into(),
+        ..m.clone()
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &explicit_unix),
+        "/mnt/custom/anime"
+    );
+
+    let explicit_win = TaskFolderMapping {
+        local_mount_path: r"E:\Mounts\Anime".into(),
+        ..m
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&win_task, "pilipili2", &explicit_win),
+        r"E:\Mounts\Anime"
+    );
 }
 
 #[test]
@@ -194,6 +230,110 @@ fn test_circuit_breaker_daily_deletes_vs_real_wipeout() {
     assert!(
         SyncCoordinator::should_trigger_circuit_breaker(false, 200, 0.15, 500, 0, 500).is_none()
     );
+
+    // Sliding-window trigger distinguishes current vs recent deletes in structured meta and reason
+    let win_trigger =
+        SyncCoordinator::evaluate_circuit_breaker_with_window(true, 200, 0.15, 1, 200, 15, 5000)
+            .expect("sliding window count guard must trigger");
+    assert_eq!(win_trigger.reason.as_str(), "count");
+    assert_eq!(win_trigger.meta.rule, "count");
+    assert_eq!(win_trigger.meta.source, None);
+    assert_eq!(win_trigger.meta.current_net_deletes, 1);
+    assert_eq!(win_trigger.meta.recent_net_deletes, 200);
+    assert_eq!(win_trigger.meta.window_minutes, 15);
+    assert_eq!(win_trigger.meta.threshold_count, 200);
+    assert!(win_trigger.message.contains("15m 累计净删 201/200"));
+    assert!(win_trigger.message.contains("本次 1 / 前序 200"));
+}
+
+#[test]
+fn test_evaluate_circuit_breaker_with_window_ratio_wipeout_and_sanitized_thresholds() {
+    let ratio_win =
+        SyncCoordinator::evaluate_circuit_breaker_with_window(true, 200, 0.15, 10, 50, 15, 300)
+            .expect("sliding window ratio guard must trigger");
+    assert_eq!(ratio_win.reason.as_str(), "ratio");
+    assert_eq!(ratio_win.meta.rule, "ratio");
+    assert_eq!(ratio_win.meta.source, None);
+    assert_eq!(ratio_win.meta.current_net_deletes, 10);
+    assert_eq!(ratio_win.meta.recent_net_deletes, 50);
+    assert_eq!(ratio_win.meta.window_minutes, 15);
+    assert_eq!(ratio_win.meta.total_existing_strms, 300);
+    assert!((ratio_win.meta.threshold_ratio - 0.15).abs() < f64::EPSILON);
+    assert!(ratio_win.message.contains("20.0% > 15%"));
+
+    let wipeout_win =
+        SyncCoordinator::evaluate_circuit_breaker_with_window(true, 200, 0.15, 5, 20, 15, 25)
+            .expect("sliding window wipeout guard must trigger");
+    assert_eq!(wipeout_win.reason.as_str(), "wipeout");
+    assert_eq!(wipeout_win.meta.rule, "wipeout");
+    assert_eq!(wipeout_win.meta.window_minutes, 15);
+    assert_eq!(wipeout_win.meta.total_existing_strms, 25);
+    assert!(wipeout_win.message.contains("15m 累计净删 25/25"));
+
+    for bad_ratio in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(
+            SyncCoordinator::evaluate_circuit_breaker_with_window(
+                true, 200, bad_ratio, 60, 0, 0, 300
+            )
+            .is_none(),
+            "non-finite max_delete_ratio ({bad_ratio}) must not trigger ratio guard"
+        );
+        let count_hit = SyncCoordinator::evaluate_circuit_breaker_with_window(
+            true, 50, bad_ratio, 51, 0, 0, 300,
+        )
+        .expect("count guard must still trigger when ratio is non-finite");
+        assert_eq!(count_hit.meta.threshold_ratio, 0.0);
+        assert!(!count_hit.message.contains("inf"));
+        assert!(!count_hit.message.contains("NaN"));
+    }
+
+    let neg_ratio =
+        SyncCoordinator::evaluate_circuit_breaker_with_window(true, 200, -0.2, 60, 0, 0, 300)
+            .expect("negative max_delete_ratio clamped to 0.0 must trigger ratio guard");
+    assert_eq!(neg_ratio.reason.as_str(), "ratio");
+    assert_eq!(neg_ratio.meta.threshold_ratio, 0.0);
+    assert!(neg_ratio.message.contains("20.0% > 0%"));
+    assert!(!neg_ratio.message.contains("-20%"));
+}
+
+#[test]
+fn test_circuit_breaker_meta_partial_json_deserialization_and_source_roundtrip() {
+    let partial_json = serde_json::json!({
+        "id": "batch-partial",
+        "task_id": "t1",
+        "task_name": "Partial Task",
+        "created_at": "2026-12-20T00:00:00Z",
+        "reason": "legacy fallback",
+        "breaker_meta": {
+            "current_net_deletes": 12
+        }
+    });
+    let parsed: crate::models::PendingApprovalBatch =
+        serde_json::from_value(partial_json).expect("partial breaker_meta must deserialize");
+    let meta = parsed.breaker_meta.expect("breaker_meta must be present");
+    assert_eq!(meta.rule, "");
+    assert_eq!(meta.source, None);
+    assert_eq!(meta.current_net_deletes, 12);
+
+    let serialized = serde_json::to_value(&meta).unwrap();
+    assert!(
+        serialized.get("source").is_none(),
+        "None source must be omitted from JSON"
+    );
+
+    let emby_meta = crate::models::CircuitBreakerMeta {
+        rule: "ratio".to_string(),
+        source: Some("emby_webhook".to_string()),
+        current_net_deletes: 10,
+        recent_net_deletes: 50,
+        window_minutes: 15,
+        threshold_count: 200,
+        threshold_ratio: 0.15,
+        total_existing_strms: 300,
+    };
+    let roundtrip: crate::models::CircuitBreakerMeta =
+        serde_json::from_str(&serde_json::to_string(&emby_meta).unwrap()).unwrap();
+    assert_eq!(roundtrip.source.as_deref(), Some("emby_webhook"));
 }
 
 #[test]
@@ -922,32 +1062,87 @@ fn test_dedupe_and_prune_strm_roots_normalizes_and_drops_descendants() {
 #[tokio::test]
 async fn test_rolling_task_delete_window_prunes_expired_entries() {
     let tmp = tempfile::tempdir().unwrap();
-    let db = crate::db::Database::open(&tmp.path().join("window.db")).unwrap();
+    let db_path = tmp.path().join("window.db");
+    let db = crate::db::Database::open(&db_path).unwrap();
     let coord = SyncCoordinator::new(
         db,
         crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
     );
 
-    let t0 = std::time::Instant::now();
-    coord.record_task_deletes_at("task_a", 0, t0);
-    assert_eq!(coord.recent_task_delete_count_at("task_a", t0), 0);
+    let t0 = 1_700_000_000i64;
+    let window_secs = crate::engine::INCREMENTAL_DELETE_WINDOW.as_secs() as i64;
+    coord.record_task_deletes_at("task_a", 0, t0).await.unwrap();
+    assert_eq!(
+        coord
+            .recent_task_delete_count_at("task_a", t0)
+            .await
+            .unwrap(),
+        0
+    );
 
-    coord.record_task_deletes_at("task_a", 7, t0);
-    coord.record_task_deletes_at("task_b", 4, t0);
-    let t1 = t0 + std::time::Duration::from_secs(10 * 60);
-    coord.record_task_deletes_at("task_a", 5, t1);
-    assert_eq!(coord.recent_task_delete_count_at("task_a", t1), 12);
-    assert_eq!(coord.recent_task_delete_count_at("task_b", t1), 4);
-
-    // At exactly 15 minutes after t0, the first entry expires while the t1 entry stays active.
-    let t2 = t0 + crate::engine::INCREMENTAL_DELETE_WINDOW;
-    assert_eq!(coord.recent_task_delete_count_at("task_a", t2), 5);
-    assert_eq!(coord.recent_task_delete_count_at("task_b", t2), 0);
-
-    // Once the remaining entry also expires, the window resets to zero.
-    let t3 = t1 + crate::engine::INCREMENTAL_DELETE_WINDOW;
-    assert_eq!(coord.recent_task_delete_count_at("task_a", t3), 0);
+    coord.record_task_deletes_at("task_a", 7, t0).await.unwrap();
+    coord.record_task_deletes_at("task_b", 4, t0).await.unwrap();
+    let t1 = t0 + 10 * 60;
+    coord.record_task_deletes_at("task_a", 5, t1).await.unwrap();
+    assert_eq!(
+        coord
+            .recent_task_delete_count_at("task_a", t1)
+            .await
+            .unwrap(),
+        12
+    );
+    assert_eq!(
+        coord
+            .recent_task_delete_count_at("task_b", t1)
+            .await
+            .unwrap(),
+        4
+    );
 
     coord.shutdown_log_writer().await;
+
+    // Reopening the database on a fresh SyncCoordinator must preserve the active delete ledger.
+    let reopened_db = crate::db::Database::open(&db_path).unwrap();
+    let restarted_coord = SyncCoordinator::new(
+        reopened_db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    assert_eq!(
+        restarted_coord
+            .recent_task_delete_count_at("task_a", t1)
+            .await
+            .unwrap(),
+        12
+    );
+
+    // At exactly 15 minutes after t0, the first entry expires while the t1 entry stays active.
+    let t2 = t0 + window_secs;
+    assert_eq!(
+        restarted_coord
+            .recent_task_delete_count_at("task_a", t2)
+            .await
+            .unwrap(),
+        5
+    );
+    assert_eq!(
+        restarted_coord
+            .recent_task_delete_count_at("task_b", t2)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Once the remaining entry also expires, the window resets to zero.
+    let t3 = t1 + window_secs;
+    assert_eq!(
+        restarted_coord
+            .recent_task_delete_count_at("task_a", t3)
+            .await
+            .unwrap(),
+        0
+    );
+
+    restarted_coord.shutdown_log_writer().await;
 }

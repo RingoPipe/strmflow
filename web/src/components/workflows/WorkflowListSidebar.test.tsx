@@ -38,12 +38,21 @@ describe('WorkflowListSidebar', () => {
       />
     );
 
-    expect(screen.getByText('工作流列表 (2)')).toBeInTheDocument();
+    const heading = screen.getByRole('heading', { level: 2, name: '工作流列表 (2)' });
+    expect(heading).toBeInTheDocument();
+    const sidebarRegion = screen.getByRole('region', { name: '工作流列表 (2)' });
+    expect(sidebarRegion.tagName).toBe('SECTION');
+    expect(sidebarRegion).toHaveAttribute('aria-labelledby', heading.id);
 
     const wf1Btn = screen.getByRole('button', { name: /Nightly Sync/ });
     const wf2Btn = screen.getByRole('button', { name: /Manual Cleanup/ });
     expect(wf1Btn).toHaveAttribute('aria-current', 'true');
     expect(wf2Btn).not.toHaveAttribute('aria-current');
+    expect(wf1Btn).toHaveTextContent('已启用');
+    expect(wf2Btn).toHaveTextContent('已停用');
+    expect(wf1Btn.querySelector('.bg-indicator-good')).toBeInTheDocument();
+    expect(wf2Btn.querySelector('.bg-indicator-neutral')).toBeInTheDocument();
+    expect(container.querySelector('.bg-ink-faint')).not.toBeInTheDocument();
     expect(wf1Btn).toHaveTextContent('2 节点 · 1 连线');
     expect(wf1Btn).toHaveTextContent('success');
     expect(wf2Btn).toHaveTextContent('未运行');

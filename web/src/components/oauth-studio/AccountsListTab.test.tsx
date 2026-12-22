@@ -112,7 +112,9 @@ describe('AccountsListTab', () => {
 
     // Search with no matches, then click reset filters
     await user.type(screen.getByLabelText('搜索备注、邮箱或 GCP 项目'), 'nonexistent');
-    expect(screen.getByText('没有符合当前筛选条件的账号')).toBeInTheDocument();
+    expect(
+      screen.getByText('没有符合当前筛选条件的账号', { selector: 'span' })
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '重置筛选条件' }));
     expect(screen.getByText('Primary OAuth')).toBeInTheDocument();
 
@@ -247,7 +249,7 @@ describe('AccountsListTab', () => {
 
     await user.click(screen.getByRole('button', { name: '更多操作：Primary OAuth' }));
     await user.click(await screen.findByRole('menuitem', { name: '移除个人盘' }));
-    expect(screen.getByText('移除个人盘', { selector: 'h3' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: '移除个人盘' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '确认移除' }));
     await waitFor(() => {
       expect(deleteDriveSpy).toHaveBeenCalledWith('root');
@@ -318,5 +320,105 @@ describe('AccountsListTab', () => {
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('error', '删除账号失败');
     });
+  });
+
+  it('excludes restricted, legacy denied-drive, and disabled accounts from healthy KPI and surfaces restricted counts', () => {
+    const healthyAcc = makeAccount({ id: 'acc-ok', name: 'Healthy SA' });
+    const restrictedAcc = makeAccount({ id: 'acc-rest', name: 'Restricted SA' });
+    const legacyDeniedAcc = makeAccount({ id: 'acc-legacy', name: 'Legacy Denied SA' });
+    const disabledAcc = makeAccount({ id: 'acc-dis', name: 'Disabled SA', enabled: false });
+
+    const health: AccountHealthSnapshot[] = [
+      {
+        account_id: 'acc-ok',
+        status: 'healthy',
+        inflight: 0,
+        total_requests: 10,
+        total_errors: 0,
+        avg_latency_ms: 40,
+        consecutive_failures: 0,
+        cooldown_remaining_secs: 0,
+        dead_reason: null,
+        denied_drives: [],
+      },
+      {
+        account_id: 'acc-rest',
+        status: 'restricted',
+        inflight: 0,
+        total_requests: 10,
+        total_errors: 1,
+        avg_latency_ms: 45,
+        consecutive_failures: 0,
+        cooldown_remaining_secs: 0,
+        dead_reason: null,
+        denied_drives: ['td-1'],
+      },
+      {
+        account_id: 'acc-legacy',
+        status: 'healthy',
+        inflight: 0,
+        total_requests: 8,
+        total_errors: 1,
+        avg_latency_ms: 50,
+        consecutive_failures: 0,
+        cooldown_remaining_secs: 0,
+        dead_reason: null,
+        denied_drives: ['td-2'],
+      },
+      {
+        account_id: 'acc-dis',
+        status: 'disabled',
+        inflight: 0,
+        total_requests: 0,
+        total_errors: 0,
+        avg_latency_ms: 0,
+        consecutive_failures: 0,
+        cooldown_remaining_secs: 0,
+        dead_reason: null,
+        denied_drives: [],
+      },
+    ];
+
+    render(
+      <AccountsListTabHarness
+        accounts={[healthyAcc, restrictedAcc, legacyDeniedAcc, disabledAcc]}
+        accountHealth={health}
+      />
+    );
+
+    expect(screen.getByText('1 / 4')).toBeInTheDocument();
+    expect(screen.getByText('25')).toBeInTheDocument();
+    expect(
+      screen.getByRole('img', { name: '1 健康 · 2 受限 · 0 冷却 · 0 失效 · 1 停用' })
+    ).toBeInTheDocument();
+    expect(screen.getByText('异常 / 受限凭证')).toBeInTheDocument();
+    expect(screen.getByText('冷却 0 · 受限 2 · 失效 0')).toBeInTheDocument();
+  });
+
+  it('announces filtered account counts when typing in AccountsListTab without losing focus', async () => {
+    const user = userEvent.setup();
+    const oauth = makeAccount({ id: 'oauth-1', name: 'Primary OAuth', email: 'owner@example.com' });
+    const sa = makeAccount({
+      id: 'sa-1',
+      name: 'sf-sa-01',
+      email: 'sf-sa-01@proj.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+    });
+
+    render(<AccountsListTabHarness accounts={[oauth, sa]} />);
+
+    const input = screen.getByLabelText('搜索备注、邮箱或 GCP 项目');
+    const filterBar = input.parentElement?.parentElement;
+    expect(filterBar).not.toBeNull();
+    const liveRegion = filterBar!.querySelector('[role="status"]');
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion).toHaveTextContent('');
+
+    await user.type(input, 'Primary');
+
+    await waitFor(() => {
+      expect(liveRegion).toHaveTextContent('当前显示 1 个授权账号');
+    });
+    expect(document.activeElement).toBe(input);
   });
 });

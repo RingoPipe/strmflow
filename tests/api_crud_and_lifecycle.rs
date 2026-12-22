@@ -11,8 +11,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use strmflow::api::{
-    build_router, ApiState, LoginRateLimiter, BLOCKING_FS_CONCURRENCY, LOGIN_VERIFY_CONCURRENCY,
-    SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+    build_router, ApiState, LoginRateLimiter, ARCHIVE_DOWNLOAD_CONCURRENCY,
+    BLOCKING_FS_CONCURRENCY, LOGIN_VERIFY_CONCURRENCY, SYNC_ALL_INCREMENTAL_CONCURRENCY,
+    WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
 };
 use strmflow::models::{
     CloudLinkType, DriveRecord, GoogleAccount, GoogleAuthType, MetaConflictPolicy,
@@ -64,6 +65,7 @@ impl ApiTestServer {
             coord: harness.coord.clone(),
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: vec![media_root.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -80,6 +82,9 @@ impl ApiTestServer {
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
             blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+            archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                ARCHIVE_DOWNLOAD_CONCURRENCY,
+            )),
             shutdown_rx,
         };
 

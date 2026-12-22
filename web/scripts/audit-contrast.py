@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Automated WCAG 2.2 SC 1.4.3 color-contrast audit across all 12 StrmFlow tabs
-in both light and dark themes using Playwright + axe-core.
+in light, default dark (soft-graphite), and carbon-dark themes using Playwright + axe-core.
 """
 
 import json
@@ -16,6 +16,8 @@ WEB_DIR = Path(__file__).resolve().parent.parent
 AXE_JS_PATH = WEB_DIR / "node_modules" / "axe-core" / "axe.min.js"
 PORT = 4179
 BASE_URL = f"http://127.0.0.1:{PORT}"
+
+THEMES = ("light", "dark", "carbon-dark")
 
 TABS = [
     ("dashboard", "仪表盘"),
@@ -492,6 +494,12 @@ def close_dialog(page) -> None:
         else:
             page.keyboard.press("Escape")
     page.wait_for_timeout(250)
+    discard_btn = page.locator(
+        "[role='alertdialog'] button, [role='dialog'] button", has_text="放弃修改"
+    ).first
+    if discard_btn.count() > 0:
+        discard_btn.click()
+        page.wait_for_timeout(250)
 
 
 def audit_extra_states(page, axe_source: str, theme: str, tab_key: str, screenshot_dir: str) -> list[dict]:
@@ -595,7 +603,7 @@ def main() -> int:
     try:
         wait_for_server(BASE_URL)
         total_violations = 0
-        report = {"light": {}, "dark": {}}
+        report = {theme: {} for theme in THEMES}
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
@@ -603,7 +611,7 @@ def main() -> int:
             page = context.new_page()
             page.route("**/api/**", mock_api_route)
 
-            for theme in ("light", "dark"):
+            for theme in THEMES:
                 page.goto(BASE_URL, wait_until="networkidle")
                 page.evaluate("(t) => localStorage.setItem('strmflow_theme', t)", theme)
                 page.reload(wait_until="networkidle")
@@ -623,7 +631,7 @@ def main() -> int:
                     report[theme][tab_key] = nodes
                     total_violations += len(nodes)
                     status = "PASS" if len(nodes) == 0 else f"FAIL ({len(nodes)})"
-                    print(f"[{theme:5s}] {tab_key:10s} ({tab_label}): {status}")
+                    print(f"[{theme:11s}] {tab_key:10s} ({tab_label}): {status}")
 
             browser.close()
 
@@ -633,7 +641,7 @@ def main() -> int:
 
         print(f"\nTotal color-contrast violations: {total_violations}")
         if total_violations > 0:
-            for theme in ("light", "dark"):
+            for theme in THEMES:
                 for tab_key, nodes in report[theme].items():
                     if nodes:
                         print(f"\n--- {theme} / {tab_key} ({len(nodes)} violations) ---")

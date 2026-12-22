@@ -6,3 +6,4 @@ mod http_retry;
 mod pool;
 mod transfer;
 mod tree;
+mod upload_reconcile;

@@ -147,6 +147,7 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
         coord,
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: vec![allow_base.clone()],
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -163,6 +164,9 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let app = build_router(state);
@@ -175,7 +179,7 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
     let base = format!("http://{}", addr);
     let client = reqwest::Client::new();
 
-    // 1. PUT /api/config rejects file_manager_roots outside allowlist
+    // PUT /api/config?restore=true rejects file_manager_roots outside allowlist
     let mut bad_cfg = db.load_config().unwrap();
     bad_cfg.file_manager_roots.push(FileManagerRoot {
         id: "r-out".into(),
@@ -183,7 +187,7 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
         path: outside_dir.to_string_lossy().to_string(),
     });
     let r_cfg_out = client
-        .put(format!("{}/api/config", base))
+        .put(format!("{}/api/config?restore=true", base))
         .json(&bad_cfg)
         .send()
         .await
@@ -354,6 +358,7 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
         coord: coord2,
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: Vec::new(),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -370,6 +375,9 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx: shutdown_rx2,
     });
     let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -431,6 +439,9 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
     cfg.server.gd_webhook_secret = "INERT_GD_WEBHOOK_SECRET_MARKER".into();
     cfg.google.proxy_url = "http://proxyuser:INERT_PROXY_PASS@127.0.0.1:7890".into();
     cfg.emby_webhook.callback_secret = "INERT_EMBY_CB_SECRET_MARKER".into();
+    cfg.moviepilot.host = "http://127.0.0.1:3000".into();
+    cfg.moviepilot.api_key = "INERT_MOVIEPILOT_KEY_MARKER".into();
+    cfg.moviepilot.clear_api_key = true;
     cfg.telegram.bot_token = "INERT_TG_BOT_TOKEN_MARKER".into();
     cfg.wechat.appsecret = "INERT_WECHAT_APPSECRET_MARKER".into();
     cfg.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY_MARKER".into();
@@ -512,6 +523,8 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
     assert!(red.server.gd_webhook_secret.is_empty());
     assert_eq!(red.google.proxy_url, "http://127.0.0.1:7890");
     assert!(red.emby_webhook.callback_secret.is_empty());
+    assert!(red.moviepilot.api_key.is_empty());
+    assert!(!red.moviepilot.clear_api_key);
     assert!(red.telegram.bot_token.is_empty());
     assert!(red.wechat.appsecret.is_empty());
     assert!(red.wechat.bot_webhook_key.is_empty());
@@ -546,6 +559,7 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
         "INERT_GD_WEBHOOK_SECRET_MARKER",
         "INERT_PROXY_PASS",
         "INERT_EMBY_CB_SECRET_MARKER",
+        "INERT_MOVIEPILOT_KEY_MARKER",
         "INERT_TG_BOT_TOKEN_MARKER",
         "INERT_WECHAT_APPSECRET_MARKER",
         "INERT_WECHAT_BOT_KEY_MARKER",
@@ -578,6 +592,8 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
         merged.emby_webhook.callback_secret,
         "INERT_EMBY_CB_SECRET_MARKER"
     );
+    assert_eq!(merged.moviepilot.api_key, "INERT_MOVIEPILOT_KEY_MARKER");
+    assert!(!merged.moviepilot.clear_api_key);
     assert_eq!(merged.telegram.bot_token, "INERT_TG_BOT_TOKEN_MARKER");
     assert_eq!(merged.wechat.appsecret, "INERT_WECHAT_APPSECRET_MARKER");
     assert_eq!(merged.wechat.bot_webhook_key, "INERT_WECHAT_BOT_KEY_MARKER");
@@ -605,9 +621,28 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
     );
 
     // 3. Explicit clearing of proxy_url, optional secrets, and removing a sensitive header are respected
+    let mut rotated_mp = red.clone();
+    rotated_mp.moviepilot.api_key = "ROTATED_MOVIEPILOT_KEY".into();
+    let merged_rotated_mp = merge_preserved_config_secrets(rotated_mp, &cfg);
+    assert_eq!(
+        merged_rotated_mp.moviepilot.api_key,
+        "ROTATED_MOVIEPILOT_KEY"
+    );
+    assert!(!merged_rotated_mp.moviepilot.clear_api_key);
+
+    let mut whitespace_mp = red.clone();
+    whitespace_mp.moviepilot.api_key = "   \t  ".into();
+    let merged_whitespace_mp = merge_preserved_config_secrets(whitespace_mp, &cfg);
+    assert_eq!(
+        merged_whitespace_mp.moviepilot.api_key,
+        "INERT_MOVIEPILOT_KEY_MARKER"
+    );
+
     let mut cleared = red;
     cleared.google.proxy_url.clear();
     cleared.custom_notify.headers.remove("X-Api-Key");
+    cleared.moviepilot.api_key = "IGNORED_WHEN_CLEARING".into();
+    cleared.moviepilot.clear_api_key = true;
     cleared.emby_servers[0].api_key = "ROTATED_EMBY_KEY".into();
     cleared.rclone_targets[0].clear_password = true;
     cleared.outbound_webhooks[0].clear_secret = true;
@@ -617,6 +652,8 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
         .custom_notify
         .headers
         .contains_key("X-Api-Key"));
+    assert!(merged_cleared.moviepilot.api_key.is_empty());
+    assert!(!merged_cleared.moviepilot.clear_api_key);
     assert_eq!(merged_cleared.emby_servers[0].api_key, "ROTATED_EMBY_KEY");
     assert!(merged_cleared.rclone_targets[0].password.is_empty());
     assert!(!merged_cleared.rclone_targets[0].clear_password);
@@ -904,6 +941,7 @@ async fn test_put_config_confines_log_dir_and_rejects_unallowed_paths() {
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
@@ -920,6 +958,9 @@ async fn test_put_config_confines_log_dir_and_rejects_unallowed_paths() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
 
@@ -1080,6 +1121,7 @@ async fn test_put_config_confines_log_dir_and_rejects_unallowed_paths() {
         coord: coord_rel.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
@@ -1096,6 +1138,9 @@ async fn test_put_config_confines_log_dir_and_rejects_unallowed_paths() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx: rel_rx,
     };
     let mut back_to_default = db_rel.load_config().unwrap();
@@ -1757,6 +1802,8 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
         .custom_notify
         .headers
         .insert("X-Source".into(), "strmflow".into());
+    stored.moviepilot.host = "http://moviepilot.local:80".into();
+    stored.moviepilot.api_key = "INERT_MOVIEPILOT_KEY".into();
     stored.emby_servers.push(EmbyServerConfig {
         id: "emby-1".into(),
         name: "Emby".into(),
@@ -1819,6 +1866,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
     let mut same_origin = redact_config(stored.clone());
     same_origin.wechat.proxy_url = "https://QYAPI.WEIXIN.QQ.COM:443/".into();
     same_origin.custom_notify.url = "http://NOTIFY.LOCAL:80/v2/send".into();
+    same_origin.moviepilot.host = "http://MOVIEPILOT.LOCAL/sub/".into();
     same_origin.emby_servers[0].host = "http://emby.local/emby".into();
     same_origin.emby_servers[0].name = "Renamed Emby".into();
     same_origin.rclone_targets[0].host = "https://rclone.local".into();
@@ -1836,6 +1884,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
             .unwrap(),
         "Bearer INERT_CUSTOM_TOKEN"
     );
+    assert_eq!(merged_same.moviepilot.api_key, "INERT_MOVIEPILOT_KEY");
     assert_eq!(merged_same.emby_servers[0].api_key, "INERT_EMBY_KEY");
     assert_eq!(merged_same.rclone_targets[0].password, "INERT_RCLONE_PASS");
     assert_eq!(merged_same.alist_targets[0].token, "INERT_ALIST_TOKEN");
@@ -1852,6 +1901,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
     let mut changed_origin = redact_config(stored.clone());
     changed_origin.wechat.proxy_url = "https://attacker.example".into(); // host change
     changed_origin.custom_notify.url = "https://notify.local/v1".into(); // scheme change
+    changed_origin.moviepilot.host = "http://moviepilot.local:3000".into(); // port change
     changed_origin.emby_servers[0].host = "http://emby.local:8096".into(); // port change
     changed_origin.rclone_targets[0].host = "http://rclone.local:443/rc".into(); // scheme change
     changed_origin.alist_targets[0].host = "http://attacker.example:5244".into(); // host change
@@ -1876,6 +1926,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
             .unwrap(),
         "strmflow"
     );
+    assert!(merged_changed.moviepilot.api_key.is_empty());
     assert!(merged_changed.emby_servers[0].api_key.is_empty());
     assert!(merged_changed.rclone_targets[0].password.is_empty());
     assert!(merged_changed.alist_targets[0].token.is_empty());
@@ -1895,11 +1946,30 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
         "plain"
     );
 
+    // MoviePilot scheme and host changes must also clear the stored api_key
+    for mismatched_mp_host in [
+        "https://moviepilot.local:80",
+        "http://attacker.example:80",
+        "http://moviepilot.local:3000",
+    ] {
+        let mut mp_changed = redact_config(stored.clone());
+        mp_changed.moviepilot.host = mismatched_mp_host.into();
+        let merged_mp = merge_preserved_config_secrets(mp_changed, &stored);
+        assert!(
+            merged_mp.moviepilot.api_key.is_empty(),
+            "mismatched MoviePilot host {} must clear stored api_key",
+            mismatched_mp_host
+        );
+    }
+
     // 3. Explicit new secret supplied alongside origin change is kept
     let mut rotated = redact_config(stored.clone());
+    rotated.moviepilot.host = "https://new-mp.local:3000".into();
+    rotated.moviepilot.api_key = "NEW_MOVIEPILOT_KEY".into();
     rotated.emby_servers[0].host = "http://new-emby.local:8096".into();
     rotated.emby_servers[0].api_key = "NEW_EMBY_KEY".into();
     let merged_rotated = merge_preserved_config_secrets(rotated, &stored);
+    assert_eq!(merged_rotated.moviepilot.api_key, "NEW_MOVIEPILOT_KEY");
     assert_eq!(merged_rotated.emby_servers[0].api_key, "NEW_EMBY_KEY");
 }
 
@@ -2260,7 +2330,7 @@ async fn test_put_config_legacy_partial_backup_preserves_secrets() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/config")
+                .uri("/api/config?restore=true")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, "Bearer existing-api-token-999")
                 .body(Body::from(legacy_backup.to_string()))
@@ -2510,6 +2580,1262 @@ async fn test_brand_icon_normalization_and_auth_status_exposure() {
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["brand_icon"], "monochrome-loop");
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_preserves_file_manager_roots_from_fm_api_and_restore_updates_them() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let media_tmp = tempfile::tempdir().expect("media tempdir");
+    let custom_root = media_tmp.path().join("movies");
+    let restored_root = media_tmp.path().join("restored");
+    std::fs::create_dir_all(&custom_root).unwrap();
+    std::fs::create_dir_all(&restored_root).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.auth.enabled = true;
+    init_cfg.auth.api_token = "fm-roots-guard-token".into();
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    let app = build_router(state.clone());
+
+    let mut stale_settings_cfg = redact_config(init_cfg.clone());
+    stale_settings_cfg.google.qps_limit = 6.5;
+    assert!(stale_settings_cfg.file_manager_roots.is_empty());
+
+    // Add a FileManager root out of band via POST /api/fm/roots
+    let add_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/fm/roots")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(
+                    json!({
+                        "name": "Movies",
+                        "path": custom_root.to_string_lossy()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_resp.status(), StatusCode::OK);
+    let added_body = axum::body::to_bytes(add_resp.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let added_root: FileManagerRoot = serde_json::from_slice(&added_body).unwrap();
+    assert_eq!(added_root.name, "Movies");
+
+    // Submitting a stale AppConfig snapshot must preserve the newly added root in SQLite and HTTP 200
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(
+                    serde_json::to_string(&stale_settings_cfg).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let save_body = axum::body::to_bytes(save_resp.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let save_cfg_resp: AppConfig = serde_json::from_slice(&save_body).unwrap();
+    assert_eq!(save_cfg_resp.google.qps_limit, 6.5);
+    assert_eq!(save_cfg_resp.file_manager_roots.len(), 1);
+    assert_eq!(save_cfg_resp.file_manager_roots[0].id, added_root.id);
+
+    let after_save = state.coord.db.load_config().unwrap();
+    assert_eq!(after_save.file_manager_roots.len(), 1);
+    assert_eq!(after_save.file_manager_roots[0].id, added_root.id);
+
+    // Deleting the root via DELETE /api/fm/roots/:id must not be undone by a stale PUT /api/config
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/fm/roots/{}", added_root.id))
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+
+    // Replacing the removed directory with a regular file makes it a broken root on disk;
+    // a stale PUT /api/config (!restore) must skip FS validation and succeed
+    std::fs::remove_dir_all(&custom_root).unwrap();
+    std::fs::write(&custom_root, b"not-a-directory").unwrap();
+
+    let mut stale_with_deleted_root = save_cfg_resp.clone();
+    stale_with_deleted_root.google.qps_limit = 7.0;
+    let save_after_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(
+                    serde_json::to_string(&stale_with_deleted_root).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_after_del.status(), StatusCode::OK);
+    let after_del_save = state.coord.db.load_config().unwrap();
+    assert_eq!(after_del_save.google.qps_limit, 7.0);
+    assert!(after_del_save.file_manager_roots.is_empty());
+
+    // Restoring a missing root via ?restore=true must still validate on disk and return 400
+    let broken_restore_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(
+                    serde_json::to_string(&stale_with_deleted_root).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(broken_restore_resp.status(), StatusCode::BAD_REQUEST);
+
+    // Explicit backup restore (?restore=true) still replaces file_manager_roots
+    let mut restore_cfg = redact_config(after_del_save);
+    restore_cfg.file_manager_roots.push(FileManagerRoot {
+        id: "fmroot-restored".into(),
+        name: "Restored".into(),
+        path: restored_root.to_string_lossy().to_string(),
+    });
+    let restore_resp = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(serde_json::to_string(&restore_cfg).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+    let after_restore = state.coord.db.load_config().unwrap();
+    assert_eq!(after_restore.file_manager_roots.len(), 1);
+    assert_eq!(after_restore.file_manager_roots[0].id, "fmroot-restored");
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[test]
+fn test_validate_app_config_checks_moviepilot_host_and_timeout_bounds() {
+    let base = AppConfig::default();
+    assert!(validate_app_config(&base).is_ok());
+
+    let mut valid_cfg = base.clone();
+    valid_cfg.moviepilot.host = "HTTPS://mp.example.com:3000/sub".into();
+    valid_cfg.moviepilot.timeout_seconds = 1;
+    assert!(validate_app_config(&valid_cfg).is_ok());
+
+    valid_cfg.moviepilot.timeout_seconds = 15;
+    assert!(validate_app_config(&valid_cfg).is_ok());
+
+    let mut bad_scheme = base.clone();
+    bad_scheme.moviepilot.host = "ftp://mp.example.com:3000".into();
+    let err = validate_app_config(&bad_scheme).unwrap_err();
+    assert!(err.contains("moviepilot.host"), "unexpected err: {}", err);
+
+    let mut missing_host = base.clone();
+    missing_host.moviepilot.host = "http://".into();
+    let err = validate_app_config(&missing_host).unwrap_err();
+    assert!(err.contains("moviepilot.host"), "unexpected err: {}", err);
+
+    let mut zero_timeout = base.clone();
+    zero_timeout.moviepilot.timeout_seconds = 0;
+    let err = validate_app_config(&zero_timeout).unwrap_err();
+    assert!(
+        err.contains("moviepilot.timeout_seconds"),
+        "unexpected err: {}",
+        err
+    );
+
+    let mut high_timeout = base;
+    high_timeout.moviepilot.timeout_seconds = 16;
+    let err = validate_app_config(&high_timeout).unwrap_err();
+    assert!(
+        err.contains("moviepilot.timeout_seconds"),
+        "unexpected err: {}",
+        err
+    );
+}
+
+#[test]
+fn test_validate_app_config_rejects_empty_and_whitespace_auth_username() {
+    let base = AppConfig::default();
+
+    for enabled in [true, false] {
+        for bad_username in ["", "   ", "\t\n "] {
+            let mut cfg = base.clone();
+            cfg.auth.enabled = enabled;
+            cfg.auth.username = bad_username.to_string();
+            let err = validate_app_config(&cfg).unwrap_err();
+            assert!(
+                err.contains("auth.username"),
+                "expected auth.username error for enabled={}, username={:?}, got: {}",
+                enabled,
+                bad_username,
+                err
+            );
+        }
+    }
+
+    let mut valid_cfg = base;
+    valid_cfg.auth.username = "ops_admin".to_string();
+    assert!(validate_app_config(&valid_cfg).is_ok());
+}
+
+#[test]
+fn test_prepare_preserved_config_secrets_trims_username_before_rotation_check() {
+    let mut existing = AppConfig::default();
+    existing.auth.username = "admin".to_string();
+    existing.auth.api_token = "tok-stable-123".to_string();
+
+    let mut padded_same = redact_config(existing.clone());
+    padded_same.auth.username = "  admin \t ".to_string();
+    let merged_same = merge_preserved_config_secrets(padded_same, &existing);
+    assert_eq!(merged_same.auth.username, "admin");
+    assert_eq!(merged_same.auth.api_token, "tok-stable-123");
+
+    let mut padded_renamed = redact_config(existing.clone());
+    padded_renamed.auth.username = "  ops_admin  ".to_string();
+    let merged_renamed = merge_preserved_config_secrets(padded_renamed, &existing);
+    assert_eq!(merged_renamed.auth.username, "ops_admin");
+    assert_ne!(merged_renamed.auth.api_token, "tok-stable-123");
+    assert!(!merged_renamed.auth.api_token.trim().is_empty());
+}
+
+#[tokio::test]
+async fn test_http_put_config_and_restore_validate_and_trim_auth_username() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = true;
+    init_cfg.auth.username = "admin".to_string();
+    init_cfg.auth.api_token = "tok-username-guard".to_string();
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    let now = Utc::now();
+    state.auth_sessions.lock().insert(
+        "sess-active".to_string(),
+        AuthSession {
+            auth_fingerprint: [0u8; 32],
+            created_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        },
+    );
+    let app = build_router(state.clone());
+
+    for uri in ["/api/config", "/api/config?restore=true"] {
+        for bad_username in ["", "   "] {
+            let mut bad_cfg = redact_config(init_cfg.clone());
+            bad_cfg.auth.username = bad_username.to_string();
+            let req = Request::builder()
+                .method("PUT")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer tok-username-guard")
+                .body(Body::from(serde_json::to_vec(&bad_cfg).unwrap()))
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "expected 400 for {} with username {:?}",
+                uri,
+                bad_username
+            );
+        }
+    }
+
+    let after_rejected = state.coord.db.load_config().unwrap();
+    assert_eq!(after_rejected.auth.username, "admin");
+    assert_eq!(after_rejected.auth.api_token, "tok-username-guard");
+    assert!(state.auth_sessions.lock().contains_key("sess-active"));
+
+    // Backup JSON omitting auth.username relies on serde default "admin".
+    let mut backup_value = serde_json::to_value(redact_config(init_cfg.clone())).unwrap();
+    backup_value["auth"]
+        .as_object_mut()
+        .unwrap()
+        .remove("username");
+    let restore_req = Request::builder()
+        .method("PUT")
+        .uri("/api/config?restore=true")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer tok-username-guard")
+        .body(Body::from(serde_json::to_vec(&backup_value).unwrap()))
+        .unwrap();
+    let restore_resp = app.clone().oneshot(restore_req).await.unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+    let after_restore = state.coord.db.load_config().unwrap();
+    assert_eq!(after_restore.auth.username, "admin");
+    assert_eq!(after_restore.auth.api_token, "tok-username-guard");
+
+    // Whitespace padding around the existing username trims without rotating token or sessions.
+    let mut padded_same = redact_config(after_restore);
+    padded_same.auth.username = "  admin  ".to_string();
+    let padded_req = Request::builder()
+        .method("PUT")
+        .uri("/api/config")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer tok-username-guard")
+        .body(Body::from(serde_json::to_vec(&padded_same).unwrap()))
+        .unwrap();
+    let padded_resp = app.clone().oneshot(padded_req).await.unwrap();
+    assert_eq!(padded_resp.status(), StatusCode::OK);
+    let after_padded = state.coord.db.load_config().unwrap();
+    assert_eq!(after_padded.auth.username, "admin");
+    assert_eq!(after_padded.auth.api_token, "tok-username-guard");
+    assert!(state.auth_sessions.lock().contains_key("sess-active"));
+
+    // A genuine rename trims whitespace, rotates api_token, and invalidates active sessions.
+    let mut renamed = redact_config(after_padded);
+    renamed.auth.username = "  ops_admin  ".to_string();
+    let rename_req = Request::builder()
+        .method("PUT")
+        .uri("/api/config")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer tok-username-guard")
+        .body(Body::from(serde_json::to_vec(&renamed).unwrap()))
+        .unwrap();
+    let rename_resp = app.oneshot(rename_req).await.unwrap();
+    assert_eq!(rename_resp.status(), StatusCode::OK);
+    let after_rename = state.coord.db.load_config().unwrap();
+    assert_eq!(after_rename.auth.username, "ops_admin");
+    assert_ne!(after_rename.auth.api_token, "tok-username-guard");
+    assert!(state.auth_sessions.lock().is_empty());
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_domain_restriction_validation_list_delay_and_legacy_ssl() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.google.list_delay_ms = 320;
+    init_cfg.server.ssl_enabled = true;
+    init_cfg.server.ssl_cert_path = "/legacy/cert.pem".to_string();
+    init_cfg.server.ssl_key_path = "/legacy/key.pem".to_string();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    // SyncCoordinator::new loads google.list_delay_ms into GoogleDriveHub at startup.
+    assert_eq!(state.coord.gdrive.list_delay_ms(), 320);
+
+    // Enabling restrict_to_domain without public_url returns 400 Bad Request.
+    let mut missing_url = init_cfg.clone();
+    missing_url.server.restrict_to_domain = true;
+    missing_url.server.public_url = "   ".to_string();
+    let err = put_config(State(state.clone()), Json(missing_url))
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+    // Invalid public_url with restrict_to_domain enabled also returns 400.
+    let mut invalid_url = init_cfg.clone();
+    invalid_url.server.restrict_to_domain = true;
+    invalid_url.server.public_url = "not-a-url".to_string();
+    let err = put_config(State(state.clone()), Json(invalid_url))
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+    // Valid public_url + updated list_delay_ms succeeds and updates live GoogleDriveHub delay.
+    let mut valid_cfg = init_cfg.clone();
+    valid_cfg.server.restrict_to_domain = true;
+    valid_cfg.server.public_url = "https://panel.example.com".to_string();
+    valid_cfg.google.list_delay_ms = 450;
+    let Json(saved) = put_config(State(state.clone()), Json(valid_cfg))
+        .await
+        .unwrap();
+    assert!(saved.server.restrict_to_domain);
+    assert_eq!(saved.google.list_delay_ms, 450);
+    assert!(saved.server.ssl_enabled);
+    assert_eq!(saved.server.ssl_cert_path, "/legacy/cert.pem");
+    assert_eq!(saved.server.ssl_key_path, "/legacy/key.pem");
+    assert_eq!(state.coord.gdrive.list_delay_ms(), 450);
+
+    // Legacy JSON omitting or containing ssl_* fields deserializes cleanly via #[serde(default)].
+    let mut stripped = serde_json::to_value(&saved).unwrap();
+    let server_obj = stripped["server"].as_object_mut().unwrap();
+    server_obj.remove("ssl_enabled");
+    server_obj.remove("ssl_cert_path");
+    server_obj.remove("ssl_key_path");
+    let parsed: AppConfig = serde_json::from_value(stripped).unwrap();
+    assert!(!parsed.server.ssl_enabled);
+    assert!(parsed.server.ssl_cert_path.is_empty());
+    assert!(parsed.server.ssl_key_path.is_empty());
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_db_failure_isolates_live_gdrive_and_dispatcher_policies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    init_cfg.strm_defaults.default_strm_output_root.clear();
+    init_cfg.google.proxy_url.clear();
+    init_cfg.google.qps_limit = 4.0;
+    init_cfg.google.list_delay_ms = 250;
+    init_cfg.server.block_private_outbound = false;
+    init_cfg.server.outbound_allowlist.clear();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    let pre_proxy = state.coord.gdrive.current_proxy_url();
+    let pre_qps = state.coord.gdrive.current_qps_limit();
+    let pre_list_delay = state.coord.gdrive.list_delay_ms();
+    let pre_gdrive_policy = state.coord.gdrive.current_outbound_policy();
+    let pre_dispatcher_policy = state.coord.dispatcher.current_outbound_policy();
+
+    // Corrupt app_kv without invalidating config_cache so load_config succeeds while update_config fails.
+    state
+        .coord
+        .db
+        .corrupt_kv_row_without_cache_for_test("config", "{not valid json")
+        .unwrap();
+
+    let mut next_cfg = redact_config(init_cfg);
+    next_cfg.google.proxy_url = "http://proxy.example.com:8080".to_string();
+    next_cfg.google.qps_limit = 12.0;
+    next_cfg.google.list_delay_ms = 600;
+    next_cfg.server.block_private_outbound = true;
+    next_cfg.server.outbound_allowlist = vec!["10.0.0.0/8".to_string()];
+
+    let err = put_config(State(state.clone()), Json(next_cfg))
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+    assert_eq!(state.coord.gdrive.current_proxy_url(), pre_proxy);
+    assert_eq!(state.coord.gdrive.current_qps_limit(), pre_qps);
+    assert_eq!(state.coord.gdrive.list_delay_ms(), pre_list_delay);
+    assert_eq!(
+        state.coord.gdrive.current_outbound_policy(),
+        pre_gdrive_policy
+    );
+    assert_eq!(
+        state.coord.dispatcher.current_outbound_policy(),
+        pre_dispatcher_policy
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_preserves_concurrent_set_log_level_during_blocking_fs_validation() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_tmp = tempfile::tempdir().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_root");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    init_cfg.logging.log_level = "info".to_string();
+    init_cfg.server.debounce_seconds = 5;
+    init_cfg.strm_defaults.default_strm_output_root.clear();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    let app = build_router(state.clone());
+
+    // Hold all blocking_fs_semaphore permits so put_config pauses after loading its snapshot.
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    let mut put_payload = redact_config(init_cfg);
+    put_payload.server.debounce_seconds = 42;
+    put_payload.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+
+    let state_for_put = state.clone();
+    let put_handle =
+        tokio::spawn(async move { put_config(State(state_for_put), Json(put_payload)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !put_handle.is_finished(),
+        "put_config should wait on blocking_fs_semaphore before committing"
+    );
+
+    let log_level_req = Request::builder()
+        .method("PUT")
+        .uri("/api/logs/level")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "level": "debug" })).unwrap(),
+        ))
+        .unwrap();
+    let log_level_resp = app.oneshot(log_level_req).await.unwrap();
+    assert_eq!(log_level_resp.status(), StatusCode::OK);
+    assert_eq!(
+        state.coord.effective_log_level_info(),
+        ("debug".to_string(), "debug".to_string(), false)
+    );
+
+    drop(held_permits);
+    let Json(saved_resp) = put_handle.await.unwrap().unwrap();
+    assert_eq!(saved_resp.server.debounce_seconds, 42);
+    assert_eq!(saved_resp.logging.log_level, "debug");
+
+    let cached = state.coord.db.load_config().unwrap();
+    assert_eq!(cached.server.debounce_seconds, 42);
+    assert_eq!(cached.logging.log_level, "debug");
+
+    let persisted = state.coord.db.reload_config().await.unwrap();
+    assert_eq!(persisted.server.debounce_seconds, 42);
+    assert_eq!(persisted.logging.log_level, "debug");
+    assert_eq!(
+        state.coord.effective_log_level_info(),
+        ("debug".to_string(), "debug".to_string(), false)
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_concurrent_non_overlapping_saves_merge_and_preserve_rotated_secrets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_tmp = tempfile::tempdir().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_merge");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    init_cfg.strm_defaults.default_strm_output_root.clear();
+    init_cfg.server.debounce_seconds = 5;
+    init_cfg.server.fallback_poll_minutes = 15;
+    init_cfg.server.block_private_outbound = false;
+    init_cfg.server.outbound_allowlist.clear();
+    init_cfg.google.qps_limit = 4.0;
+    init_cfg.google.list_delay_ms = 250;
+    init_cfg.telegram.bot_token = "old-tg-token".to_string();
+    init_cfg.emby_servers = vec![EmbyServerConfig {
+        id: "emby-1".to_string(),
+        name: "Main Emby".to_string(),
+        enabled: true,
+        host: "http://127.0.0.1:8096".to_string(),
+        public_host: String::new(),
+        api_key: "old-emby-key".to_string(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: Vec::new(),
+    }];
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    // Request A pauses during blocking FS validation while editing debounce, list_delay_ms, and emby_servers[0].name.
+    let mut req_a_cfg = redact_config(init_cfg.clone());
+    req_a_cfg.server.debounce_seconds = 19;
+    req_a_cfg.google.list_delay_ms = 500;
+    req_a_cfg.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+    req_a_cfg.emby_servers[0].name = "Main Emby Renamed".to_string();
+
+    let state_a = state.clone();
+    let handle_a = tokio::spawn(async move { put_config(State(state_a), Json(req_a_cfg)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!handle_a.is_finished());
+
+    // Request B skips blocking FS validation and commits non-overlapping edits plus rotated secrets.
+    let mut req_b_cfg = redact_config(init_cfg);
+    req_b_cfg.server.fallback_poll_minutes = 45;
+    req_b_cfg.server.block_private_outbound = true;
+    req_b_cfg.server.outbound_allowlist = vec!["10.1.0.0/16".to_string()];
+    req_b_cfg.google.qps_limit = 9.0;
+    req_b_cfg.telegram.bot_token = "rotated-tg-token".to_string();
+    req_b_cfg.emby_servers[0].api_key = "rotated-emby-key".to_string();
+
+    let Json(saved_b) = put_config(State(state.clone()), Json(req_b_cfg))
+        .await
+        .unwrap();
+    assert_eq!(saved_b.server.fallback_poll_minutes, 45);
+    assert!(saved_b.server.block_private_outbound);
+
+    drop(held_permits);
+    let Json(saved_a) = handle_a.await.unwrap().unwrap();
+    assert_eq!(saved_a.server.debounce_seconds, 19);
+    assert_eq!(saved_a.server.fallback_poll_minutes, 45);
+    assert_eq!(saved_a.google.list_delay_ms, 500);
+    assert_eq!(saved_a.google.qps_limit, 9.0);
+    assert!(saved_a.server.block_private_outbound);
+    assert_eq!(saved_a.emby_servers[0].name, "Main Emby Renamed");
+
+    let persisted = state.coord.db.reload_config().await.unwrap();
+    assert_eq!(persisted.server.debounce_seconds, 19);
+    assert_eq!(persisted.server.fallback_poll_minutes, 45);
+    assert_eq!(persisted.google.list_delay_ms, 500);
+    assert_eq!(persisted.google.qps_limit, 9.0);
+    assert!(persisted.server.block_private_outbound);
+    assert_eq!(
+        persisted.server.outbound_allowlist,
+        vec!["10.1.0.0/16".to_string()]
+    );
+    assert_eq!(persisted.telegram.bot_token, "rotated-tg-token");
+    assert_eq!(persisted.emby_servers[0].name, "Main Emby Renamed");
+    assert_eq!(persisted.emby_servers[0].api_key, "rotated-emby-key");
+
+    let expected_policy =
+        crate::outbound::OutboundPolicy::from_config_and_env(true, &["10.1.0.0/16".to_string()]);
+    assert_eq!(state.coord.gdrive.current_qps_limit(), 9.0);
+    assert_eq!(state.coord.gdrive.list_delay_ms(), 500);
+    assert_eq!(
+        state.coord.gdrive.current_outbound_policy(),
+        expected_policy
+    );
+    assert_eq!(
+        state.coord.dispatcher.current_outbound_policy(),
+        expected_policy
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_commit_sequence_guard_prevents_stale_runtime_policy_overwrite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    let newer_gdrive = state
+        .coord
+        .gdrive
+        .prepare_reconfigure("", 12.0, true, &["10.2.0.0/16".to_string()])
+        .unwrap();
+    let mut newer_logging = init_cfg.logging.clone();
+    newer_logging.log_level = "debug".to_string();
+    assert!(state.coord.apply_committed_runtime_policies(
+        2,
+        Some(newer_gdrive),
+        700,
+        true,
+        &["10.2.0.0/16".to_string()],
+        newer_logging,
+        Err("disabled".to_string()),
+    ));
+
+    let stale_gdrive = state
+        .coord
+        .gdrive
+        .prepare_reconfigure("", 2.0, false, &[])
+        .unwrap();
+    let mut stale_logging = init_cfg.logging.clone();
+    stale_logging.log_level = "warn".to_string();
+    assert!(!state.coord.apply_committed_runtime_policies(
+        1,
+        Some(stale_gdrive),
+        100,
+        false,
+        &[],
+        stale_logging,
+        Err("disabled".to_string()),
+    ));
+
+    let expected_policy =
+        crate::outbound::OutboundPolicy::from_config_and_env(true, &["10.2.0.0/16".to_string()]);
+    assert_eq!(state.coord.gdrive.current_qps_limit(), 12.0);
+    assert_eq!(state.coord.gdrive.list_delay_ms(), 700);
+    assert_eq!(
+        state.coord.gdrive.current_outbound_policy(),
+        expected_policy
+    );
+    assert_eq!(
+        state.coord.dispatcher.current_outbound_policy(),
+        expected_policy
+    );
+    assert_eq!(
+        state.coord.effective_log_level_info(),
+        ("debug".to_string(), "debug".to_string(), false)
+    );
+
+    // A newer set_log_level commit survives an older full-config apply that has not yet run.
+    assert!(state.coord.apply_committed_log_level(4, "warn".to_string()));
+    assert!(!state
+        .coord
+        .apply_committed_log_level(3, "trace".to_string()));
+    let mid_gdrive = state
+        .coord
+        .gdrive
+        .prepare_reconfigure("", 15.0, false, &[])
+        .unwrap();
+    let mut mid_logging = init_cfg.logging.clone();
+    mid_logging.log_level = "info".to_string();
+    assert!(state.coord.apply_committed_runtime_policies(
+        3,
+        Some(mid_gdrive),
+        333,
+        false,
+        &[],
+        mid_logging,
+        Err("disabled".to_string()),
+    ));
+    assert_eq!(state.coord.gdrive.current_qps_limit(), 15.0);
+    assert_eq!(state.coord.gdrive.list_delay_ms(), 333);
+    assert_eq!(
+        state.coord.effective_log_level_info(),
+        ("warn".to_string(), "warn".to_string(), false)
+    );
+
+    // Passing None skips gdrive reconfiguration while still updating list_delay, dispatcher, and logging.
+    let mut none_gdrive_logging = init_cfg.logging.clone();
+    none_gdrive_logging.log_level = "error".to_string();
+    assert!(state.coord.apply_committed_runtime_policies(
+        5,
+        None,
+        444,
+        true,
+        &["10.3.0.0/16".to_string()],
+        none_gdrive_logging,
+        Err("disabled".to_string()),
+    ));
+    assert_eq!(state.coord.gdrive.current_qps_limit(), 15.0);
+    assert_eq!(
+        state.coord.gdrive.current_outbound_policy(),
+        crate::outbound::OutboundPolicy::from_config_and_env(false, &[])
+    );
+    assert_eq!(state.coord.gdrive.list_delay_ms(), 444);
+    assert_eq!(
+        state.coord.dispatcher.current_outbound_policy(),
+        crate::outbound::OutboundPolicy::from_config_and_env(true, &["10.3.0.0/16".to_string()])
+    );
+    assert_eq!(
+        state.coord.effective_log_level_info(),
+        ("error".to_string(), "error".to_string(), false)
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_concurrent_merge_invalid_state_returns_400_without_persisting_or_arming_grace(
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_tmp = tempfile::tempdir().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_merge_invalid");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    init_cfg.strm_defaults.default_strm_output_root.clear();
+    init_cfg.server.public_url = "https://panel.example.com".to_string();
+    init_cfg.server.restrict_to_domain = false;
+    init_cfg.server.gd_webhook_path = "/gd-hook-init".to_string();
+    init_cfg.server.gd_webhook_secret = "secret-init".to_string();
+    init_cfg.server.block_private_outbound = false;
+    init_cfg.google.proxy_url.clear();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    // Request A enables restrict_to_domain and changes gd_webhook_path against the snapshot with public_url set.
+    let mut req_a = redact_config(init_cfg.clone());
+    req_a.server.restrict_to_domain = true;
+    req_a.server.gd_webhook_path = "/gd-hook-a".to_string();
+    req_a.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+
+    let state_a = state.clone();
+    let handle_a = tokio::spawn(async move { put_config(State(state_a), Json(req_a)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!handle_a.is_finished());
+
+    // Request B clears public_url while restrict_to_domain is still false (valid on its own).
+    let mut req_b = redact_config(init_cfg.clone());
+    req_b.server.public_url.clear();
+    let _ = put_config(State(state.clone()), Json(req_b)).await.unwrap();
+    // Clear webhook grace recorded by Request B so we can assert Request A does not arm grace on rejection.
+    *state.webhook_grace.lock() = WebhookGraceState::default();
+
+    drop(held_permits);
+    let err = handle_a.await.unwrap().unwrap_err();
+    assert_eq!(
+        err.0,
+        StatusCode::BAD_REQUEST,
+        "invalid merged config must return HTTP 400 instead of 500"
+    );
+
+    let persisted = state.coord.db.reload_config().await.unwrap();
+    assert!(!persisted.server.restrict_to_domain);
+    assert!(persisted.server.public_url.is_empty());
+    assert_eq!(persisted.server.gd_webhook_path, "/gd-hook-init");
+    assert!(
+        !state
+            .webhook_grace
+            .lock()
+            .matches_grace_path("/gd-hook-init"),
+        "rejected merged config must not arm webhook_grace"
+    );
+
+    // Concurrent merge of block_private_outbound=true + private proxy_url must also return HTTP 400.
+    let held_permits_2 = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+    let base_after_b = state.coord.db.load_config().unwrap();
+    let mut req_proxy = redact_config(base_after_b.clone());
+    req_proxy.google.proxy_url = "http://127.0.0.1:7890".to_string();
+    req_proxy.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+
+    let state_proxy = state.clone();
+    let handle_proxy =
+        tokio::spawn(async move { put_config(State(state_proxy), Json(req_proxy)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!handle_proxy.is_finished());
+
+    let mut req_strict = redact_config(base_after_b);
+    req_strict.server.block_private_outbound = true;
+    let _ = put_config(State(state.clone()), Json(req_strict))
+        .await
+        .unwrap();
+
+    drop(held_permits_2);
+    let proxy_err = handle_proxy.await.unwrap().unwrap_err();
+    assert_eq!(
+        proxy_err.0,
+        StatusCode::BAD_REQUEST,
+        "merged private proxy under strict outbound policy must return HTTP 400"
+    );
+    let persisted_2 = state.coord.db.reload_config().await.unwrap();
+    assert!(persisted_2.server.block_private_outbound);
+    assert!(persisted_2.google.proxy_url.is_empty());
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_origin_change_preserves_explicitly_resubmitted_secrets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    init_cfg.strm_defaults.default_strm_output_root.clear();
+    init_cfg.telegram.api_base_url = "https://tg-a.example.com".to_string();
+    init_cfg.telegram.bot_token = "tg-secret-same".to_string();
+    init_cfg.wechat.proxy_url = "https://wc-a.example.com".to_string();
+    init_cfg.wechat.appsecret = "wc-appsecret-same".to_string();
+    init_cfg.wechat.bot_webhook_key = "wc-botkey-same".to_string();
+    init_cfg.moviepilot.host = "https://mp-a.example.com".to_string();
+    init_cfg.moviepilot.api_key = "mp-key-same".to_string();
+    init_cfg.update.watchtower_url = "https://wt-a.example.com".to_string();
+    init_cfg.update.watchtower_token = "wt-token-same".to_string();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    // Changing origin while explicitly re-submitting the same secret must preserve all five secrets.
+    let mut resubmit = init_cfg.clone();
+    resubmit.telegram.api_base_url = "https://tg-b.example.com".to_string();
+    resubmit.wechat.proxy_url = "https://wc-b.example.com".to_string();
+    resubmit.moviepilot.host = "https://mp-b.example.com".to_string();
+    resubmit.update.watchtower_url = "https://wt-b.example.com".to_string();
+
+    let _ = put_config(State(state.clone()), Json(resubmit))
+        .await
+        .unwrap();
+    let persisted = state.coord.db.reload_config().await.unwrap();
+    assert_eq!(persisted.telegram.api_base_url, "https://tg-b.example.com");
+    assert_eq!(persisted.telegram.bot_token, "tg-secret-same");
+    assert_eq!(persisted.wechat.proxy_url, "https://wc-b.example.com");
+    assert_eq!(persisted.wechat.appsecret, "wc-appsecret-same");
+    assert_eq!(persisted.wechat.bot_webhook_key, "wc-botkey-same");
+    assert_eq!(persisted.moviepilot.host, "https://mp-b.example.com");
+    assert_eq!(persisted.moviepilot.api_key, "mp-key-same");
+    assert_eq!(persisted.update.watchtower_url, "https://wt-b.example.com");
+    assert_eq!(persisted.update.watchtower_token, "wt-token-same");
+
+    // Changing origin with redacted (blank) secrets must still clear them.
+    let mut blank_origin_change = redact_config(persisted);
+    blank_origin_change.telegram.api_base_url = "https://tg-c.example.com".to_string();
+    blank_origin_change.wechat.proxy_url = "https://wc-c.example.com".to_string();
+    blank_origin_change.moviepilot.host = "https://mp-c.example.com".to_string();
+    blank_origin_change.update.watchtower_url = "https://wt-c.example.com".to_string();
+
+    let _ = put_config(State(state.clone()), Json(blank_origin_change))
+        .await
+        .unwrap();
+    let cleared = state.coord.db.reload_config().await.unwrap();
+    assert!(cleared.telegram.bot_token.is_empty());
+    assert!(cleared.wechat.appsecret.is_empty());
+    assert!(cleared.wechat.bot_webhook_key.is_empty());
+    assert!(cleared.moviepilot.api_key.is_empty());
+    assert!(cleared.update.watchtower_token.is_empty());
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_post_commit_diverged_log_dir_revalidates_off_worker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_tmp = tempfile::tempdir().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_post_log");
+    let log_dir_b = strm_tmp.path().join("logs_b");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&log_dir_b).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.logging.log_dir.clear();
+    init_cfg.strm_defaults.default_strm_output_root.clear();
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    let mut req_a = redact_config(init_cfg.clone());
+    req_a.server.debounce_seconds = 33;
+    req_a.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+    let state_a = state.clone();
+    let handle_a = tokio::spawn(async move { put_config(State(state_a), Json(req_a)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!handle_a.is_finished());
+
+    // Update logging.log_dir directly via DB to simulate a concurrent commit completing before Request A.
+    let log_dir_b_str = log_dir_b.to_string_lossy().to_string();
+    let log_dir_for_db = log_dir_b_str.clone();
+    state
+        .coord
+        .db
+        .update_config(move |live| {
+            live.logging.log_dir = log_dir_for_db;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    drop(held_permits);
+    let Json(saved_a) = handle_a.await.unwrap().unwrap();
+    assert_eq!(saved_a.server.debounce_seconds, 33);
+    assert_eq!(saved_a.logging.log_dir, log_dir_b_str);
+    assert_eq!(state.coord.logging_config().log_dir, log_dir_b_str);
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_rejects_deleting_referenced_mount_check_and_allows_restore() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+    let strm_tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_mount_integrity");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut init_cfg = db.load_config().unwrap();
+    init_cfg.mount_checks = vec![
+        CloudStatusRule {
+            id: "mc-bound".into(),
+            name: "GD 主挂载".into(),
+            enabled: true,
+            sign_file: String::new(),
+            sign_file_url: String::new(),
+        },
+        CloudStatusRule {
+            id: "mc-unbound".into(),
+            name: "备用挂载".into(),
+            enabled: true,
+            sign_file: String::new(),
+            sign_file_url: String::new(),
+        },
+    ];
+    db.save_config(&init_cfg).await.unwrap();
+
+    let mut task_a = sample_valid_sync_task(&strm_dir);
+    task_a.id = "task-bound-a".into();
+    task_a.name = "电影库同步".into();
+    task_a.mount_check_group_id = "mc-bound".into();
+    db.upsert_task(&task_a).await.unwrap();
+
+    let mut task_b = sample_valid_sync_task(&strm_dir);
+    task_b.id = "task-bound-b".into();
+    task_b.name = "剧集库同步".into();
+    task_b.mount_check_group_id = "mc-bound".into();
+    db.upsert_task(&task_b).await.unwrap();
+
+    // Legacy task referencing an already-missing rule should not block unrelated updates.
+    let mut legacy_task = sample_valid_sync_task(&strm_dir);
+    legacy_task.id = "task-legacy-missing".into();
+    legacy_task.name = "历史遗留任务".into();
+    legacy_task.mount_check_group_id = "mc-deleted-long-ago".into();
+    db.upsert_task(&legacy_task).await.unwrap();
+
+    // Non-restore PUT removing a referenced rule returns 409 with bound task names.
+    let mut remove_bound_cfg = redact_config(init_cfg.clone());
+    remove_bound_cfg.mount_checks.retain(|r| r.id != "mc-bound");
+    let conflict_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    serde_json::to_string(&remove_bound_cfg).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+    let conflict_body = read_json_body(conflict_resp).await;
+    let err_msg = conflict_body["error"].as_str().unwrap_or_default();
+    assert!(
+        err_msg.contains("电影库同步") && err_msg.contains("剧集库同步"),
+        "expected bound task names in 409 error, got: {}",
+        err_msg
+    );
+    assert!(
+        db.load_config()
+            .unwrap()
+            .mount_checks
+            .iter()
+            .any(|r| r.id == "mc-bound"),
+        "bound mount check rule must remain persisted after 409"
+    );
+
+    // Removing an unbound rule succeeds even when a legacy task has a dangling rule ID.
+    let mut remove_unbound_cfg = redact_config(init_cfg.clone());
+    remove_unbound_cfg
+        .mount_checks
+        .retain(|r| r.id != "mc-unbound");
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    serde_json::to_string(&remove_unbound_cfg).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let after_unbound = db.load_config().unwrap();
+    assert_eq!(after_unbound.mount_checks.len(), 1);
+    assert_eq!(after_unbound.mount_checks[0].id, "mc-bound");
+
+    // Restore query bypasses the deletion guard so backup restoration keeps working.
+    let mut restore_cfg = redact_config(after_unbound);
+    restore_cfg.mount_checks.clear();
+    let restore_resp = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&restore_cfg).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+    assert!(db.load_config().unwrap().mount_checks.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_put_config_rechecks_live_tasks_under_writer_sem_for_mount_check_races() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_tmp = tempfile::tempdir().unwrap();
+    let strm_dir = strm_tmp.path().join("strm_mount_race");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = false;
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.strm_defaults.default_strm_output_root = strm_dir.to_string_lossy().to_string();
+    init_cfg.mount_checks = vec![CloudStatusRule {
+        id: "mc-1".into(),
+        name: "主挂载".into(),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: String::new(),
+    }];
+
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+
+    // Pause PUT /api/config in blocking FS validation while a task concurrently binds to mc-1.
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    let mut delete_mc1_cfg = redact_config(init_cfg.clone());
+    delete_mc1_cfg.mount_checks.clear();
+    let state_del = state.clone();
+    let del_handle =
+        tokio::spawn(async move { put_config(State(state_del), Json(delete_mc1_cfg)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!del_handle.is_finished());
+
+    let mut task_t1 = sample_valid_sync_task(&strm_dir);
+    task_t1.id = "task-race-1".into();
+    task_t1.name = "并发绑定任务T1".into();
+    task_t1.mount_check_group_id = "mc-1".into();
+    state.coord.db.upsert_task(&task_t1).await.unwrap();
+
+    drop(held_permits);
+    let del_err = del_handle.await.unwrap().unwrap_err();
+    assert_eq!(del_err.0, StatusCode::CONFLICT);
+    let del_msg = del_err.1 .0["error"].as_str().unwrap_or_default();
+    assert!(
+        del_msg.contains("并发绑定任务T1"),
+        "expected bound task name in 409 error, got: {}",
+        del_msg
+    );
+    assert!(
+        state
+            .coord
+            .db
+            .load_config()
+            .unwrap()
+            .mount_checks
+            .iter()
+            .any(|r| r.id == "mc-1"),
+        "mc-1 must remain persisted after concurrent bind conflict"
+    );
+
+    // Pause PUT /api/config editing mc-1 while a concurrent commit adds mc-2 and binds T2.
+    let held_permits = state
+        .blocking_fs_semaphore
+        .clone()
+        .acquire_many_owned(BLOCKING_FS_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    let mut edit_mc1_cfg = redact_config(state.coord.db.load_config().unwrap());
+    edit_mc1_cfg.mount_checks[0].name = "主挂载已改名".into();
+    let state_edit = state.clone();
+    let edit_handle =
+        tokio::spawn(async move { put_config(State(state_edit), Json(edit_mc1_cfg)).await });
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!edit_handle.is_finished());
+
+    state
+        .coord
+        .db
+        .update_config(|live| {
+            live.mount_checks.push(CloudStatusRule {
+                id: "mc-2".into(),
+                name: "新增挂载".into(),
+                enabled: true,
+                sign_file: String::new(),
+                sign_file_url: String::new(),
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut task_t2 = sample_valid_sync_task(&strm_dir);
+    task_t2.id = "task-race-2".into();
+    task_t2.name = "并发新增绑定任务T2".into();
+    task_t2.mount_check_group_id = "mc-2".into();
+    state.coord.db.upsert_task(&task_t2).await.unwrap();
+
+    drop(held_permits);
+    let edit_err = edit_handle.await.unwrap().unwrap_err();
+    assert_eq!(edit_err.0, StatusCode::CONFLICT);
+    let edit_msg = edit_err.1 .0["error"].as_str().unwrap_or_default();
+    assert!(
+        edit_msg.contains("并发新增绑定任务T2"),
+        "expected concurrently bound task T2 in 409 error, got: {}",
+        edit_msg
+    );
+    assert!(
+        state
+            .coord
+            .db
+            .load_config()
+            .unwrap()
+            .mount_checks
+            .iter()
+            .any(|r| r.id == "mc-2"),
+        "mc-2 must not be dropped by merge_config_diff when bound to T2"
+    );
 
     state.coord.shutdown_log_writer().await;
 }

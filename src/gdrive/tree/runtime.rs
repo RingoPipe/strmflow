@@ -1,4 +1,4 @@
-use super::super::pool::{PoolBeginOutcome, MAX_RATE_LIMIT_FAILOVER_HITS};
+use super::super::pool::{PoolBeginOutcome, PoolSelectionOutcome, MAX_RATE_LIMIT_FAILOVER_HITS};
 use super::super::{
     AbortReason, GoogleDriveHub, PoolErrorKind, RampDecision, RampUpCalibrator, RequestAbortCtx,
 };
@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+const MAX_SHARD_REQUEUES: u8 = 3;
 
 struct ActiveWorkerGuard(Arc<AtomicUsize>, Arc<tokio::sync::Notify>);
 impl Drop for ActiveWorkerGuard {
@@ -201,6 +203,7 @@ impl ShardedPullRuntime {
         let mut attempts = 0usize;
         let mut cooldown_waits = 0usize;
         let mut rate_limit_hits = 0usize;
+        let mut last_kind: Option<PoolErrorKind> = None;
         let mut last_e = anyhow!("号池内无可用账号");
         let abort_ctx = RequestAbortCtx::new(
             self.control.as_deref(),
@@ -243,6 +246,7 @@ impl ShardedPullRuntime {
                     }
                     if attempts == 0 {
                         last_e = GoogleDriveHub::format_all_cooling_error(remaining);
+                        last_kind = Some(PoolErrorKind::RateLimited);
                     }
                     break;
                 }
@@ -285,7 +289,8 @@ impl ShardedPullRuntime {
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let kind = GoogleDriveHub::classify_error(&msg);
+                    let kind = GoogleDriveHub::classify_drive_scoped_error(&msg);
+                    last_kind = Some(kind);
                     if kind == PoolErrorKind::RateLimited {
                         self.rate_limit_counter.fetch_add(1, Ordering::Relaxed);
                         rate_limit_hits += 1;
@@ -308,6 +313,13 @@ impl ShardedPullRuntime {
             }
         }
 
+        if let Some(keep_running) = self
+            .try_requeue_shard_after_wait(shard, last_kind, &abort_ctx)
+            .await
+        {
+            return keep_running;
+        }
+
         let mut slot = self.first_err.lock();
         if slot.is_none() {
             *slot = Some(last_e);
@@ -315,6 +327,65 @@ impl ShardedPullRuntime {
         drop(slot);
         self.signal_done();
         false
+    }
+
+    async fn try_requeue_shard_after_wait(
+        &self,
+        shard: &TimeShard,
+        last_kind: Option<PoolErrorKind>,
+        abort_ctx: &RequestAbortCtx<'_>,
+    ) -> Option<bool> {
+        if shard.retry_count >= MAX_SHARD_REQUEUES
+            || self.is_stopping()
+            || !matches!(
+                last_kind,
+                Some(PoolErrorKind::RateLimited | PoolErrorKind::Transient)
+            )
+        {
+            return None;
+        }
+        let empty = HashSet::new();
+        match self.hub.peek_pool_selection(
+            &self.pool_key,
+            self.strategy,
+            &self.pool_accounts,
+            &self.drive_id,
+            &empty,
+            false,
+        ) {
+            PoolSelectionOutcome::AllCooling { earliest_until } => {
+                let remaining = earliest_until.saturating_duration_since(Instant::now());
+                if remaining > self.hub.max_pool_cooldown_wait() {
+                    return None;
+                }
+                if let Some(reason) = abort_ctx.sleep_until_interruptible(earliest_until).await {
+                    if reason == AbortReason::UserCancelled {
+                        self.signal_cancelled();
+                    }
+                    return Some(false);
+                }
+            }
+            PoolSelectionOutcome::Unavailable => return None,
+            PoolSelectionOutcome::Ready(_) => {
+                let backoff = self
+                    .hub
+                    .compute_backoff_duration(500 * (u64::from(shard.retry_count) + 1));
+                if let Some(reason) = abort_ctx.sleep_interruptible(backoff).await {
+                    if reason == AbortReason::UserCancelled {
+                        self.signal_cancelled();
+                    }
+                    return Some(false);
+                }
+            }
+        }
+        if self.is_stopping() {
+            return Some(false);
+        }
+        let mut requeued = shard.clone();
+        requeued.retry_count = requeued.retry_count.saturating_add(1);
+        self.queue.lock().push_back(requeued);
+        self.notify.notify_waiters();
+        Some(true)
     }
 
     fn merge_shard_results(&self, batch: Vec<CloudNode>, split_subs: Option<Vec<TimeShard>>) {
