@@ -669,3 +669,86 @@ async fn test_task_sync_full_fails_on_circuit_breaker() {
     coord.shutdown_log_writer().await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn test_parse_dedupe_options_defaults_and_explicit_overrides() {
+    use super::drive::parse_dedupe_options;
+    use crate::models::SizeMismatchPolicy;
+
+    let defaults = parse_dedupe_options(&json!({}));
+    assert!(defaults.dry_run);
+    assert_eq!(defaults.path_prefix, "");
+    assert!(defaults.merge_duplicate_dirs);
+    assert!(defaults.dedupe_identical_files);
+    assert_eq!(
+        defaults.size_mismatch_policy,
+        SizeMismatchPolicy::KeepLargest
+    );
+    assert!(defaults.clean_zero_byte_files);
+    assert!(defaults.clean_empty_dirs);
+    assert_eq!(defaults.write_pool_id, "");
+    assert_eq!(defaults.concurrency, 0);
+    assert!(!defaults.allow_over_cap);
+
+    let custom = parse_dedupe_options(&json!({
+        "dry_run": false,
+        "path_prefix": "/Movies/4K",
+        "merge_duplicate_dirs": false,
+        "dedupe_identical_files": false,
+        "size_mismatch_policy": "smart_by_type",
+        "clean_zero_byte_files": false,
+        "clean_empty_dirs": false,
+        "write_pool_id": "pool_write_1",
+        "concurrency": 6,
+        "allow_over_cap": true
+    }));
+    assert!(!custom.dry_run);
+    assert_eq!(custom.path_prefix, "/Movies/4K");
+    assert!(!custom.merge_duplicate_dirs);
+    assert!(!custom.dedupe_identical_files);
+    assert_eq!(custom.size_mismatch_policy, SizeMismatchPolicy::SmartByType);
+    assert!(!custom.clean_zero_byte_files);
+    assert!(!custom.clean_empty_dirs);
+    assert_eq!(custom.write_pool_id, "pool_write_1");
+    assert_eq!(custom.concurrency, 6);
+    assert!(custom.allow_over_cap);
+}
+
+#[test]
+fn test_parse_dedupe_options_all_size_mismatch_policies_and_fallback() {
+    use super::drive::parse_dedupe_options;
+    use crate::models::SizeMismatchPolicy;
+
+    let cases = [
+        ("keep_largest", SizeMismatchPolicy::KeepLargest),
+        ("keep_newest_valid", SizeMismatchPolicy::KeepNewestValid),
+        ("smart_by_type", SizeMismatchPolicy::SmartByType),
+        ("rename_keep_all", SizeMismatchPolicy::RenameKeepAll),
+        ("skip", SizeMismatchPolicy::Skip),
+        ("unknown_policy", SizeMismatchPolicy::KeepLargest),
+        ("", SizeMismatchPolicy::KeepLargest),
+    ];
+
+    for (raw, expected) in cases {
+        let opts = parse_dedupe_options(&json!({ "size_mismatch_policy": raw }));
+        assert_eq!(
+            opts.size_mismatch_policy, expected,
+            "unexpected policy mapping for raw={:?}",
+            raw
+        );
+    }
+
+    let non_string = parse_dedupe_options(&json!({
+        "size_mismatch_policy": 42,
+        "dry_run": "not_a_bool",
+        "concurrency": -1,
+        "allow_over_cap": 1
+    }));
+    assert_eq!(
+        non_string.size_mismatch_policy,
+        SizeMismatchPolicy::KeepLargest
+    );
+    assert!(non_string.dry_run);
+    assert_eq!(non_string.concurrency, 0);
+    assert!(!non_string.allow_over_cap);
+}
