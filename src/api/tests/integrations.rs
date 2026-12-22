@@ -416,7 +416,34 @@ async fn test_api_outbound_test_endpoints_block_ssrf_and_sanitize_errors() {
         )
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        for mp_uri in ["/api/moviepilot/test", "/api/moviepilot/sync-templates"] {
+            let (st, _) = post_json(
+                state.clone(),
+                &api_token,
+                mp_uri,
+                json!({
+                    "enabled": true,
+                    "host": host,
+                    "api_key": "",
+                    "timeout_seconds": 5
+                }),
+            )
+            .await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "{} must reject metadata host {}",
+                mp_uri,
+                host
+            );
+        }
     }
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "cloud metadata SSRF checks must fail before dialing upstream"
+    );
 
     // 2. Default self-hosted mode allows loopback Rclone and sanitizes upstream 500 error body
     let (st, body) = post_json(
@@ -442,6 +469,40 @@ async fn test_api_outbound_test_endpoints_block_ssrf_and_sanitize_errors() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert!(body.contains("500"));
     assert!(!body.contains("API_UPSTREAM_LEAK_SECRET_5555"));
+
+    for (mp_uri, suffix) in [
+        ("/api/moviepilot/test", "/mp-test-default"),
+        ("/api/moviepilot/sync-templates", "/mp-sync-default"),
+    ] {
+        let before_hits = hits.load(Ordering::SeqCst);
+        let (st, body) = post_json(
+            state.clone(),
+            &api_token,
+            mp_uri,
+            json!({
+                "enabled": true,
+                "host": format!("{}{}", loopback_url, suffix),
+                "api_key": "",
+                "timeout_seconds": 5
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(
+            hits.load(Ordering::SeqCst) > before_hits,
+            "{} must reach loopback listener in default mode",
+            mp_uri
+        );
+        assert!(body.contains("500"));
+        assert!(
+            !body.contains("API_UPSTREAM_LEAK_SECRET_5555"),
+            "{} must sanitize upstream 500 response body: {}",
+            mp_uri,
+            body
+        );
+    }
+
+    let hits_before_strict = hits.load(Ordering::SeqCst);
 
     // 3. Enabling opt-in strict mode via PUT /api/config blocks loopback with zero new hits
     let mut strict_cfg = cfg.clone();
@@ -497,9 +558,31 @@ async fn test_api_outbound_test_endpoints_block_ssrf_and_sanitize_errors() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    for mp_uri in ["/api/moviepilot/test", "/api/moviepilot/sync-templates"] {
+        let (st, _) = post_json(
+            state.clone(),
+            &api_token,
+            mp_uri,
+            json!({
+                "enabled": true,
+                "host": loopback_url,
+                "api_key": "",
+                "timeout_seconds": 5
+            }),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "{} must block loopback in strict mode",
+            mp_uri
+        );
+    }
+
     assert_eq!(
         hits.load(Ordering::SeqCst),
-        1,
+        hits_before_strict,
         "local listener must receive zero new connections when strict mode blocks loopback"
     );
 
@@ -517,6 +600,7 @@ async fn test_api_outbound_test_endpoints_block_ssrf_and_sanitize_errors() {
     let put_resp = tower::Service::call(&mut app, put_req).await.unwrap();
     assert_eq!(put_resp.status(), StatusCode::OK);
 
+    let hits_before_allowlist = hits.load(Ordering::SeqCst);
     let (st, body) = post_json(
         state.clone(),
         &api_token,
@@ -537,9 +621,37 @@ async fn test_api_outbound_test_endpoints_block_ssrf_and_sanitize_errors() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert!(hits.load(Ordering::SeqCst) >= 2);
+    assert!(hits.load(Ordering::SeqCst) > hits_before_allowlist);
     assert!(body.contains("500"));
     assert!(!body.contains("API_UPSTREAM_LEAK_SECRET_5555"));
+
+    for (mp_uri, suffix) in [
+        ("/api/moviepilot/test", "/mp-test-allowlist"),
+        ("/api/moviepilot/sync-templates", "/mp-sync-allowlist"),
+    ] {
+        let before_hits = hits.load(Ordering::SeqCst);
+        let (st, body) = post_json(
+            state.clone(),
+            &api_token,
+            mp_uri,
+            json!({
+                "enabled": true,
+                "host": format!("{}{}", loopback_url, suffix),
+                "api_key": "",
+                "timeout_seconds": 5
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(hits.load(Ordering::SeqCst) > before_hits);
+        assert!(body.contains("500"));
+        assert!(
+            !body.contains("API_UPSTREAM_LEAK_SECRET_5555"),
+            "{} must sanitize upstream 500 body when allowlisted: {}",
+            mp_uri,
+            body
+        );
+    }
 
     server.abort();
 }
@@ -1263,6 +1375,14 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
                     Json(json!({ "ServerName": "MockEmby", "Version": "4.8.0" }))
                 } else if uri.starts_with("/Library/VirtualFolders") {
                     Json(json!([]))
+                } else if uri.starts_with("/api/v1/system/env") {
+                    Json(json!({
+                        "success": true,
+                        "data": {
+                            "MOVIE_RENAME_FORMAT": "{{title}} ({{year}}){{fileExt}}",
+                            "TV_RENAME_FORMAT": "{{title}}/Season {{season}}/{{title}} {{season_episode}}{{fileExt}}"
+                        }
+                    }))
                 } else if uri.starts_with("/cgi-bin/gettoken") {
                     Json(json!({ "errcode": 0, "access_token": "mock-at", "expires_in": 7200 }))
                 } else if uri.starts_with("/cgi-bin/message/send")
@@ -1301,6 +1421,10 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
         "Authorization".into(),
         "Bearer INERT_CUSTOM_AUTH_WIRE".into(),
     );
+    cfg.moviepilot.enabled = true;
+    cfg.moviepilot.host = stored_origin.clone();
+    cfg.moviepilot.api_key = "INERT_MOVIEPILOT_KEY_WIRE".into();
+    cfg.moviepilot.timeout_seconds = 5;
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-wire".into(),
         name: "Emby Wire".into(),
@@ -1437,6 +1561,13 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
     .await;
     assert_eq!(r.status(), StatusCode::OK);
 
+    let mut same_origin_mp = red.moviepilot.clone();
+    same_origin_mp.host = format!("{}/", stored_origin);
+    for mp_uri in ["/api/moviepilot/test", "/api/moviepilot/sync-templates"] {
+        let r = post(mp_uri, serde_json::to_value(&same_origin_mp).unwrap()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
     {
         let captured = stored_reqs.lock();
         assert!(
@@ -1485,6 +1616,46 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
                 && c.headers.iter().any(|(k, _)| k == "x-strmflow-signature")),
             "same-origin Outbound webhook test must include stored header and HMAC signature"
         );
+        let mp_same_origin_reqs: Vec<&CapturedReq> = captured
+            .iter()
+            .filter(|c| c.uri.starts_with("/api/v1/system/env"))
+            .collect();
+        assert_eq!(
+            mp_same_origin_reqs.len(),
+            2,
+            "both MoviePilot test and sync-templates must hit /api/v1/system/env"
+        );
+        for req in mp_same_origin_reqs {
+            assert!(
+                req.headers
+                    .iter()
+                    .any(|(k, v)| k == "x-api-key" && v == "INERT_MOVIEPILOT_KEY_WIRE"),
+                "same-origin MoviePilot request must include stored X-API-KEY: {:?}",
+                req
+            );
+        }
+    }
+
+    // Explicit clear_api_key must suppress X-API-KEY even on a matching origin
+    let stored_count_before_clear = stored_reqs.lock().len();
+    let mut cleared_mp = red.moviepilot.clone();
+    cleared_mp.clear_api_key = true;
+    for mp_uri in ["/api/moviepilot/test", "/api/moviepilot/sync-templates"] {
+        let r = post(mp_uri, serde_json::to_value(&cleared_mp).unwrap()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    {
+        let captured = stored_reqs.lock();
+        let clear_reqs = &captured[stored_count_before_clear..];
+        assert_eq!(clear_reqs.len(), 2);
+        for req in clear_reqs {
+            assert!(req.uri.starts_with("/api/v1/system/env"));
+            assert!(
+                !req.headers.iter().any(|(k, _)| k == "x-api-key"),
+                "clear_api_key=true must omit X-API-KEY on matching origin: {:?}",
+                req
+            );
+        }
     }
 
     // --- B. Different origin: none of the five handlers may send stored secrets to other_origin ---
@@ -1543,7 +1714,22 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
     )
     .await;
 
+    let mut other_mp = red.moviepilot.clone();
+    other_mp.host = other_origin.clone();
+    for mp_uri in ["/api/moviepilot/test", "/api/moviepilot/sync-templates"] {
+        let r = post(mp_uri, serde_json::to_value(&other_mp).unwrap()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
     let leaked = other_reqs.lock();
+    assert_eq!(
+        leaked
+            .iter()
+            .filter(|req| req.uri.starts_with("/api/v1/system/env"))
+            .count(),
+        2,
+        "mismatched-origin MoviePilot requests must reach other_origin without stored key"
+    );
     for req in leaked.iter() {
         for secret in [
             "INERT_EMBY_KEY_WIRE",
@@ -1555,6 +1741,7 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
             "INERT_CUSTOM_AUTH_WIRE",
             "INERT_WH_HDR_WIRE",
             "INERT_WH_SECRET_WIRE",
+            "INERT_MOVIEPILOT_KEY_WIRE",
         ] {
             assert!(
                 !req.uri.contains(secret),
@@ -1574,7 +1761,232 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
             "mismatched-origin webhook must not sign with stored secret: {:?}",
             req
         );
+        if req.uri.starts_with("/api/v1/system/env") {
+            assert!(
+                !req.headers.iter().any(|(k, _)| k == "x-api-key"),
+                "mismatched-origin MoviePilot request must omit X-API-KEY: {:?}",
+                req
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn test_moviepilot_routes_enforce_auth_and_hydrate_api_key() {
+    use axum::body::to_bytes;
+    use axum::extract::Request as AxumRequest;
+    use tower::ServiceExt;
+
+    let captured_keys: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = Arc::clone(&captured_keys);
+    let mock_app = axum::Router::new().route(
+        "/api/v1/system/env",
+        axum::routing::get(move |req: AxumRequest| {
+            let cap = Arc::clone(&cap_clone);
+            async move {
+                let key = req
+                    .headers()
+                    .get("x-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                cap.lock().push(key);
+                Json(json!({
+                    "success": true,
+                    "data": {
+                        "MOVIE_RENAME_FORMAT": "{{title}} ({{year}})/{{title}} {{videoFormat}}{{fileExt}}",
+                        "TV_RENAME_FORMAT": "{{title}}/Season {{season}}/{{title}} {{season_episode}}{{fileExt}}"
+                    }
+                }))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_origin = format!("http://{}", addr);
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    let api_token = cfg.auth.api_token.clone();
+    cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+    cfg.moviepilot.enabled = true;
+    cfg.moviepilot.host = mock_origin.clone();
+    cfg.moviepilot.api_key = "STORED_MOVIEPILOT_KEY".into();
+    cfg.moviepilot.timeout_seconds = 5;
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state);
+
+    let send_post = |uri: &str, token: Option<&str>, payload: serde_json::Value| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        let token = token.map(str::to_string);
+        async move {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri(&uri)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(tok) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {}", tok));
+            }
+            let req = builder
+                .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+            (status, body)
+        }
+    };
+
+    // Unauthenticated requests to all MoviePilot routes must be rejected with 401
+    let mp_payload = json!({
+        "enabled": true,
+        "host": mock_origin,
+        "api_key": "",
+        "timeout_seconds": 5
+    });
+    for (uri, payload) in [
+        ("/api/moviepilot/test", mp_payload.clone()),
+        ("/api/moviepilot/sync-templates", mp_payload.clone()),
+        (
+            "/api/moviepilot/test-parse",
+            json!({
+                "sample": "Dune (2021)/Dune 2160p.mkv",
+                "media_kind": "movie"
+            }),
+        ),
+    ] {
+        let (status, _) = send_post(uri, None, payload).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated POST {} must return 401",
+            uri
+        );
+    }
+    assert!(
+        captured_keys.lock().is_empty(),
+        "unauthenticated requests must not reach upstream MoviePilot"
+    );
+
+    // Authenticated test and sync-templates hydrate stored key and return parsed rename formats
+    for uri in ["/api/moviepilot/test", "/api/moviepilot/sync-templates"] {
+        let (status, body) = send_post(uri, Some(&api_token), mp_payload.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.get("connected").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            body.get("movie_rename_format").and_then(|v| v.as_str()),
+            Some("{{title}} ({{year}})/{{title}} {{videoFormat}}{{fileExt}}")
+        );
+        assert_eq!(
+            body.get("tv_rename_format").and_then(|v| v.as_str()),
+            Some("{{title}}/Season {{season}}/{{title}} {{season_episode}}{{fileExt}}")
+        );
+    }
+
+    // Whitespace-only api_key falls back to the stored key on matching origin
+    let (status, _) = send_post(
+        "/api/moviepilot/test",
+        Some(&api_token),
+        json!({
+            "enabled": true,
+            "host": format!("{}/", mock_origin),
+            "api_key": "   \t  ",
+            "timeout_seconds": 5
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Explicit inline api_key overrides the stored key
+    let (status, _) = send_post(
+        "/api/moviepilot/sync-templates",
+        Some(&api_token),
+        json!({
+            "enabled": true,
+            "host": mock_origin,
+            "api_key": "INLINE_OVERRIDE_KEY",
+            "timeout_seconds": 5
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // clear_api_key=true overrides both stored and inline keys
+    let (status, _) = send_post(
+        "/api/moviepilot/test",
+        Some(&api_token),
+        json!({
+            "enabled": true,
+            "host": mock_origin,
+            "api_key": "INLINE_IGNORED_KEY",
+            "clear_api_key": true,
+            "timeout_seconds": 5
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send_post(
+        "/api/moviepilot/sync-templates",
+        Some(&api_token),
+        json!({
+            "enabled": true,
+            "host": mock_origin,
+            "api_key": "",
+            "clear_api_key": true,
+            "timeout_seconds": 5
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    assert_eq!(
+        *captured_keys.lock(),
+        vec![
+            Some("STORED_MOVIEPILOT_KEY".to_string()),
+            Some("STORED_MOVIEPILOT_KEY".to_string()),
+            Some("STORED_MOVIEPILOT_KEY".to_string()),
+            Some("INLINE_OVERRIDE_KEY".to_string()),
+            None,
+            None,
+        ]
+    );
+
+    // Authenticated test-parse succeeds with parsed specs and rejects blank input
+    let (status, body) = send_post(
+        "/api/moviepilot/test-parse",
+        Some(&api_token),
+        json!({
+            "sample": "Dune (2021)/Dune 2160p REMUX.mkv",
+            "media_kind": "movie",
+            "movie_rename_format": "{{title}} ({{year}})/{{title}} {{videoFormat}} {{resourceType}}{{fileExt}}"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body.pointer("/specs/resolution").and_then(|v| v.as_str()),
+        Some("2160p")
+    );
+
+    let (status, _) = send_post(
+        "/api/moviepilot/test-parse",
+        Some(&api_token),
+        json!({
+            "sample": "   "
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    server.abort();
 }
 
 #[tokio::test]
