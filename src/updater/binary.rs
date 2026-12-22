@@ -24,11 +24,10 @@ pub struct UpdaterCleanupReport {
     pub removed_dirs: usize,
 }
 
-/// Best-effort cleanup of stale updater artifacts beside `exe_path` (`<exe>.bak`,
-/// `.<exe>.update.tmp`) and leftover `strmflow-self-update-*` folders inside `temp_dir`.
-pub fn cleanup_stale_update_artifacts_in(
+fn cleanup_stale_update_artifacts_impl(
     exe_path: Option<&Path>,
     temp_dir: &Path,
+    remove_backup: bool,
 ) -> UpdaterCleanupReport {
     let mut report = UpdaterCleanupReport::default();
 
@@ -36,10 +35,11 @@ pub fn cleanup_stale_update_artifacts_in(
         if let (Some(parent), Some(file_name)) =
             (exe.parent(), exe.file_name().and_then(|s| s.to_str()))
         {
-            let candidates = [
-                parent.join(format!(".{}.update.tmp", file_name)),
-                parent.join(format!("{}.bak", file_name)),
-            ];
+            let mut candidates = Vec::with_capacity(2);
+            candidates.push(parent.join(format!(".{}.update.tmp", file_name)));
+            if remove_backup {
+                candidates.push(parent.join(format!("{}.bak", file_name)));
+            }
             for path in candidates {
                 let is_file =
                     std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file());
@@ -102,13 +102,25 @@ pub fn cleanup_stale_update_artifacts_in(
     report
 }
 
-/// Best-effort startup cleanup for stale native-binary self-update leftovers.
+/// Best-effort cleanup of stale updater artifacts beside `exe_path` (`<exe>.bak`,
+/// `.<exe>.update.tmp`) and leftover `strmflow-self-update-*` folders inside `temp_dir`.
+pub fn cleanup_stale_update_artifacts_in(
+    exe_path: Option<&Path>,
+    temp_dir: &Path,
+) -> UpdaterCleanupReport {
+    cleanup_stale_update_artifacts_impl(exe_path, temp_dir, true)
+}
+
+/// Best-effort startup cleanup for stale native-binary self-update leftovers (`.update.tmp`
+/// and `strmflow-self-update-*` temp directories). Stale `<exe>.bak` files are cleaned up
+/// asynchronously via `spawn_stale_backup_cleanup` after the server binds so Windows does not
+/// log a spurious synchronous warning while the previous process is still exiting.
 pub fn cleanup_stale_update_artifacts() -> UpdaterCleanupReport {
     let current_exe = resolve_canonical_current_exe()
         .ok()
         .or_else(|| std::env::current_exe().ok());
     let temp_dir = std::env::temp_dir();
-    cleanup_stale_update_artifacts_in(current_exe.as_deref(), &temp_dir)
+    cleanup_stale_update_artifacts_impl(current_exe.as_deref(), &temp_dir, false)
 }
 
 #[cfg(windows)]
@@ -488,7 +500,6 @@ fn copy_and_sync_file(src: &Path, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(windows, test))]
 fn is_transient_rename_lock_error(err: &io::Error) -> bool {
     if matches!(
         err.kind(),
@@ -497,7 +508,11 @@ fn is_transient_rename_lock_error(err: &io::Error) -> bool {
         return true;
     }
     // Windows ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
-    matches!(err.raw_os_error(), Some(5 | 32 | 33))
+    #[cfg(any(windows, test))]
+    if matches!(err.raw_os_error(), Some(5 | 32 | 33)) {
+        return true;
+    }
+    false
 }
 
 #[cfg(any(windows, test))]
@@ -620,10 +635,7 @@ pub fn spawn_stale_backup_cleanup(target_exe: PathBuf) {
                 }
                 Ok(Ok(false)) => return,
                 Ok(Err(err)) => {
-                    let retryable = matches!(
-                        err.kind(),
-                        io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
-                    );
+                    let retryable = is_transient_rename_lock_error(&err);
                     if !retryable || attempt + 1 >= STALE_BACKUP_CLEANUP_ATTEMPTS {
                         tracing::debug!(
                             exe = %target_exe.display(),
@@ -736,8 +748,8 @@ pub fn smoke_test_binary(binary_path: &Path) -> Result<String> {
 /// runtime teardown have completed.
 ///
 /// On Unix, replaces the process in-place via `exec()` and falls back to restoring and re-execing
-/// `.bak` on failure. On Windows, spawns a detached replacement process and restores `.bak` if
-/// spawning fails.
+/// `.bak` on failure. On Windows, spawns a detached replacement process and falls back to
+/// restoring and respawning `.bak` if spawning fails.
 pub fn perform_self_restart(canonical_exe: &Path, args: &[OsString]) -> Result<()> {
     #[cfg(unix)]
     {
@@ -764,14 +776,17 @@ pub fn perform_self_restart(canonical_exe: &Path, args: &[OsString]) -> Result<(
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
-        match Command::new(canonical_exe)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-            .spawn()
-        {
+        let spawn_detached = |exe: &Path| {
+            Command::new(exe)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+                .spawn()
+        };
+
+        match spawn_detached(canonical_exe) {
             Ok(_) => Ok(()),
             Err(err) => {
                 tracing::error!(
@@ -786,7 +801,23 @@ pub fn perform_self_restart(canonical_exe: &Path, args: &[OsString]) -> Result<(
                         rb_err
                     );
                 }
-                bail!("启动新版本二进制失败 ({})，已自动回滚至 .bak 备份", err)
+                match spawn_detached(canonical_exe) {
+                    Ok(_) => {
+                        tracing::warn!(
+                            exe = %canonical_exe.display(),
+                            error = %err,
+                            "Rolled back to .bak and respawned previous binary on Windows"
+                        );
+                        Ok(())
+                    }
+                    Err(fallback_err) => {
+                        bail!(
+                            "启动新版本二进制失败 ({})，回滚 .bak 后重新启动旧版本也失败: {}",
+                            err,
+                            fallback_err
+                        )
+                    }
+                }
             }
         }
     }
@@ -1013,5 +1044,56 @@ mod tests {
         assert!(!backup.exists());
         assert!(!stale_dir.exists());
         assert!(keep_dir.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn test_cleanup_stale_update_artifacts_without_backup_preserves_bak_for_retry_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        let temp_root = tmp.path().join("tmp");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&temp_root).unwrap();
+
+        let exe = bin_dir.join("strmflow");
+        let staged = bin_dir.join(".strmflow.update.tmp");
+        let backup = bin_dir.join("strmflow.bak");
+        std::fs::write(&exe, b"bin").unwrap();
+        std::fs::write(&staged, b"staged").unwrap();
+        std::fs::write(&backup, b"bak").unwrap();
+
+        let stale_dir = temp_root.join(format!("{}def456", SELF_UPDATE_TEMP_DIR_PREFIX));
+        std::fs::create_dir_all(&stale_dir).unwrap();
+
+        let report = cleanup_stale_update_artifacts_impl(Some(&exe), &temp_root, false);
+        assert_eq!(report.removed_files, 1);
+        assert_eq!(report.removed_dirs, 1);
+        assert!(!staged.exists());
+        assert!(!stale_dir.exists());
+        assert!(backup.exists());
+    }
+
+    #[test]
+    fn test_is_transient_rename_lock_error_recognizes_windows_sharing_and_lock_codes() {
+        assert!(is_transient_rename_lock_error(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "denied",
+        )));
+        assert!(is_transient_rename_lock_error(&io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "would block",
+        )));
+        assert!(is_transient_rename_lock_error(
+            &io::Error::from_raw_os_error(5)
+        ));
+        assert!(is_transient_rename_lock_error(
+            &io::Error::from_raw_os_error(32)
+        ));
+        assert!(is_transient_rename_lock_error(
+            &io::Error::from_raw_os_error(33)
+        ));
+        assert!(!is_transient_rename_lock_error(&io::Error::new(
+            io::ErrorKind::NotFound,
+            "missing",
+        )));
     }
 }

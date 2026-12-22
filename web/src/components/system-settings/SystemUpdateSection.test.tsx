@@ -592,7 +592,7 @@ describe('SystemUpdateSection', () => {
     }
   });
 
-  it('reloads via /readyz fallback after offline transition when boot_id is absent, and resets restarting on timeout', async () => {
+  it('reloads via /readyz fallback after offline transition when boot_id is absent', async () => {
     vi.useFakeTimers();
 
     const reloadSpy = vi.fn();
@@ -681,6 +681,103 @@ describe('SystemUpdateSection', () => {
         expect.objectContaining({ cache: 'no-store' })
       );
       expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
+  it('stops polling, resets restarting state, and notifies after 45 restart poll attempts time out', async () => {
+    vi.useFakeTimers();
+
+    const reloadSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    });
+
+    try {
+      vi.spyOn(authApi, 'getUpdateStatus').mockResolvedValue(
+        makeSnapshot({
+          boot_id: 'boot-old-1',
+          can_self_update: true,
+          latest: {
+            channel: 'stable',
+            latest_version: 'v0.3.4',
+            latest_commit: '1234567',
+            has_update: true,
+            published_at: '2026-12-16T06:00:00Z',
+            release_url: 'https://github.com/RingoPipe/strmflow/releases/v0.3.4',
+            release_notes: '',
+            checked_at: '2026-12-16T06:01:00Z',
+          },
+        })
+      );
+      vi.spyOn(authApi, 'applyUpdate').mockResolvedValue({
+        started: true,
+        will_restart: true,
+        capability: 'native_binary',
+        target_version: 'v0.3.4',
+        message: '已触发重启更新',
+      });
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+        if (String(input) === '/healthz') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ status: 'ok', boot_id: 'boot-old-1', version: '0.3.3' }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }
+            )
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${String(input)}`));
+      });
+
+      const notify = vi.fn();
+      render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} notify={notify} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const channelSelect = screen.getByLabelText('更新通道') as HTMLSelectElement;
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /立即更新/ }));
+        await Promise.resolve();
+      });
+
+      expect(channelSelect).toBeDisabled();
+      expect(
+        screen.getByText('更新已下发，服务正在重启切换中，恢复健康后页面将自动刷新...')
+      ).toBeInTheDocument();
+
+      for (let i = 0; i < 45; i += 1) {
+        await act(async () => {
+          vi.advanceTimersByTime(2000);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      }
+
+      expect(fetchSpy).toHaveBeenCalledTimes(45);
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(channelSelect).not.toBeDisabled();
+      expect(
+        screen.queryByText('更新已下发，服务正在重启切换中，恢复健康后页面将自动刷新...')
+      ).not.toBeInTheDocument();
+      expect(notify).toHaveBeenCalledWith('info', '等待重启超时，请手动刷新页面确认新版本状态');
+
+      // Advancing further must not schedule additional /healthz polls after timeout
+      await act(async () => {
+        vi.advanceTimersByTime(10000);
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(45);
     } finally {
       Object.defineProperty(window, 'location', {
         configurable: true,

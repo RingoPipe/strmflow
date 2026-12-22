@@ -595,7 +595,7 @@ async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<Ser
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    if let Some(exe_path) = canonical_exe {
+    if let Some(exe_path) = canonical_exe.or_else(|| std::env::current_exe().ok()) {
         strmflow::updater::binary::spawn_stale_backup_cleanup(exe_path);
     }
     let server_fut = axum::serve(
