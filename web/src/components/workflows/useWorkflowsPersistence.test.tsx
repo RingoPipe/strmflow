@@ -1368,4 +1368,142 @@ describe('useWorkflowsPersistence', () => {
     expect(staleJobPoll).not.toHaveBeenCalled();
     staleHook.unmount();
   });
+
+  it('keeps polling while pre-persisted async run status is still running and finalizes on terminal status', async () => {
+    vi.useFakeTimers();
+    try {
+      const notify = vi.fn();
+      const onShowRuns = vi.fn();
+      const onTriggerJobPoll = vi.fn();
+      let wf = makeWorkflow({ id: 'wf-1', name: 'Checkpoint Poll Flow', last_status: '' });
+      let runListCalls = 0;
+
+      const calls = installFetchRouter({
+        'GET /api/workflows': () => [wf],
+        'GET /api/workflows/wf-1/runs': () => {
+          runListCalls += 1;
+          if (runListCalls === 1) return [];
+          if (runListCalls === 2) {
+            return [
+              makeRun({
+                id: 'run-cp-1',
+                workflow_id: 'wf-1',
+                status: 'running',
+                duration_ms: 0,
+                summary: '工作流执行中（已记录节点：成功 0 / 失败 0 / 跳过 0）',
+                node_runs: [],
+              }),
+            ];
+          }
+          if (runListCalls === 3) {
+            return [
+              makeRun({
+                id: 'run-cp-1',
+                workflow_id: 'wf-1',
+                status: 'running',
+                duration_ms: 520,
+                summary: '工作流执行中（已记录节点：成功 1 / 失败 0 / 跳过 0）',
+                node_runs: [
+                  {
+                    node_id: 'n1',
+                    kind: 'trigger_manual',
+                    label: '手动触发',
+                    status: 'success',
+                    duration_ms: 10,
+                    summary: 'ok',
+                    strm_created: 0,
+                    strm_deleted: 0,
+                    changed_count: 0,
+                  },
+                ],
+              }),
+            ];
+          }
+          wf = { ...wf, last_status: 'success: 成功 2 / 失败 0 / 跳过 0（1200ms）' };
+          return [
+            makeRun({
+              id: 'run-cp-1',
+              workflow_id: 'wf-1',
+              status: 'success',
+              duration_ms: 1200,
+              summary: '成功 2 / 失败 0 / 跳过 0（1200ms）',
+            }),
+          ];
+        },
+        'POST /api/workflows/wf-1/run': () =>
+          makeRun({
+            id: 'run-cp-1',
+            workflow_id: 'wf-1',
+            status: 'running',
+            duration_ms: 0,
+            summary: '工作流已在后台启动，关闭页面也不会中断',
+            node_runs: [],
+          }),
+      });
+
+      const { result } = renderHook(
+        () =>
+          useWorkflowsPersistence({
+            onTriggerJobPoll,
+            notify,
+            onResetSelection: vi.fn(),
+            onWorkflowCreated: vi.fn(),
+            onShowRuns,
+          }),
+        { wrapper }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        await result.current.runCurrentWorkflow();
+      });
+      notify.mockClear();
+
+      // Poll #1 at 1000ms observes pre-persisted running row: updates live runs, does not complete.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(result.current.runs[0]?.id).toBe('run-cp-1');
+      expect(result.current.runs[0]?.status).toBe('running');
+      expect(onShowRuns).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+
+      // Poll #2 at +1500ms observes running row with 1 checkpointed node: still polling.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(result.current.runs[0]?.node_runs).toHaveLength(1);
+      expect(onShowRuns).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+
+      // Poll #3 at +2000ms observes terminal success status: completes polling and notifies.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(result.current.activeRun?.id).toBe('run-cp-1');
+      expect(result.current.activeRun?.status).toBe('success');
+      expect(result.current.workflows[0]?.last_status).toContain('成功 2');
+      expect(onShowRuns).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(
+        'success',
+        '工作流「Checkpoint Poll Flow」运行完成：成功 2 / 失败 0 / 跳过 0（1200ms）'
+      );
+
+      const pollCountAfterDone = calls.filter(
+        (c) => c.method === 'GET' && c.url === '/api/workflows/wf-1/runs'
+      ).length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20000);
+      });
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/workflows/wf-1/runs')
+      ).toHaveLength(pollCountAfterDone);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

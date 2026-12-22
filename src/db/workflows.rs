@@ -195,8 +195,9 @@ impl BlockingWriteDb {
     pub fn recover_interrupted_workflow_runs(&self) -> Result<WorkflowRecoveryReport> {
         self.with_immediate_tx(|tx| {
             let rows: Vec<(String, String)> = {
-                let mut stmt =
-                    tx.prepare("SELECT id, json FROM workflow_runs ORDER BY created_at ASC")?;
+                let mut stmt = tx.prepare(
+                    "SELECT id, json FROM workflow_runs ORDER BY created_at ASC, rowid ASC",
+                )?;
                 let mapped =
                     stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
                 mapped.collect::<std::result::Result<Vec<_>, _>>()?
@@ -246,7 +247,7 @@ impl BlockingWriteDb {
             for (wf_id, rec) in latest_by_workflow {
                 let latest_run_id: Option<String> = tx
                     .query_row(
-                        "SELECT id FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC LIMIT 1",
+                        "SELECT id FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
                         params![wf_id],
                         |r| r.get(0),
                     )

@@ -51,7 +51,7 @@ export interface WorkflowRunRecord {
   workflow_id: string;
   workflow_name: string;
   trigger_source: string;
-  status: 'success' | 'failed' | 'partial' | string;
+  status: 'success' | 'failed' | 'partial' | 'running' | 'interrupted' | 'cancelled' | string;
   started_at: string;
   duration_ms: number;
   node_runs: WorkflowNodeRun[];

@@ -261,6 +261,15 @@ async fn run_workflow_manual(
                     )
                     .await;
                 } else {
+                    crate::workflow::fail_prepersisted_run_record(
+                        &coord,
+                        &wf_bg,
+                        run_id_bg,
+                        "ManualRun",
+                        now,
+                        &msg,
+                    )
+                    .await;
                     coord.emit_log(
                         "ERROR",
                         "Workflow",

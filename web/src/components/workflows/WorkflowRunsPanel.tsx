@@ -1,6 +1,41 @@
-import { CheckCircle2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import type { WorkflowRunRecord } from '../../types';
 import { SkeletonListRows } from '../UiPrimitives';
+
+function renderRunStatusIcon(status: WorkflowRunRecord['status']) {
+  if (status === 'success') {
+    return (
+      <CheckCircle2
+        role="img"
+        aria-label="运行成功"
+        className="h-3.5 w-3.5 shrink-0 text-emerald-500"
+      />
+    );
+  }
+  if (status === 'running') {
+    return (
+      <Loader2
+        role="img"
+        aria-label="运行中"
+        className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-500"
+      />
+    );
+  }
+  if (status === 'interrupted' || status === 'cancelled' || status === 'partial') {
+    const label =
+      status === 'interrupted' ? '运行中断' : status === 'cancelled' ? '已取消' : '部分成功';
+    return (
+      <AlertTriangle
+        role="img"
+        aria-label={label}
+        className="h-3.5 w-3.5 shrink-0 text-amber-500"
+      />
+    );
+  }
+  return (
+    <XCircle role="img" aria-label="运行失败" className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+  );
+}
 
 export function WorkflowRunsPanel({
   runs,
@@ -47,15 +82,11 @@ export function WorkflowRunsPanel({
           >
             <div className="flex items-center justify-between gap-1">
               <span className="inline-flex items-center gap-1 font-semibold">
-                {r.status === 'success' ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <XCircle className="h-3.5 w-3.5 text-rose-500" />
-                )}
+                {renderRunStatusIcon(r.status)}
                 {r.trigger_source}
               </span>
               <span className="font-mono tabular-nums text-[10px] text-ink-muted">
-                {r.duration_ms}ms
+                {r.status === 'running' ? '运行中' : `${r.duration_ms}ms`}
               </span>
             </div>
             <div className="mt-0.5 text-[11px] text-ink-muted">{r.summary}</div>

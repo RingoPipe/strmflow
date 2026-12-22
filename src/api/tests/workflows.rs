@@ -1716,3 +1716,84 @@ async fn test_delete_workflow_cancels_active_run_and_leaves_zero_orphaned_runs()
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_async_manual_run_finalizes_prepersisted_row_on_startup_error() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let now = Utc::now();
+    let wf = WorkflowDefinition {
+        id: "wf-async-startup-err".into(),
+        name: "Async Startup Err".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "tok-startup-err".into(),
+        nodes: vec![WorkflowNode {
+            id: "n-manual".into(),
+            kind: "trigger_manual".into(),
+            label: "Manual".into(),
+            x: 0.0,
+            y: 0.0,
+            config: json!({}),
+            on_error: WorkflowErrorPolicy::Stop,
+        }],
+        edges: vec![],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&wf).await.unwrap();
+
+    // Register a conflicting active job so try_begin_unique_job fails inside the spawned task.
+    let _blocking_job = state.coord.begin_job(
+        "workflow",
+        "wf-async-startup-err",
+        "Async Startup Err",
+        "工作流执行",
+        "simulated collision",
+    );
+
+    let app = build_router(state.clone());
+    let run_resp = tower::ServiceExt::oneshot(
+        app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/workflows/wf-async-startup-err/run")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"async":true}"#))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(run_resp.status(), StatusCode::OK);
+    let body = read_json_body(run_resp).await;
+    let run_id = body["id"].as_str().expect("run id").to_string();
+
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(3))
+            .await,
+        "background workflow task should finish promptly"
+    );
+
+    let runs = state
+        .coord
+        .db
+        .list_workflow_runs("wf-async-startup-err", 10)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, run_id);
+    assert_eq!(
+        runs[0].status, "failed",
+        "pre-persisted running row must be finalized as failed instead of lingering as running"
+    );
+    assert!(runs[0].summary.contains("后台启动失败"));
+
+    state.coord.shutdown_log_writer().await;
+}
