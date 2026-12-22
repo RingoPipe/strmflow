@@ -32,15 +32,18 @@ pub(crate) fn resolve_target_for_category(
     tg: &TelegramChannelConfig,
     category: &str,
 ) -> ResolvedTelegramTarget {
+    let default_chat_id = tg.chat_id.trim();
     let route = tg.category_routes.get(category);
-    let chat_id = route
-        .map(|r| r.chat_id.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| tg.chat_id.trim())
-        .to_string();
-    let message_thread_id = route
-        .and_then(|r| r.message_thread_id)
-        .or(tg.message_thread_id);
+    let route_chat_id = route.map(|r| r.chat_id.trim()).filter(|s| !s.is_empty());
+    let chat_id = route_chat_id.unwrap_or(default_chat_id).to_string();
+    let overrides_chat = route_chat_id.is_some_and(|override_id| override_id != default_chat_id);
+    let message_thread_id = if overrides_chat {
+        route.and_then(|r| r.message_thread_id)
+    } else {
+        route
+            .and_then(|r| r.message_thread_id)
+            .or(tg.message_thread_id)
+    };
     let disable_notification = route
         .and_then(|r| r.disable_notification)
         .unwrap_or(tg.disable_notification);
@@ -867,5 +870,73 @@ pub(crate) async fn send_telegram_rich_document(
             }
             Err(other) => return Err(other),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::TelegramTopicRouting;
+
+    #[test]
+    fn test_resolve_target_for_category_thread_inheritance_rules() {
+        let mut tg = TelegramChannelConfig {
+            chat_id: "-100100".to_string(),
+            message_thread_id: Some(42),
+            ..Default::default()
+        };
+
+        let unrouted = resolve_target_for_category(&tg, "sync_task");
+        assert_eq!(unrouted.chat_id, "-100100");
+        assert_eq!(unrouted.message_thread_id, Some(42));
+
+        tg.category_routes.insert(
+            "same_chat".to_string(),
+            TelegramTopicRouting {
+                chat_id: " -100100 ".to_string(),
+                message_thread_id: None,
+                disable_notification: Some(true),
+            },
+        );
+        let same_chat = resolve_target_for_category(&tg, "same_chat");
+        assert_eq!(same_chat.chat_id, "-100100");
+        assert_eq!(same_chat.message_thread_id, Some(42));
+        assert!(same_chat.disable_notification);
+
+        tg.category_routes.insert(
+            "empty_chat".to_string(),
+            TelegramTopicRouting {
+                chat_id: String::new(),
+                message_thread_id: None,
+                disable_notification: None,
+            },
+        );
+        let empty_chat = resolve_target_for_category(&tg, "empty_chat");
+        assert_eq!(empty_chat.chat_id, "-100100");
+        assert_eq!(empty_chat.message_thread_id, Some(42));
+
+        tg.category_routes.insert(
+            "emby_event".to_string(),
+            TelegramTopicRouting {
+                chat_id: "-100999".to_string(),
+                message_thread_id: None,
+                disable_notification: None,
+            },
+        );
+        let overridden_without_thread = resolve_target_for_category(&tg, "emby_event");
+        assert_eq!(overridden_without_thread.chat_id, "-100999");
+        assert_eq!(overridden_without_thread.message_thread_id, None);
+
+        tg.category_routes.insert(
+            "circuit_breaker".to_string(),
+            TelegramTopicRouting {
+                chat_id: "-100999".to_string(),
+                message_thread_id: Some(99),
+                disable_notification: None,
+            },
+        );
+        let overridden_with_thread = resolve_target_for_category(&tg, "circuit_breaker");
+        assert_eq!(overridden_with_thread.chat_id, "-100999");
+        assert_eq!(overridden_with_thread.message_thread_id, Some(99));
     }
 }
