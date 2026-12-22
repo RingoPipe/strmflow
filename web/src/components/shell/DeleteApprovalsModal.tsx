@@ -43,7 +43,10 @@ function formatByteSize(bytes: number): string {
 function formatBreakerDisplay(meta: CircuitBreakerMeta): {
   badge: string;
   metrics: string[];
-} {
+} | null {
+  if (meta.rule !== 'count' && meta.rule !== 'ratio' && meta.rule !== 'wipeout') {
+    return null;
+  }
   const effective = meta.current_net_deletes + meta.recent_net_deletes;
   const hasWindow = meta.recent_net_deletes > 0 && meta.window_minutes > 0;
   const badge =
@@ -70,10 +73,10 @@ function formatBreakerDisplay(meta: CircuitBreakerMeta): {
   }
 
   if (meta.rule === 'ratio') {
-    const pct =
-      meta.total_existing_strms > 0
-        ? ((effective / meta.total_existing_strms) * 100).toFixed(1)
-        : '0.0';
+    if (meta.total_existing_strms <= 0) {
+      return null;
+    }
+    const pct = ((effective / meta.total_existing_strms) * 100).toFixed(1);
     const limitPct = Math.round(meta.threshold_ratio * 100);
     const primary = hasWindow
       ? `${meta.window_minutes}m 累计 ${effective} / ${meta.total_existing_strms} (${pct}% > ${limitPct}%)`
@@ -597,6 +600,8 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
               ...(b.delete_meta_paths ?? []).map((p) => `[元数据] ${p}`),
             ];
             const breakerDisplay = b.breaker_meta ? formatBreakerDisplay(b.breaker_meta) : null;
+            const isEmbyWebhook =
+              b.breaker_meta?.source === 'emby_webhook' || b.reason.startsWith('Emby Webhook');
             return (
               <div
                 key={b.id}
@@ -613,6 +618,11 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
                         {b.task_name}
                       </span>
+                      {isEmbyWebhook && (
+                        <span className="inline-flex items-center rounded border border-border-info bg-surface-info px-1.5 py-0.5 text-[10px] font-medium text-ink-info">
+                          Emby Webhook
+                        </span>
+                      )}
                       {breakerDisplay && (
                         <span className="inline-flex items-center rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
                           {breakerDisplay.badge}

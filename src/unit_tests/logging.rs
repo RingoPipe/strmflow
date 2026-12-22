@@ -400,6 +400,10 @@ async fn test_http_trace_layer_single_5xx_quiet_probes_and_request_id() {
         .route("/healthz", get(|| async { (StatusCode::OK, "ok") }))
         .route("/readyz", get(|| async { (StatusCode::OK, "ready") }))
         .route(
+            "/metrics",
+            get(|| async { (StatusCode::OK, "# metrics\n") }),
+        )
+        .route(
             "/readyz-down",
             get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "unready") }),
         )
@@ -425,8 +429,8 @@ async fn test_http_trace_layer_single_5xx_quiet_probes_and_request_id() {
         );
     let _info_guard = tracing::subscriber::set_default(info_sub);
 
-    // Healthy /healthz and /readyz emit zero INFO lines and still echo X-Request-Id.
-    for probe_path in ["/healthz", "/readyz"] {
+    // Healthy /healthz, /readyz, and /metrics emit zero INFO lines and still echo X-Request-Id.
+    for probe_path in ["/healthz", "/readyz", "/metrics"] {
         let resp = app
             .clone()
             .oneshot(
@@ -452,7 +456,7 @@ async fn test_http_trace_layer_single_5xx_quiet_probes_and_request_id() {
     let after_probes = String::from_utf8(info_buf.0.lock().clone()).unwrap();
     assert!(
         after_probes.trim().is_empty(),
-        "healthy /healthz and /readyz must emit zero INFO events, got: {}",
+        "healthy /healthz, /readyz, and /metrics must emit zero INFO events, got: {}",
         after_probes
     );
 
@@ -576,9 +580,107 @@ async fn test_http_trace_layer_single_5xx_quiet_probes_and_request_id() {
         lines_503[0]["span"]["request_id"].as_str(),
         Some(echoed_503.as_str())
     );
+
+    // 401 on /metrics emits exactly one WARN event and echoes X-Request-Id.
+    let metrics_401_app = Router::new()
+        .route(
+            "/metrics",
+            get(|| async { (StatusCode::UNAUTHORIZED, "unauthorized") }),
+        )
+        .layer(build_http_trace_layer());
+    info_buf.0.lock().clear();
+    let resp_metrics_401 = metrics_401_app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/metrics")
+                .header(&REQUEST_ID_HEADER, "metrics-401-id")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_metrics_401.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        resp_metrics_401
+            .headers()
+            .get(&REQUEST_ID_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("metrics-401-id")
+    );
+    let output_metrics_401 = String::from_utf8(info_buf.0.lock().clone()).unwrap();
+    let lines_metrics_401: Vec<serde_json::Value> = output_metrics_401
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        lines_metrics_401.len(),
+        1,
+        "401 on /metrics must emit exactly one WARN event, got: {}",
+        output_metrics_401
+    );
+    assert_eq!(lines_metrics_401[0]["level"].as_str(), Some("WARN"));
+    assert_eq!(lines_metrics_401[0]["fields"]["status"].as_u64(), Some(401));
+    assert_eq!(
+        lines_metrics_401[0]["span"]["path"].as_str(),
+        Some("/metrics")
+    );
+    assert_eq!(
+        lines_metrics_401[0]["span"]["request_id"].as_str(),
+        Some("metrics-401-id")
+    );
+
+    // 503 on /metrics emits exactly one ERROR event and echoes X-Request-Id.
+    let metrics_503_app = Router::new()
+        .route(
+            "/metrics",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "unavailable") }),
+        )
+        .layer(build_http_trace_layer());
+    info_buf.0.lock().clear();
+    let resp_metrics_503 = metrics_503_app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/metrics")
+                .header(&REQUEST_ID_HEADER, "metrics-503-id")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_metrics_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp_metrics_503
+            .headers()
+            .get(&REQUEST_ID_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("metrics-503-id")
+    );
+    let output_metrics_503 = String::from_utf8(info_buf.0.lock().clone()).unwrap();
+    let lines_metrics_503: Vec<serde_json::Value> = output_metrics_503
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        lines_metrics_503.len(),
+        1,
+        "503 on /metrics must emit exactly one ERROR event, got: {}",
+        output_metrics_503
+    );
+    assert_eq!(lines_metrics_503[0]["level"].as_str(), Some("ERROR"));
+    assert_eq!(lines_metrics_503[0]["fields"]["status"].as_u64(), Some(503));
+    assert_eq!(
+        lines_metrics_503[0]["span"]["path"].as_str(),
+        Some("/metrics")
+    );
+    assert_eq!(
+        lines_metrics_503[0]["span"]["request_id"].as_str(),
+        Some("metrics-503-id")
+    );
     drop(_info_guard);
 
-    // At DEBUG level, healthy /healthz and /readyz emit DEBUG events with request_id.
+    // At DEBUG level, healthy /healthz and /metrics emit DEBUG events with request_id.
     let debug_buf = SharedBuf::default();
     let debug_sub = tracing_subscriber::registry()
         .with(EnvFilter::new("debug"))
@@ -589,6 +691,7 @@ async fn test_http_trace_layer_single_5xx_quiet_probes_and_request_id() {
         );
     let _debug_guard = tracing::subscriber::set_default(debug_sub);
     let resp_health_dbg = app
+        .clone()
         .oneshot(
             axum::http::Request::builder()
                 .uri("/healthz")
@@ -610,6 +713,43 @@ async fn test_http_trace_layer_single_5xx_quiet_probes_and_request_id() {
     assert_eq!(
         lines_dbg[0]["span"]["request_id"].as_str(),
         Some("probe-debug-id")
+    );
+
+    debug_buf.0.lock().clear();
+    let resp_metrics_dbg = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/metrics")
+                .header(&REQUEST_ID_HEADER, "metrics-debug-id")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_metrics_dbg.status(), StatusCode::OK);
+    assert_eq!(
+        resp_metrics_dbg
+            .headers()
+            .get(&REQUEST_ID_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("metrics-debug-id")
+    );
+    let output_metrics_dbg = String::from_utf8(debug_buf.0.lock().clone()).unwrap();
+    let lines_metrics_dbg: Vec<serde_json::Value> = output_metrics_dbg
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines_metrics_dbg.len(), 1);
+    assert_eq!(lines_metrics_dbg[0]["level"].as_str(), Some("DEBUG"));
+    assert_eq!(lines_metrics_dbg[0]["fields"]["status"].as_u64(), Some(200));
+    assert_eq!(
+        lines_metrics_dbg[0]["span"]["path"].as_str(),
+        Some("/metrics")
+    );
+    assert_eq!(
+        lines_metrics_dbg[0]["span"]["request_id"].as_str(),
+        Some("metrics-debug-id")
     );
 }
 
@@ -815,4 +955,200 @@ async fn test_async_log_writer_final_drop_flushes_joins_and_releases_file_handle
     );
     assert!(writer_after_shutdown.is_stopped());
     drop(writer_after_shutdown);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_open_daily_log_file_symlink_refusals_use_error_tracker_and_throttle() {
+    use std::os::unix::fs::symlink;
+
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Symlink log_dir refusal increments write_errors on every retry while throttling warnings.
+    let real_dir = tmp.path().join("real_logs");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    let symlink_dir = tmp.path().join("symlink_logs");
+    symlink(&real_dir, &symlink_dir).unwrap();
+
+    let dir_counter = Arc::new(AtomicU64::new(0));
+    let dir_tracker = DiskLogErrorTracker::new(Arc::clone(&dir_counter), Duration::from_secs(60));
+    let mut dir_state: Option<OpenLogFile> = None;
+    for i in 0..3 {
+        write_log_entry_buffered_with_tracker(
+            &mut dir_state,
+            &LogWriteEntry {
+                log_dir: symlink_dir.clone(),
+                date: "2026-03-20".to_string(),
+                line: format!("symlink-dir-attempt-{}", i),
+                max_size_bytes: 0,
+            },
+            &dir_tracker,
+        );
+        assert!(dir_state.is_none());
+    }
+    assert_eq!(dir_counter.load(Ordering::Relaxed), 3);
+
+    let dir_out = String::from_utf8(buf.0.lock().clone()).unwrap();
+    let dir_lines: Vec<serde_json::Value> = dir_out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        dir_lines.len(),
+        1,
+        "symlink log_dir warnings must be rate-limited to one event, got: {}",
+        dir_out
+    );
+    assert_eq!(dir_lines[0]["level"].as_str(), Some("WARN"));
+    assert_eq!(
+        dir_lines[0]["fields"]["operation"].as_str(),
+        Some("open_symlink_dir")
+    );
+
+    // Symlink target log file refusal also tracks errors and rate-limits warnings.
+    buf.0.lock().clear();
+    let target_dir = tmp.path().join("file_symlink_dir");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let outside_file = tmp.path().join("outside.log");
+    std::fs::write(&outside_file, "keep-untouched").unwrap();
+    let symlink_log = target_dir.join("strmflow-2026-03-20.log");
+    symlink(&outside_file, &symlink_log).unwrap();
+
+    let file_counter = Arc::new(AtomicU64::new(0));
+    let file_tracker = DiskLogErrorTracker::new(Arc::clone(&file_counter), Duration::from_secs(60));
+    let mut file_state: Option<OpenLogFile> = None;
+    for i in 0..3 {
+        write_log_entry_buffered_with_tracker(
+            &mut file_state,
+            &LogWriteEntry {
+                log_dir: target_dir.clone(),
+                date: "2026-03-20".to_string(),
+                line: format!("symlink-file-attempt-{}", i),
+                max_size_bytes: 0,
+            },
+            &file_tracker,
+        );
+        assert!(file_state.is_none());
+    }
+    assert_eq!(file_counter.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        std::fs::read_to_string(&outside_file).unwrap(),
+        "keep-untouched"
+    );
+
+    let file_out = String::from_utf8(buf.0.lock().clone()).unwrap();
+    let file_lines: Vec<serde_json::Value> = file_out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        file_lines.len(),
+        1,
+        "symlink log file warnings must be rate-limited to one event, got: {}",
+        file_out
+    );
+    assert_eq!(file_lines[0]["level"].as_str(), Some("WARN"));
+    assert_eq!(
+        file_lines[0]["fields"]["operation"].as_str(),
+        Some("open_symlink_file")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cleanup_remove_file_failures_recorded_by_tracker_and_warn_without_tracker() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ro_dir = tmp.path().join("ro_cleanup_logs");
+    std::fs::create_dir_all(&ro_dir).unwrap();
+
+    let expired_log = ro_dir.join("strmflow-2026-03-01.log");
+    let recent_log = ro_dir.join("strmflow-2026-03-20.log");
+    std::fs::write(&expired_log, "expired").unwrap();
+    std::fs::write(&recent_log, "recent").unwrap();
+
+    // Remove write permission on directory so remove_file fails with PermissionDenied.
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let now = Utc.with_ymd_and_hms(2026, 3, 20, 4, 0, 0).unwrap();
+    let counter = Arc::new(AtomicU64::new(0));
+    let tracker = DiskLogErrorTracker::new(Arc::clone(&counter), Duration::from_secs(60));
+
+    let expired_removed = cleanup_expired_logs_in_dir_with_tracker(&ro_dir, 7, now, Some(&tracker));
+    let clear_removed = clear_log_files_in_dir_with_tracker(&ro_dir, Some(&tracker));
+
+    let tracked_out = String::from_utf8(buf.0.lock().clone()).unwrap();
+
+    // Standalone wrappers with tracker = None must warn and return 0 without panicking.
+    buf.0.lock().clear();
+    let standalone_expired_removed = cleanup_expired_logs_in_dir(&ro_dir, 7, now);
+    let standalone_clear_removed = clear_log_files_in_dir(&ro_dir);
+    let standalone_out = String::from_utf8(buf.0.lock().clone()).unwrap();
+
+    // Restore write permission before assertions so TempDir cleanup always succeeds.
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(expired_removed, 0);
+    assert_eq!(clear_removed, 0);
+    assert_eq!(counter.load(Ordering::Relaxed), 3);
+    assert!(expired_log.exists());
+    assert!(recent_log.exists());
+
+    let tracked_lines: Vec<serde_json::Value> = tracked_out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        tracked_lines.len(),
+        1,
+        "tracked cleanup failures must be rate-limited within the warn window, got: {}",
+        tracked_out
+    );
+    assert_eq!(tracked_lines[0]["level"].as_str(), Some("WARN"));
+    assert_eq!(
+        tracked_lines[0]["fields"]["operation"].as_str(),
+        Some("remove_file")
+    );
+
+    assert_eq!(standalone_expired_removed, 0);
+    assert_eq!(standalone_clear_removed, 0);
+    let standalone_lines: Vec<serde_json::Value> = standalone_out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        standalone_lines.len(),
+        3,
+        "standalone cleanup calls without tracker must warn on each failed removal, got: {}",
+        standalone_out
+    );
+    for line in &standalone_lines {
+        assert_eq!(line["level"].as_str(), Some("WARN"));
+        assert_eq!(line["fields"]["operation"].as_str(), Some("remove_file"));
+    }
 }

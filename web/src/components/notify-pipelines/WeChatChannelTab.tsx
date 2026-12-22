@@ -7,6 +7,8 @@ import {
   Panel,
   SecretInput,
   Switch,
+  ToggleButton,
+  ToggleButtonGroup,
   inputCls,
   selectCls,
 } from '../UiPrimitives';
@@ -213,9 +215,12 @@ export function WeChatChannelTab({
                 <MessageSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                 企业微信效果预览
               </span>
-              <div className="inline-flex rounded-md border border-border-subtle bg-surface-canvas p-0.5">
-                <button
-                  type="button"
+              <ToggleButtonGroup
+                ariaLabel="企业微信预览场景"
+                className="inline-flex rounded-md border border-border-subtle bg-surface-canvas p-0.5"
+              >
+                <ToggleButton
+                  pressed={previewTab === 'emby'}
                   onClick={() => setPreviewTab('emby')}
                   className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
                     previewTab === 'emby'
@@ -224,9 +229,9 @@ export function WeChatChannelTab({
                   }`}
                 >
                   Emby 入库
-                </button>
-                <button
-                  type="button"
+                </ToggleButton>
+                <ToggleButton
+                  pressed={previewTab === 'sync'}
                   onClick={() => setPreviewTab('sync')}
                   className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
                     previewTab === 'sync'
@@ -235,8 +240,8 @@ export function WeChatChannelTab({
                   }`}
                 >
                   同步播报
-                </button>
-              </div>
+                </ToggleButton>
+              </ToggleButtonGroup>
             </div>
 
             <div className="rounded-xl border border-border-subtle bg-surface-canvas p-3.5">

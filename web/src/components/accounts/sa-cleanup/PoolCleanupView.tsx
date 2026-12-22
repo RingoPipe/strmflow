@@ -5,6 +5,8 @@ import {
   FieldSelect,
   FormRow,
   ProgressBar,
+  ToggleButton,
+  ToggleButtonGroup,
   btnDangerCls,
   btnSecondaryCls,
   inputCls,
@@ -177,11 +179,14 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                       className={`${inputCls} font-mono text-xs`}
                     />
                     {orgGroups.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
+                      <ToggleButtonGroup
+                        ariaLabel="选用已有组织群组"
+                        className="flex flex-wrap gap-1.5"
+                      >
                         {orgGroups.map((g) => (
-                          <button
+                          <ToggleButton
                             key={g.email}
-                            type="button"
+                            pressed={groupEmail.trim().toLowerCase() === g.email.toLowerCase()}
                             onClick={() => {
                               setGroupEmail(g.email);
                               setReport(null);
@@ -194,9 +199,9 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                           >
                             {g.email}
                             {g.direct_members_count != null ? ` (${g.direct_members_count}人)` : ''}
-                          </button>
+                          </ToggleButton>
                         ))}
-                      </div>
+                      </ToggleButtonGroup>
                     )}
                   </div>
                 </FormRow>

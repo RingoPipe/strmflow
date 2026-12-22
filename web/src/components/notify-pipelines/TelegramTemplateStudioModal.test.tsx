@@ -156,6 +156,56 @@ describe('TelegramRichPreview', () => {
     expect(lightFallback).toHaveClass('text-slate-600');
     expect(lightFallback).not.toHaveClass('opacity-60');
   });
+
+  it('uses calibrated off-white text-[#ebecf0] instead of pure text-white on dark preview headings and active toggles', async () => {
+    const user = userEvent.setup();
+    const onPosterStyleChange = vi.fn();
+
+    const { rerender } = render(
+      <TelegramRichPreview
+        htmlText="<h2>暗色预览标题</h2><p>正文内容</p>"
+        parseMode="rich"
+        isEmbyEvent
+        showEmbyButtons={false}
+        posterStyle="backdrop"
+        onPosterStyleChange={onPosterStyleChange}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /切换暗色气泡/ }));
+
+    const heading = screen.getByText('暗色预览标题');
+    expect(heading).toHaveClass('text-[#ebecf0]');
+    expect(heading).not.toHaveClass('text-white');
+
+    const desktopToggle = screen.getByRole('button', { name: /桌面/ });
+    expect(desktopToggle).toHaveClass('text-[#ebecf0]');
+    expect(desktopToggle).not.toHaveClass('text-white');
+
+    const mobileToggle = screen.getByRole('button', { name: /手机/ });
+    await user.click(mobileToggle);
+    expect(mobileToggle).toHaveClass('text-[#ebecf0]');
+    expect(mobileToggle).not.toHaveClass('text-white');
+
+    const backdropToggle = screen.getByRole('button', { name: /横版/ });
+    expect(backdropToggle).toHaveClass('text-[#ebecf0]');
+    expect(backdropToggle).not.toHaveClass('text-white');
+
+    rerender(
+      <TelegramRichPreview
+        htmlText="<h2>暗色预览标题</h2><p>正文内容</p>"
+        parseMode="rich"
+        isEmbyEvent
+        showEmbyButtons={false}
+        posterStyle="poster"
+        onPosterStyleChange={onPosterStyleChange}
+      />
+    );
+
+    const posterToggle = screen.getByRole('button', { name: /竖版/ });
+    expect(posterToggle).toHaveClass('text-[#ebecf0]');
+    expect(posterToggle).not.toHaveClass('text-white');
+  });
 });
 
 describe('highlightTelegramTemplate and btnPrimaryCls contrast tokens', () => {
@@ -731,5 +781,36 @@ describe('TelegramTemplateStudioModal', () => {
     await user.click(screen.getByRole('button', { name: '取消' }));
     expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes customized tab status with aria-hidden bg-indicator-good dot and sr-only label instead of raw bullet', () => {
+    render(
+      <ConfirmProvider>
+        <TelegramTemplateStudioModal
+          open
+          event="emby_event"
+          initialTab="standard"
+          telegramConfig={makeTelegramConfig({
+            custom_templates: {
+              emby_event: '<b>已自定义普通模板</b>',
+            },
+          })}
+          onApply={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const stdTab = screen.getByRole('tab', { name: /普通模板.*已自定义/ });
+    expect(stdTab).toBeInTheDocument();
+    expect(stdTab.textContent).not.toContain('•');
+
+    const customizedDot = screen.getByTestId('studio-tab-customized-standard');
+    expect(customizedDot).toHaveAttribute('aria-hidden', 'true');
+    expect(customizedDot).toHaveClass('bg-indicator-good');
+
+    const richTab = screen.getByRole('tab', { name: 'Rich Message' });
+    expect(richTab).toBeInTheDocument();
+    expect(screen.queryByTestId('studio-tab-customized-rich')).not.toBeInTheDocument();
   });
 });

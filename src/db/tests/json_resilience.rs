@@ -366,13 +366,16 @@ fn test_cleanup_delete_accounts_tx_preserves_unparsed_account_pool_links() {
     .unwrap();
 
     let targets: HashSet<String> = ["acc-delete".to_string()].into_iter().collect();
-    let (deleted, pruned, skipped) = bdb
+    let outcome = bdb
         .cleanup_delete_accounts_tx(&targets, true, true, "pool-1")
         .unwrap();
 
-    assert_eq!(deleted, vec!["acc-delete".to_string()]);
-    assert_eq!(pruned, 1, "only acc-truly-dangling should be pruned");
-    assert!(skipped.is_empty());
+    assert_eq!(outcome.deleted_accounts, vec!["acc-delete".to_string()]);
+    assert_eq!(
+        outcome.dangling_pruned, 1,
+        "only acc-truly-dangling should be pruned"
+    );
+    assert!(outcome.skipped_bound.is_empty());
 
     let pool = bdb.get_pool("pool-1").unwrap().expect("pool should exist");
     assert_eq!(

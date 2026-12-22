@@ -1,5 +1,12 @@
 import { ExternalLink, Loader2, RefreshCw } from 'lucide-react';
-import { FieldInput, FormRow, btnSecondaryCls, inputCls } from '../../UiPrimitives';
+import {
+  FieldInput,
+  FormRow,
+  ToggleButton,
+  ToggleButtonGroup,
+  btnSecondaryCls,
+  inputCls,
+} from '../../UiPrimitives';
 import { formatFreeGroupDriveLabel, type ParsedFreeGroupEmail } from './saAuthHelpers';
 import type { FreeGroupCandidate, SaAuthModeVariant } from './types';
 
@@ -78,25 +85,30 @@ export function FreeGroupAuthSection({
           {freeGroups.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
               <span className="text-[11px] text-ink-muted">点击选用已有免费群：</span>
-              {freeGroups.map((fg) => {
-                const active = freeGroupInfo.trimmed.toLowerCase() === fg.email.toLowerCase();
-                const drvLabel = formatFreeGroupDriveLabel(fg.drive_names);
-                return (
-                  <button
-                    key={fg.email}
-                    type="button"
-                    onClick={() => onGroupEmailChange(fg.email)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                      active
-                        ? 'border-ink-primary bg-surface-subtle text-ink-primary font-medium'
-                        : 'border-border-default bg-surface-card text-ink-secondary hover:border-border-strong'
-                    }`}
-                  >
-                    <span className="font-mono">{fg.email}</span>
-                    <span className="text-[10px] text-ink-muted">· {drvLabel}</span>
-                  </button>
-                );
-              })}
+              <ToggleButtonGroup
+                ariaLabel="选用已有免费群"
+                className="inline-flex flex-wrap items-center gap-1.5"
+              >
+                {freeGroups.map((fg) => {
+                  const active = freeGroupInfo.trimmed.toLowerCase() === fg.email.toLowerCase();
+                  const drvLabel = formatFreeGroupDriveLabel(fg.drive_names);
+                  return (
+                    <ToggleButton
+                      key={fg.email}
+                      pressed={active}
+                      onClick={() => onGroupEmailChange(fg.email)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                        active
+                          ? 'border-ink-primary bg-surface-subtle text-ink-primary font-medium'
+                          : 'border-border-default bg-surface-card text-ink-secondary hover:border-border-strong'
+                      }`}
+                    >
+                      <span className="font-mono">{fg.email}</span>
+                      <span className="text-[10px] text-ink-muted">· {drvLabel}</span>
+                    </ToggleButton>
+                  );
+                })}
+              </ToggleButtonGroup>
             </div>
           )}
         </div>

@@ -64,7 +64,7 @@ export function RenameDiffPreview({
               <button
                 type="button"
                 onClick={() => setOnlyChanged(false)}
-                className="inline-flex items-center justify-center rounded-md border border-border-default bg-surface-base px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors max-lg:min-h-[44px] max-lg:min-w-[44px]"
+                className="inline-flex items-center justify-center rounded-md border border-border-default bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors max-lg:min-h-[44px] max-lg:min-w-[44px]"
               >
                 显示全部项目 ({rows.length})
               </button>
@@ -135,7 +135,7 @@ export function RenameDiffPreview({
                               <span
                                 className={`rounded px-0.5 font-semibold ${
                                   r.conflict
-                                    ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300'
+                                    ? 'bg-surface-danger-hover text-ink-danger'
                                     : 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                                 }`}
                               >

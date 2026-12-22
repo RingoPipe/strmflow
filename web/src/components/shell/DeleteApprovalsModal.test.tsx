@@ -1022,4 +1022,96 @@ describe('DeleteApprovalsModal', () => {
     expect(singleRejectRefresh).not.toHaveBeenCalled();
     singleRejectView.unmount();
   });
+
+  it('renders Emby Webhook origin badge for structured source and legacy prefix, and falls back on unknown rule or zero-baseline ratio', async () => {
+    const approvals = [
+      makeApproval({
+        id: 'emby-structured',
+        task_name: 'Movies Emby',
+        reason: 'Emby Webhook 删除同步：比例熔断',
+        breaker_meta: {
+          rule: 'ratio',
+          source: 'emby_webhook',
+          current_net_deletes: 10,
+          recent_net_deletes: 90,
+          window_minutes: 15,
+          threshold_count: 200,
+          threshold_ratio: 0.15,
+          total_existing_strms: 100,
+        },
+        delete_folder_paths: [],
+        delete_strm_paths: ['/mnt/strm/movie.strm'],
+      }),
+      makeApproval({
+        id: 'emby-legacy',
+        task_name: 'Shows Legacy',
+        reason: 'Emby Webhook 删除同步：旧版纯文本原因',
+        breaker_meta: null,
+        delete_folder_paths: [],
+        delete_strm_paths: ['/mnt/strm/show.strm'],
+      }),
+      makeApproval({
+        id: 'unknown-rule',
+        task_name: 'Future Rule Task',
+        reason: '未知规则纯文本回退说明',
+        breaker_meta: {
+          rule: 'future_v2_rule',
+          current_net_deletes: 15,
+          recent_net_deletes: 0,
+          window_minutes: 0,
+          threshold_count: 200,
+          threshold_ratio: 0.15,
+          total_existing_strms: 100,
+        },
+        delete_folder_paths: [],
+        delete_strm_paths: ['/mnt/strm/future.strm'],
+      }),
+      makeApproval({
+        id: 'zero-baseline-ratio',
+        task_name: 'Zero Baseline Task',
+        reason: '零基线比例熔断回退说明',
+        breaker_meta: {
+          rule: 'ratio',
+          current_net_deletes: 60,
+          recent_net_deletes: 0,
+          window_minutes: 0,
+          threshold_count: 200,
+          threshold_ratio: 0.15,
+          total_existing_strms: 0,
+        },
+        delete_folder_paths: [],
+        delete_strm_paths: ['/mnt/strm/zero.strm'],
+      }),
+    ];
+
+    render(
+      <DeleteApprovalsModal
+        open
+        approvals={approvals}
+        onClose={vi.fn()}
+        onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (4)' });
+    const embyBadges = within(dialog).getAllByText('Emby Webhook');
+    expect(embyBadges).toHaveLength(2);
+    for (const badge of embyBadges) {
+      expect(badge).toHaveClass('border-border-info', 'bg-surface-info', 'text-ink-info');
+    }
+
+    expect(within(dialog).getByText('15m 比例超限')).toBeInTheDocument();
+    expect(within(dialog).getByText('15m 累计 100 / 100 (100.0% > 15%)')).toBeInTheDocument();
+
+    expect(within(dialog).getByText('Emby Webhook 删除同步：旧版纯文本原因')).toBeInTheDocument();
+    expect(within(dialog).getByText('未知规则纯文本回退说明')).toBeInTheDocument();
+    expect(within(dialog).getByText('零基线比例熔断回退说明')).toBeInTheDocument();
+    expect(within(dialog).queryByText('数量超限')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/\b0\.0%/)).not.toBeInTheDocument();
+
+    const axeResults = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
 });

@@ -347,6 +347,7 @@ describe('WorkspacePanelRouter', () => {
         spy: panelCalls.storage,
         expectedProps: {
           config: baseProps.bootstrap.config,
+          tasks: baseProps.domainData.tasks,
           onSaveConfig: baseProps.actions.onSaveConfig,
           notify,
         },

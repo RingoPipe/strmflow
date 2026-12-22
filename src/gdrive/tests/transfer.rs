@@ -1855,3 +1855,248 @@ async fn test_watch_channel_register_and_stop_retries_readonly_and_errors() {
     assert!(stop_err.to_string().contains("500"));
     assert_eq!(state.stop_hits.load(Ordering::SeqCst), 6);
 }
+
+#[tokio::test]
+async fn test_download_file_bytes_size_limit_content_length_and_stream_overflow() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let content_len_hits = Arc::new(AtomicUsize::new(0));
+    let stream_overflow_hits = Arc::new(AtomicUsize::new(0));
+    let exact_hits = Arc::new(AtomicUsize::new(0));
+    let cl_srv = content_len_hits.clone();
+    let so_srv = stream_overflow_hits.clone();
+    let ex_srv = exact_hits.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let cl = cl_srv.clone();
+            let so = so_srv.clone();
+            let ex = ex_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                if head.contains("/files/f-cl-over") {
+                    cl.fetch_add(1, Ordering::SeqCst);
+                    let hdr = "HTTP/1.1 200 OK\r\nContent-Length: 65\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                } else if head.contains("/files/f-stream-over") {
+                    so.fetch_add(1, Ordering::SeqCst);
+                    // Chunked response omits Content-Length so the streaming byte guard must abort.
+                    let hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let chunk = vec![b'x'; 40];
+                    let frame = format!("{:x}\r\n", chunk.len());
+                    for _ in 0..2 {
+                        let _ = stream.write_all(frame.as_bytes()).await;
+                        let _ = stream.write_all(&chunk).await;
+                        let _ = stream.write_all(b"\r\n").await;
+                    }
+                    let _ = stream.write_all(b"0\r\n\r\n").await;
+                    let _ = stream.shutdown().await;
+                } else if head.contains("/files/f-exact") {
+                    ex.fetch_add(1, Ordering::SeqCst);
+                    let hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let chunk_a = vec![b'a'; 32];
+                    let chunk_b = vec![b'b'; 32];
+                    for chunk in [&chunk_a, &chunk_b] {
+                        let frame = format!("{:x}\r\n", chunk.len());
+                        let _ = stream.write_all(frame.as_bytes()).await;
+                        let _ = stream.write_all(chunk).await;
+                        let _ = stream.write_all(b"\r\n").await;
+                    }
+                    let _ = stream.write_all(b"0\r\n\r\n").await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let base_url = format!("http://{}", addr);
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(5);
+    let acc = make_acc("limit-acc", true);
+    hub.seed_test_access_token(&acc.id, "tok-limit");
+
+    let cl_err = hub
+        .download_file_bytes_with_limit(&acc, "f-cl-over", 64)
+        .await
+        .expect_err("Content-Length above max_bytes must be rejected");
+    assert!(cl_err.to_string().contains("超过内存下载安全上限"));
+    assert_eq!(
+        content_len_hits.load(Ordering::SeqCst),
+        1,
+        "Content-Length rejection must not retry"
+    );
+
+    let stream_err = hub
+        .download_file_bytes_with_limit(&acc, "f-stream-over", 64)
+        .await
+        .expect_err("chunked stream exceeding max_bytes must abort");
+    assert!(stream_err.to_string().contains("超过内存安全上限"));
+    assert_eq!(
+        stream_overflow_hits.load(Ordering::SeqCst),
+        1,
+        "stream overflow abort must not retry"
+    );
+
+    let exact_bytes = hub
+        .download_file_bytes_with_limit(&acc, "f-exact", 64)
+        .await
+        .expect("chunked payload at exact max_bytes boundary must succeed");
+    assert_eq!(exact_bytes.len(), 64);
+    assert_eq!(&exact_bytes[..32], &[b'a'; 32]);
+    assert_eq!(&exact_bytes[32..], &[b'b'; 32]);
+    assert_eq!(exact_hits.load(Ordering::SeqCst), 1);
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn test_streaming_download_non_206_and_416_reset_part_writer_recovery() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Exceeds the 64 KiB BufWriter capacity so both flushed disk bytes and buffered bytes exist.
+    let payload: Vec<u8> = (0..(128 * 1024))
+        .map(|i| ((i * 29 + 7) % 251) as u8)
+        .collect();
+    let split_at = 70 * 1024usize;
+    let payload_srv = Arc::new(payload.clone());
+
+    let non206_reqs = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let r416_reqs = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let non206_srv = non206_reqs.clone();
+    let r416_srv = r416_reqs.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let p = payload_srv.clone();
+            let non206 = non206_srv.clone();
+            let r416 = r416_srv.clone();
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 4096];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req_head = String::from_utf8_lossy(&req_buf[..n]);
+                let range_hdr = req_head
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                    .map(|l| l.trim().to_string());
+
+                if req_head.starts_with("GET /non206") {
+                    let seq = {
+                        let mut log = non206.lock();
+                        log.push(range_hdr.clone());
+                        log.len()
+                    };
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        p.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    if seq == 1 {
+                        let _ = stream.write_all(&p[..split_at]).await;
+                    } else {
+                        let _ = stream.write_all(&p).await;
+                    }
+                    let _ = stream.shutdown().await;
+                } else if req_head.starts_with("GET /http416") {
+                    let seq = {
+                        let mut log = r416.lock();
+                        log.push(range_hdr.clone());
+                        log.len()
+                    };
+                    if seq == 1 {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            p.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(&p[..split_at]).await;
+                    } else if range_hdr.is_some() {
+                        let body = "range not satisfiable";
+                        let hdr = format!(
+                            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                    } else {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            p.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(&p).await;
+                    }
+                    let _ = stream.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let hub = GoogleDriveHub::new("", 50.0).unwrap();
+    hub.set_test_retry_backoff_ms(5);
+    let acc = make_acc("reset-acc", true);
+    hub.seed_test_access_token(&acc.id, "tok-reset");
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    let non206_target = tmp.path().join("non206").join("full.bin");
+    let non206_written = hub
+        .download_file_to_path_from_url(
+            &acc,
+            &format!("http://{}/non206", addr),
+            "f-non206",
+            &non206_target,
+        )
+        .await
+        .expect("non-206 fallback must flush, truncate, seek, and rewrite from byte zero");
+    assert_eq!(non206_written as usize, payload.len());
+    assert_eq!(std::fs::read(&non206_target).unwrap(), payload);
+    let non206_log = non206_reqs.lock().clone();
+    assert_eq!(non206_log.len(), 2);
+    assert!(non206_log[0].is_none());
+    assert!(non206_log[1]
+        .as_deref()
+        .is_some_and(|r| r.contains(&format!("bytes={}-", split_at))));
+
+    let r416_target = tmp.path().join("http416").join("full.bin");
+    let r416_written = hub
+        .download_file_to_path_from_url(
+            &acc,
+            &format!("http://{}/http416", addr),
+            "f-416",
+            &r416_target,
+        )
+        .await
+        .expect("HTTP 416 fallback must flush, truncate, seek, and restart without Range");
+    assert_eq!(r416_written as usize, payload.len());
+    assert_eq!(std::fs::read(&r416_target).unwrap(), payload);
+    let r416_log = r416_reqs.lock().clone();
+    assert_eq!(r416_log.len(), 3);
+    assert!(r416_log[0].is_none());
+    assert!(r416_log[1]
+        .as_deref()
+        .is_some_and(|r| r.contains(&format!("bytes={}-", split_at))));
+    assert!(r416_log[2].is_none());
+
+    for dir in [
+        non206_target.parent().unwrap(),
+        r416_target.parent().unwrap(),
+    ] {
+        let entries: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries, vec!["full.bin"]);
+    }
+
+    server_handle.abort();
+}

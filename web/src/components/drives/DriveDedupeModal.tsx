@@ -7,6 +7,8 @@ import {
   FormRow,
   Modal,
   Switch,
+  ToggleButton,
+  ToggleButtonGroup,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
@@ -347,13 +349,16 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
           tip="先排除 0B 空文件，再按策略保留正常文件"
           group
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          <ToggleButtonGroup
+            ariaLabel="同名但内容或大小不同文件的处理方式"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"
+          >
             {SIZE_MISMATCH_OPTIONS.map((opt) => {
               const active = dedupeOpts.size_mismatch_policy === opt.value;
               return (
-                <button
+                <ToggleButton
                   key={opt.value}
-                  type="button"
+                  pressed={active}
                   onClick={() => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, size_mismatch_policy: opt.value });
@@ -368,10 +373,10 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                     {opt.title}
                   </div>
                   <div className="mt-0.5 text-[11px] text-ink-secondary">{opt.desc}</div>
-                </button>
+                </ToggleButton>
               );
             })}
-          </div>
+          </ToggleButtonGroup>
         </FormRow>
 
         <StreamPolicyField

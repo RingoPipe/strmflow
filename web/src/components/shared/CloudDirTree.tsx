@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react';
 import { ChevronRight, Folder } from 'lucide-react';
 import {
+  BreadcrumbNav,
   PathDisplay,
   ScrollableTable,
   SkeletonListRows,
   SkeletonTableRows,
   btnGhostCls,
+  compactTargetCls,
 } from '../UiPrimitives';
 import type { CloudTreeBreadcrumb } from './useCloudTreeBrowser';
 
@@ -25,20 +27,15 @@ export function CloudTreeBreadcrumbs({
   className?: string;
 }) {
   return (
-    <div className={className}>
-      {breadcrumbs.map((b, idx) => (
-        <span key={b.id} className="inline-flex items-center gap-1">
-          {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-ink-muted" />}
-          <button
-            type="button"
-            onClick={() => onNavigate(b)}
-            className="text-ink-info hover:underline font-medium"
-          >
-            {b.name}
-          </button>
-        </span>
-      ))}
-    </div>
+    <BreadcrumbNav
+      className={className}
+      buttonClassName={`${compactTargetCls} px-1 text-ink-info hover:underline font-medium`}
+      items={breadcrumbs.map((b) => ({
+        key: b.id,
+        label: b.name,
+        onClick: () => onNavigate(b),
+      }))}
+    />
   );
 }
 
@@ -190,9 +187,10 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTree
                 <button
                   type="button"
                   onClick={() => onEnterDir(dir)}
+                  aria-label={`${enterLabel} ${dir.name}`}
                   className={`${btnGhostCls} shrink-0`}
                 >
-                  {enterLabel} <ChevronRight className="h-3.5 w-3.5" />
+                  {enterLabel} <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
             );

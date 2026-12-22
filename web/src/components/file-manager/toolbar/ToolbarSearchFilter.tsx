@@ -1,6 +1,13 @@
 import React from 'react';
 import { Loader2 } from 'lucide-react';
-import { FilterSelect, SearchField, btnGhostCls } from '../../UiPrimitives';
+import {
+  FilterSelect,
+  LiveStatus,
+  SearchField,
+  ToggleButton,
+  ToggleButtonGroup,
+  btnGhostCls,
+} from '../../UiPrimitives';
 import { KIND_FILTER_OPTIONS, getSearchFieldConfig } from './toolbarHelpers';
 
 interface ToolbarSearchFilterProps {
@@ -9,6 +16,9 @@ interface ToolbarSearchFilterProps {
   searchInput: string;
   searchingGlobal: boolean;
   kindFilter: string;
+  filteredCount?: number;
+  loading?: boolean;
+  hasGlobalResults?: boolean;
   onSelectLocalMode: () => void;
   onSelectGlobalMode: () => void;
   onSearchInputChange: (next: string) => void;
@@ -23,6 +33,9 @@ export function ToolbarSearchFilter({
   searchInput,
   searchingGlobal,
   kindFilter,
+  filteredCount,
+  loading = false,
+  hasGlobalResults = false,
   onSelectLocalMode,
   onSelectGlobalMode,
   onSearchInputChange,
@@ -31,15 +44,32 @@ export function ToolbarSearchFilter({
   onKindFilterChange,
 }: ToolbarSearchFilterProps) {
   const { label, placeholder } = getSearchFieldConfig(searchMode, isGdrive);
+  const statusMessage =
+    loading || filteredCount === undefined
+      ? ''
+      : filteredCount === 0
+        ? '当前目录暂无匹配项'
+        : `当前筛选显示 ${filteredCount} 项`;
 
   return (
     <form
       onSubmit={onSubmitGlobalSearch}
-      className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0"
+      className="relative flex flex-wrap items-center gap-1.5 flex-1 min-w-0"
     >
-      <div className="inline-flex rounded-lg border border-border-default bg-surface-subtle p-0.5 shrink-0">
-        <button
-          type="button"
+      {!hasGlobalResults && (
+        <LiveStatus
+          visuallyHidden
+          ready={!loading && filteredCount !== undefined}
+          debounceMs={250}
+          message={statusMessage}
+        />
+      )}
+      <ToggleButtonGroup
+        ariaLabel="搜索模式"
+        className="inline-flex rounded-lg border border-border-default bg-surface-subtle p-0.5 shrink-0"
+      >
+        <ToggleButton
+          pressed={searchMode === 'local'}
           onClick={onSelectLocalMode}
           className={`px-2.5 lg:px-2 h-10 lg:h-6 rounded-[5px] text-xs lg:text-[11px] font-medium transition-[color,background-color,box-shadow] duration-150 ${
             searchMode === 'local'
@@ -48,9 +78,9 @@ export function ToolbarSearchFilter({
           }`}
         >
           当前筛选
-        </button>
-        <button
-          type="button"
+        </ToggleButton>
+        <ToggleButton
+          pressed={searchMode === 'global'}
           onClick={onSelectGlobalMode}
           className={`px-2.5 lg:px-2 h-10 lg:h-6 rounded-[5px] text-xs lg:text-[11px] font-medium transition-[color,background-color,box-shadow] duration-150 ${
             searchMode === 'global'
@@ -59,8 +89,8 @@ export function ToolbarSearchFilter({
           }`}
         >
           全局搜索
-        </button>
-      </div>
+        </ToggleButton>
+      </ToggleButtonGroup>
 
       <SearchField
         value={searchInput}
@@ -76,9 +106,15 @@ export function ToolbarSearchFilter({
         <button
           type="submit"
           disabled={searchingGlobal || !searchInput.trim()}
+          aria-label={searchingGlobal ? '正在全局搜索' : undefined}
+          aria-busy={searchingGlobal || undefined}
           className={`${btnGhostCls} lg:h-7`}
         >
-          {searchingGlobal ? <Loader2 className="h-3 w-3 animate-spin" /> : '搜索'}
+          {searchingGlobal ? (
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+          ) : (
+            '搜索'
+          )}
         </button>
       )}
 

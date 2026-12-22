@@ -287,7 +287,10 @@ export function WorkflowCanvas({
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute bottom-3 left-3 sm:bottom-auto sm:top-14 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface-card/95 px-3 py-1.5 text-xs text-ink-primary shadow-sm backdrop-blur-sm"
         >
-          <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+          <span
+            aria-hidden="true"
+            className="h-2 w-2 rounded-full bg-indicator-good animate-pulse shrink-0"
+          />
           <span>
             正在从「{pendingSourceNode.label}」
             {pendingConnection.sourcePort === 'true'

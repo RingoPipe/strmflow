@@ -154,6 +154,55 @@ describe('domain API modules', () => {
     expect(calls[5].body.delete_source).toBe(true);
   });
 
+  it('fileManagerApi builds fmDownloadUrl query strings and posts fmPrepareArchive payloads', async () => {
+    const calls = installFetchRouter({}, () => ({
+      token: 'tok-9',
+      download_url: '/api/fm/download-archive/tok-9',
+      filename: 'bundle.zip',
+      format: 'zip_store',
+      file_count: 2,
+      total_bytes: 1024,
+    }));
+
+    expect(fileManagerApi.fmDownloadUrl({ medium: 'local', item_id: '/data/a b.mkv' })).toBe(
+      '/api/fm/download?medium=local&item_id=%2Fdata%2Fa+b.mkv'
+    );
+    expect(
+      fileManagerApi.fmDownloadUrl({ medium: 'gdrive', drive_id: 'drv-1', item_id: 'node-42' })
+    ).toBe('/api/fm/download?medium=gdrive&item_id=node-42&drive_id=drv-1');
+
+    const res = await fileManagerApi.fmPrepareArchive({
+      medium: 'local',
+      item_ids: ['f1', 'f2'],
+      format: 'zip_store',
+    });
+    await fileManagerApi.fmPrepareArchive({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      item_ids: ['n1'],
+      format: 'tar_gz',
+      archive_name: 'custom-export',
+    });
+
+    expect(res.download_url).toBe('/api/fm/download-archive/tok-9');
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST /api/fm/download-archive/prepare',
+      'POST /api/fm/download-archive/prepare',
+    ]);
+    expect(calls[0].body).toEqual({
+      medium: 'local',
+      item_ids: ['f1', 'f2'],
+      format: 'zip_store',
+    });
+    expect(calls[1].body).toEqual({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      item_ids: ['n1'],
+      format: 'tar_gz',
+      archive_name: 'custom-export',
+    });
+  });
+
   it('fileManagerApi forwards AbortSignal for fmBatchRenamePreview and fmLocalOrganize', async () => {
     installFetchRouter({}, () => []);
 
@@ -263,5 +312,31 @@ describe('domain API modules', () => {
       async: true,
     });
     expect(calls[7].body.action).toBe('create');
+  });
+
+  it('authApi.getDashboardMedia sanitizes limit to positive finite integers only', async () => {
+    const calls = installFetchRouter({}, () => ({ ok: true }));
+
+    await authApi.getDashboardMedia();
+    await authApi.getDashboardMedia({ includeEmby: false, limit: 50 });
+    await authApi.getDashboardMedia({ force: true, limit: 12.9 });
+    await authApi.getDashboardMedia({ limit: 0 });
+    await authApi.getDashboardMedia({ limit: -5 });
+    await authApi.getDashboardMedia({ limit: 0.7 });
+    await authApi.getDashboardMedia({ limit: Number.NaN });
+    await authApi.getDashboardMedia({ limit: Number.POSITIVE_INFINITY });
+    await authApi.getDashboardMedia({ limit: Number.NEGATIVE_INFINITY });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media?include_emby=false&limit=50',
+      'GET /api/dashboard/media?force=true&limit=12',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+      'GET /api/dashboard/media',
+    ]);
   });
 });

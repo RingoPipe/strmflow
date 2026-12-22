@@ -5,6 +5,8 @@ import {
   FieldSelect,
   FormRow,
   Switch,
+  ToggleButton,
+  ToggleButtonGroup,
   btnSecondaryCls,
   inputCls,
   selectCls,
@@ -98,11 +100,11 @@ export function OrgGroupAuthSection({
               className={`${inputCls} font-mono text-xs`}
             />
             {orgGroups.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
+              <ToggleButtonGroup ariaLabel="选用已有组织群组" className="flex flex-wrap gap-1.5">
                 {orgGroups.map((g) => (
-                  <button
+                  <ToggleButton
                     key={g.email}
-                    type="button"
+                    pressed={trimmedGroupEmail.toLowerCase() === g.email.toLowerCase()}
                     onClick={() => onGroupEmailChange(g.email)}
                     className={`rounded-full border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                       trimmedGroupEmail.toLowerCase() === g.email.toLowerCase()
@@ -112,9 +114,9 @@ export function OrgGroupAuthSection({
                   >
                     {g.email}
                     {g.direct_members_count != null ? ` (${g.direct_members_count}人)` : ''}
-                  </button>
+                  </ToggleButton>
                 ))}
-              </div>
+              </ToggleButtonGroup>
             )}
           </div>
         </FormRow>

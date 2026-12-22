@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types';
 import { ApiError } from '../../api/client';
-import { installFetchRouter, jsonResponse, makeConfig } from '../../test/fixtures';
+import { installFetchRouter, jsonResponse, makeConfig, makeTask } from '../../test/fixtures';
 import { ConfirmProvider } from '../UiPrimitives';
 import { useStoragePanel } from './useStoragePanel';
 
@@ -346,5 +346,72 @@ describe('useStoragePanel', () => {
       await result.current.toggleRclone(0, false);
     });
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('blocks deleting bound mount-check rules and requires confirmation when disabling bound rules', async () => {
+    const user = userEvent.setup();
+    const boundRule = makeMount({ id: 'mnt-bound', name: 'GD 主挂载', enabled: true });
+    const disabledBoundRule = makeMount({
+      id: 'mnt-disabled-bound',
+      name: '备用挂载',
+      enabled: false,
+    });
+    const unboundRule = makeMount({ id: 'mnt-free', name: '未绑定挂载', enabled: true });
+    const config = makeConfig({ mount_checks: [boundRule, disabledBoundRule, unboundRule] });
+    const tasks = [
+      makeTask({ id: 't-1', name: '电影同步', mount_check_group_id: 'mnt-bound' }),
+      makeTask({ id: 't-2', name: '剧集同步', mount_check_group_id: 'mnt-bound' }),
+      makeTask({ id: 't-3', name: '动漫同步', mount_check_group_id: 'mnt-disabled-bound' }),
+    ];
+    const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
+    const notify = vi.fn();
+
+    const { result } = renderHook(() => useStoragePanel({ config, tasks, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    // Deleting a bound rule is blocked with bound task names and never calls onSaveConfig.
+    await act(async () => {
+      await result.current.deleteMount(0);
+    });
+    expect(onSaveConfig).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('电影同步、剧集同步'));
+
+    // Disabling a bound rule prompts confirmation with affected task names; cancel aborts save.
+    let togglePromise: Promise<void>;
+    act(() => {
+      togglePromise = result.current.toggleMount(0, false);
+    });
+    expect(await screen.findByText(/电影同步、剧集同步/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await act(async () => {
+      await togglePromise!;
+    });
+    expect(onSaveConfig).not.toHaveBeenCalled();
+
+    // Confirming disable saves the updated mount_checks list.
+    act(() => {
+      togglePromise = result.current.toggleMount(0, false);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认禁用' }));
+    await act(async () => {
+      await togglePromise!;
+    });
+    expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    expect(onSaveConfig.mock.calls[0][0].mount_checks[0].enabled).toBe(false);
+
+    // Enabling a bound rule saves directly without confirmation.
+    await act(async () => {
+      await result.current.toggleMount(1, true);
+    });
+    expect(onSaveConfig).toHaveBeenCalledTimes(2);
+    expect(onSaveConfig.mock.calls[1][0].mount_checks[1].enabled).toBe(true);
+
+    // Disabling an unbound rule saves directly without confirmation.
+    await act(async () => {
+      await result.current.toggleMount(2, false);
+    });
+    expect(onSaveConfig).toHaveBeenCalledTimes(3);
+    expect(onSaveConfig.mock.calls[2][0].mount_checks[2].enabled).toBe(false);
   });
 });

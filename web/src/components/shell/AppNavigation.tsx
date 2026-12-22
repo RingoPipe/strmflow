@@ -58,7 +58,7 @@ const SidebarVersionBadge = memo(function SidebarVersionBadge({
       {hasUpdate && (
         <span
           aria-label="有可用更新"
-          className="h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-emerald-300/60 dark:ring-emerald-500/30"
+          className="h-1.5 w-1.5 rounded-full bg-indicator-good ring-2 ring-indicator-good/30"
         />
       )}
     </button>
@@ -249,7 +249,7 @@ const SidebarBody = memo(function SidebarBody({
                                 aria-hidden="true"
                                 title="有未保存的修改"
                                 data-testid="sidebar-unsaved-dot"
-                                className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-200/70 dark:ring-amber-500/30"
+                                className="h-2 w-2 rounded-full bg-indicator-warn ring-2 ring-indicator-warn/30"
                               />
                               <span className="sr-only">（有未保存的修改）</span>
                             </>

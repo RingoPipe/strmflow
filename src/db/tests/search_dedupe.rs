@@ -24,7 +24,7 @@ fn reference_baseline_search(
             .replace('_', "\\_")
     );
     let cap = limit.clamp(1, 500) as i64;
-    let conn = db.read_conn();
+    let conn = db.read_conn().unwrap();
     let nodes: Vec<CloudNode> = {
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
@@ -1009,7 +1009,7 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
     )
     .unwrap();
 
-    let conn = db.read_conn();
+    let conn = db.read_conn().unwrap();
 
     let explain = |sql: &str| -> Vec<String> {
         let mut stmt = conn
@@ -1506,6 +1506,7 @@ fn build_50k_dedupe_fixture(db: &BlockingWriteDb) {
     // Confirm exact 50,801 rows in gd_nodes (50,800 nodes + 1 drive root)
     let row_count: i64 = db
         .read_conn()
+        .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = 'bench_drive'",
             [],

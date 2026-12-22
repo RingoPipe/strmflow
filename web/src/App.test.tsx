@@ -47,6 +47,10 @@ function buildBootstrapRoutes(overrides: Record<string, MockRouteHandler> = {}) 
 }
 
 describe('App auth gate, SSE connection, logout, and circuit-breaker approvals', () => {
+  beforeAll(async () => {
+    await import('./components/workflows');
+  }, 30_000);
+
   it('shows login gate on HTTP 401, surfaces login errors, connects SSE on login, and logs out via API', async () => {
     const user = userEvent.setup();
     let authed = false;
@@ -891,19 +895,47 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       resolveLogout!({ ok: true });
       await Promise.resolve();
     });
-    resolveLogout = null;
 
     expect(
       await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
     ).toBeInTheDocument();
     expect(screen.queryByLabelText('工作流名称')).not.toBeInTheDocument();
+  });
 
-    // Re-login cleanly and verify rapid duplicate clicks only trigger a single logout call
-    await user.type(screen.getByLabelText('密码'), 'pass');
-    await user.click(screen.getByRole('button', { name: '登录' }));
+  it('blocks rapid duplicate logout clicks after login and awaits server logout before mounting LoginGate', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    let authed = false;
+    let resolveLogout: ((value: { ok: boolean }) => void) | null = null;
+
+    const calls = installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/overview': () =>
+          authed ? makeOverview() : jsonResponse({ error: 'unauthorized' }, 401),
+        'POST /api/auth/login': () => {
+          authed = true;
+          return { ok: true, username: 'admin' };
+        },
+        'POST /api/auth/logout': () =>
+          new Promise<{ ok: boolean }>((resolve) => {
+            resolveLogout = resolve;
+          }),
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
     expect(
-      await screen.findByRole('heading', { level: 1, name: '工作流编排' })
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
     ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'pass' } });
+    await user.click(screen.getByRole('button', { name: '登录' }));
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
 
     const freshLogoutBtn = screen.getByRole('button', { name: /退出/ });
     fireEvent.click(freshLogoutBtn);
@@ -916,7 +948,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       screen.queryByRole('heading', { level: 1, name: 'StrmFlow 登录' })
     ).not.toBeInTheDocument();
     expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toHaveLength(
-      2
+      1
     );
 
     await act(async () => {

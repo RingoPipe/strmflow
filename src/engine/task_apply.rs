@@ -605,10 +605,12 @@ impl SyncCoordinator {
             local_out.stats.folders_fast_deleted += del_res.folders_fast_deleted;
             local_out.stats.strm_deleted += del_res.strm_deleted;
             local_out.stats.meta_deleted_or_gc += del_res.meta_deleted_or_gc;
+            let sample_room =
+                super::MAX_SAMPLE_ACTIONS.saturating_sub(local_out.stats.sample_actions.len());
             local_out
                 .stats
                 .sample_actions
-                .extend(del_res.sample_actions);
+                .extend(del_res.sample_actions.into_iter().take(sample_room));
             local_out.stats.errors.extend(del_res.errors);
             local_out.plan.downstream_events.extend(del_res.events);
         }
@@ -784,9 +786,11 @@ impl SyncCoordinator {
     ) -> Result<()> {
         if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
             stats.duplicate_siblings_spared += 1;
-            stats
-                .sample_actions
-                .push(format!("[同名保护] 忽略删除 '{}'", o_rel));
+            if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                stats
+                    .sample_actions
+                    .push(format!("[同名保护] 忽略删除 '{}'", o_rel));
+            }
             return Ok(());
         }
 
@@ -961,9 +965,11 @@ impl SyncCoordinator {
             // folder if another live cloud sibling still occupies `(old_parent_id, old_name)`.
             if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
                 stats.duplicate_siblings_spared += 1;
-                stats
-                    .sample_actions
-                    .push(format!("[同名保护] 改名/移走保留旧目录 '{}'", o_rel));
+                if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                    stats
+                        .sample_actions
+                        .push(format!("[同名保护] 改名/移走保留旧目录 '{}'", o_rel));
+                }
             } else {
                 Self::enqueue_folder_delete_if_exists(
                     ctx.m_strm_root,
@@ -1003,9 +1009,11 @@ impl SyncCoordinator {
         // STRM/meta if another live cloud duplicate still occupies `(old_parent_id, old_name)`!
         if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
             stats.duplicate_siblings_spared += 1;
-            stats
-                .sample_actions
-                .push(format!("[同名保护] 改名/移走保留旧位 '{}'", o_rel));
+            if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                stats
+                    .sample_actions
+                    .push(format!("[同名保护] 改名/移走保留旧位 '{}'", o_rel));
+            }
         } else {
             Self::handle_moved_file_old_location(ch, o_rel, cloud_fp, ctx, stats, plan).await?;
         }
@@ -1147,7 +1155,9 @@ impl SyncCoordinator {
 
         if refreshed {
             stats.wash_upgrades_refreshed += 1;
-            stats.sample_actions.push(format!("[洗版刷新] {}", n_rel));
+            if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                stats.sample_actions.push(format!("[洗版刷新] {}", n_rel));
+            }
             plan.downstream_events.push(DownstreamChangeEvent {
                 action: "wash_upgrade".into(),
                 media_kind: "strm".into(),
@@ -1568,10 +1578,12 @@ impl SyncCoordinator {
                 strm_deleted += f_res.deleted_strm_count;
                 meta_deleted_or_gc += f_res.deleted_meta_count;
                 covered_folders.push(item.local_path.clone());
-                sample_actions.push(format!(
-                    "[-目录] {} (-{} STRM)",
-                    item.rel_label, f_res.deleted_strm_count
-                ));
+                if sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                    sample_actions.push(format!(
+                        "[-目录] {} (-{} STRM)",
+                        item.rel_label, f_res.deleted_strm_count
+                    ));
+                }
                 events.push(DownstreamChangeEvent {
                     action: "delete".into(),
                     media_kind: "folder".into(),
@@ -1604,7 +1616,9 @@ impl SyncCoordinator {
                     }
                 }
                 strm_deleted += 1;
-                sample_actions.push(format!("[-STRM] {}", item.rel_label));
+                if sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                    sample_actions.push(format!("[-STRM] {}", item.rel_label));
+                }
                 events.push(DownstreamChangeEvent {
                     action: "delete".into(),
                     media_kind: "strm".into(),
@@ -1653,7 +1667,9 @@ impl SyncCoordinator {
                 }
                 meta_deleted_or_gc += 1;
                 if let Some(ref action) = item.sample_action {
-                    sample_actions.push(action.clone());
+                    if sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                        sample_actions.push(action.clone());
+                    }
                 }
                 if let Some(ref ev) = item.downstream_event {
                     events.push(ev.clone());
@@ -2705,5 +2721,71 @@ mod tests {
         );
 
         coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_execute_local_deletes_and_strm_update_enforce_max_sample_actions() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        let total = crate::engine::MAX_SAMPLE_ACTIONS + 25;
+        let mut pending_strm_deletes = Vec::with_capacity(total);
+        for idx in 0..total {
+            let p = strm_root.join(format!("ep_{idx:03}.strm"));
+            std::fs::write(&p, "http://example/video.mkv").unwrap();
+            pending_strm_deletes.push(PendingStrmDelete {
+                local_path: p,
+                rel_label: format!("Show/ep_{idx:03}.strm"),
+                mapping_strm_root: strm_root.clone(),
+                cloud_full_path: format!("/Shows/Show/ep_{idx:03}.mkv"),
+            });
+        }
+
+        let outcome = SyncCoordinator::run_blocking_local_deletes(
+            Vec::new(),
+            pending_strm_deletes,
+            Vec::new(),
+            LocalDeleteConfig {
+                meta_exts: HashSet::new(),
+                protect_subs: false,
+                direct_fastpath: false,
+                enable_gc: false,
+                clean_empty: false,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.strm_deleted, total);
+        assert_eq!(
+            outcome.sample_actions.len(),
+            crate::engine::MAX_SAMPLE_ACTIONS
+        );
+        assert!(outcome
+            .sample_actions
+            .iter()
+            .all(|line| line.starts_with("[-STRM] ")));
+
+        let mut stats = SyncExecutionStats::default();
+        let mut candidate_events = Vec::new();
+        for idx in 0..total {
+            SyncCoordinator::record_strm_write_outcome(
+                StrmWriteOutcome::Updated,
+                format!("/Movies/Movie_{idx:03}.mkv"),
+                format!("Movies/Movie_{idx:03}.strm"),
+                strm_root.join(format!("Movie_{idx:03}.strm")),
+                1024,
+                &mut stats,
+                &mut candidate_events,
+            );
+        }
+        assert_eq!(stats.strm_updated, total);
+        assert_eq!(
+            stats.sample_actions.len(),
+            crate::engine::MAX_SAMPLE_ACTIONS
+        );
+        assert_eq!(stats.sample_actions[0], "[~STRM] Movies/Movie_000.strm");
     }
 }

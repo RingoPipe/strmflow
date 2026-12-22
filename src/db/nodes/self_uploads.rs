@@ -67,7 +67,7 @@ impl BlockingWriteDb {
 
 impl BlockingReadDb {
     pub fn is_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<bool> {
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let stored: Option<String> = conn
             .query_row(
                 "SELECT md5_checksum FROM self_uploads WHERE file_id = ?1",
@@ -94,7 +94,7 @@ impl BlockingReadDb {
             return Ok(HashMap::new());
         }
 
-        let conn = self.read_conn();
+        let conn = self.read_conn()?;
         let mut out = HashMap::new();
         for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
             let placeholders = (1..=chunk.len())

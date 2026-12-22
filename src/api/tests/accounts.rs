@@ -704,3 +704,206 @@ async fn test_upsert_account_preserves_read_only_lock_when_omitted() {
     let created_body = read_json_body(create_resp).await;
     assert_eq!(created_body["read_only_lock"].as_bool(), Some(true));
 }
+
+#[tokio::test]
+async fn test_delete_account_and_cleanup_invalid_stop_watches_and_invalidate_cache() {
+    use axum::routing::post;
+    use axum::Json as AxumJson;
+    use axum::Router;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let stopped_channels: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let stopped_clone = stopped_channels.clone();
+    let mock_app = Router::new().route(
+        "/drive/v3/channels/stop",
+        post(move |AxumJson(payload): AxumJson<serde_json::Value>| {
+            let stopped = stopped_clone.clone();
+            async move {
+                if let (Some(id), Some(res_id)) = (
+                    payload.get("id").and_then(|v| v.as_str()),
+                    payload.get("resourceId").and_then(|v| v.as_str()),
+                ) {
+                    stopped.lock().push((id.to_string(), res_id.to_string()));
+                }
+                StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "acc-del-watch-token".into();
+    cfg.server.block_private_outbound = false;
+    let base_url = format!("http://{}", addr);
+    let state = build_test_api_state_with_gdrive_urls(tmp.path(), &cfg, &base_url, &base_url);
+
+    let make_acc = |id: &str| GoogleAccount {
+        id: id.into(),
+        name: format!("Acc {}", id),
+        email: format!("{}@example.com", id),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rtok".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    let make_drive = |drive_id: &str, acc_id: &str, ch: &str, res: &str| DriveRecord {
+        drive_id: drive_id.into(),
+        account_id: acc_id.into(),
+        watch_account_id: String::new(),
+        drive_name: format!("Drive {}", drive_id),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: ch.into(),
+        watch_resource_id: res.into(),
+        watch_expiration: Some(1_900_000_000_000),
+        total_nodes: 1,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        remark: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_calibrated_at: None,
+        pull_stream_cap: 0,
+    };
+
+    let acc_direct = make_acc("acc-direct-del");
+    let acc_cleanup = make_acc("acc-cleanup-del");
+    state.coord.db.upsert_account(&acc_direct).await.unwrap();
+    state.coord.db.upsert_account(&acc_cleanup).await.unwrap();
+    state
+        .coord
+        .gdrive
+        .seed_test_access_token(&acc_direct.id, "tok-direct");
+    state
+        .coord
+        .gdrive
+        .seed_test_access_token(&acc_cleanup.id, "tok-cleanup");
+    state
+        .coord
+        .db
+        .upsert_drive(&make_drive(
+            "drv-direct",
+            &acc_direct.id,
+            "ch-direct",
+            "res-direct",
+        ))
+        .await
+        .unwrap();
+    state
+        .coord
+        .db
+        .upsert_drive(&make_drive(
+            "drv-cleanup",
+            &acc_cleanup.id,
+            "ch-cleanup",
+            "res-cleanup",
+        ))
+        .await
+        .unwrap();
+
+    let app = build_router(state.clone());
+
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/accounts/acc-direct-del")
+                .header(header::AUTHORIZATION, "Bearer acc-del-watch-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    assert!(state
+        .coord
+        .db
+        .get_account("acc-direct-del")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        !state.coord.gdrive.has_cached_access_token("acc-direct-del"),
+        "DELETE /accounts/:id must invalidate cached access token"
+    );
+    let drv_direct = state
+        .coord
+        .db
+        .get_drive("drv-direct")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(drv_direct.account_id, "");
+    assert_eq!(drv_direct.watch_channel_id, "");
+    assert_eq!(drv_direct.watch_resource_id, "");
+    assert_eq!(drv_direct.watch_expiration, None);
+
+    let cleanup_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/cleanup-invalid")
+                .header(header::AUTHORIZATION, "Bearer acc-del-watch-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "account_ids": ["acc-cleanup-del"],
+                        "mode": "delete_accounts",
+                        "allow_bound_drives": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleanup_resp.status(), StatusCode::OK);
+    let cleanup_body = read_json_body(cleanup_resp).await;
+    assert_eq!(cleanup_body["deleted_count"], 1);
+    assert!(
+        !state
+            .coord
+            .gdrive
+            .has_cached_access_token("acc-cleanup-del"),
+        "cleanup-invalid must invalidate cached access token"
+    );
+    let drv_cleanup = state
+        .coord
+        .db
+        .get_drive("drv-cleanup")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(drv_cleanup.account_id, "");
+    assert_eq!(drv_cleanup.watch_channel_id, "");
+    assert_eq!(drv_cleanup.watch_resource_id, "");
+    assert_eq!(drv_cleanup.watch_expiration, None);
+
+    assert_eq!(
+        *stopped_channels.lock(),
+        vec![
+            ("ch-direct".to_string(), "res-direct".to_string()),
+            ("ch-cleanup".to_string(), "res-cleanup".to_string()),
+        ]
+    );
+
+    server_handle.abort();
+}

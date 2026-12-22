@@ -1,4 +1,74 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+
+export interface LiveStatusProps {
+  message?: string;
+  children?: ReactNode;
+  role?: 'status' | 'log';
+  atomic?: boolean;
+  debounceMs?: number;
+  ready?: boolean;
+  visuallyHidden?: boolean;
+  className?: string;
+}
+
+export function LiveStatus({
+  message,
+  children,
+  role = 'status',
+  atomic,
+  debounceMs = 0,
+  ready = true,
+  visuallyHidden = false,
+  className = '',
+}: LiveStatusProps) {
+  const [liveReady, setLiveReady] = useState(false);
+  const [announcedMessage, setAnnouncedMessage] = useState('');
+  const hasBaselineRef = useRef(false);
+  const lastMessageRef = useRef('');
+
+  useEffect(() => {
+    setLiveReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (message === undefined || !ready) return;
+
+    if (!hasBaselineRef.current) {
+      hasBaselineRef.current = true;
+      lastMessageRef.current = message;
+      return;
+    }
+
+    if (message === lastMessageRef.current) return;
+
+    if (debounceMs <= 0) {
+      lastMessageRef.current = message;
+      setAnnouncedMessage(message);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      lastMessageRef.current = message;
+      setAnnouncedMessage(message);
+    }, debounceMs);
+
+    return () => window.clearTimeout(timer);
+  }, [message, ready, debounceMs]);
+
+  const resolvedAtomic = atomic ?? role !== 'log';
+  const resolvedClassName = [visuallyHidden ? 'sr-only' : '', className].filter(Boolean).join(' ');
+
+  return (
+    <div
+      role={role}
+      aria-live={liveReady ? 'polite' : 'off'}
+      aria-atomic={resolvedAtomic ? 'true' : 'false'}
+      className={resolvedClassName || undefined}
+    >
+      {message !== undefined ? announcedMessage : children}
+    </div>
+  );
+}
 
 export interface StatusDotProps {
   on: boolean;
@@ -35,7 +105,7 @@ export function StatusDot({
         {on && pulse && (
           <span
             aria-hidden="true"
-            className="status-pulse-ring absolute inset-0.5 rounded-full bg-emerald-500/50"
+            className="status-pulse-ring absolute inset-0.5 rounded-full bg-indicator-good/40"
           />
         )}
         {on ? (
@@ -44,7 +114,7 @@ export function StatusDot({
             data-status-icon="on"
             viewBox="0 0 20 20"
             fill="currentColor"
-            className="relative h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400 transition-colors duration-200"
+            className="relative h-3.5 w-3.5 text-indicator-good transition-colors duration-200"
           >
             <path
               fillRule="evenodd"
@@ -60,7 +130,7 @@ export function StatusDot({
             fill="none"
             stroke="currentColor"
             strokeWidth={2}
-            className="relative h-3.5 w-3.5 text-slate-400 dark:text-zinc-500 transition-colors duration-200"
+            className="relative h-3.5 w-3.5 text-indicator-neutral transition-colors duration-200"
           >
             <circle cx="12" cy="12" r="9" />
             <path d="M8.5 12h7" strokeLinecap="round" />

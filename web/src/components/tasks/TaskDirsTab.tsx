@@ -13,7 +13,7 @@ import {
   tableThCls,
 } from '../UiPrimitives';
 import { getEffectiveMappings } from './taskFormHelpers';
-import type { TaskFieldErrors } from './useTaskEditor';
+import { type TaskFieldErrors, getMissingMountCheckError } from './useTaskEditor';
 
 export function TaskDirsTab({
   editing,
@@ -33,6 +33,11 @@ export function TaskDirsTab({
   onOpenDirPicker: (driveId: string) => void;
 }) {
   const mappings = getEffectiveMappings(editing);
+  const rawMountCheckId = editing.mount_check_group_id || '';
+  const trimmedMountCheckId = rawMountCheckId.trim();
+  const missingMountCheckError = getMissingMountCheckError(rawMountCheckId, config.mount_checks);
+  const hasMissingMountCheck = Boolean(missingMountCheckError);
+  const mountCheckError = fieldErrors.mount_check_group_id ?? missingMountCheckError;
 
   const handleLocalMountRootChange = (nextRoot: string) => {
     const prevRoot = editing.local_mount_root.trim();
@@ -105,13 +110,16 @@ export function TaskDirsTab({
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow label="掉盘检测组">
+      <FormRow label="掉盘检测组" error={mountCheckError}>
         <FieldSelect
-          value={editing.mount_check_group_id || ''}
+          value={rawMountCheckId}
           onChange={(e) => onChange({ ...editing, mount_check_group_id: e.target.value })}
           className={selectCls}
         >
           <option value="">不启用</option>
+          {hasMissingMountCheck && (
+            <option value={rawMountCheckId}>已删除的检测组 ({trimmedMountCheckId})</option>
+          )}
           {config.mount_checks.map((m) => (
             <option key={m.id} value={m.id}>
               {m.name}

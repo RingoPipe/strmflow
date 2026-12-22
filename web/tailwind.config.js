@@ -45,6 +45,8 @@ export default {
         'border-subtle': 'var(--border-subtle)',
         'border-default': 'var(--border-default)',
         'border-strong': 'var(--border-strong)',
+        'workflow-node-border': 'var(--workflow-node-border)',
+        'workflow-node-border-hover': 'var(--workflow-node-border-hover)',
         'control-border': 'rgb(var(--control-border) / <alpha-value>)',
         'control-border-hover': 'rgb(var(--control-border-hover) / <alpha-value>)',
         'control-track-off': 'rgb(var(--control-track-off) / <alpha-value>)',

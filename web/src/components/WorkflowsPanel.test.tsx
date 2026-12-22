@@ -519,7 +519,8 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
     expect(screen.getByPlaceholderText('记录此工作流的用途...')).toHaveValue('Initial desc');
 
     await user.click(undoBtn);
-    expect(screen.getByText('已启用')).toBeInTheDocument();
+    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByText('已停用')).not.toBeInTheDocument();
 
     await user.click(undoBtn);
     expect(nameInput).toHaveValue('Alpha Flow');

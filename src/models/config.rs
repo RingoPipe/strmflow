@@ -11,7 +11,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub auth: AuthConfig,
@@ -81,7 +81,7 @@ impl AppConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateConfig {
     /// "auto" (follow active deployment channel) | "stable" | "dev"
     #[serde(default = "default_update_channel")]
@@ -125,7 +125,7 @@ impl Default for UpdateConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileManagerRoot {
     #[serde(default)]
     pub id: String,
@@ -135,7 +135,7 @@ pub struct FileManagerRoot {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StrmDefaultsConfig {
     #[serde(default = "default_strm_root_dir")]
     pub default_strm_output_root: String,
@@ -348,7 +348,7 @@ pub fn verify_password(candidate: &str, stored: &str) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthConfig {
     #[serde(default = "super::default_true")]
     pub enabled: bool,
@@ -403,7 +403,7 @@ impl Default for AuthConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
     #[serde(default)]
     pub public_url: String,
@@ -497,7 +497,7 @@ impl Default for ServerConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoogleGlobalConfig {
     #[serde(default)]
     pub proxy_url: String,
@@ -530,7 +530,7 @@ impl Default for GoogleGlobalConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthAppDraft {
     #[serde(default)]
     pub account_remark: String,
@@ -575,7 +575,7 @@ impl Default for OAuthAppDraft {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoggingConfig {
     #[serde(default = "default_log_level")]
     pub log_level: String, // "quiet" | "info" | "debug"
@@ -623,7 +623,7 @@ impl Default for LoggingConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudStatusRule {
     pub id: String,
     pub name: String,

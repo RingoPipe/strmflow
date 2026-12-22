@@ -84,7 +84,10 @@ export function TaskConfiguratorModal({
 }) {
   const tabsPrefix = useId();
   const hasDirsError = Boolean(
-    fieldErrors.name || fieldErrors.strm_output_dir || fieldErrors.folder_mappings
+    fieldErrors.name ||
+    fieldErrors.strm_output_dir ||
+    fieldErrors.mount_check_group_id ||
+    fieldErrors.folder_mappings
   );
   const hasStrmError = Boolean(fieldErrors.strm_mode || fieldErrors.cloud_base_url);
 

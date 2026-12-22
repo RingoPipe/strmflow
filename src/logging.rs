@@ -167,7 +167,7 @@ struct RequestIdExt(String);
 struct HealthProbeResponse;
 
 fn is_health_probe_path(path: &str) -> bool {
-    matches!(path, "/healthz" | "/readyz")
+    matches!(path, "/healthz" | "/readyz" | "/metrics")
 }
 
 type InnerTraceLayer<B> = TraceLayer<
@@ -500,10 +500,11 @@ fn open_daily_log_file(
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
     {
-        tracing::warn!(
-            log_dir = %log_dir.display(),
-            "Skipping disk log write because log_dir is a symlink"
+        let err = std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing disk log write because log_dir is a symlink",
         );
+        tracker.record_error("open_symlink_dir", log_dir, &err);
         return None;
     }
     if let Err(err) = std::fs::create_dir_all(log_dir) {
@@ -515,10 +516,11 @@ fn open_daily_log_file(
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
     {
-        tracing::warn!(
-            log_path = %path.display(),
-            "Skipping disk log write because target log file is a symlink"
+        let err = std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing disk log write because target log file is a symlink",
         );
+        tracker.record_error("open_symlink_file", &path, &err);
         return None;
     }
     let file = match std::fs::OpenOptions::new()
@@ -599,8 +601,34 @@ fn parse_log_file_date(file_name: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(date_prefix, "%Y-%m-%d").ok()
 }
 
+fn remove_log_file_with_tracker(path: &Path, tracker: Option<&DiskLogErrorTracker>) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(err) => {
+            if let Some(tracker) = tracker {
+                tracker.record_error("remove_file", path, &err);
+            } else {
+                tracing::warn!(
+                    operation = "remove_file",
+                    path = %path.display(),
+                    error = %err,
+                    "Failed to remove disk log file"
+                );
+            }
+            false
+        }
+    }
+}
+
 /// Deletes all regular non-symlink `strmflow-*.log` files in `log_dir`.
 pub fn clear_log_files_in_dir(log_dir: &Path) -> usize {
+    clear_log_files_in_dir_with_tracker(log_dir, None)
+}
+
+pub(crate) fn clear_log_files_in_dir_with_tracker(
+    log_dir: &Path,
+    tracker: Option<&DiskLogErrorTracker>,
+) -> usize {
     let mut removed = 0usize;
     let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
     let Ok(dir_meta) = std::fs::symlink_metadata(&clean_dir) else {
@@ -622,7 +650,9 @@ pub fn clear_log_files_in_dir(log_dir: &Path) -> usize {
             let Some(name_str) = name.to_str() else {
                 continue;
             };
-            if is_strmflow_log_file(name_str) && std::fs::remove_file(entry.path()).is_ok() {
+            if is_strmflow_log_file(name_str)
+                && remove_log_file_with_tracker(&entry.path(), tracker)
+            {
                 removed += 1;
             }
         }
@@ -635,6 +665,15 @@ pub fn cleanup_expired_logs_in_dir(
     log_dir: &Path,
     retention_days: u64,
     now: DateTime<Utc>,
+) -> usize {
+    cleanup_expired_logs_in_dir_with_tracker(log_dir, retention_days, now, None)
+}
+
+pub(crate) fn cleanup_expired_logs_in_dir_with_tracker(
+    log_dir: &Path,
+    retention_days: u64,
+    now: DateTime<Utc>,
+    tracker: Option<&DiskLogErrorTracker>,
 ) -> usize {
     let mut removed = 0usize;
     let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
@@ -678,7 +717,7 @@ pub fn cleanup_expired_logs_in_dir(
                 false
             };
 
-            if expired && std::fs::remove_file(entry.path()).is_ok() {
+            if expired && remove_log_file_with_tracker(&entry.path(), tracker) {
                 removed += 1;
             }
         }
@@ -733,7 +772,8 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>, tracker: DiskLo
                         }
                         Ok(LogWriterCommand::ClearFiles { log_dir, ack }) => {
                             flush_and_drop_log_writer(&mut state, &tracker);
-                            let removed = clear_log_files_in_dir(&log_dir);
+                            let removed =
+                                clear_log_files_in_dir_with_tracker(&log_dir, Some(&tracker));
                             let _ = ack.send(removed);
                             break;
                         }
@@ -746,8 +786,12 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>, tracker: DiskLo
                             if state.as_ref().is_some_and(|s| s.log_dir == log_dir) {
                                 flush_and_drop_log_writer(&mut state, &tracker);
                             }
-                            let removed =
-                                cleanup_expired_logs_in_dir(&log_dir, retention_days, now);
+                            let removed = cleanup_expired_logs_in_dir_with_tracker(
+                                &log_dir,
+                                retention_days,
+                                now,
+                                Some(&tracker),
+                            );
                             let _ = ack.send(removed);
                             break;
                         }
@@ -773,7 +817,7 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>, tracker: DiskLo
             }
             LogWriterCommand::ClearFiles { log_dir, ack } => {
                 flush_and_drop_log_writer(&mut state, &tracker);
-                let removed = clear_log_files_in_dir(&log_dir);
+                let removed = clear_log_files_in_dir_with_tracker(&log_dir, Some(&tracker));
                 let _ = ack.send(removed);
             }
             LogWriterCommand::CleanupExpired {
@@ -785,7 +829,12 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>, tracker: DiskLo
                 if state.as_ref().is_some_and(|s| s.log_dir == log_dir) {
                     flush_and_drop_log_writer(&mut state, &tracker);
                 }
-                let removed = cleanup_expired_logs_in_dir(&log_dir, retention_days, now);
+                let removed = cleanup_expired_logs_in_dir_with_tracker(
+                    &log_dir,
+                    retention_days,
+                    now,
+                    Some(&tracker),
+                );
                 let _ = ack.send(removed);
             }
             LogWriterCommand::Shutdown(ack) => {

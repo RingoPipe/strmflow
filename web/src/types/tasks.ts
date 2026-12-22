@@ -118,6 +118,7 @@ export interface PendingOversizedMetaItem {
 
 export interface CircuitBreakerMeta {
   rule: 'count' | 'ratio' | 'wipeout' | string;
+  source?: string | null;
   current_net_deletes: number;
   recent_net_deletes: number;
   window_minutes: number;

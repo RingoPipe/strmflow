@@ -537,7 +537,7 @@ impl SyncCoordinator {
         }
         let effective_net_deletes = current_net_deletes.saturating_add(recent_net_deletes);
         let has_window = recent_net_deletes > 0 && window_minutes > 0;
-        let safe_ratio = if max_delete_ratio.is_finite() {
+        let safe_ratio = if max_delete_ratio.is_finite() && max_delete_ratio >= 0.0 {
             max_delete_ratio
         } else {
             0.0
@@ -563,6 +563,7 @@ impl SyncCoordinator {
                 message,
                 meta: CircuitBreakerMeta {
                     rule: CircuitBreakerReason::Wipeout.as_str().to_string(),
+                    source: None,
                     current_net_deletes,
                     recent_net_deletes,
                     window_minutes: if has_window { window_minutes } else { 0 },
@@ -593,6 +594,7 @@ impl SyncCoordinator {
                 message,
                 meta: CircuitBreakerMeta {
                     rule: CircuitBreakerReason::Count.as_str().to_string(),
+                    source: None,
                     current_net_deletes,
                     recent_net_deletes,
                     window_minutes: if has_window { window_minutes } else { 0 },
@@ -605,7 +607,7 @@ impl SyncCoordinator {
         let ratio_floor = 50usize.min(max_delete_count.max(1));
         if total_existing_strms >= 100 && effective_net_deletes >= ratio_floor {
             let ratio = effective_net_deletes as f64 / total_existing_strms as f64;
-            if ratio > max_delete_ratio {
+            if max_delete_ratio.is_finite() && ratio > safe_ratio {
                 let message = if has_window {
                     format!(
                         "比例熔断 · {}m 累计净删 {}/{}（{:.1}% > {:.0}%，本次 {} / 前序 {}）",
@@ -613,7 +615,7 @@ impl SyncCoordinator {
                         effective_net_deletes,
                         total_existing_strms,
                         ratio * 100.0,
-                        max_delete_ratio * 100.0,
+                        safe_ratio * 100.0,
                         current_net_deletes,
                         recent_net_deletes
                     )
@@ -623,7 +625,7 @@ impl SyncCoordinator {
                         effective_net_deletes,
                         total_existing_strms,
                         ratio * 100.0,
-                        max_delete_ratio * 100.0
+                        safe_ratio * 100.0
                     )
                 };
                 return Some(CircuitBreakerTrigger {
@@ -631,6 +633,7 @@ impl SyncCoordinator {
                     message,
                     meta: CircuitBreakerMeta {
                         rule: CircuitBreakerReason::Ratio.as_str().to_string(),
+                        source: None,
                         current_net_deletes,
                         recent_net_deletes,
                         window_minutes: if has_window { window_minutes } else { 0 },

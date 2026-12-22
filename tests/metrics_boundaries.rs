@@ -25,11 +25,12 @@ use strmflow::engine::{
 };
 use strmflow::integrations::IntegrationDispatcher;
 use strmflow::metrics::{
-    drain_join_set, install_prometheus_recorder, reap_join_set_finished, MetricsRuntimeOverrides,
+    drain_join_set, install_prometheus_recorder, reap_join_set_finished, record_join_error,
+    record_join_result, MetricsRuntimeOverrides,
 };
 use strmflow::models::{
-    CloudStatusRule, DuplicateStrmPolicy, MoviePilotConfig, RealtimeLogEvent, SyncTriggerMode,
-    WeChatChannelConfig,
+    CloudStatusRule, DownstreamChangeEvent, DuplicateStrmPolicy, EmbyServerConfig,
+    MoviePilotConfig, RealtimeLogEvent, SyncTriggerMode, WeChatChannelConfig,
 };
 use tokio::sync::Notify;
 use tower::ServiceExt as _;
@@ -869,11 +870,403 @@ async fn verify_mount_probe_redirect_and_workflow_http_metrics(handle: &Promethe
     );
 }
 
+async fn verify_emby_deferred_metrics_and_aborted_drop_guard(handle: &PrometheusHandle) {
+    let body_reading = Arc::new(Notify::new());
+    let body_reading_srv = Arc::clone(&body_reading);
+    let app = Router::new()
+        .route(
+            "/bad-json/emby/System/Info",
+            get(|| async { (StatusCode::OK, "not-valid-json") }),
+        )
+        .route(
+            "/img/emby/Items/badtype/Images/Primary",
+            get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<html>nope</html>") }),
+        )
+        .route(
+            "/img/emby/Items/empty/Images/Primary",
+            get(|| async { ([(header::CONTENT_TYPE, "image/jpeg")], Vec::<u8>::new()) }),
+        )
+        .route(
+            "/img/emby/Items/ok/Images/Primary",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/jpeg")],
+                    vec![0xFFu8, 0xD8, 0xFF],
+                )
+            }),
+        )
+        .route(
+            "/notify/emby/Library/Media/Updated",
+            post(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/stall/emby/System/Info",
+            get(move || {
+                let notify = Arc::clone(&body_reading_srv);
+                async move {
+                    let stream = futures::stream::unfold(0u8, move |stage| {
+                        let notify = Arc::clone(&notify);
+                        async move {
+                            match stage {
+                                0 => Some((
+                                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"{")),
+                                    1,
+                                )),
+                                _ => {
+                                    notify.notify_one();
+                                    std::future::pending::<()>().await;
+                                    None
+                                }
+                            }
+                        }
+                    });
+                    (StatusCode::OK, Body::from_stream(stream))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let req_before = |outcome: &str| {
+        parse_metric_f64(
+            &snap_before,
+            "strmflow_integration_requests_total",
+            &[("target", "emby"), ("outcome", outcome)],
+        )
+    };
+    let hist_before = |outcome: &str| {
+        parse_metric_f64(
+            &snap_before,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", "emby"), ("outcome", outcome)],
+        )
+    };
+
+    let ok_before = req_before("success");
+    let ok_hist_before = hist_before("success");
+    let app_err_before = req_before("app_error");
+    let app_err_hist_before = hist_before("app_error");
+    let aborted_before = req_before("aborted");
+    let aborted_hist_before = hist_before("aborted");
+
+    let dispatcher = Arc::new(IntegrationDispatcher::new().unwrap());
+    let make_srv = |id: &str, prefix: &str| -> EmbyServerConfig {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "enabled": true,
+            "host": format!("{}{}", base_url, prefix),
+            "api_key": "secret"
+        }))
+        .unwrap()
+    };
+
+    assert!(dispatcher
+        .test_emby_server(&make_srv("emby-bad-json", "/bad-json"))
+        .await
+        .is_err());
+
+    let img_srv = make_srv("emby-img", "/img");
+    assert!(dispatcher
+        .proxy_emby_poster(&img_srv, "badtype")
+        .await
+        .is_err());
+    assert!(dispatcher
+        .proxy_emby_poster(&img_srv, "empty")
+        .await
+        .is_err());
+    assert!(dispatcher.proxy_emby_poster(&img_srv, "ok").await.is_ok());
+
+    let notify_srv = make_srv("emby-notify", "/notify");
+    let evs = vec![DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Movies/A.mkv".into(),
+        local_path: "/strm/Movies/A.strm".into(),
+        file_size: 100,
+    }];
+    let logs = dispatcher
+        .notify_emby_changes(&[notify_srv], &evs, &[])
+        .await;
+    assert_eq!(logs.len(), 1);
+
+    let stall_srv = make_srv("emby-stall", "/stall");
+    let disp_bg = Arc::clone(&dispatcher);
+    let in_flight = tokio::spawn(async move {
+        let _ = disp_bg.test_emby_server(&stall_srv).await;
+    });
+    tokio::time::timeout(Duration::from_secs(5), body_reading.notified())
+        .await
+        .expect("stalled Emby body stream should begin reading");
+    in_flight.abort();
+    let _ = in_flight.await;
+
+    let snap_after = handle.render();
+    let req_after = |outcome: &str| {
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", "emby"), ("outcome", outcome)],
+        )
+    };
+    let hist_after = |outcome: &str| {
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", "emby"), ("outcome", outcome)],
+        )
+    };
+
+    assert_eq!(
+        req_after("app_error"),
+        app_err_before + 3.0,
+        "Emby post-2xx invalid JSON, bad Content-Type, and empty image must record app_error once each"
+    );
+    assert_eq!(hist_after("app_error"), app_err_hist_before + 3.0);
+    assert_eq!(
+        req_after("success"),
+        ok_before + 2.0,
+        "Only valid Emby poster and 2xx status-only notify must record success"
+    );
+    assert_eq!(hist_after("success"), ok_hist_before + 2.0);
+    assert_eq!(
+        req_after("aborted"),
+        aborted_before + 1.0,
+        "Cancelling an in-flight Emby body read must emit aborted via PendingMeasurement Drop guard"
+    );
+    assert_eq!(hist_after("aborted"), aborted_hist_before + 1.0);
+}
+
+async fn verify_record_join_error_and_background_pool_metrics(handle: &PrometheusHandle) {
+    let h = TestHarness::new().await;
+    let dedupe_key = r#"strmflow_background_task_panics_total{pool="dedupe_worker"}"#;
+    let meta_key = r#"strmflow_background_task_panics_total{pool="metadata_download"}"#;
+    let bg_key = r#"strmflow_background_task_panics_total{pool="background"}"#;
+
+    let before_dedupe = parse_counter(&handle.render(), dedupe_key);
+    let before_meta = parse_counter(&handle.render(), meta_key);
+
+    // Typed JoinSet<usize> keeps Ok(usize) payloads intact while routing Err(JoinError) through record_join_error.
+    let mut typed_set: tokio::task::JoinSet<usize> = tokio::task::JoinSet::new();
+    typed_set.spawn(async { 42usize });
+    typed_set.spawn(async {
+        panic!("typed worker panic");
+    });
+    let mut observed_ok = 0usize;
+    let mut observed_panics = 0usize;
+    while let Some(res) = typed_set.join_next().await {
+        match res {
+            Ok(v) => observed_ok += v,
+            Err(join_err) => {
+                if record_join_error("dedupe_worker", join_err, Some(&h.coord)) {
+                    observed_panics += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(observed_ok, 42);
+    assert_eq!(observed_panics, 1);
+    assert_eq!(
+        parse_counter(&handle.render(), dedupe_key),
+        before_dedupe + 1
+    );
+
+    // Cooperative abort on a typed JoinSet must return false and not increment panic counters.
+    let mut abort_set: tokio::task::JoinSet<usize> = tokio::task::JoinSet::new();
+    abort_set.spawn(async { std::future::pending::<usize>().await });
+    abort_set.abort_all();
+    let abort_err = abort_set
+        .join_next()
+        .await
+        .expect("aborted task should yield JoinError")
+        .expect_err("aborted task must return Err");
+    assert!(!record_join_error("metadata_download", abort_err, None));
+    assert_eq!(parse_counter(&handle.render(), meta_key), before_meta);
+
+    // SyncCoordinator::spawn_background_task must reap panics from previously finished tasks.
+    let before_bg = parse_counter(&handle.render(), bg_key);
+    struct NotifyOnDrop(Arc<Notify>);
+    impl Drop for NotifyOnDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    let unwound = Arc::new(Notify::new());
+    let unwound_c = Arc::clone(&unwound);
+    assert!(h.coord.spawn_background_task(async move {
+        let _guard = NotifyOnDrop(unwound_c);
+        panic!("background reap panic");
+    }));
+    unwound.notified().await;
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while parse_counter(&handle.render(), bg_key) < before_bg + 1 {
+            assert!(h.coord.spawn_background_task(async {}));
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("spawn_background_task should reap panicked task");
+    assert_eq!(parse_counter(&handle.render(), bg_key), before_bg + 1);
+
+    // SyncCoordinator::drain_background_tasks must record panics and ignore cooperative aborts.
+    assert!(h.coord.spawn_background_task(async {
+        panic!("background drain panic");
+    }));
+    assert!(h.coord.drain_background_tasks(Duration::from_secs(5)).await);
+    let after_bg_drain = parse_counter(&handle.render(), bg_key);
+    assert_eq!(after_bg_drain, before_bg + 2);
+
+    assert!(h.coord.spawn_background_task(async {
+        std::future::pending::<()>().await;
+    }));
+    assert!(
+        !h.coord
+            .drain_background_tasks(Duration::from_millis(50))
+            .await
+    );
+    assert_eq!(parse_counter(&handle.render(), bg_key), after_bg_drain);
+
+    h.coord.shutdown_log_writer().await;
+}
+
+async fn verify_sync_all_workflow_event_and_scheduler_metrics(handle: &PrometheusHandle) {
+    let h = TestHarness::new().await;
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "bg-metrics-token".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+
+    // Seed a drive referencing a missing account so run_drive_incremental_sync fails immediately.
+    h.seed_drive("drv_sync_all_err", "acc_missing", "tok_sync_all")
+        .await;
+
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let state = ApiState {
+        coord: h.coord.clone(),
+        webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+        webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        webhook_grace: Arc::new(Mutex::new(strmflow::api::WebhookGraceState::default())),
+        oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: vec![],
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+        metrics_handle: handle.clone(),
+        metrics_overrides: MetricsRuntimeOverrides::default(),
+        import_root: h.temp_dir.path().to_path_buf(),
+        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        )),
+        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        )),
+        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
+        shutdown_rx,
+    };
+    let app = build_router(state);
+
+    let snap_before = handle.render();
+    let sync_all_err_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_background_errors_total",
+        &[("component", "sync_all"), ("kind", "drive_sync")],
+    );
+    let wf_err_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_background_errors_total",
+        &[("component", "workflow_event"), ("kind", "list_workflows")],
+    );
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/actions/sync-all-incremental")
+                .header(header::AUTHORIZATION, "Bearer bg-metrics-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(h.coord.drain_background_tasks(Duration::from_secs(5)).await);
+
+    let sync_all_err_after = parse_metric_f64(
+        &handle.render(),
+        "strmflow_background_errors_total",
+        &[("component", "sync_all"), ("kind", "drive_sync")],
+    );
+    assert_eq!(sync_all_err_after, sync_all_err_before + 1.0);
+
+    // Drop the workflows table so dispatch_internal_event hits a list_workflows DB error.
+    let db_path = h.temp_dir.path().join("strmflow_test.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open test sqlite db");
+        conn.execute("DROP TABLE workflows", [])
+            .expect("drop workflows table");
+    }
+    strmflow::workflow::dispatch_internal_event(
+        h.coord.clone(),
+        "sync_completed",
+        None,
+        None,
+        json!({}),
+    );
+    assert!(h.coord.drain_background_tasks(Duration::from_secs(5)).await);
+
+    let wf_err_after = parse_metric_f64(
+        &handle.render(),
+        "strmflow_background_errors_total",
+        &[("component", "workflow_event"), ("kind", "list_workflows")],
+    );
+    assert_eq!(wf_err_after, wf_err_before + 1.0);
+
+    // Verify panic vs cooperative abort accounting for sync_all, workflow_event, and scheduler pools.
+    for pool in ["sync_all", "workflow_event", "scheduler"] {
+        let key = format!(
+            r#"strmflow_background_task_panics_total{{pool="{}"}}"#,
+            pool
+        );
+        let before = parse_counter(&handle.render(), &key);
+
+        let panic_res = tokio::spawn(async move {
+            panic!("isolated {} panic", pool);
+        })
+        .await;
+        assert!(record_join_result(pool, panic_res, Some(&h.coord)));
+        let after_panic = parse_counter(&handle.render(), &key);
+        assert_eq!(after_panic, before + 1);
+
+        let stalled = tokio::spawn(async {
+            std::future::pending::<()>().await;
+        });
+        stalled.abort();
+        let abort_res = stalled.await;
+        assert!(!record_join_result(pool, abort_res, Some(&h.coord)));
+        assert_eq!(parse_counter(&handle.render(), &key), after_panic);
+    }
+
+    h.coord.shutdown_log_writer().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_exact_prometheus_counters_across_background_and_sync_boundaries() {
     let handle = install_prometheus_recorder().expect("install prometheus recorder");
 
     verify_join_set_panic_metrics(&handle).await;
+    verify_record_join_error_and_background_pool_metrics(&handle).await;
+    verify_sync_all_workflow_event_and_scheduler_metrics(&handle).await;
     verify_watch_renewal_metrics(&handle).await;
     verify_incremental_sync_metrics(&handle).await;
     verify_full_sync_outer_boundary_metrics(&handle).await;
@@ -881,4 +1274,5 @@ async fn test_exact_prometheus_counters_across_background_and_sync_boundaries() 
     verify_wechat_app_error_without_success_increment(&handle).await;
     verify_moviepilot_app_error_without_success_increment(&handle).await;
     verify_mount_probe_redirect_and_workflow_http_metrics(&handle).await;
+    verify_emby_deferred_metrics_and_aborted_drop_guard(&handle).await;
 }

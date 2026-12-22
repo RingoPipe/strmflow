@@ -3198,3 +3198,101 @@ async fn test_http_metrics_build_header_presence_and_metrics_omission() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_get_dashboard_media_limit_clamping_and_bad_request() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "dashboard-limit-token".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let now = Utc::now();
+    let mut records = Vec::new();
+    for idx in 0..3 {
+        records.push(MediaActivityRecord {
+            id: 0,
+            created_at: (now - chrono::Duration::seconds(idx)).to_rfc3339(),
+            task_id: "t-limit".into(),
+            task_name: "Movies".into(),
+            action: "added".into(),
+            media_title: format!("AddedMovie{idx}"),
+            episode_label: String::new(),
+            file_name: format!("AddedMovie{idx}.mkv"),
+            rel_path: format!("Movies/AddedMovie{idx}.strm"),
+            file_size: 1024,
+            meta_gc_count: 0,
+            poster_url: None,
+            emby_web_url: None,
+            release_summary: None,
+        });
+        records.push(MediaActivityRecord {
+            id: 0,
+            created_at: (now - chrono::Duration::seconds(idx)).to_rfc3339(),
+            task_id: "t-limit".into(),
+            task_name: "Movies".into(),
+            action: "deleted".into(),
+            media_title: format!("DeletedMovie{idx}"),
+            episode_label: String::new(),
+            file_name: format!("DeletedMovie{idx}.mkv"),
+            rel_path: format!("Movies/DeletedMovie{idx}.strm"),
+            file_size: 1024,
+            meta_gc_count: 0,
+            poster_url: None,
+            emby_web_url: None,
+            release_summary: None,
+        });
+    }
+    state
+        .coord
+        .db
+        .blocking()
+        .append_media_activities(&records)
+        .unwrap();
+
+    let call = |uri: &str| {
+        let state = state.clone();
+        let uri = uri.to_string();
+        async move {
+            let req = Request::builder()
+                .method("GET")
+                .uri(&uri)
+                .header(header::AUTHORIZATION, "Bearer dashboard-limit-token")
+                .body(Body::empty())
+                .unwrap();
+            call_router(state, req).await
+        }
+    };
+
+    let (st_two, _, body_two) = call("/api/dashboard/media?include_emby=false&limit=2").await;
+    assert_eq!(st_two, StatusCode::OK);
+    let resp_two: DashboardMediaResp = serde_json::from_str(&body_two).unwrap();
+    assert_eq!(resp_two.recent_added.len(), 2);
+    assert_eq!(resp_two.recent_deleted.len(), 2);
+
+    let (st_zero, _, body_zero) = call("/api/dashboard/media?include_emby=false&limit=0").await;
+    assert_eq!(st_zero, StatusCode::OK);
+    let resp_zero: DashboardMediaResp = serde_json::from_str(&body_zero).unwrap();
+    assert_eq!(resp_zero.recent_added.len(), 1);
+    assert_eq!(resp_zero.recent_deleted.len(), 1);
+
+    let (st_high, _, body_high) = call("/api/dashboard/media?include_emby=false&limit=999").await;
+    assert_eq!(st_high, StatusCode::OK);
+    let resp_high: DashboardMediaResp = serde_json::from_str(&body_high).unwrap();
+    assert_eq!(resp_high.recent_added.len(), 3);
+    assert_eq!(resp_high.recent_deleted.len(), 3);
+
+    for bad_uri in [
+        "/api/dashboard/media?include_emby=false&limit=abc",
+        "/api/dashboard/media?include_emby=false&limit=-1",
+    ] {
+        let (st_bad, _, _) = call(bad_uri).await;
+        assert_eq!(
+            st_bad,
+            StatusCode::BAD_REQUEST,
+            "invalid limit query {bad_uri} must return 400"
+        );
+    }
+
+    state.coord.shutdown_log_writer().await;
+}

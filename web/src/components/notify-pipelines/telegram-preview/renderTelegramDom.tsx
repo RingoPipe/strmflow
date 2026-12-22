@@ -116,7 +116,7 @@ export function renderDomNode(
       <div
         key={key}
         className={`${getHeadingSizeClass(tag)} font-semibold tracking-tight leading-snug ${
-          ctx.isDark ? 'text-white' : 'text-slate-900'
+          ctx.isDark ? 'text-[#ebecf0]' : 'text-slate-900'
         }`}
       >
         {renderChildren(false)}
