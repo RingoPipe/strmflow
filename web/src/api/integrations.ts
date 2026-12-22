@@ -54,7 +54,13 @@ export const integrationsApi = {
     sync_external_subtitles?: boolean;
     extract_missing_media_info?: boolean;
   }) =>
-    req<{ results: string[] }>('/api/emby/force-refresh', {
+    req<{
+      results: string[];
+      resolved_path?: string;
+      rewritten_from?: string | null;
+      failed_count?: number;
+      partial_failure?: boolean;
+    }>('/api/emby/force-refresh', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
