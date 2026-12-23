@@ -1,0 +1,59 @@
+import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { btnDangerCls, btnSecondaryCls } from '../../../ui/styles';
+
+export function LocalOrganizeFooter({
+  rootPath,
+  loading,
+  executing,
+  totalFound,
+  canExecute,
+  onClose,
+  onPreview,
+  onExecute,
+}: {
+  rootPath: string;
+  loading: boolean;
+  executing: boolean;
+  totalFound: number;
+  canExecute: boolean;
+  onClose: () => void;
+  onPreview: () => void;
+  onExecute: () => void;
+}) {
+  return (
+    <div className="flex w-full items-center justify-between gap-2">
+      <span className="text-xs font-mono text-ink-muted truncate">扫描目录：{rootPath}</span>
+      <div className="flex items-center gap-2 shrink-0">
+        <button type="button" onClick={onClose} className={btnSecondaryCls}>
+          {executing ? '后台运行并关闭' : '关闭'}
+        </button>
+        <button
+          type="button"
+          disabled={loading || executing}
+          onClick={onPreview}
+          className={btnSecondaryCls}
+        >
+          {loading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <RefreshCw className="h-3.5 w-3.5" />
+          )}
+          重新预演
+        </button>
+        <button
+          type="button"
+          disabled={!canExecute}
+          onClick={onExecute}
+          className={`${btnDangerCls} lg:h-9 px-3.5 text-[13px]`}
+        >
+          {executing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Trash2 className="h-3.5 w-3.5" />
+          )}
+          确认清理 ({totalFound})
+        </button>
+      </div>
+    </div>
+  );
+}
