@@ -1,70 +1,13 @@
-#![warn(clippy::too_many_lines)]
-
-use super::pool::ReadConnSource;
-use super::{BlockingReadDb, BlockingWriteDb, Database, DatabaseInner};
+use super::super::pool::ReadConnSource;
+use super::super::{BlockingReadDb, BlockingWriteDb, Database};
+use super::guards::{ActiveWalCheckpointGuard, CancelWalCheckpointOnDrop, RestoreBusyTimeoutGuard};
 use anyhow::Result;
-use parking_lot::Mutex;
-use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
-pub const BULK_WAL_CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(3);
-pub(super) const SQLITE_WRITER_BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 const WAL_CHECKPOINT_INTERRUPT_GRACE: Duration = Duration::from_millis(500);
-
-struct ActiveWalCheckpointGuard<'a> {
-    state: &'a Mutex<Option<u64>>,
-    id: u64,
-}
-
-impl Drop for ActiveWalCheckpointGuard<'_> {
-    fn drop(&mut self) {
-        let mut guard = self.state.lock();
-        if *guard == Some(self.id) {
-            *guard = None;
-        }
-    }
-}
-
-struct RestoreBusyTimeoutGuard<'a>(&'a Connection);
-
-impl Drop for RestoreBusyTimeoutGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.busy_timeout(SQLITE_WRITER_BUSY_TIMEOUT);
-    }
-}
-
-struct CancelWalCheckpointOnDrop<'a> {
-    inner: &'a DatabaseInner,
-    checkpoint_id: u64,
-    cancelled: Arc<AtomicBool>,
-    armed: bool,
-}
-
-impl CancelWalCheckpointOnDrop<'_> {
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-
-    fn cancel_now(&self) {
-        self.cancelled.store(true, Ordering::Release);
-        let state = self.inner.wal_checkpoint_state.lock();
-        if *state == Some(self.checkpoint_id) {
-            self.inner.writer_interrupt.interrupt();
-        }
-    }
-}
-
-impl Drop for CancelWalCheckpointOnDrop<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.cancel_now();
-        }
-    }
-}
 
 fn run_cancellable_wal_checkpoint(
     db: &BlockingWriteDb,
