@@ -4,9 +4,10 @@ use crate::api::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::cron_expr::validate_cron_expr;
 use crate::media_catalog::{
     execute_catalog_migration, get_media_catalog_entry_detail, list_task_media_catalog,
-    resolve_catalog_poster_bytes, run_media_migration_rule, save_media_series_override,
-    MediaCatalogEntryDetail, MediaCatalogListResp, MediaCatalogMigrateReq, MediaCatalogMigrateResp,
-    MediaSeriesOverrideReq, RuleEvalReport,
+    merge_version_filenames, resolve_catalog_poster_bytes, run_media_migration_rule,
+    save_media_series_override, MediaCatalogEntryDetail, MediaCatalogListResp,
+    MediaCatalogMigrateReq, MediaCatalogMigrateResp, MediaSeriesOverrideReq, MergeVersionsReq,
+    MergeVersionsResp, RuleEvalReport,
 };
 use crate::models::MediaMigrationRule;
 use axum::{
@@ -29,6 +30,7 @@ pub(super) fn router() -> Router<ApiState> {
         )
         .route("/media-catalog/override", put(upsert_series_override))
         .route("/media-catalog/migrate", post(migrate_entries))
+        .route("/media-catalog/merge-versions", post(merge_versions))
         .route("/media-catalog/poster", get(get_poster))
         .route("/media-catalog/rules", get(list_rules).post(create_rule))
         .route(
@@ -59,6 +61,8 @@ struct PosterQuery {
     rel_path: String,
     #[serde(default)]
     tmdb_id: Option<i64>,
+    #[serde(default)]
+    media_kind: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -120,6 +124,22 @@ async fn migrate_entries(
     Ok(Json(resp))
 }
 
+async fn merge_versions(
+    State(st): State<ApiState>,
+    Json(req): Json<MergeVersionsReq>,
+) -> ApiResult<MergeVersionsResp> {
+    if req.task_id.trim().is_empty() || req.target_release_group.trim().is_empty() {
+        return Err(bad_request_err("必须指定同步任务与目标制作组名称"));
+    }
+    if req.file_ids.is_empty() {
+        return Err(bad_request_err("请至少包含一个待重命名文件"));
+    }
+    let resp = merge_version_filenames(&st.coord, &req)
+        .await
+        .map_err(bad_request_err)?;
+    Ok(Json(resp))
+}
+
 async fn get_poster(State(st): State<ApiState>, Query(q): Query<PosterQuery>) -> Response {
     let Ok(cfg) = st.coord.db.load_config() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -130,6 +150,7 @@ async fn get_poster(State(st): State<ApiState>, Query(q): Query<PosterQuery>) ->
         q.task_id.trim(),
         q.rel_path.trim(),
         q.tmdb_id,
+        q.media_kind.trim(),
     )
     .await
     else {

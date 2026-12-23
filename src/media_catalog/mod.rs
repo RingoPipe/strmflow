@@ -7,6 +7,7 @@ mod poster;
 mod rules;
 mod scanner;
 mod types;
+mod version_merge;
 
 #[cfg(test)]
 #[allow(clippy::too_many_lines)]
@@ -21,9 +22,11 @@ pub use rules::{
 pub use types::{
     EpisodeCellState, MediaCatalogCard, MediaCatalogEntryDetail, MediaCatalogListResp,
     MediaCatalogMigrateItemReq, MediaCatalogMigrateReq, MediaCatalogMigrateResp,
-    MediaSeriesOverrideReq, RuleEvalReport, RuleMatchCandidate, SeasonBriefSummary,
-    SeasonCatalogDetail, VersionEpisodeCell, VersionProgressRow,
+    MediaSeriesOverrideReq, MergeVersionsReq, MergeVersionsResp, MergeableVersionCluster,
+    RuleEvalReport, RuleMatchCandidate, SeasonBriefSummary, SeasonCatalogDetail,
+    VersionEpisodeCell, VersionProgressRow,
 };
+pub use version_merge::merge_version_filenames;
 
 use crate::engine::SyncCoordinator;
 use crate::models::{resolve_effective_tmdb_api_key, MediaSeriesOverrideRecord};

@@ -1,11 +1,20 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaMigrationGranularity {
     #[default]
     Series,
     Season,
+    Version,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedMetaSyncMode {
+    #[default]
+    Copy,
+    Skip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -72,6 +81,8 @@ pub struct MediaMigrationRule {
     pub quiet_days: u32,
     #[serde(default = "default_conflict_policy")]
     pub conflict_policy: String,
+    #[serde(default)]
+    pub shared_meta_mode: SharedMetaSyncMode,
     #[serde(default = "default_true_flag")]
     pub refresh_emby: bool,
     #[serde(default = "default_true_flag")]
@@ -101,6 +112,7 @@ impl Default for MediaMigrationRule {
             preferred_groups: Vec::new(),
             quiet_days: default_quiet_days(),
             conflict_policy: default_conflict_policy(),
+            shared_meta_mode: SharedMetaSyncMode::Copy,
             refresh_emby: true,
             refresh_rclone: true,
             execution_mode: MediaMigrationExecutionMode::Approval,
@@ -166,9 +178,19 @@ pub struct PendingMediaMigrationItem {
     #[serde(default)]
     pub season_folder_name: String,
     #[serde(default)]
+    pub version_key: String,
+    #[serde(default)]
+    pub file_ids: Vec<String>,
+    #[serde(default)]
+    pub merge_target_group: String,
+    #[serde(default)]
+    pub merge_source_groups: Vec<String>,
+    #[serde(default)]
     pub summary: String,
     #[serde(default = "default_conflict_policy")]
     pub conflict_policy: String,
+    #[serde(default)]
+    pub shared_meta_mode: SharedMetaSyncMode,
     #[serde(default = "default_true_flag")]
     pub refresh_emby: bool,
     #[serde(default = "default_true_flag")]

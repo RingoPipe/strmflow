@@ -5,6 +5,8 @@ import type {
   MediaCatalogMigrateResp,
   MediaMigrationRule,
   MediaSeriesOverrideReq,
+  MergeVersionsReq,
+  MergeVersionsResp,
   RuleEvalReport,
 } from '../types/mediaCatalog';
 import { type ApiRequestOptions, req } from './client';
@@ -30,6 +32,12 @@ export const mediaCatalogApi = {
 
   migrate: (payload: MediaCatalogMigrateReq) =>
     req<MediaCatalogMigrateResp>('/api/media-catalog/migrate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  mergeVersions: (payload: MergeVersionsReq) =>
+    req<MergeVersionsResp>('/api/media-catalog/merge-versions', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

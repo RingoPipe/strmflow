@@ -80,8 +80,22 @@ describe('MigrationRulesTab', () => {
     fireEvent.change(screen.getByPlaceholderText(/追新番单季完结/), {
       target: { value: '新规则' },
     });
+    fireEvent.change(screen.getByLabelText('规则共享整体元数据策略'), {
+      target: { value: 'skip' },
+    });
+    fireEvent.change(screen.getByLabelText('规则元数据冲突策略'), {
+      target: { value: 'overwrite' },
+    });
     fireEvent.click(screen.getByText('保存规则'));
-    await waitFor(() => expect(mediaCatalogApi.createRule).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mediaCatalogApi.createRule).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: '新规则',
+          shared_meta_mode: 'skip',
+          conflict_policy: 'overwrite',
+        })
+      )
+    );
 
     fireEvent.click(screen.getByLabelText('启用'));
     await waitFor(() => expect(mediaCatalogApi.updateRule).toHaveBeenCalled());

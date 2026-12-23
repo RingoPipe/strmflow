@@ -1,5 +1,5 @@
 use crate::integrations::media_meta::TmdbEpisodeGroupBrief;
-use crate::models::MediaMigrationGranularity;
+use crate::models::{MediaMigrationGranularity, SharedMetaSyncMode};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +15,8 @@ pub enum EpisodeCellState {
 pub struct VersionEpisodeCell {
     pub episode: u32,
     pub state: EpisodeCellState,
+    #[serde(default)]
+    pub file_id: String,
     #[serde(default)]
     pub file_name: String,
     #[serde(default)]
@@ -36,7 +38,22 @@ pub struct VersionProgressRow {
     pub aired_count: usize,
     pub complete: bool,
     pub latest_modified_at: i64,
+    #[serde(default)]
+    pub file_ids: Vec<String>,
     pub cells: Vec<VersionEpisodeCell>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeableVersionCluster {
+    pub cluster_id: String,
+    pub season_number: u32,
+    pub quality: String,
+    pub member_version_keys: Vec<String>,
+    pub member_release_groups: Vec<String>,
+    pub member_file_ids: Vec<String>,
+    pub is_complementary: bool,
+    pub combined_episode_count: usize,
+    pub suggested_release_group: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +80,8 @@ pub struct SeasonCatalogDetail {
     pub season_ended: bool,
     pub latest_air_date: String,
     pub versions: Vec<VersionProgressRow>,
+    #[serde(default)]
+    pub mergeable_clusters: Vec<MergeableVersionCluster>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +159,10 @@ pub struct MediaCatalogMigrateItemReq {
     pub season_number: Option<u32>,
     pub season_folder_id: String,
     pub season_folder_name: String,
+    pub version_key: String,
+    pub file_ids: Vec<String>,
+    pub merge_target_group: String,
+    pub merge_source_groups: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,9 +172,31 @@ pub struct MediaCatalogMigrateReq {
     pub dst_task_id: String,
     pub dst_subpath: String,
     pub conflict_policy: String,
+    pub shared_meta_mode: SharedMetaSyncMode,
     pub refresh_emby: bool,
     pub refresh_rclone: bool,
     pub items: Vec<MediaCatalogMigrateItemReq>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MergeVersionsReq {
+    pub task_id: String,
+    pub folder_id: String,
+    pub season_number: Option<u32>,
+    pub file_ids: Vec<String>,
+    pub source_release_groups: Vec<String>,
+    pub target_release_group: String,
+    pub refresh_emby: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeVersionsResp {
+    pub renamed_cloud_files: usize,
+    pub renamed_local_strms: usize,
+    pub renamed_local_meta_files: usize,
+    pub skipped: usize,
+    pub errors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +217,10 @@ pub struct RuleMatchCandidate {
     pub season_number: Option<u32>,
     pub season_folder_id: String,
     pub season_folder_name: String,
+    #[serde(default)]
+    pub version_key: String,
+    #[serde(default)]
+    pub file_ids: Vec<String>,
     pub summary: String,
 }
 

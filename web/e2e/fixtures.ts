@@ -401,6 +401,16 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}) {
       await fulfillJson(route, []);
       return;
     }
+    if (pathname === '/api/media-catalog/merge-versions') {
+      await fulfillJson(route, {
+        renamed_cloud_files: 0,
+        renamed_local_strms: 0,
+        renamed_local_meta_files: 0,
+        skipped: 0,
+        errors: [],
+      });
+      return;
+    }
     if (pathname === '/api/fm/media') {
       await fulfillJson(route, []);
       return;

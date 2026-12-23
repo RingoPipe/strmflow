@@ -122,36 +122,14 @@ pub(super) fn select_best_tmdb_grouping(
     }
 }
 
-pub(super) fn build_season_detail(
-    bucket: &ScannedSeasonBucket,
-    official_episodes: Option<&[TmdbEpisodeInfo]>,
-    fallback_expected_count: u32,
+fn compute_season_airing_summary(
+    ep_info_map: &BTreeMap<u32, TmdbEpisodeInfo>,
+    official_count: u32,
+    expected_episodes: u32,
+    local_max_ep: u32,
     series_ended: bool,
     today: &str,
-) -> SeasonCatalogDetail {
-    let local_max_ep = bucket
-        .versions
-        .values()
-        .flat_map(|v| v.episodes.keys().copied())
-        .max()
-        .unwrap_or(0);
-
-    let mut ep_info_map: BTreeMap<u32, TmdbEpisodeInfo> = BTreeMap::new();
-    if let Some(eps) = official_episodes {
-        for e in eps {
-            if e.episode_number > 0 {
-                ep_info_map.insert(e.episode_number, e.clone());
-            }
-        }
-    }
-
-    let official_count = if !ep_info_map.is_empty() {
-        ep_info_map.keys().copied().max().unwrap_or(0)
-    } else {
-        fallback_expected_count
-    };
-    let expected_episodes = official_count.max(local_max_ep);
-
+) -> (u32, String, bool) {
     let mut aired_episodes = 0u32;
     let mut latest_air_date = String::new();
     let mut has_unaired_official = false;
@@ -193,6 +171,47 @@ pub(super) fn build_season_detail(
     } else {
         series_ended && local_max_ep > 0
     };
+    (aired_episodes, latest_air_date, season_ended)
+}
+
+pub(super) fn build_season_detail(
+    bucket: &ScannedSeasonBucket,
+    official_episodes: Option<&[TmdbEpisodeInfo]>,
+    fallback_expected_count: u32,
+    series_ended: bool,
+    today: &str,
+) -> SeasonCatalogDetail {
+    let local_max_ep = bucket
+        .versions
+        .values()
+        .flat_map(|v| v.episodes.keys().copied())
+        .max()
+        .unwrap_or(0);
+
+    let mut ep_info_map: BTreeMap<u32, TmdbEpisodeInfo> = BTreeMap::new();
+    if let Some(eps) = official_episodes {
+        for e in eps {
+            if e.episode_number > 0 {
+                ep_info_map.insert(e.episode_number, e.clone());
+            }
+        }
+    }
+
+    let official_count = if !ep_info_map.is_empty() {
+        ep_info_map.keys().copied().max().unwrap_or(0)
+    } else {
+        fallback_expected_count
+    };
+    let expected_episodes = official_count.max(local_max_ep);
+
+    let (aired_episodes, latest_air_date, season_ended) = compute_season_airing_summary(
+        &ep_info_map,
+        official_count,
+        expected_episodes,
+        local_max_ep,
+        series_ended,
+        today,
+    );
 
     let mut versions = Vec::with_capacity(bucket.versions.len());
     for (vkey, vb) in &bucket.versions {
@@ -205,6 +224,7 @@ pub(super) fn build_season_detail(
                 cells.push(VersionEpisodeCell {
                     episode: ep_num,
                     state: EpisodeCellState::Present,
+                    file_id: local_ep.file_id.clone(),
                     file_name: local_ep.file_name.clone(),
                     file_size: local_ep.file_size,
                     air_date: info.map(|i| i.air_date.clone()).unwrap_or_default(),
@@ -227,6 +247,7 @@ pub(super) fn build_season_detail(
                     } else {
                         EpisodeCellState::Unaired
                     },
+                    file_id: String::new(),
                     file_name: String::new(),
                     file_size: 0,
                     air_date: info.map(|i| i.air_date.clone()).unwrap_or_default(),
@@ -240,6 +261,12 @@ pub(super) fn build_season_detail(
             expected_episodes as usize
         };
         let complete = target_count > 0 && present_count >= target_count;
+        let file_ids: Vec<String> = vb
+            .episodes
+            .values()
+            .filter(|e| !e.file_id.is_empty())
+            .map(|e| e.file_id.clone())
+            .collect();
         versions.push(VersionProgressRow {
             version_key: vkey.clone(),
             release_group: vb.release_group.clone(),
@@ -250,6 +277,7 @@ pub(super) fn build_season_detail(
             aired_count: aired_episodes as usize,
             complete,
             latest_modified_at: vb.latest_modified_at,
+            file_ids,
             cells,
         });
     }
@@ -258,6 +286,8 @@ pub(super) fn build_season_detail(
             .cmp(&a.present_count)
             .then_with(|| a.version_key.cmp(&b.version_key))
     });
+    let mergeable_clusters =
+        super::version_merge::detect_mergeable_clusters(bucket.season_number, &versions);
 
     SeasonCatalogDetail {
         season_number: bucket.season_number,
@@ -273,6 +303,7 @@ pub(super) fn build_season_detail(
         season_ended,
         latest_air_date,
         versions,
+        mergeable_clusters,
     }
 }
 
@@ -581,8 +612,10 @@ pub(super) async fn enrich_scanned_entry(
         let enc_rel: String =
             url::form_urlencoded::byte_serialize(entry.rel_path.as_bytes()).collect();
         let mut q = format!(
-            "/api/media-catalog/poster?task_id={}&rel_path={}",
-            enc_task, enc_rel
+            "/api/media-catalog/poster?task_id={}&rel_path={}&media_kind={}",
+            enc_task,
+            enc_rel,
+            if entry.is_movie { "movie" } else { "tv" }
         );
         if let Some(tid) = tmdb_id {
             q.push_str(&format!("&tmdb_id={}", tid));

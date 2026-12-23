@@ -3,6 +3,7 @@ export type EpisodeCellState = 'present' | 'aired_missing' | 'unaired';
 export interface VersionEpisodeCell {
   episode: number;
   state: EpisodeCellState;
+  file_id?: string;
   file_name: string;
   file_size: number;
   air_date: string;
@@ -19,7 +20,20 @@ export interface VersionProgressRow {
   aired_count: number;
   complete: boolean;
   latest_modified_at: number;
+  file_ids?: string[];
   cells: VersionEpisodeCell[];
+}
+
+export interface MergeableVersionCluster {
+  cluster_id: string;
+  season_number: number;
+  quality: string;
+  member_version_keys: string[];
+  member_release_groups: string[];
+  member_file_ids: string[];
+  is_complementary: boolean;
+  combined_episode_count: number;
+  suggested_release_group: string;
 }
 
 export interface SeasonBriefSummary {
@@ -44,6 +58,7 @@ export interface SeasonCatalogDetail {
   season_ended: boolean;
   latest_air_date: string;
   versions: VersionProgressRow[];
+  mergeable_clusters?: MergeableVersionCluster[];
 }
 
 export interface TmdbEpisodeGroupBrief {
@@ -117,7 +132,8 @@ export interface MediaSeriesOverrideReq {
   episode_group_name?: string;
 }
 
-export type MediaMigrationGranularity = 'series' | 'season';
+export type MediaMigrationGranularity = 'series' | 'season' | 'version';
+export type SharedMetaSyncMode = 'copy' | 'skip';
 export type MediaMigrationCompletionScope = 'season_ended' | 'series_ended';
 export type MediaMigrationVersionPolicy =
   'all_versions' | 'preferred_groups' | 'any_version_quiet_days';
@@ -129,6 +145,10 @@ export interface MediaCatalogMigrateItemReq {
   season_number?: number | null;
   season_folder_id?: string;
   season_folder_name?: string;
+  version_key?: string;
+  file_ids?: string[];
+  merge_target_group?: string;
+  merge_source_groups?: string[];
 }
 
 export interface MediaCatalogMigrateReq {
@@ -136,6 +156,7 @@ export interface MediaCatalogMigrateReq {
   dst_task_id: string;
   dst_subpath?: string;
   conflict_policy: string;
+  shared_meta_mode?: SharedMetaSyncMode;
   refresh_emby: boolean;
   refresh_rclone: boolean;
   items: MediaCatalogMigrateItemReq[];
@@ -146,6 +167,22 @@ export interface MediaCatalogMigrateResp {
   moved_meta_files: number;
   regenerated_strms: number;
   skipped_conflicts: number;
+  errors: string[];
+}
+
+export interface MergeVersionsReq {
+  task_id: string;
+  file_ids: string[];
+  source_release_groups: string[];
+  target_release_group: string;
+  refresh_emby: boolean;
+}
+
+export interface MergeVersionsResp {
+  renamed_cloud_files: number;
+  renamed_local_strms: number;
+  renamed_local_meta_files: number;
+  skipped: number;
   errors: string[];
 }
 
@@ -162,6 +199,7 @@ export interface MediaMigrationRule {
   preferred_groups: string[];
   quiet_days: number;
   conflict_policy: string;
+  shared_meta_mode?: SharedMetaSyncMode;
   refresh_emby: boolean;
   refresh_rclone: boolean;
   execution_mode: MediaMigrationExecutionMode;
@@ -178,6 +216,8 @@ export interface RuleMatchCandidate {
   season_number?: number | null;
   season_folder_id: string;
   season_folder_name: string;
+  version_key?: string;
+  file_ids?: string[];
   summary: string;
 }
 
@@ -205,8 +245,13 @@ export interface PendingMediaMigrationItem {
   season_number?: number | null;
   season_folder_id: string;
   season_folder_name: string;
+  version_key?: string;
+  file_ids?: string[];
+  merge_target_group?: string;
+  merge_source_groups?: string[];
   summary: string;
   conflict_policy: string;
+  shared_meta_mode?: SharedMetaSyncMode;
   refresh_emby: boolean;
   refresh_rclone: boolean;
 }

@@ -73,25 +73,63 @@ const MOCK_DETAIL: MediaCatalogEntryDetail = {
       latest_air_date: '2026-03-20',
       versions: [
         {
-          version_key: 'LoliHouse · 1080p',
-          release_group: 'LoliHouse',
+          version_key: '喵萌奶茶屋&LoliHouse · 1080p',
+          release_group: '喵萌奶茶屋&LoliHouse',
           quality: '1080p',
           language: '简繁',
-          present_count: 12,
+          present_count: 6,
           expected_count: 12,
           aired_count: 12,
-          complete: true,
+          complete: false,
           latest_modified_at: 1700000000,
+          file_ids: ['vf-1', 'vf-2'],
           cells: [
             {
               episode: 1,
               state: 'present',
-              file_name: 'S01E01.mkv',
+              file_id: 'vf-1',
+              file_name: 'S01E01 喵萌奶茶屋&LoliHouse.mkv',
               file_size: 1_000_000_000,
               air_date: '2026-01-01',
               ep_title: '第1集',
             },
           ],
+        },
+        {
+          version_key: '喵萌奶茶屋@LoliHouse · 1080p',
+          release_group: '喵萌奶茶屋@LoliHouse',
+          quality: '1080p',
+          language: '简繁',
+          present_count: 6,
+          expected_count: 12,
+          aired_count: 12,
+          complete: false,
+          latest_modified_at: 1700000000,
+          file_ids: ['vf-7', 'vf-8'],
+          cells: [
+            {
+              episode: 7,
+              state: 'present',
+              file_id: 'vf-7',
+              file_name: 'S01E07 喵萌奶茶屋@LoliHouse.mkv',
+              file_size: 1_000_000_000,
+              air_date: '2026-02-12',
+              ep_title: '第7集',
+            },
+          ],
+        },
+      ],
+      mergeable_clusters: [
+        {
+          cluster_id: 's1:1080p:lolihouse+喵萌奶茶屋',
+          season_number: 1,
+          quality: '1080p',
+          member_version_keys: ['喵萌奶茶屋&LoliHouse · 1080p', '喵萌奶茶屋@LoliHouse · 1080p'],
+          member_release_groups: ['喵萌奶茶屋&LoliHouse', '喵萌奶茶屋@LoliHouse'],
+          member_file_ids: ['vf-1', 'vf-2', 'vf-7', 'vf-8'],
+          is_complementary: true,
+          combined_episode_count: 12,
+          suggested_release_group: '喵萌奶茶屋&LoliHouse',
         },
       ],
     },
@@ -128,6 +166,13 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
       moved_meta_files: 4,
       regenerated_strms: 12,
       skipped_conflicts: 0,
+      errors: [],
+    });
+    vi.spyOn(mediaCatalogApi, 'mergeVersions').mockResolvedValue({
+      renamed_cloud_files: 2,
+      renamed_local_strms: 2,
+      renamed_local_meta_files: 2,
+      skipped: 0,
       errors: [],
     });
     vi.spyOn(mediaCatalogApi, 'listRules').mockResolvedValue([]);
@@ -191,6 +236,55 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
 
     await user.click(screen.getByRole('tab', { name: '自动归档规则' }));
     expect(await screen.findByText('暂无自动归档规则')).toBeInTheDocument();
+  });
+
+  it('supports single-version migration with shared meta mode, in-place merge, and post-migration merge', async () => {
+    render(<MediaMigrationPanel />);
+    expect(await screen.findByText('世界最强的魔女')).toBeInTheDocument();
+
+    // Refresh bumps poster cache buster
+    fireEvent.click(screen.getByText('刷新数据'));
+    await waitFor(() => expect(mediaCatalogApi.listEntries).toHaveBeenCalledWith('t-air', true));
+
+    // Open detail drawer and trigger in-place merge from cluster banner
+    fireEvent.click(screen.getByText('详情与迁移'));
+    expect(await screen.findByText(/检测到连接词不一致/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('就地规范合并'));
+    await waitFor(() =>
+      expect(mediaCatalogApi.mergeVersions).toHaveBeenCalledWith(
+        expect.objectContaining({
+          task_id: 't-air',
+          target_release_group: '喵萌奶茶屋&LoliHouse',
+          file_ids: ['vf-1', 'vf-2', 'vf-7', 'vf-8'],
+        })
+      )
+    );
+
+    // Switch to single-version migration via quick button, set shared_meta_mode=skip + post-merge target
+    fireEvent.click(screen.getAllByText('仅迁此版')[0]);
+    fireEvent.change(screen.getByLabelText('共享整体元数据策略'), {
+      target: { value: 'skip' },
+    });
+    fireEvent.change(screen.getByLabelText('迁移后命名合并方式'), {
+      target: { value: '喵萌奶茶屋&LoliHouse' },
+    });
+    fireEvent.click(screen.getByText('无损迁移 喵萌奶茶屋&LoliHouse'));
+
+    await waitFor(() =>
+      expect(mediaCatalogApi.migrate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shared_meta_mode: 'skip',
+          items: [
+            expect.objectContaining({
+              granularity: 'version',
+              file_ids: ['vf-1', 'vf-2', 'vf-7', 'vf-8'],
+              merge_target_group: '喵萌奶茶屋&LoliHouse',
+              merge_source_groups: ['喵萌奶茶屋&LoliHouse', '喵萌奶茶屋@LoliHouse'],
+            }),
+          ],
+        })
+      )
+    );
   });
 
   it('covers PosterWallCard fallback, movie, airing, season-ended, and keyboard branches', () => {

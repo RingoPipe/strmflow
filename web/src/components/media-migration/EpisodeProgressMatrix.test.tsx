@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { EpisodeProgressMatrix } from './EpisodeProgressMatrix';
 import type { SeasonCatalogDetail } from '../../types/mediaCatalog';
 
@@ -115,5 +115,122 @@ describe('EpisodeProgressMatrix', () => {
     expect(screen.getByLabelText('已齐集')).toBeInTheDocument();
     expect(screen.getByLabelText('第 2 集: aired_missing')).toBeInTheDocument();
     expect(screen.getByLabelText('第 3 集: unaired')).toBeInTheDocument();
+  });
+
+  it('supports quick single-version selection and mergeable cluster normalization', async () => {
+    const onSelectVersion = vi.fn();
+    const onMerge = vi.fn().mockResolvedValue(undefined);
+    const season: SeasonCatalogDetail = {
+      season_number: 1,
+      season_name: 'Season 1',
+      folder_id: 'sf1',
+      folder_name: 'Season 1',
+      expected_episodes: 2,
+      aired_episodes: 2,
+      season_ended: true,
+      latest_air_date: '2026-04-01',
+      versions: [
+        {
+          version_key: 'A&B · 1080p',
+          release_group: 'A&B',
+          quality: '1080p',
+          language: '',
+          present_count: 1,
+          expected_count: 2,
+          aired_count: 2,
+          complete: false,
+          latest_modified_at: 1700000000,
+          file_ids: ['f1'],
+          cells: [
+            {
+              episode: 1,
+              state: 'present',
+              file_id: 'f1',
+              file_name: 'E01 A&B.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+            {
+              episode: 2,
+              state: 'aired_missing',
+              file_name: '',
+              file_size: 0,
+              air_date: '',
+              ep_title: '',
+            },
+          ],
+        },
+        {
+          version_key: 'A@B · 1080p',
+          release_group: 'A@B',
+          quality: '1080p',
+          language: '',
+          present_count: 1,
+          expected_count: 2,
+          aired_count: 2,
+          complete: false,
+          latest_modified_at: 1700000000,
+          file_ids: ['f2'],
+          cells: [
+            {
+              episode: 1,
+              state: 'aired_missing',
+              file_name: '',
+              file_size: 0,
+              air_date: '',
+              ep_title: '',
+            },
+            {
+              episode: 2,
+              state: 'present',
+              file_id: 'f2',
+              file_name: 'E02 A@B.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+          ],
+        },
+      ],
+      mergeable_clusters: [
+        {
+          cluster_id: 'c1',
+          season_number: 1,
+          quality: '1080p',
+          member_version_keys: ['A&B · 1080p', 'A@B · 1080p'],
+          member_release_groups: ['A&B', 'A@B'],
+          member_file_ids: ['f1', 'f2'],
+          is_complementary: true,
+          combined_episode_count: 2,
+          suggested_release_group: 'A&B',
+        },
+      ],
+    };
+
+    render(
+      <EpisodeProgressMatrix
+        season={season}
+        selectedVersionKey="A&B · 1080p"
+        onSelectVersionForMigrate={onSelectVersion}
+        onMergeCluster={onMerge}
+      />
+    );
+
+    const quickBtns = screen.getAllByText('仅迁此版');
+    fireEvent.click(quickBtns[1]);
+    expect(onSelectVersion).toHaveBeenCalledWith('A@B · 1080p');
+
+    fireEvent.change(screen.getByLabelText('选择合并目标制作组'), {
+      target: { value: '__custom__' },
+    });
+    fireEvent.change(screen.getByLabelText('自定义合并制作组名称'), {
+      target: { value: 'A+B' },
+    });
+    fireEvent.click(screen.getByText('就地规范合并'));
+    await waitFor(() => expect(onMerge).toHaveBeenCalledWith(expect.any(Object), 'A+B'));
+
+    fireEvent.click(screen.getByText('暂不处理'));
+    expect(screen.queryByText(/检测到连接词不一致/)).not.toBeInTheDocument();
   });
 });

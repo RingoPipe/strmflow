@@ -2,10 +2,11 @@ use super::parser::{
     build_version_key, extract_folder_identity, extract_season_from_folder_name,
     parse_video_episode_and_version, ParsedEpisodeFile,
 };
+use super::poster::find_local_poster_in_dir;
 use crate::engine::SyncCoordinator;
 use crate::metadata::{parse_nfo_file, ParsedNfoMetadata};
 use crate::models::{AppConfig, CloudNode, DriveRecord, SyncTask};
-use crate::path_utils::{norm_slash_path, to_windows_io_path};
+use crate::path_utils::norm_slash_path;
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -66,23 +67,7 @@ fn is_video_name(name: &str, exts: &HashSet<String>) -> bool {
 }
 
 fn detect_local_poster(dir: &Path) -> bool {
-    const NAMES: &[&str] = &[
-        "poster.jpg",
-        "poster.jpeg",
-        "poster.png",
-        "poster.webp",
-        "folder.jpg",
-        "folder.png",
-        "cover.jpg",
-        "cover.png",
-    ];
-    for name in NAMES {
-        let p = dir.join(name);
-        if to_windows_io_path(&p).is_file() {
-            return true;
-        }
-    }
-    false
+    find_local_poster_in_dir(dir).is_some()
 }
 
 fn read_entry_nfo(dir: &Path) -> Option<ParsedNfoMetadata> {
@@ -227,6 +212,7 @@ pub(super) async fn scan_task_media_entries(
                 };
                 let full_rel_for_parse = format!("{}/{}", entry_node.name, norm_rel);
                 if let Some(ep_file) = parse_video_episode_and_version(
+                    &file_node.id,
                     &full_rel_for_parse,
                     &file_node.name,
                     folder_season,

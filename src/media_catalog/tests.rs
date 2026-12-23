@@ -1,14 +1,20 @@
 use super::grouping::{build_season_detail, select_best_tmdb_grouping, SelectedGrouping};
-use super::migrate::copy_show_root_metadata_non_destructive;
+use super::migrate::{
+    copy_season_shared_metadata_non_destructive, copy_show_root_metadata_non_destructive,
+};
 use super::parser::{
     extract_folder_identity, extract_season_from_folder_name, parse_video_episode_and_version,
     ParsedEpisodeFile,
 };
+use super::poster::read_confined_poster_under_roots;
 use super::rules::evaluate_entry_against_rule;
 use super::scanner::{ScannedSeasonBucket, ScannedVersionBucket};
 use super::types::{
     EpisodeCellState, MediaCatalogCard, MediaCatalogEntryDetail, SeasonCatalogDetail,
-    VersionProgressRow,
+    VersionEpisodeCell, VersionProgressRow,
+};
+use super::version_merge::{
+    detect_mergeable_clusters, normalize_joint_group_tokens, replace_release_group_in_filename,
 };
 use crate::db::Database;
 use crate::engine::media_migrate::LocalMoveConflictPolicy;
@@ -56,6 +62,7 @@ fn test_folder_and_episode_version_parsing() {
 
     let cfg = AppConfig::default();
     let ep = parse_video_episode_and_version(
+        "fid-5",
         "Show/Season 1/[LoliHouse] Show - S01E05 - 1080p WEB-DL 简繁日内封.mkv",
         "[LoliHouse] Show - S01E05 - 1080p WEB-DL 简繁日内封.mkv",
         Some(1),
@@ -135,6 +142,7 @@ fn test_build_season_matrix_three_states_and_rule_evaluation() {
         eps_loli.insert(
             ep,
             ParsedEpisodeFile {
+                file_id: format!("fid-{}", ep),
                 season: 1,
                 episode: ep,
                 release_group: "LoliHouse".to_string(),
@@ -212,6 +220,7 @@ fn test_build_season_matrix_three_states_and_rule_evaluation() {
             aired_episodes: 12,
             season_ended: true,
             latest_air_date: "2026-03-01".to_string(),
+            mergeable_clusters: Vec::new(),
             versions: vec![
                 VersionProgressRow {
                     version_key: "LoliHouse · 1080p".to_string(),
@@ -332,4 +341,176 @@ fn test_copy_show_root_metadata_non_destructive_and_sqlite_v7_crud() {
         assert_eq!(db.list_media_migration_rules().await.unwrap().len(), 1);
         assert!(db.delete_media_migration_rule("r1").await.unwrap());
     });
+}
+
+#[test]
+fn test_poster_direct_dir_and_season_fallback_and_confinement() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("strm");
+    let show_dir = root.join("ShowPoster");
+    std::fs::create_dir_all(show_dir.join("Season 1")).unwrap();
+    std::fs::write(show_dir.join("Season 1").join("poster.jpg"), b"season-img").unwrap();
+
+    let (bytes, mime) = read_confined_poster_under_roots(std::slice::from_ref(&root), "ShowPoster")
+        .expect("season poster");
+    assert_eq!(bytes, b"season-img");
+    assert_eq!(mime, "image/jpeg");
+
+    std::fs::write(show_dir.join("poster.png"), b"show-img").unwrap();
+    let (bytes2, mime2) =
+        read_confined_poster_under_roots(std::slice::from_ref(&root), "ShowPoster")
+            .expect("show poster");
+    assert_eq!(bytes2, b"show-img");
+    assert_eq!(mime2, "image/png");
+
+    // Traversal must be rejected
+    assert!(read_confined_poster_under_roots(&[root], "../outside").is_none());
+}
+
+#[test]
+fn test_connector_version_cluster_detection_and_safe_filename_rename() {
+    assert_eq!(
+        normalize_joint_group_tokens("喵萌奶茶屋&LoliHouse"),
+        normalize_joint_group_tokens("LoliHouse@喵萌奶茶屋")
+    );
+    let versions = vec![
+        VersionProgressRow {
+            version_key: "喵萌奶茶屋&LoliHouse · 1080p".to_string(),
+            release_group: "喵萌奶茶屋&LoliHouse".to_string(),
+            quality: "1080p".to_string(),
+            present_count: 6,
+            expected_count: 12,
+            file_ids: vec!["f1".into(), "f2".into()],
+            cells: (1..=6)
+                .map(|ep| VersionEpisodeCell {
+                    episode: ep,
+                    state: EpisodeCellState::Present,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        },
+        VersionProgressRow {
+            version_key: "喵萌奶茶屋@LoliHouse · 1080p".to_string(),
+            release_group: "喵萌奶茶屋@LoliHouse".to_string(),
+            quality: "1080p".to_string(),
+            present_count: 6,
+            expected_count: 12,
+            file_ids: vec!["f7".into(), "f8".into()],
+            cells: (7..=12)
+                .map(|ep| VersionEpisodeCell {
+                    episode: ep,
+                    state: EpisodeCellState::Present,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        },
+    ];
+    let clusters = detect_mergeable_clusters(1, &versions);
+    assert_eq!(clusters.len(), 1);
+    assert!(clusters[0].is_complementary);
+    assert_eq!(clusters[0].combined_episode_count, 12);
+    assert_eq!(clusters[0].member_file_ids.len(), 4);
+
+    let renamed = replace_release_group_in_filename(
+        "药屋少女 S01E07 1080p 喵萌奶茶屋@LoliHouse.mkv",
+        &["喵萌奶茶屋@LoliHouse".to_string()],
+        "喵萌奶茶屋&LoliHouse",
+    )
+    .expect("should rename");
+    assert_eq!(renamed, "药屋少女 S01E07 1080p 喵萌奶茶屋&LoliHouse.mkv");
+
+    // Season shared metadata copy honors SkipExisting vs Overwrite
+    let tmp = TempDir::new().unwrap();
+    let src_s = tmp.path().join("src_s1");
+    let dst_s = tmp.path().join("dst_s1");
+    std::fs::create_dir_all(&src_s).unwrap();
+    std::fs::create_dir_all(&dst_s).unwrap();
+    std::fs::write(src_s.join("season.nfo"), "new-season").unwrap();
+    std::fs::write(dst_s.join("season.nfo"), "old-season").unwrap();
+    assert_eq!(
+        copy_season_shared_metadata_non_destructive(
+            &src_s,
+            &dst_s,
+            LocalMoveConflictPolicy::SkipExisting
+        ),
+        0
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst_s.join("season.nfo")).unwrap(),
+        "old-season"
+    );
+    assert_eq!(
+        copy_season_shared_metadata_non_destructive(
+            &src_s,
+            &dst_s,
+            LocalMoveConflictPolicy::Overwrite
+        ),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst_s.join("season.nfo")).unwrap(),
+        "new-season"
+    );
+
+    // Version-granularity rule matches only complete individual versions
+    let version_rule = MediaMigrationRule {
+        granularity: MediaMigrationGranularity::Version,
+        completion_scope: MediaMigrationCompletionScope::SeasonEnded,
+        version_policy: MediaMigrationVersionPolicy::PreferredGroups,
+        preferred_groups: vec!["LoliHouse".to_string()],
+        ..Default::default()
+    };
+    let mut entry_for_version = MediaCatalogEntryDetail {
+        card: MediaCatalogCard {
+            folder_id: "show-v".to_string(),
+            title: "Version Show".to_string(),
+            any_season_ended: true,
+            ..Default::default()
+        },
+        seasons: vec![SeasonCatalogDetail {
+            season_number: 1,
+            season_name: "Season 1".to_string(),
+            folder_id: "s1-v".to_string(),
+            folder_name: "Season 1".to_string(),
+            expected_episodes: 12,
+            aired_episodes: 12,
+            season_ended: true,
+            versions: vec![
+                VersionProgressRow {
+                    version_key: "LoliHouse · 1080p".to_string(),
+                    release_group: "LoliHouse".to_string(),
+                    quality: "1080p".to_string(),
+                    present_count: 12,
+                    expected_count: 12,
+                    complete: true,
+                    file_ids: vec!["vf1".to_string(), "vf2".to_string()],
+                    ..Default::default()
+                },
+                VersionProgressRow {
+                    version_key: "ANi · 1080p".to_string(),
+                    release_group: "ANi".to_string(),
+                    quality: "1080p".to_string(),
+                    present_count: 12,
+                    expected_count: 12,
+                    complete: true,
+                    file_ids: vec!["vf3".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let matched_v = evaluate_entry_against_rule(&entry_for_version, &version_rule, 2_000_000);
+    assert_eq!(matched_v.len(), 1);
+    assert_eq!(matched_v[0].granularity, MediaMigrationGranularity::Version);
+    assert_eq!(matched_v[0].version_key, "LoliHouse · 1080p");
+    assert_eq!(matched_v[0].file_ids, vec!["vf1", "vf2"]);
+
+    // Incomplete version must not match
+    entry_for_version.seasons[0].versions[0].complete = false;
+    let matched_none = evaluate_entry_against_rule(&entry_for_version, &version_rule, 2_000_000);
+    assert!(matched_none.is_empty());
 }

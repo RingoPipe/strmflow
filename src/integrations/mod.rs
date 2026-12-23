@@ -25,7 +25,7 @@ pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_s
 pub use dispatcher::IntegrationDispatcher;
 pub(crate) use emby::{
     fetch_tmdb_cover_bytes, parse_emby_media_card_from_payload_with_mp,
-    read_local_cover_with_guard, select_emby_public_link_for_webhook,
+    select_emby_public_link_for_webhook,
 };
 pub use emby::{
     EmbyCoverFetchOptions, EmbyForceRefreshEntry, EmbyForceRefreshReport, EmbyLibraryBrief,

@@ -10,6 +10,7 @@ import type {
   MediaMigrationRule,
   MediaMigrationVersionPolicy,
   RuleEvalReport,
+  SharedMetaSyncMode,
 } from '../../types/mediaCatalog';
 import type { SyncTask } from '../../types/tasks';
 import { cn } from './cn';
@@ -32,6 +33,7 @@ function emptyDraft(tasks: SyncTask[]): MediaMigrationRule {
     preferred_groups: [],
     quiet_days: 7,
     conflict_policy: 'skip_existing',
+    shared_meta_mode: 'copy',
     refresh_emby: true,
     refresh_rclone: true,
     execution_mode: 'approval',
@@ -227,7 +229,12 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
 
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
                   <span className="rounded-md bg-surface-subtle px-2 py-0.5">
-                    粒度：{rule.granularity === 'season' ? '按单季' : '整部剧集'}
+                    粒度：
+                    {rule.granularity === 'version'
+                      ? '按单一版本'
+                      : rule.granularity === 'season'
+                        ? '按单季'
+                        : '整部剧集'}
                   </span>
                   <span className="rounded-md bg-surface-subtle px-2 py-0.5">
                     完结：{rule.completion_scope === 'series_ended' ? '全剧完结' : '本季完结'}
@@ -240,6 +247,14 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
                         ? `优先组 (${rule.preferred_groups.join('/') || '任意'})`
                         : `任一版本 + 静默 ${rule.quiet_days} 天`}
                   </span>
+                  {rule.granularity !== 'series' && (
+                    <span className="rounded-md bg-surface-subtle px-2 py-0.5">
+                      整体元数据：
+                      {(rule.shared_meta_mode ?? 'copy') === 'skip'
+                        ? '不同步（Emby 自刷）'
+                        : '复制两边保留'}
+                    </span>
+                  )}
                   {rule.cron_expr && (
                     <span className="inline-flex items-center gap-1 rounded-md bg-surface-subtle px-2 py-0.5 font-mono">
                       <Clock className="w-3 h-3" />
@@ -381,6 +396,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
                 className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
               >
                 <option value="season">按单季目录迁移（适合多季连载）</option>
+                <option value="version">按单一版本迁移（仅迁齐集制作组，保留其他版本）</option>
                 <option value="series">迁移整部剧集目录</option>
               </select>
             </label>
@@ -465,6 +481,36 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
               />
             </label>
           )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="text-ink-muted">共享整体元数据策略（单季/单版本）</span>
+              <select
+                aria-label="规则共享整体元数据策略"
+                value={draft.shared_meta_mode ?? 'copy'}
+                onChange={(e) =>
+                  setDraft({ ...draft, shared_meta_mode: e.target.value as SharedMetaSyncMode })
+                }
+                className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
+              >
+                <option value="copy">复制到目标，源与目标均保留（推荐）</option>
+                <option value="skip">不同步整体元数据（由 Emby 自行刮削）</option>
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-ink-muted">同名元数据冲突策略</span>
+              <select
+                aria-label="规则元数据冲突策略"
+                value={draft.conflict_policy}
+                onChange={(e) => setDraft({ ...draft, conflict_policy: e.target.value })}
+                className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
+              >
+                <option value="skip_existing">保留目标已有（推荐）</option>
+                <option value="keep_newer">保留修改时间较新</option>
+                <option value="overwrite">覆盖目标元数据</option>
+              </select>
+            </label>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block space-y-1">

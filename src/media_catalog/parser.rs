@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ParsedEpisodeFile {
+    pub file_id: String,
     pub season: u32,
     pub episode: u32,
     pub release_group: String,
@@ -77,6 +78,7 @@ pub(super) fn extract_folder_identity(name: &str) -> (String, Option<u32>, Optio
 }
 
 pub(super) fn parse_video_episode_and_version(
+    file_id: &str,
     rel_path: &str,
     file_name: &str,
     folder_season: Option<u32>,
@@ -114,6 +116,7 @@ pub(super) fn parse_video_episode_and_version(
         }
     };
     Some(ParsedEpisodeFile {
+        file_id: file_id.to_string(),
         season,
         episode: ep_num,
         release_group,

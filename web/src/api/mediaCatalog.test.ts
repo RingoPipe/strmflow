@@ -45,12 +45,25 @@ describe('mediaCatalogApi', () => {
       src_task_id: 't1',
       dst_task_id: 't2',
       conflict_policy: 'skip_existing',
+      shared_meta_mode: 'copy',
       refresh_emby: true,
       refresh_rclone: true,
       items: [{ folder_id: 'f1', granularity: 'series' }],
     });
     expect(reqSpy).toHaveBeenLastCalledWith(
       '/api/media-catalog/migrate',
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    await mediaCatalogApi.mergeVersions({
+      task_id: 't1',
+      file_ids: ['f1', 'f2'],
+      source_release_groups: ['A&B', 'A@B'],
+      target_release_group: 'A&B',
+      refresh_emby: true,
+    });
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      '/api/media-catalog/merge-versions',
       expect.objectContaining({ method: 'POST' })
     );
 

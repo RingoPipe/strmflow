@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, CheckCircle2, Clapperboard, Layers } from 'lucide-react';
 import type { MediaCatalogCard } from '../../types/mediaCatalog';
 import { cn } from './cn';
@@ -6,6 +6,7 @@ import { cn } from './cn';
 interface PosterWallCardProps {
   card: MediaCatalogCard;
   selected: boolean;
+  posterBust?: number;
   onToggleSelect: (folderId: string) => void;
   onOpenDetail: (card: MediaCatalogCard) => void;
 }
@@ -13,10 +14,20 @@ interface PosterWallCardProps {
 export function PosterWallCard({
   card,
   selected,
+  posterBust,
   onToggleSelect,
   onOpenDetail,
 }: PosterWallCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const posterSrc = card.poster_url
+    ? posterBust
+      ? `${card.poster_url}${card.poster_url.includes('?') ? '&' : '?'}_v=${posterBust}`
+      : card.poster_url
+    : '';
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [posterSrc]);
   const progressPct =
     card.expected_episodes > 0
       ? Math.min(100, Math.round((card.present_episodes / card.expected_episodes) * 100))
@@ -53,9 +64,9 @@ export function PosterWallCard({
         }}
         className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-surface-subtle cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
       >
-        {card.poster_url && !imgFailed ? (
+        {posterSrc && !imgFailed ? (
           <img
-            src={card.poster_url}
+            src={posterSrc}
             alt={card.title}
             loading="lazy"
             onError={() => setImgFailed(true)}

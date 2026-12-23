@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   CheckCircle2,
@@ -16,6 +16,8 @@ import type {
   MediaCatalogCard,
   MediaCatalogEntryDetail,
   MediaMigrationGranularity,
+  MergeableVersionCluster,
+  SharedMetaSyncMode,
 } from '../../types/mediaCatalog';
 import type { SyncTask } from '../../types/tasks';
 import { cn } from './cn';
@@ -25,6 +27,7 @@ interface SeriesDetailDrawerProps {
   card: MediaCatalogCard | null;
   tasks: SyncTask[];
   defaultDstTaskId: string;
+  posterBust?: number;
   onClose: () => void;
   onMigrated: () => void;
 }
@@ -34,6 +37,7 @@ export function SeriesDetailDrawer({
   card,
   tasks,
   defaultDstTaskId,
+  posterBust,
   onClose,
   onMigrated,
 }: SeriesDetailDrawerProps) {
@@ -42,12 +46,19 @@ export function SeriesDetailDrawer({
   const [savingGrouping, setSavingGrouping] = useState(false);
   const [activeSeason, setActiveSeason] = useState<number>(1);
   const [granularity, setGranularity] = useState<MediaMigrationGranularity>('series');
+  const [selectedVersionKey, setSelectedVersionKey] = useState('');
+  const [includeClusterMembers, setIncludeClusterMembers] = useState(true);
+  const [postMergeChoice, setPostMergeChoice] = useState('none');
+  const [postMergeCustomGroup, setPostMergeCustomGroup] = useState('');
+  const [sharedMetaMode, setSharedMetaMode] = useState<SharedMetaSyncMode>('copy');
   const [dstTaskId, setDstTaskId] = useState(defaultDstTaskId);
   const [dstSubpath, setDstSubpath] = useState('');
   const [conflictPolicy, setConflictPolicy] = useState('skip_existing');
   const [refreshEmby, setRefreshEmby] = useState(true);
   const [refreshRclone, setRefreshRclone] = useState(true);
   const [migrating, setMigrating] = useState(false);
+  const [detailPosterBust, setDetailPosterBust] = useState(0);
+  const [posterFailed, setPosterFailed] = useState(false);
 
   useEffect(() => {
     setDstTaskId((prev) => prev || defaultDstTaskId);
@@ -63,11 +74,16 @@ export function SeriesDetailDrawer({
       try {
         const resp = await mediaCatalogApi.getEntryDetail(cardTaskId, cardFolderId, forceRefresh);
         setDetail(resp);
+        if (forceRefresh) {
+          setDetailPosterBust(Date.now());
+        }
         const firstSeason =
           resp.seasons.find((s) => s.season_number > 0)?.season_number ??
           resp.seasons[0]?.season_number ??
           1;
-        setActiveSeason(firstSeason);
+        setActiveSeason((prev) =>
+          resp.seasons.some((s) => s.season_number === prev) ? prev : firstSeason
+        );
       } catch (err) {
         notify('error', err instanceof Error ? err.message : '加载条目详情失败');
       } finally {
@@ -80,6 +96,10 @@ export function SeriesDetailDrawer({
   useEffect(() => {
     if (open && cardTaskId && cardFolderId) {
       setGranularity('series');
+      setSelectedVersionKey('');
+      setSharedMetaMode('copy');
+      setPostMergeChoice('none');
+      setPostMergeCustomGroup('');
       setDetail(null);
       void loadDetail(false);
     }
@@ -87,7 +107,42 @@ export function SeriesDetailDrawer({
 
   const currentSeason = detail?.seasons.find((s) => s.season_number === activeSeason) ?? null;
   const canMigrateSeason = Boolean(currentSeason && currentSeason.folder_id);
+  const canMigrateVersion = Boolean(currentSeason && currentSeason.versions.length > 0);
   const targetTasks = tasks.filter((t) => t.id !== card?.task_id);
+
+  useEffect(() => {
+    if (!currentSeason || currentSeason.versions.length === 0) {
+      setSelectedVersionKey('');
+      return;
+    }
+    if (!currentSeason.versions.some((v) => v.version_key === selectedVersionKey)) {
+      setSelectedVersionKey(currentSeason.versions[0].version_key);
+    }
+  }, [currentSeason, selectedVersionKey]);
+
+  const selectedVersion = useMemo(
+    () => currentSeason?.versions.find((v) => v.version_key === selectedVersionKey) ?? null,
+    [currentSeason, selectedVersionKey]
+  );
+
+  const activeCluster = useMemo(
+    () =>
+      (currentSeason?.mergeable_clusters ?? []).find((c) =>
+        c.member_version_keys.includes(selectedVersionKey)
+      ) ?? null,
+    [currentSeason, selectedVersionKey]
+  );
+
+  const effectiveBust = Math.max(posterBust ?? 0, detailPosterBust);
+  const detailPosterSrc = detail?.card.poster_url
+    ? effectiveBust
+      ? `${detail.card.poster_url}${detail.card.poster_url.includes('?') ? '&' : '?'}_v=${effectiveBust}`
+      : detail.card.poster_url
+    : '';
+
+  useEffect(() => {
+    setPosterFailed(false);
+  }, [detailPosterSrc]);
 
   const handleGroupingChange = async (value: string) => {
     if (!detail || !card) return;
@@ -124,6 +179,34 @@ export function SeriesDetailDrawer({
     }
   };
 
+  const handleMergeClusterInPlace = async (
+    cluster: MergeableVersionCluster,
+    targetGroup: string
+  ) => {
+    if (!card) return;
+    try {
+      const resp = await mediaCatalogApi.mergeVersions({
+        task_id: card.task_id,
+        file_ids: cluster.member_file_ids,
+        source_release_groups: cluster.member_release_groups,
+        target_release_group: targetGroup,
+        refresh_emby: refreshEmby,
+      });
+      if (resp.errors.length > 0) {
+        notify('error', `合并完成但有 ${resp.errors.length} 项警告：${resp.errors[0]}`);
+      } else {
+        notify(
+          'success',
+          `已规范合并：重命名 ${resp.renamed_cloud_files} 个网盘文件、${resp.renamed_local_strms} 个 STRM、${resp.renamed_local_meta_files} 个配对元数据`
+        );
+      }
+      await loadDetail(true);
+      onMigrated();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : '版本命名合并失败');
+    }
+  };
+
   const handleMigrate = async () => {
     if (!card || !dstTaskId) {
       notify('error', '请先选择目标同步任务');
@@ -133,6 +216,27 @@ export function SeriesDetailDrawer({
       notify('error', '当前季缺少独立季子目录，请改用「迁移整部剧集」');
       return;
     }
+    if (granularity === 'version' && !selectedVersion) {
+      notify('error', '请先选择要迁移的单一版本');
+      return;
+    }
+    const useCluster = Boolean(granularity === 'version' && activeCluster && includeClusterMembers);
+    const versionFileIds = useCluster
+      ? (activeCluster?.member_file_ids ?? [])
+      : (selectedVersion?.file_ids ??
+        selectedVersion?.cells.map((c) => c.file_id ?? '').filter(Boolean) ??
+        []);
+    if (granularity === 'version' && versionFileIds.length === 0) {
+      notify('error', '当前所选版本未找到可迁移的视频文件');
+      return;
+    }
+    const resolvedPostMergeTarget =
+      useCluster && postMergeChoice !== 'none'
+        ? postMergeChoice === '__custom__'
+          ? postMergeCustomGroup.trim()
+          : postMergeChoice
+        : '';
+
     setMigrating(true);
     try {
       const resp = await mediaCatalogApi.migrate({
@@ -140,15 +244,28 @@ export function SeriesDetailDrawer({
         dst_task_id: dstTaskId,
         dst_subpath: dstSubpath.trim(),
         conflict_policy: conflictPolicy,
+        shared_meta_mode: sharedMetaMode,
         refresh_emby: refreshEmby,
         refresh_rclone: refreshRclone,
         items: [
           {
             folder_id: card.folder_id,
             granularity,
-            season_number: granularity === 'season' ? currentSeason?.season_number : null,
-            season_folder_id: granularity === 'season' ? currentSeason?.folder_id : '',
-            season_folder_name: granularity === 'season' ? currentSeason?.folder_name : '',
+            season_number:
+              granularity === 'season' || granularity === 'version'
+                ? currentSeason?.season_number
+                : null,
+            season_folder_id:
+              granularity === 'season' || granularity === 'version' ? currentSeason?.folder_id : '',
+            season_folder_name:
+              granularity === 'season' || granularity === 'version'
+                ? currentSeason?.folder_name
+                : '',
+            version_key: granularity === 'version' ? selectedVersion?.version_key : '',
+            file_ids: granularity === 'version' ? versionFileIds : [],
+            merge_target_group: resolvedPostMergeTarget,
+            merge_source_groups:
+              resolvedPostMergeTarget && activeCluster ? activeCluster.member_release_groups : [],
           },
         ],
       });
@@ -179,6 +296,24 @@ export function SeriesDetailDrawer({
           : 'auto'
     : 'auto';
 
+  const footerHint =
+    granularity === 'version'
+      ? sharedMetaMode === 'copy'
+        ? '单版本迁移将移动该版本单集字幕/NFO，并复制共享剧集与季元数据到目标，源端剩余版本完整保留'
+        : '单版本迁移将移动该版本单集字幕/NFO，不复制共享整体元数据（由目标端 Emby 自行刮削）'
+      : granularity === 'season'
+        ? sharedMetaMode === 'copy'
+          ? '单季迁移将移动本季目录，并复制剧集根目录 tvshow.nfo 与海报到目标，源端剩余季保持完整'
+          : '单季迁移将移动本季目录，不复制剧集根目录整体元数据（由目标端 Emby 自行刮削）'
+        : '整部迁移将无损搬移全部本地元数据、按目标任务重建 STRM 并通知 Emby';
+
+  const primaryButtonLabel =
+    granularity === 'version' && selectedVersion
+      ? `无损迁移 ${selectedVersion.release_group}`
+      : granularity === 'season' && currentSeason
+        ? `无损迁移 ${currentSeason.season_name}`
+        : '开始无损迁移';
+
   return (
     <Modal
       open={open}
@@ -190,11 +325,7 @@ export function SeriesDetailDrawer({
       onClose={onClose}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <div className="text-xs text-ink-muted">
-            {granularity === 'season'
-              ? '单季迁移将自动复制根目录 tvshow.nfo 与海报，保留源端剩余季完整'
-              : '整部迁移将无损搬移全部本地元数据、按目标任务重建 STRM 并通知 Emby'}
-          </div>
+          <div className="text-xs text-ink-muted">{footerHint}</div>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -207,7 +338,12 @@ export function SeriesDetailDrawer({
             <button
               type="button"
               onClick={handleMigrate}
-              disabled={migrating || !dstTaskId || (granularity === 'season' && !canMigrateSeason)}
+              disabled={
+                migrating ||
+                !dstTaskId ||
+                (granularity === 'season' && !canMigrateSeason) ||
+                (granularity === 'version' && !selectedVersion)
+              }
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
             >
               {migrating ? (
@@ -215,9 +351,7 @@ export function SeriesDetailDrawer({
               ) : (
                 <ArrowRightLeft className="w-3.5 h-3.5" />
               )}
-              {granularity === 'season' && currentSeason
-                ? `无损迁移 ${currentSeason.season_name}`
-                : '开始无损迁移'}
+              {primaryButtonLabel}
             </button>
           </div>
         </div>
@@ -232,10 +366,11 @@ export function SeriesDetailDrawer({
         <div className="space-y-5">
           <div className="flex flex-col sm:flex-row gap-4 rounded-2xl border border-border-default bg-surface-subtle/40 p-3.5">
             <div className="w-24 sm:w-28 shrink-0 aspect-[2/3] overflow-hidden rounded-xl bg-surface-subtle border border-border-subtle">
-              {detail.card.poster_url ? (
+              {detailPosterSrc && !posterFailed ? (
                 <img
-                  src={detail.card.poster_url}
+                  src={detailPosterSrc}
                   alt={detail.card.title}
+                  onError={() => setPosterFailed(true)}
                   className="h-full w-full object-cover"
                 />
               ) : (
@@ -264,7 +399,7 @@ export function SeriesDetailDrawer({
                 )}
                 {detail.card.tmdb_id && (
                   <a
-                    href={`https://www.themoviedb.org/tv/${detail.card.tmdb_id}`}
+                    href={`https://www.themoviedb.org/${detail.card.media_kind === 'movie' ? 'movie' : 'tv'}/${detail.card.tmdb_id}`}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 rounded-full bg-surface-card border border-border-subtle px-2 py-0.5 text-xs text-ink-secondary hover:text-ink-primary"
@@ -349,7 +484,17 @@ export function SeriesDetailDrawer({
                   </button>
                 ))}
               </div>
-              {currentSeason && <EpisodeProgressMatrix season={currentSeason} />}
+              {currentSeason && (
+                <EpisodeProgressMatrix
+                  season={currentSeason}
+                  selectedVersionKey={granularity === 'version' ? selectedVersionKey : ''}
+                  onSelectVersionForMigrate={(vkey) => {
+                    setGranularity('version');
+                    setSelectedVersionKey(vkey);
+                  }}
+                  onMergeCluster={handleMergeClusterInPlace}
+                />
+              )}
             </div>
           )}
 
@@ -382,8 +527,84 @@ export function SeriesDetailDrawer({
                 >
                   仅迁移 {currentSeason?.season_name ?? '当前季'}
                 </button>
+                <button
+                  type="button"
+                  disabled={!canMigrateVersion}
+                  onClick={() => setGranularity('version')}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 font-medium transition-colors disabled:opacity-40',
+                    granularity === 'version'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  )}
+                >
+                  仅迁移单一版本
+                </button>
               </div>
             </div>
+
+            {granularity === 'version' && currentSeason && (
+              <div className="space-y-2.5 rounded-xl border border-border-subtle bg-surface-card/70 p-3">
+                <label className="block space-y-1 text-xs">
+                  <span className="text-ink-muted">选择要迁移的版本</span>
+                  <select
+                    aria-label="选择迁移版本"
+                    value={selectedVersionKey}
+                    onChange={(e) => setSelectedVersionKey(e.target.value)}
+                    className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary"
+                  >
+                    {currentSeason.versions.map((v) => (
+                      <option key={v.version_key} value={v.version_key}>
+                        {v.version_key}（{v.present_count}/{v.expected_count} 集）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {activeCluster && (
+                  <div className="space-y-2 rounded-lg border border-amber-500/30 bg-status-warn-bg/30 p-2.5 text-xs">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-ink-primary">
+                      <input
+                        type="checkbox"
+                        checked={includeClusterMembers}
+                        onChange={(e) => setIncludeClusterMembers(e.target.checked)}
+                      />
+                      一并迁移同源互补版本（{activeCluster.member_release_groups.join(' / ')}，合计{' '}
+                      {activeCluster.combined_episode_count} 集）
+                    </label>
+                    {includeClusterMembers && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <span className="text-ink-muted">迁移后命名合并：</span>
+                        <select
+                          aria-label="迁移后命名合并方式"
+                          value={postMergeChoice}
+                          onChange={(e) => setPostMergeChoice(e.target.value)}
+                          className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2 py-1 text-xs text-ink-primary"
+                        >
+                          <option value="none">不修改文件名（保持原样）</option>
+                          {activeCluster.member_release_groups.map((g) => (
+                            <option key={g} value={g}>
+                              合并命名为：{g}
+                            </option>
+                          ))}
+                          <option value="__custom__">自定义新制作组名...</option>
+                        </select>
+                        {postMergeChoice === '__custom__' && (
+                          <input
+                            type="text"
+                            aria-label="迁移后自定义制作组名"
+                            value={postMergeCustomGroup}
+                            onChange={(e) => setPostMergeCustomGroup(e.target.value)}
+                            placeholder="输入目标制作组名"
+                            className="w-44 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2 py-1 text-xs text-ink-primary"
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label className="space-y-1 text-xs">
@@ -428,6 +649,29 @@ export function SeriesDetailDrawer({
                 </select>
               </label>
             </div>
+
+            {granularity !== 'series' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end rounded-xl border border-border-subtle bg-surface-card/60 p-3">
+                <label className="space-y-1 text-xs">
+                  <span className="text-ink-muted">
+                    共享整体元数据（tvshow.nfo / season.nfo / 海报）
+                  </span>
+                  <select
+                    aria-label="共享整体元数据策略"
+                    value={sharedMetaMode}
+                    onChange={(e) => setSharedMetaMode(e.target.value as SharedMetaSyncMode)}
+                    className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary"
+                  >
+                    <option value="copy">复制到目标，源与目标均保留（推荐）</option>
+                    <option value="skip">不同步整体元数据（由目标 Emby 自行刮削）</option>
+                  </select>
+                </label>
+                <p className="text-[11px] leading-relaxed text-ink-muted">
+                  单集配对字幕 / NFO /
+                  缩略图始终随视频一同移动；若目标端已存在整体元数据，将按上方「同名元数据冲突策略」决定覆盖或跳过。
+                </p>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-ink-secondary">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">

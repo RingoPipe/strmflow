@@ -43,6 +43,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchMigrating, setBatchMigrating] = useState(false);
   const [detailCard, setDetailCard] = useState<MediaCatalogCard | null>(null);
+  const [posterBust, setPosterBust] = useState<number>(0);
 
   useEffect(() => {
     let active = true;
@@ -73,6 +74,9 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
       const resp = await mediaCatalogApi.listEntries(taskId, forceRefresh);
       setCatalog(resp);
       setSelectedIds([]);
+      if (forceRefresh) {
+        setPosterBust(Date.now());
+      }
     } catch (err) {
       notify('error', err instanceof Error ? err.message : '扫描媒体条目失败');
     } finally {
@@ -163,7 +167,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
     <div className="space-y-5 min-w-0 w-full max-w-full pb-20">
       <PageHeader
         title="媒体迁移"
-        description="基于本地多版本分桶与 TMDB 剧集组/Bangumi 官方基准的海报墙视图，支持整部或单季无损归档与自动规则"
+        description="基于本地多版本分桶与 TMDB 剧集组/Bangumi 官方基准的海报墙视图，支持整部、单季或单一版本无损归档与自动规则"
       />
 
       <UnderlineTabs
@@ -304,6 +308,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                   key={card.folder_id}
                   card={card}
                   selected={selectedIds.includes(card.folder_id)}
+                  posterBust={posterBust}
                   onToggleSelect={toggleSelect}
                   onOpenDetail={(c) => setDetailCard(c)}
                 />
@@ -348,6 +353,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
         card={detailCard}
         tasks={tasks}
         defaultDstTaskId={dstTaskId}
+        posterBust={posterBust}
         onClose={() => setDetailCard(null)}
         onMigrated={() => void loadCatalog(srcTaskId, false)}
       />

@@ -9,7 +9,7 @@ use crate::engine::SyncCoordinator;
 use crate::models::{
     ApprovalBatchKind, MediaMigrationCompletionScope, MediaMigrationExecutionMode,
     MediaMigrationGranularity, MediaMigrationRule, MediaMigrationVersionPolicy,
-    PendingApprovalBatch, PendingMediaMigrationItem,
+    PendingApprovalBatch, PendingMediaMigrationItem, SharedMetaSyncMode,
 };
 use anyhow::{anyhow, Result};
 use chrono::Utc;
@@ -92,6 +92,8 @@ pub(super) fn evaluate_entry_against_rule(
                     season_number: None,
                     season_folder_id: String::new(),
                     season_folder_name: String::new(),
+                    version_key: String::new(),
+                    file_ids: Vec::new(),
                     summary: format!(
                         "整部完结（{} 季 / {} 集）",
                         non_special.len(),
@@ -120,6 +122,8 @@ pub(super) fn evaluate_entry_against_rule(
                         season_number: Some(s.season_number),
                         season_folder_id: s.folder_id.clone(),
                         season_folder_name: s.folder_name.clone(),
+                        version_key: String::new(),
+                        file_ids: Vec::new(),
                         summary: format!(
                             "{} 完结（{}/{} 集，{} 个版本）",
                             s.season_name,
@@ -132,6 +136,64 @@ pub(super) fn evaluate_entry_against_rule(
                             s.versions.len()
                         ),
                     });
+                }
+            }
+        }
+        MediaMigrationGranularity::Version => {
+            for s in non_special {
+                let completion_ok = match rule.completion_scope {
+                    MediaMigrationCompletionScope::SeriesEnded => {
+                        detail.card.series_ended && s.season_ended
+                    }
+                    MediaMigrationCompletionScope::SeasonEnded => s.season_ended,
+                };
+                if !completion_ok {
+                    continue;
+                }
+                for v in &s.versions {
+                    if !v.complete || v.file_ids.is_empty() {
+                        continue;
+                    }
+                    let version_ok = match rule.version_policy {
+                        MediaMigrationVersionPolicy::AllVersions => true,
+                        MediaMigrationVersionPolicy::PreferredGroups => {
+                            rule.preferred_groups.is_empty()
+                                || rule.preferred_groups.iter().any(|g| {
+                                    let gl = g.trim().to_ascii_lowercase();
+                                    !gl.is_empty()
+                                        && (v.release_group.to_ascii_lowercase().contains(&gl)
+                                            || v.version_key.to_ascii_lowercase().contains(&gl))
+                                })
+                        }
+                        MediaMigrationVersionPolicy::AnyVersionQuietDays => {
+                            let quiet_secs = i64::from(rule.quiet_days) * 86_400;
+                            v.latest_modified_at == 0
+                                || now_ts.saturating_sub(v.latest_modified_at) >= quiet_secs
+                        }
+                    };
+                    if version_ok {
+                        out.push(RuleMatchCandidate {
+                            item_key: format!(
+                                "version:{}:{}:{}",
+                                detail.card.folder_id, s.season_number, v.version_key
+                            ),
+                            folder_id: detail.card.folder_id.clone(),
+                            title: format!(
+                                "{} · {} · {}",
+                                detail.card.title, s.season_name, v.version_key
+                            ),
+                            granularity: MediaMigrationGranularity::Version,
+                            season_number: Some(s.season_number),
+                            season_folder_id: s.folder_id.clone(),
+                            season_folder_name: s.folder_name.clone(),
+                            version_key: v.version_key.clone(),
+                            file_ids: v.file_ids.clone(),
+                            summary: format!(
+                                "{} 单版本齐集（{}/{} 集）",
+                                v.version_key, v.present_count, v.expected_count
+                            ),
+                        });
+                    }
                 }
             }
         }
@@ -214,8 +276,13 @@ pub async fn run_media_migration_rule(
                     season_number: c.season_number,
                     season_folder_id: c.season_folder_id.clone(),
                     season_folder_name: c.season_folder_name.clone(),
+                    version_key: c.version_key.clone(),
+                    file_ids: c.file_ids.clone(),
+                    merge_target_group: String::new(),
+                    merge_source_groups: Vec::new(),
                     summary: c.summary.clone(),
                     conflict_policy: rule.conflict_policy.clone(),
+                    shared_meta_mode: rule.shared_meta_mode,
                     refresh_emby: rule.refresh_emby,
                     refresh_rclone: rule.refresh_rclone,
                 })
@@ -246,6 +313,7 @@ pub async fn run_media_migration_rule(
                 dst_task_id: rule.dst_task_id.clone(),
                 dst_subpath: rule.dst_subpath.clone(),
                 conflict_policy: rule.conflict_policy.clone(),
+                shared_meta_mode: rule.shared_meta_mode,
                 refresh_emby: rule.refresh_emby,
                 refresh_rclone: rule.refresh_rclone,
                 items: candidates
@@ -256,6 +324,10 @@ pub async fn run_media_migration_rule(
                         season_number: c.season_number,
                         season_folder_id: c.season_folder_id.clone(),
                         season_folder_name: c.season_folder_name.clone(),
+                        version_key: c.version_key.clone(),
+                        file_ids: c.file_ids.clone(),
+                        merge_target_group: String::new(),
+                        merge_source_groups: Vec::new(),
                     })
                     .collect(),
             };
@@ -276,7 +348,15 @@ pub async fn run_media_migration_rule(
     Ok(report)
 }
 
-type PendingMigrationGroupKey = (String, String, String, String, bool, bool);
+type PendingMigrationGroupKey = (
+    String,
+    String,
+    String,
+    String,
+    SharedMetaSyncMode,
+    bool,
+    bool,
+);
 
 pub async fn execute_pending_media_migration_items(
     coord: &SyncCoordinator,
@@ -290,6 +370,7 @@ pub async fn execute_pending_media_migration_items(
             it.dst_task_id.clone(),
             it.dst_subpath.clone(),
             it.conflict_policy.clone(),
+            it.shared_meta_mode,
             it.refresh_emby,
             it.refresh_rclone,
         );
@@ -302,11 +383,23 @@ pub async fn execute_pending_media_migration_items(
                 season_number: it.season_number,
                 season_folder_id: it.season_folder_id.clone(),
                 season_folder_name: it.season_folder_name.clone(),
+                version_key: it.version_key.clone(),
+                file_ids: it.file_ids.clone(),
+                merge_target_group: it.merge_target_group.clone(),
+                merge_source_groups: it.merge_source_groups.clone(),
             });
     }
     let mut total = MediaCatalogMigrateResp::default();
     for (
-        (src_task_id, dst_task_id, dst_subpath, conflict_policy, refresh_emby, refresh_rclone),
+        (
+            src_task_id,
+            dst_task_id,
+            dst_subpath,
+            conflict_policy,
+            shared_meta_mode,
+            refresh_emby,
+            refresh_rclone,
+        ),
         batch_items,
     ) in grouped
     {
@@ -317,6 +410,7 @@ pub async fn execute_pending_media_migration_items(
                 dst_task_id,
                 dst_subpath,
                 conflict_policy,
+                shared_meta_mode,
                 refresh_emby,
                 refresh_rclone,
                 items: batch_items,
