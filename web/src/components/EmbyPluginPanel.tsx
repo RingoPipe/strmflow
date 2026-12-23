@@ -106,6 +106,7 @@ function EmbyPluginPanelContent({ config }: { config: AppConfig }) {
               forceServerId: state.forceServerId,
               forcePath: state.forcePath,
               forcePathError: state.forcePathError,
+              refreshMode: state.refreshMode,
               replaceAllMeta: state.replaceAllMeta,
               replaceAllImages: state.replaceAllImages,
               syncExternalSubtitles: state.syncExternalSubtitles,
@@ -116,6 +117,7 @@ function EmbyPluginPanelContent({ config }: { config: AppConfig }) {
             actions={{
               onChangeServerId: state.setForceServerId,
               onChangePath: state.setForcePath,
+              onChangeRefreshMode: state.setRefreshMode,
               onChangeReplaceAllMeta: state.setReplaceAllMeta,
               onChangeReplaceAllImages: state.setReplaceAllImages,
               onChangeSyncExternalSubtitles: state.setSyncExternalSubtitles,

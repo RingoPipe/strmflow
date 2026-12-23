@@ -122,6 +122,7 @@ async fn dispatch_server_change_job(
                         &p,
                         &p,
                         EmbyManualRefreshOptions {
+                            refresh_mode: None,
                             replace_all_metadata: false,
                             replace_all_images: true,
                             sync_external_subtitles: false,

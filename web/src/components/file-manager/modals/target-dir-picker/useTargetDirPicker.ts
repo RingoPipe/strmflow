@@ -3,6 +3,7 @@ import type { FmListResp, FmStorageMedium } from '../../../../types/filemanager'
 import { fileManagerApi } from '../../../../api/filemanager';
 import { useAbortableRequest } from '../../../../hooks/useAbortableRequest';
 import { getErrorMessage } from '../../../../utils/error';
+import { FILE_NAME_COLLATOR } from '../../hooks/filePaneEntries';
 import {
   isListingForMedium,
   resolveInitialMediumId,
@@ -31,6 +32,7 @@ export function useTargetDirPicker({
   );
 
   const [listing, setListing] = useState<FmListResp | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const { loading, run, cancel } = useAbortableRequest({ initialLoading: Boolean(activeMedium) });
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState('');
@@ -78,15 +80,28 @@ export function useTargetDirPicker({
   }, [activeMediumId, cancel, loadDir]);
 
   const listingMatchesMedium = isListingForMedium(activeMedium, listing);
-  const dirs = useMemo(() => (listing?.entries || []).filter((e) => e.is_dir), [listing]);
+  const sortedDirs = useMemo(
+    () =>
+      (listing?.entries || [])
+        .filter((e) => e.is_dir)
+        .sort((a, b) => FILE_NAME_COLLATOR.compare(a.name, b.name)),
+    [listing]
+  );
+  const dirs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sortedDirs;
+    return sortedDirs.filter((d) => d.name.toLowerCase().includes(q));
+  }, [sortedDirs, searchQuery]);
 
   const handleMediumChange = (nextMediumId: string) => {
     setListing(null);
     setErr('');
+    setSearchQuery('');
     setSelectedMediumId(nextMediumId);
   };
 
   const handleNavigate = (path: string, folderId: string) => {
+    setSearchQuery('');
     if (activeMedium) {
       void loadDir(activeMedium, path, folderId);
     }
@@ -116,6 +131,9 @@ export function useTargetDirPicker({
     submitting,
     err,
     listingMatchesMedium,
+    searchQuery,
+    setSearchQuery,
+    totalDirCount: sortedDirs.length,
     dirs,
     handleMediumChange,
     handleNavigate,

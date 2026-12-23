@@ -228,6 +228,54 @@ async fn test_emby_force_refresh_rejects_unmatched_http_url_without_calling_emby
 }
 
 #[tokio::test]
+async fn test_emby_force_refresh_rejects_empty_subtitles_only_mode() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg = AppConfig::default();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let token = state.coord.db.load_config().unwrap().auth.api_token;
+    let app = build_router(state.clone());
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/force-refresh")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    json!({
+                        "target_path": "/strm/Movies/Demo.strm",
+                        "refresh_mode": "subtitles_only",
+                        "replace_all_metadata": false,
+                        "replace_all_images": false,
+                        "sync_external_subtitles": false,
+                        "extract_missing_media_info": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body_bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let body_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert!(
+        body_json["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("仅神医同步模式"),
+        "expected validation error for empty subtitles_only, got: {}",
+        body_json
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
 async fn test_emby_force_refresh_partial_failure_returns_counts_and_warn_log() {
     use axum::routing::{get, post};
     use tower::ServiceExt;

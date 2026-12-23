@@ -1,7 +1,7 @@
 use super::emby_path::{is_http_url, resolve_manual_emby_refresh_path};
 use crate::api::config::target_origin_matches;
 use crate::api::{bad_request_err, default_true_fn, internal_err, ApiResult, ApiState};
-use crate::integrations::{EmbyManualRefreshOptions, EmbyTestResult};
+use crate::integrations::{EmbyManualRefreshMode, EmbyManualRefreshOptions, EmbyTestResult};
 use crate::models::EmbyServerConfig;
 use axum::{extract::State, Json};
 use serde::Deserialize;
@@ -45,6 +45,8 @@ pub(super) struct EmbyForceRefreshReq {
     pub server_id: Option<String>,
     pub target_path: String,
     #[serde(default)]
+    pub refresh_mode: Option<EmbyManualRefreshMode>,
+    #[serde(default)]
     pub replace_all_metadata: bool,
     #[serde(default = "default_true_fn")]
     pub replace_all_images: bool,
@@ -58,6 +60,14 @@ pub(super) async fn emby_force_refresh(
     State(st): State<ApiState>,
     Json(req): Json<EmbyForceRefreshReq>,
 ) -> ApiResult<serde_json::Value> {
+    if req.refresh_mode == Some(EmbyManualRefreshMode::SubtitlesOnly)
+        && !req.sync_external_subtitles
+        && !req.extract_missing_media_info
+    {
+        return Err(bad_request_err(anyhow::anyhow!(
+            "仅神医同步模式请至少开启一项神医同步开关"
+        )));
+    }
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
     let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
     let drives = st.coord.db.list_drives().await.unwrap_or_default();
@@ -77,6 +87,7 @@ pub(super) async fn emby_force_refresh(
             req.server_id.as_deref().filter(|s| !s.is_empty()),
             &resolved.effective_path,
             EmbyManualRefreshOptions {
+                refresh_mode: req.refresh_mode,
                 replace_all_metadata: req.replace_all_metadata,
                 replace_all_images: req.replace_all_images,
                 sync_external_subtitles: req.sync_external_subtitles,

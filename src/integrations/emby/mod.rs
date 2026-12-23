@@ -26,7 +26,9 @@ pub(super) use refresh::{
     manual_force_refresh_emby, manual_force_refresh_emby_report,
     manual_force_refresh_emby_with_options, notify_emby_changes, notify_emby_changes_preoptimized,
 };
-pub use refresh::{EmbyForceRefreshEntry, EmbyForceRefreshReport, EmbyManualRefreshOptions};
+pub use refresh::{
+    EmbyForceRefreshEntry, EmbyForceRefreshReport, EmbyManualRefreshMode, EmbyManualRefreshOptions,
+};
 #[cfg(test)]
 pub(crate) use specs::parse_emby_media_card_from_payload;
 pub(crate) use specs::{

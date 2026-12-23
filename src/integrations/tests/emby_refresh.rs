@@ -410,6 +410,7 @@ async fn test_strm_assistant_external_subtitle_sync_manual_and_auto() {
             Some("emby-sa"),
             &season_path,
             EmbyManualRefreshOptions {
+                refresh_mode: None,
                 replace_all_metadata: false,
                 replace_all_images: false,
                 sync_external_subtitles: true,
@@ -440,6 +441,7 @@ async fn test_strm_assistant_external_subtitle_sync_manual_and_auto() {
             Some("emby-sa"),
             &season_path,
             EmbyManualRefreshOptions {
+                refresh_mode: None,
                 replace_all_metadata: false,
                 replace_all_images: false,
                 sync_external_subtitles: true,
@@ -620,6 +622,7 @@ async fn test_manual_force_refresh_reverse_maps_emby_container_subtitle_path() {
             Some("emby-container"),
             &emby_sub_path,
             EmbyManualRefreshOptions {
+                refresh_mode: None,
                 replace_all_metadata: false,
                 replace_all_images: false,
                 sync_external_subtitles: true,
@@ -709,6 +712,7 @@ async fn test_manual_force_refresh_preserves_partial_logs_and_errors_when_all_fa
         path_mappings: vec![],
     };
     let opts = EmbyManualRefreshOptions {
+        refresh_mode: None,
         replace_all_metadata: false,
         replace_all_images: true,
         sync_external_subtitles: false,

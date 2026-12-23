@@ -811,6 +811,7 @@ async fn test_emby_manual_force_refresh_isolates_server_and_item_failures() {
             None,
             "/strm/Movies/Demo.strm",
             EmbyManualRefreshOptions {
+                refresh_mode: None,
                 replace_all_metadata: false,
                 replace_all_images: true,
                 sync_external_subtitles: false,

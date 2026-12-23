@@ -1,6 +1,8 @@
 import { RefreshCw } from 'lucide-react';
+import type { EmbyManualRefreshMode } from '../../api/integrations';
 import type { EmbyServerConfig } from '../../types/config';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
+import { SegmentedControl } from '../ui/SegmentedControl';
 import { LiveStatus } from '../ui/Status';
 import { Panel } from '../ui/Layout';
 import { btnPrimaryCls, inputCls, selectCls } from '../ui/styles';
@@ -9,6 +11,7 @@ export interface EmbyForceRefreshForm {
   forceServerId: string;
   forcePath: string;
   forcePathError?: string;
+  refreshMode: EmbyManualRefreshMode;
   replaceAllMeta: boolean;
   replaceAllImages: boolean;
   syncExternalSubtitles: boolean;
@@ -18,12 +21,28 @@ export interface EmbyForceRefreshForm {
 export interface EmbyForceRefreshActions {
   onChangeServerId: (value: string) => void;
   onChangePath: (value: string) => void;
+  onChangeRefreshMode: (value: EmbyManualRefreshMode) => void;
   onChangeReplaceAllMeta: (value: boolean) => void;
   onChangeReplaceAllImages: (value: boolean) => void;
   onChangeSyncExternalSubtitles: (value: boolean) => void;
   onChangeExtractMissingMediaInfo: (value: boolean) => void;
   onForceRefresh: () => Promise<void>;
 }
+
+const REFRESH_MODE_OPTIONS: ReadonlyArray<{ value: EmbyManualRefreshMode; label: string }> = [
+  { value: 'scan_files', label: '扫描媒体库文件' },
+  { value: 'refresh_metadata', label: '刷新元数据' },
+  { value: 'subtitles_only', label: '仅神医同步' },
+];
+
+const REFRESH_MODE_DESCRIPTIONS: Record<EmbyManualRefreshMode, string> = {
+  scan_files:
+    '仅让 Emby 扫描并激活该目录下已同步的本地文件与已有元数据/图片（Default 模式），不触发联网重刮。',
+  refresh_metadata:
+    '调用 Emby 原生「刷新元数据」接口（FullRefresh），按下方模式搜索缺少的元数据或替换现有元数据与图像。',
+  subtitles_only:
+    '跳过 Emby 原生扫描与元数据刷新，仅执行下方神医精准同步，不改动现有元数据与海报。',
+};
 
 interface EmbyForceRefreshTabProps {
   servers: EmbyServerConfig[];
@@ -44,6 +63,7 @@ export function EmbyForceRefreshTab({
     forceServerId,
     forcePath,
     forcePathError,
+    refreshMode,
     replaceAllMeta,
     replaceAllImages,
     syncExternalSubtitles,
@@ -52,6 +72,7 @@ export function EmbyForceRefreshTab({
   const {
     onChangeServerId,
     onChangePath,
+    onChangeRefreshMode,
     onChangeReplaceAllMeta,
     onChangeReplaceAllImages,
     onChangeSyncExternalSubtitles,
@@ -97,24 +118,47 @@ export function EmbyForceRefreshTab({
             className={`${inputCls} font-mono text-xs`}
           />
         </FormRow>
-        <FormRow label="刷新选项" group>
-          <div className="flex flex-wrap gap-x-6 gap-y-2.5 pt-1">
-            <Switch
-              checked={replaceAllMeta}
-              onChange={onChangeReplaceAllMeta}
-              label="覆盖现有元数据 (ReplaceAllMetadata)"
-            />
-            <Switch
-              checked={replaceAllImages}
-              onChange={onChangeReplaceAllImages}
-              label="重刷海报图片 (ReplaceAllImages)"
+        <FormRow label="刷新方式" group extra={REFRESH_MODE_DESCRIPTIONS[refreshMode]}>
+          <div className="pt-0.5">
+            <SegmentedControl
+              ariaLabel="Emby 刷新方式"
+              value={refreshMode}
+              onChange={onChangeRefreshMode}
+              options={REFRESH_MODE_OPTIONS}
+              className="flex-wrap"
             />
           </div>
         </FormRow>
+        {refreshMode === 'refresh_metadata' && (
+          <FormRow
+            label="元数据刷新选项"
+            group
+            extra="与 Emby 原生「刷新元数据」弹窗一致；仅在需要删除并重新下载图像时再开启「替换现有图像」。"
+          >
+            <div className="space-y-3 pt-0.5">
+              <FieldSelect
+                aria-label="元数据刷新模式"
+                value={replaceAllMeta ? 'replace_all' : 'search_missing'}
+                onChange={(e) => onChangeReplaceAllMeta(e.target.value === 'replace_all')}
+                className={selectCls}
+              >
+                <option value="search_missing">搜索缺少的元数据</option>
+                <option value="replace_all">替换所有元数据</option>
+              </FieldSelect>
+              <div className="flex flex-wrap gap-x-6 gap-y-2.5">
+                <Switch
+                  checked={replaceAllImages}
+                  onChange={onChangeReplaceAllImages}
+                  label="替换现有图像 (ReplaceAllImages)"
+                />
+              </div>
+            </div>
+          </FormRow>
+        )}
         <FormRow
           label="神医精准同步"
           tip="基于 StrmAssistant SyncMediaInfo 接口，仅针对目标单集或目录内剧集生效，绝不触发全库扫描、片头声纹或 .bif 缩略图"
-          extra="单独勾选下方开关并关闭上方元数据/海报选项时，可仅刷新外挂字幕而不改动现有元数据与海报。"
+          extra="可叠加在「扫描媒体库文件」或「刷新元数据」之后执行；切换到「仅神医同步」时可单独刷新外挂字幕而不改动元数据与海报。"
           group
         >
           <div className="flex flex-wrap gap-x-6 gap-y-2.5 pt-1">

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { EmbyServerConfig } from '../../types/config';
-import { integrationsApi } from '../../api/integrations';
+import { type EmbyManualRefreshMode, integrationsApi } from '../../api/integrations';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
@@ -25,12 +25,20 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
     setForcePathState(value);
     forceFieldErrors.clearField('forcePath');
   };
+  const [refreshMode, setRefreshModeState] = useState<EmbyManualRefreshMode>('scan_files');
   const [replaceAllMeta, setReplaceAllMeta] = useState(false);
-  const [replaceAllImages, setReplaceAllImages] = useState(true);
+  const [replaceAllImages, setReplaceAllImages] = useState(false);
   const [syncExternalSubtitles, setSyncExternalSubtitles] = useState(false);
   const [extractMissingMediaInfo, setExtractMissingMediaInfo] = useState(false);
   const [forcing, setForcing] = useState(false);
   const [forceLogs, setForceLogs] = useState<string[]>([]);
+
+  const setRefreshMode = (next: EmbyManualRefreshMode) => {
+    setRefreshModeState(next);
+    if (next === 'subtitles_only' && !syncExternalSubtitles && !extractMissingMediaInfo) {
+      setSyncExternalSubtitles(true);
+    }
+  };
 
   const runForceRefresh = async () => {
     const selectedServer = forceServerId ? servers.find((s) => s.id === forceServerId) : undefined;
@@ -47,13 +55,19 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
       if (pathError) notify('error', pathError);
       return;
     }
+    if (refreshMode === 'subtitles_only' && !syncExternalSubtitles && !extractMissingMediaInfo) {
+      notify('error', '仅神医同步模式请至少开启一项神医同步开关');
+      return;
+    }
     setForcing(true);
     try {
+      const isRefreshMetadata = refreshMode === 'refresh_metadata';
       const res = await integrationsApi.embyForceRefresh({
         server_id: forceServerId || undefined,
         target_path: forcePath.trim(),
-        replace_all_metadata: replaceAllMeta,
-        replace_all_images: replaceAllImages,
+        refresh_mode: refreshMode,
+        replace_all_metadata: isRefreshMetadata ? replaceAllMeta : false,
+        replace_all_images: isRefreshMetadata ? replaceAllImages : false,
         sync_external_subtitles: syncExternalSubtitles,
         extract_missing_media_info: extractMissingMediaInfo,
       });
@@ -77,6 +91,8 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
     forcePath,
     setForcePath,
     forcePathError: forceFieldErrors.errors.forcePath,
+    refreshMode,
+    setRefreshMode,
     replaceAllMeta,
     setReplaceAllMeta,
     replaceAllImages,

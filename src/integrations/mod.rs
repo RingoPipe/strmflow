@@ -27,7 +27,7 @@ pub(crate) use emby::{
 };
 pub use emby::{
     EmbyCoverFetchOptions, EmbyForceRefreshEntry, EmbyForceRefreshReport, EmbyLibraryBrief,
-    EmbyManualRefreshOptions, EmbyTestResult,
+    EmbyManualRefreshMode, EmbyManualRefreshOptions, EmbyTestResult,
 };
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};

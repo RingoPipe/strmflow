@@ -6,6 +6,7 @@ import { Modal } from '../ui/Modal';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { CloudDirTree } from '../shared/CloudDirTree';
 import { useCloudTreeBrowser } from '../shared/useCloudTreeBrowser';
+import { FILE_NAME_COLLATOR } from '../file-manager/hooks/filePaneEntries';
 
 export function TaskDirPickerModal({
   open = true,
@@ -32,7 +33,10 @@ export function TaskDirPickerModal({
     void browse(driveId, driveName || driveId);
   }, [driveId, driveName, browse]);
 
-  const pickerDirs = useMemo(() => items.filter((i) => i.is_dir), [items]);
+  const pickerDirs = useMemo(
+    () => items.filter((i) => i.is_dir).sort((a, b) => FILE_NAME_COLLATOR.compare(a.name, b.name)),
+    [items]
+  );
 
   const toggleDir = (dir: CloudNode) => {
     const full = currentPath === '/' ? `/${dir.name}` : `${currentPath}/${dir.name}`;

@@ -228,14 +228,62 @@ describe('useEmbyPluginState', () => {
     expect(result.current.forceServerId).toBe('emby-1');
     expect(result.current.forcePath).toBe('/mnt/strm/Movies');
 
-    // Run force refresh
+    // Run force refresh (defaults to scan_files mode)
+    const forceSpy = vi.spyOn(integrationsApi, 'embyForceRefresh');
     await act(async () => {
       await result.current.runForceRefresh();
     });
+    expect(forceSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        server_id: 'emby-1',
+        target_path: '/mnt/strm/Movies',
+        refresh_mode: 'scan_files',
+        replace_all_metadata: false,
+        replace_all_images: false,
+      })
+    );
     expect(result.current.forcing).toBe(false);
     expect(result.current.forceLogs).toEqual(['[OK] refreshed /mnt/strm/Movies']);
     expect(getToasts()).toContainEqual(
       expect.objectContaining({ type: 'success', text: '已下发刷新指令' })
+    );
+
+    // Switching to subtitles_only auto-enables syncExternalSubtitles and validates if manually cleared
+    act(() => {
+      result.current.setRefreshMode('subtitles_only');
+    });
+    expect(result.current.syncExternalSubtitles).toBe(true);
+
+    resetToastStore();
+    act(() => {
+      result.current.setSyncExternalSubtitles(false);
+    });
+    await act(async () => {
+      await result.current.runForceRefresh();
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: '仅神医同步模式请至少开启一项神医同步开关',
+      })
+    );
+
+    // Switching to refresh_metadata passes replace flags verbatim
+    forceSpy.mockClear();
+    act(() => {
+      result.current.setRefreshMode('refresh_metadata');
+      result.current.setReplaceAllMeta(true);
+      result.current.setReplaceAllImages(true);
+    });
+    await act(async () => {
+      await result.current.runForceRefresh();
+    });
+    expect(forceSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        refresh_mode: 'refresh_metadata',
+        replace_all_metadata: true,
+        replace_all_images: true,
+      })
     );
   });
 

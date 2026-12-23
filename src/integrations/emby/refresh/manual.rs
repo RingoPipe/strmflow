@@ -1,18 +1,43 @@
 use crate::models::EmbyServerConfig;
 use anyhow::{bail, Result};
 use futures::stream::{self, StreamExt};
+use serde::{Deserialize, Serialize};
 
 use super::super::super::mapping::apply_prefix_rules;
 use super::super::super::IntegrationDispatcher;
 use super::super::client::MAX_CONCURRENT_EMBY_SERVERS;
 use super::single_server::force_refresh_single_server;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbyManualRefreshMode {
+    ScanFiles,
+    RefreshMetadata,
+    SubtitlesOnly,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EmbyManualRefreshOptions {
+    pub refresh_mode: Option<EmbyManualRefreshMode>,
     pub replace_all_metadata: bool,
     pub replace_all_images: bool,
     pub sync_external_subtitles: bool,
     pub extract_missing_media_info: bool,
+}
+
+impl EmbyManualRefreshOptions {
+    pub fn effective_mode(self) -> EmbyManualRefreshMode {
+        if let Some(mode) = self.refresh_mode {
+            return mode;
+        }
+        if self.replace_all_metadata || self.replace_all_images {
+            EmbyManualRefreshMode::RefreshMetadata
+        } else if self.sync_external_subtitles || self.extract_missing_media_info {
+            EmbyManualRefreshMode::SubtitlesOnly
+        } else {
+            EmbyManualRefreshMode::ScanFiles
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +66,7 @@ pub(in crate::integrations) async fn manual_force_refresh_emby(
         server_id,
         target_path,
         EmbyManualRefreshOptions {
+            refresh_mode: None,
             replace_all_metadata,
             replace_all_images,
             sync_external_subtitles: false,

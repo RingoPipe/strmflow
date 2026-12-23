@@ -38,6 +38,8 @@ export interface TelegramTemplateValidationResult {
   previews: TelegramStudioScenarioPreview[];
 }
 
+export type EmbyManualRefreshMode = 'scan_files' | 'refresh_metadata' | 'subtitles_only';
+
 export const integrationsApi = {
   // Emby Plugin & Testers
   testEmbyServer: (srv: EmbyServerConfig, opts?: ApiRequestOptions) =>
@@ -49,6 +51,7 @@ export const integrationsApi = {
   embyForceRefresh: (payload: {
     server_id?: string;
     target_path: string;
+    refresh_mode?: EmbyManualRefreshMode;
     replace_all_metadata: boolean;
     replace_all_images: boolean;
     sync_external_subtitles?: boolean;

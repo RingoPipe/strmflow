@@ -341,4 +341,151 @@ describe('TargetDirPickerModal', () => {
     unmount();
     expect(capturedSignal?.aborted).toBe(true);
   });
+
+  it('sorts directories naturally with Chinese collation, filters by search query, and clears search on navigate or medium change', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(fileManagerApi, 'fmList')
+      .mockResolvedValueOnce(
+        makeListResp({
+          current_path: '/data/strm/Anime',
+          breadcrumbs: [
+            { id: '/data/strm', name: 'strm', path: '/data/strm' },
+            { id: '/data/strm/Anime', name: 'Anime', path: '/data/strm/Anime' },
+          ],
+          entries: [
+            makeFmEntry({
+              id: 'd1',
+              name: '12岁。(2016)',
+              path: '/data/strm/Anime/12岁。(2016)',
+              is_dir: true,
+            }),
+            makeFmEntry({
+              id: 'd2',
+              name: '180秒 (2021)',
+              path: '/data/strm/Anime/180秒 (2021)',
+              is_dir: true,
+            }),
+            makeFmEntry({
+              id: 'd3',
+              name: '2.43 清阴 (2021)',
+              path: '/data/strm/Anime/2.43 清阴 (2021)',
+              is_dir: true,
+            }),
+            makeFmEntry({
+              id: 'd4',
+              name: '2.5次元的诱惑 (2024)',
+              path: '/data/strm/Anime/2.5次元的诱惑 (2024)',
+              is_dir: true,
+            }),
+            makeFmEntry({
+              id: 'd5',
+              name: '25岁的女高中生 (2018)',
+              path: '/data/strm/Anime/25岁的女高中生 (2018)',
+              is_dir: true,
+            }),
+            makeFmEntry({
+              id: 'd6',
+              name: '葬送的芙莉莲 (2023)',
+              path: '/data/strm/Anime/葬送的芙莉莲 (2023)',
+              is_dir: true,
+            }),
+            makeFmEntry({
+              id: 'd7',
+              name: '阿基拉 (1988)',
+              path: '/data/strm/Anime/阿基拉 (1988)',
+              is_dir: true,
+            }),
+          ],
+        })
+      )
+      .mockResolvedValueOnce(
+        makeListResp({
+          current_path: '/data/strm/Anime/2.5次元的诱惑 (2024)',
+          breadcrumbs: [
+            { id: '/data/strm', name: 'strm', path: '/data/strm' },
+            { id: '/data/strm/Anime', name: 'Anime', path: '/data/strm/Anime' },
+            {
+              id: '/data/strm/Anime/2.5次元的诱惑 (2024)',
+              name: '2.5次元的诱惑 (2024)',
+              path: '/data/strm/Anime/2.5次元的诱惑 (2024)',
+            },
+          ],
+          entries: [],
+        })
+      )
+      .mockResolvedValueOnce(
+        makeListResp({
+          medium: 'gdrive',
+          drive_id: 'drv-1',
+          current_path: '/CloudRoot',
+          current_id: 'fld-root',
+          entries: [
+            makeFmEntry({ id: 'gd-1', name: 'Bangumi', path: '/CloudRoot/Bangumi', is_dir: true }),
+          ],
+        })
+      );
+
+    render(
+      <TargetDirPickerModal
+        action="copy"
+        itemCount={8}
+        media={MEDIA}
+        initialMediumId="local-rw"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+      />
+    );
+
+    await screen.findByText('2.43 清阴 (2021)');
+
+    const dirButtons = screen
+      .getAllByRole('button')
+      .map((btn) => btn.textContent?.trim() || '')
+      .filter((t) =>
+        [
+          '2.43 清阴 (2021)',
+          '2.5次元的诱惑 (2024)',
+          '12岁。(2016)',
+          '25岁的女高中生 (2018)',
+          '180秒 (2021)',
+          '阿基拉 (1988)',
+          '葬送的芙莉莲 (2023)',
+        ].includes(t)
+      );
+    expect(dirButtons).toEqual([
+      '2.5次元的诱惑 (2024)',
+      '2.43 清阴 (2021)',
+      '12岁。(2016)',
+      '25岁的女高中生 (2018)',
+      '180秒 (2021)',
+      '阿基拉 (1988)',
+      '葬送的芙莉莲 (2023)',
+    ]);
+
+    const searchInput = screen.getByRole('textbox', { name: '搜索子文件夹' });
+    await user.type(searchInput, '次元');
+    expect(screen.getByText('1/7')).toBeInTheDocument();
+    expect(screen.getByText('2.5次元的诱惑 (2024)')).toBeInTheDocument();
+    expect(screen.queryByText('12岁。(2016)')).not.toBeInTheDocument();
+
+    // No-match empty state offers one-click clear button
+    await user.clear(searchInput);
+    await user.type(searchInput, '不存在的番剧');
+    expect(screen.getByText('未找到匹配「不存在的番剧」的子文件夹')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '清空搜索' }));
+    expect(searchInput).toHaveValue('');
+    expect(screen.getByText('12岁。(2016)')).toBeInTheDocument();
+
+    // Navigating into a filtered folder automatically resets searchQuery
+    await user.type(searchInput, '2.5');
+    await user.click(screen.getByRole('button', { name: '2.5次元的诱惑 (2024)' }));
+    await screen.findByText('当前目录下没有子文件夹，可直接放到这里');
+    expect(searchInput).toHaveValue('');
+
+    // Switching storage medium clears searchQuery as well
+    await user.type(searchInput, 'temp');
+    await user.selectOptions(screen.getByRole('combobox'), 'gd-rw');
+    await screen.findByText('Bangumi');
+    expect(searchInput).toHaveValue('');
+  });
 });

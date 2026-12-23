@@ -39,6 +39,7 @@ function buildTabProps(overrides: FlatTabOverrides = {}) {
   const actions: EmbyForceRefreshActions = {
     onChangeServerId: overrides.onChangeServerId ?? vi.fn(),
     onChangePath: overrides.onChangePath ?? vi.fn(),
+    onChangeRefreshMode: overrides.onChangeRefreshMode ?? vi.fn(),
     onChangeReplaceAllMeta: overrides.onChangeReplaceAllMeta ?? vi.fn(),
     onChangeReplaceAllImages: overrides.onChangeReplaceAllImages ?? vi.fn(),
     onChangeSyncExternalSubtitles: overrides.onChangeSyncExternalSubtitles ?? vi.fn(),
@@ -49,8 +50,9 @@ function buildTabProps(overrides: FlatTabOverrides = {}) {
     forceServerId: overrides.forceServerId ?? '',
     forcePath: overrides.forcePath ?? '',
     forcePathError: overrides.forcePathError,
+    refreshMode: overrides.refreshMode ?? 'scan_files',
     replaceAllMeta: overrides.replaceAllMeta ?? false,
-    replaceAllImages: overrides.replaceAllImages ?? true,
+    replaceAllImages: overrides.replaceAllImages ?? false,
     syncExternalSubtitles: overrides.syncExternalSubtitles ?? false,
     extractMissingMediaInfo: overrides.extractMissingMediaInfo ?? false,
   };
@@ -75,12 +77,14 @@ function renderTab(overrides: FlatTabOverrides = {}) {
 }
 
 describe('EmbyForceRefreshTab', () => {
-  it('wires target server select, path input, refresh option switches, and submit button with zero axe violations', async () => {
+  it('wires target server select, path input, refresh mode switcher, metadata options, and submit button with zero axe violations', async () => {
     const user = userEvent.setup();
     const {
       container,
+      rerenderWith,
       onChangeServerId,
       onChangePath,
+      onChangeRefreshMode,
       onChangeReplaceAllMeta,
       onChangeReplaceAllImages,
       onForceRefresh,
@@ -97,20 +101,42 @@ describe('EmbyForceRefreshTab', () => {
     await user.type(screen.getByRole('textbox', { name: /目录或文件路径/ }), '/mnt/strm/Anime');
     expect(onChangePath).toHaveBeenCalled();
 
-    const metaSwitch = screen.getByRole('switch', { name: /覆盖现有元数据/ });
-    const imgSwitch = screen.getByRole('switch', { name: /重刷海报图片/ });
+    // Default scan_files mode hides FullRefresh metadata options
+    const scanBtn = screen.getByRole('button', { name: '扫描媒体库文件' });
+    const metaBtn = screen.getByRole('button', { name: '刷新元数据' });
+    const subOnlyBtn = screen.getByRole('button', { name: '仅神医同步' });
+    expect(scanBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByLabelText('元数据刷新模式')).not.toBeInTheDocument();
+
+    await user.click(metaBtn);
+    expect(onChangeRefreshMode).toHaveBeenCalledWith('refresh_metadata');
+    await user.click(subOnlyBtn);
+    expect(onChangeRefreshMode).toHaveBeenCalledWith('subtitles_only');
+
+    // Switching to refresh_metadata exposes native Emby metadata mode & image replace switch
+    rerenderWith({
+      refreshMode: 'refresh_metadata',
+      replaceAllMeta: false,
+      replaceAllImages: false,
+      onChangeReplaceAllMeta,
+      onChangeReplaceAllImages,
+      onForceRefresh,
+    });
+
+    const metaModeSelect = screen.getByLabelText('元数据刷新模式');
+    expect(metaModeSelect).toHaveValue('search_missing');
+    await user.selectOptions(metaModeSelect, 'replace_all');
+    expect(onChangeReplaceAllMeta).toHaveBeenCalledWith(true);
+
+    const imgSwitch = screen.getByRole('switch', { name: /替换现有图像/ });
     const subSwitch = screen.getByRole('switch', { name: /同步外挂字幕/ });
     const extractSwitch = screen.getByRole('switch', { name: /顺带提取缺失的媒体信息/ });
-    expect(metaSwitch).toHaveAttribute('aria-checked', 'false');
-    expect(imgSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(imgSwitch).toHaveAttribute('aria-checked', 'false');
     expect(subSwitch).toHaveAttribute('aria-checked', 'false');
     expect(extractSwitch).toHaveAttribute('aria-checked', 'false');
 
-    await user.click(metaSwitch);
-    expect(onChangeReplaceAllMeta).toHaveBeenCalledWith(true);
-
     await user.click(imgSwitch);
-    expect(onChangeReplaceAllImages).toHaveBeenCalledWith(false);
+    expect(onChangeReplaceAllImages).toHaveBeenCalledWith(true);
 
     const refreshBtn = screen.getByRole('button', { name: /立即刷新/ });
     expect(refreshBtn).toBeEnabled();

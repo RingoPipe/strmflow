@@ -23,6 +23,9 @@ export function TargetDirPickerModal({
     submitting,
     err,
     listingMatchesMedium,
+    searchQuery,
+    setSearchQuery,
+    totalDirCount,
     dirs,
     handleMediumChange,
     handleNavigate,
@@ -81,8 +84,11 @@ export function TargetDirPickerModal({
         <TargetDirBrowserView
           listing={listing}
           dirs={dirs}
+          totalDirCount={totalDirCount}
+          searchQuery={searchQuery}
           loading={loading}
           err={err}
+          onSearchChange={setSearchQuery}
           onNavigate={handleNavigate}
         />
       </div>

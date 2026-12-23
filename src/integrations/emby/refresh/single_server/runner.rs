@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use super::super::manual::EmbyManualRefreshOptions;
+use super::super::manual::{EmbyManualRefreshMode, EmbyManualRefreshOptions};
 use super::fallback::trigger_media_updated_fallback;
 use super::items::refresh_emby_items;
 use super::query::query_item_ids_by_path;
@@ -17,9 +17,7 @@ pub(in crate::integrations::emby) async fn force_refresh_single_server(
     opts: EmbyManualRefreshOptions,
 ) -> Result<String> {
     let client = EmbyClient::from_server(dispatcher, srv);
-    let run_native_refresh = opts.replace_all_metadata
-        || opts.replace_all_images
-        || (!opts.sync_external_subtitles && !opts.extract_missing_media_info);
+    let run_native_refresh = opts.effective_mode() != EmbyManualRefreshMode::SubtitlesOnly;
     let mut parts: Vec<String> = Vec::new();
 
     if run_native_refresh {

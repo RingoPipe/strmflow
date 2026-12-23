@@ -1130,6 +1130,7 @@ async fn force_refresh_single_server_skips_invalid_item_ids() {
     };
 
     let opts = EmbyManualRefreshOptions {
+        refresh_mode: None,
         replace_all_metadata: true,
         replace_all_images: false,
         sync_external_subtitles: false,
@@ -1154,6 +1155,144 @@ async fn force_refresh_single_server_skips_invalid_item_ids() {
             "/emby/Items/12345/Refresh".to_string(),
             "/emby/Items/a1b2c3d4-5678-90ab-cdef-1234567890ab/Refresh".to_string(),
         ]
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn force_refresh_single_server_distinguishes_scan_files_and_refresh_metadata_modes() {
+    use super::*;
+    use axum::extract::State;
+    use axum::http::{StatusCode, Uri};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use tokio::sync::Mutex;
+
+    let recorded_queries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route(
+            "/emby/Items",
+            get(|| async { Json(serde_json::json!({ "Items": [{ "Id": "show-42" }] })) }),
+        )
+        .route(
+            "/emby/Items/:id/Refresh",
+            post(
+                |State(queries): State<Arc<Mutex<Vec<String>>>>, uri: Uri| async move {
+                    queries
+                        .lock()
+                        .await
+                        .push(uri.query().unwrap_or_default().to_string());
+                    StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .with_state(Arc::clone(&recorded_queries));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let srv = EmbyServerConfig {
+        id: "emby-modes".into(),
+        name: "MockEmby".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "secret".into(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    };
+
+    let scan_msg = force_refresh_single_server(
+        &dispatcher,
+        &srv,
+        "/mnt/anime/Show",
+        "/mnt/anime/Show",
+        EmbyManualRefreshOptions {
+            refresh_mode: Some(EmbyManualRefreshMode::ScanFiles),
+            replace_all_metadata: true,
+            replace_all_images: true,
+            sync_external_subtitles: false,
+            extract_missing_media_info: false,
+        },
+    )
+    .await
+    .expect("scan_files should succeed");
+    assert!(
+        scan_msg.contains("扫描媒体库文件成功"),
+        "expected scan_files success message, got: {}",
+        scan_msg
+    );
+
+    let search_missing_msg = force_refresh_single_server(
+        &dispatcher,
+        &srv,
+        "/mnt/anime/Show",
+        "/mnt/anime/Show",
+        EmbyManualRefreshOptions {
+            refresh_mode: Some(EmbyManualRefreshMode::RefreshMetadata),
+            replace_all_metadata: false,
+            replace_all_images: false,
+            sync_external_subtitles: false,
+            extract_missing_media_info: false,
+        },
+    )
+    .await
+    .expect("refresh_metadata search-missing should succeed");
+    assert!(
+        search_missing_msg.contains("深度刷新成功"),
+        "expected refresh_metadata success message, got: {}",
+        search_missing_msg
+    );
+
+    let legacy_all_false_msg = force_refresh_single_server(
+        &dispatcher,
+        &srv,
+        "/mnt/anime/Show",
+        "/mnt/anime/Show",
+        EmbyManualRefreshOptions::default(),
+    )
+    .await
+    .expect("legacy all-false options should resolve to scan_files");
+    assert!(
+        legacy_all_false_msg.contains("扫描媒体库文件成功"),
+        "expected legacy all-false to run scan_files, got: {}",
+        legacy_all_false_msg
+    );
+
+    let queries = recorded_queries.lock().await.clone();
+    assert_eq!(queries.len(), 3);
+    assert!(
+        queries[0].contains("MetadataRefreshMode=Default")
+            && queries[0].contains("ImageRefreshMode=Default")
+            && queries[0].contains("ReplaceAllMetadata=false")
+            && queries[0].contains("ReplaceAllImages=false"),
+        "scan_files must send Default/false flags, got: {}",
+        queries[0]
+    );
+    assert!(
+        queries[1].contains("MetadataRefreshMode=FullRefresh")
+            && queries[1].contains("ImageRefreshMode=FullRefresh")
+            && queries[1].contains("ReplaceAllMetadata=false")
+            && queries[1].contains("ReplaceAllImages=false"),
+        "refresh_metadata search-missing must send FullRefresh + false replace flags, got: {}",
+        queries[1]
+    );
+    assert!(
+        queries[2].contains("MetadataRefreshMode=Default")
+            && queries[2].contains("ImageRefreshMode=Default")
+            && queries[2].contains("ReplaceAllMetadata=false")
+            && queries[2].contains("ReplaceAllImages=false"),
+        "legacy all-false must default to scan_files, got: {}",
+        queries[2]
     );
 
     server.abort();
