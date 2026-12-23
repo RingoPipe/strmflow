@@ -1,46 +1,12 @@
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type MutableRefObject,
-  type PointerEvent as ReactPointerEvent,
-} from 'react';
-import type { WorkflowEdge, WorkflowNode } from '../../../types/workflows';
-import { handleCanvasKeyDownEvent } from './canvasKeyboardNavigation';
-import type { WiringState } from './canvasViewportGeometry';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import type { WorkflowNode } from '../../../types/workflows';
+import type { UseWorkflowCanvasInteractionsOptions } from './interactions/types';
 import { useCanvasConnections, type PendingConnection } from './interactions/useCanvasConnections';
 import { useCanvasDeletionHandlers } from './interactions/useCanvasDeletionHandlers';
-import type { WorkflowCanvasContextValue } from './workflowCanvasContext';
+import { useCanvasSurfaceHandlers } from './interactions/useCanvasSurfaceHandlers';
+import { useWorkflowCanvasContextValue } from './interactions/useWorkflowCanvasContextValue';
 
 export type { PendingConnection };
-
-interface UseWorkflowCanvasInteractionsOptions {
-  nodes: WorkflowNode[];
-  edges: WorkflowEdge[];
-  displayNodes: WorkflowNode[];
-  wiring: WiringState | null;
-  containerRef: MutableRefObject<HTMLDivElement | null>;
-  suppressNextPortClickRef: MutableRefObject<boolean>;
-  driveNameById: Record<string, string>;
-  taskNameById: Record<string, string>;
-  onSelectNode: (id: string | null) => void;
-  onSelectEdge: (id: string | null) => void;
-  onMoveNode: (id: string, x: number, y: number) => void;
-  onConnect: (source: string, sourcePort: string, target: string) => void;
-  onDeleteNode: (id: string) => void;
-  onDeleteEdge: (id: string) => void;
-  onAutoLayout: () => void;
-  setWiring: (next: WiringState | null) => void;
-  startNodeDrag: (node: WorkflowNode, clientX: number, clientY: number) => void;
-  startPan: (clientX: number, clientY: number) => void;
-  panBy: (dx: number, dy: number, directionLabel: string) => void;
-  zoomBy: (delta: number) => void;
-  fitView: () => void;
-  scheduleFitViewAfterLayout: () => void;
-  announce: (msg: string) => void;
-}
 
 export function useWorkflowCanvasInteractions({
   nodes,
@@ -117,73 +83,38 @@ export function useWorkflowCanvasInteractions({
     announce,
   });
 
-  const handleAutoLayout = useCallback(() => {
-    onAutoLayout();
-    scheduleFitViewAfterLayout();
-  }, [onAutoLayout, scheduleFitViewAfterLayout]);
-
-  const handleCanvasKeyDown = useCallback(
-    (e: KeyboardEvent<HTMLDivElement>) => {
-      handleCanvasKeyDownEvent(e, {
-        hasPendingConnection: pendingConnection !== null,
-        onCancelPendingConnection: cancelPendingConnection,
-        onPanBy: panBy,
-        onZoomBy: zoomBy,
-        onFitView: fitView,
-      });
-    },
-    [pendingConnection, cancelPendingConnection, panBy, zoomBy, fitView]
-  );
-
-  const handleCanvasPointerDown = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.canvasBg === '1') {
-        onSelectNode(null);
-        onSelectEdge(null);
-        startPan(e.clientX, e.clientY);
-      }
-    },
-    [onSelectNode, onSelectEdge, startPan]
-  );
-
-  const canvasContextValue = useMemo<WorkflowCanvasContextValue>(
-    () => ({
-      driveNameById,
-      taskNameById,
-      pendingConnection,
-      activeWire,
-      suppressNextPortClickRef,
-      nodeRef: registerNodeRef,
+  const { handleAutoLayout, handleCanvasKeyDown, handleCanvasPointerDown } =
+    useCanvasSurfaceHandlers({
+      hasPendingConnection: pendingConnection !== null,
+      cancelPendingConnection,
       onSelectNode,
       onSelectEdge,
-      onStartDrag: startNodeDrag,
-      onMoveNode,
-      onDeleteNode: handleDeleteNode,
-      onStartWiring: setWiring,
-      onClearWiring: clearWiring,
-      onTogglePendingConnection: togglePendingConnection,
-      onCompleteConnection: completeConnection,
-      announce,
-    }),
-    [
-      driveNameById,
-      taskNameById,
-      pendingConnection,
-      activeWire,
-      suppressNextPortClickRef,
-      registerNodeRef,
-      onSelectNode,
-      onSelectEdge,
-      startNodeDrag,
-      onMoveNode,
-      handleDeleteNode,
-      setWiring,
-      clearWiring,
-      togglePendingConnection,
-      completeConnection,
-      announce,
-    ]
-  );
+      onAutoLayout,
+      startPan,
+      panBy,
+      zoomBy,
+      fitView,
+      scheduleFitViewAfterLayout,
+    });
+
+  const canvasContextValue = useWorkflowCanvasContextValue({
+    driveNameById,
+    taskNameById,
+    pendingConnection,
+    activeWire,
+    suppressNextPortClickRef,
+    nodeRef: registerNodeRef,
+    onSelectNode,
+    onSelectEdge,
+    onStartDrag: startNodeDrag,
+    onMoveNode,
+    onDeleteNode: handleDeleteNode,
+    onStartWiring: setWiring,
+    onClearWiring: clearWiring,
+    onTogglePendingConnection: togglePendingConnection,
+    onCompleteConnection: completeConnection,
+    announce,
+  });
 
   return {
     displayNodeById,

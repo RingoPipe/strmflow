@@ -1,0 +1,60 @@
+import { useMemo } from 'react';
+import type { WorkflowCanvasContextValue } from '../workflowCanvasContext';
+
+export function useWorkflowCanvasContextValue({
+  driveNameById,
+  taskNameById,
+  pendingConnection,
+  activeWire,
+  suppressNextPortClickRef,
+  nodeRef,
+  onSelectNode,
+  onSelectEdge,
+  onStartDrag,
+  onMoveNode,
+  onDeleteNode,
+  onStartWiring,
+  onClearWiring,
+  onTogglePendingConnection,
+  onCompleteConnection,
+  announce,
+}: WorkflowCanvasContextValue): WorkflowCanvasContextValue {
+  return useMemo<WorkflowCanvasContextValue>(
+    () => ({
+      driveNameById,
+      taskNameById,
+      pendingConnection,
+      activeWire,
+      suppressNextPortClickRef,
+      nodeRef,
+      onSelectNode,
+      onSelectEdge,
+      onStartDrag,
+      onMoveNode,
+      onDeleteNode,
+      onStartWiring,
+      onClearWiring,
+      onTogglePendingConnection,
+      onCompleteConnection,
+      announce,
+    }),
+    [
+      driveNameById,
+      taskNameById,
+      pendingConnection,
+      activeWire,
+      suppressNextPortClickRef,
+      nodeRef,
+      onSelectNode,
+      onSelectEdge,
+      onStartDrag,
+      onMoveNode,
+      onDeleteNode,
+      onStartWiring,
+      onClearWiring,
+      onTogglePendingConnection,
+      onCompleteConnection,
+      announce,
+    ]
+  );
+}
