@@ -15,8 +15,14 @@ use super::super::super::token::{
 use super::super::transport::{
     drain_and_sleep_or_cancel, send_wechat_request, sleep_backoff_or_cancel, WECHAT_SEND_TIMEOUT,
 };
-use super::payload::WeChatAppTarget;
 use super::response::read_app_response_errcode;
+
+pub(super) struct WeChatAppTarget<'a> {
+    pub(super) proxy: &'a str,
+    pub(super) send_url: String,
+    pub(super) corpid: &'a str,
+    pub(super) appsecret: &'a str,
+}
 
 pub(super) async fn deliver_app_chunk(
     dispatcher: &IntegrationDispatcher,

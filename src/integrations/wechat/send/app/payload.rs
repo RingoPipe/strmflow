@@ -6,14 +6,7 @@ use crate::models::WeChatChannelConfig;
 use anyhow::{bail, Result};
 
 use super::super::super::body::{build_wechat_body_chunks, WeChatPayload};
-use super::dispatch::deliver_app_chunk;
-
-pub(super) struct WeChatAppTarget<'a> {
-    pub(super) proxy: &'a str,
-    pub(super) send_url: String,
-    pub(super) corpid: &'a str,
-    pub(super) appsecret: &'a str,
-}
+use super::dispatch::{deliver_app_chunk, WeChatAppTarget};
 
 pub(in super::super) async fn send_app_payload(
     dispatcher: &IntegrationDispatcher,
