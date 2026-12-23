@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types/config';
+import type { TelegramSavedTemplate } from '../../../types/config';
 import { notify } from '../../../stores/toastStore';
 import { copyToClipboard } from '../../../utils/clipboard';
 import type { TelegramPosterStyle } from '../TelegramRichPreview';
@@ -8,22 +8,22 @@ import type {
   TelegramTemplateEventKey,
 } from '../telegram-templates/templateEngine';
 import type { TelegramConfig } from '../types';
+import {
+  applySavedTemplateToConfig,
+  applyStudioDraftToConfig,
+  deleteSavedTemplateFromConfig,
+  duplicateSavedTemplateInConfig,
+  findActiveSavedTemplate,
+  resetEventTemplatesInConfig,
+  saveAsTemplateInConfig,
+  updateCategoryRouteInConfig,
+  type CategoryRoutePatch,
+  type SaveAsTemplatePayload,
+  type StudioApplyPayload,
+} from './telegramTemplateConfigMutators';
+import { useTelegramStudioModalState } from './useTelegramStudioModalState';
 
-function makeSavedTemplateId(): string {
-  return `tpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-}
-
-export interface StudioApplyPayload {
-  standardTemplate: string;
-  richHtml: string;
-  inlineButtons?: TelegramInlineButtonTemplate[][] | null;
-}
-
-export interface SaveAsTemplatePayload extends StudioApplyPayload {
-  id?: string;
-  name: string;
-  event: TelegramTemplateEventKey;
-}
+export type { SaveAsTemplatePayload, StudioApplyPayload };
 
 export function useTelegramTemplateActions({
   value,
@@ -33,10 +33,8 @@ export function useTelegramTemplateActions({
   onChange: (next: TelegramConfig) => void;
 }) {
   const [activeEvent, setActiveEvent] = useState<TelegramTemplateEventKey>('realtime_strm');
-  const [studioOpen, setStudioOpen] = useState(false);
-  const [studioStartBlank, setStudioStartBlank] = useState(false);
-  const [editingTemplate, setEditingTemplate] = useState<TelegramSavedTemplate | null>(null);
-  const studioTriggerRef = useRef<HTMLElement | null>(null);
+  const { studioOpen, studioStartBlank, editingTemplate, openStudio, closeStudio } =
+    useTelegramStudioModalState();
 
   const valueRef = useRef(value);
   valueRef.current = value;
@@ -78,39 +76,8 @@ export function useTelegramTemplateActions({
     [patchConfig]
   );
 
-  const openStudio = useCallback((tpl: TelegramSavedTemplate | null, blank = false) => {
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    studioTriggerRef.current =
-      active instanceof HTMLElement && active !== document.body ? active : null;
-    setEditingTemplate(tpl);
-    setStudioStartBlank(blank);
-    setStudioOpen(true);
-  }, []);
-
-  const closeStudio = useCallback(() => {
-    const target = studioTriggerRef.current;
-    studioTriggerRef.current = null;
-    setStudioOpen(false);
-    setEditingTemplate(null);
-    setStudioStartBlank(false);
-    if (target?.isConnected) {
-      queueMicrotask(() => {
-        if (
-          target.isConnected &&
-          (!document.activeElement || document.activeElement === document.body)
-        ) {
-          target.focus();
-        }
-      });
-    }
-  }, []);
-
   const openStudioForCurrent = useCallback(() => {
-    const cur = valueRef.current;
-    const ev = activeEventRef.current;
-    const activeId = cur.active_template_ids?.[ev] ?? '';
-    const saved = cur.saved_templates ?? [];
-    const activeTpl = saved.find((t) => (!t.event || t.event === ev) && t.id === activeId) ?? null;
+    const activeTpl = findActiveSavedTemplate(valueRef.current, activeEventRef.current);
     openStudio(activeTpl, false);
   }, [openStudio]);
 
@@ -122,109 +89,27 @@ export function useTelegramTemplateActions({
   );
 
   const handleApplyStudio = useCallback(
-    ({ standardTemplate, richHtml, inlineButtons }: StudioApplyPayload) => {
-      const cur = valueRef.current;
-      const ev = activeEventRef.current;
-      const nextStd = { ...(cur.custom_templates ?? {}) };
-      if (standardTemplate.trim() === '') {
-        delete nextStd[ev];
-      } else {
-        nextStd[ev] = standardTemplate;
-      }
-      const nextRich = { ...(cur.custom_rich_templates ?? {}) };
-      if (richHtml.trim() === '') {
-        delete nextRich[ev];
-      } else {
-        nextRich[ev] = richHtml;
-      }
-      const nextButtons = { ...(cur.custom_inline_buttons ?? {}) };
-      if (inlineButtons === null || inlineButtons === undefined) {
-        delete nextButtons[ev];
-      } else {
-        nextButtons[ev] = inlineButtons;
-      }
-      const nextActiveIds = { ...(cur.active_template_ids ?? {}) };
-      delete nextActiveIds[ev];
-      commitConfig({
-        ...cur,
-        custom_templates: nextStd,
-        custom_rich_templates: nextRich,
-        custom_inline_buttons: nextButtons,
-        active_template_ids: nextActiveIds,
-      });
+    (payload: StudioApplyPayload) => {
+      commitConfig(applyStudioDraftToConfig(valueRef.current, activeEventRef.current, payload));
       notify('success', '已更新当前事件模板草稿（点击右上角「保存配置」生效）');
     },
     [commitConfig]
   );
 
   const handleSaveAsTemplate = useCallback(
-    ({ id, name, event, standardTemplate, richHtml, inlineButtons }: SaveAsTemplatePayload) => {
-      const cur = valueRef.current;
-      const savedTemplates = cur.saved_templates ?? [];
-      const targetId = id || makeSavedTemplateId();
-      const record: TelegramSavedTemplate = {
-        id: targetId,
-        name,
-        event,
-        standard_template: standardTemplate,
-        rich_html: richHtml,
-        inline_buttons: inlineButtons ?? null,
-      };
-      const exists = savedTemplates.some((t) => t.id === targetId);
-      const nextSaved = exists
-        ? savedTemplates.map((t) => (t.id === targetId ? record : t))
-        : [record, ...savedTemplates];
-      const nextStd = { ...(cur.custom_templates ?? {}), [event]: standardTemplate };
-      const nextRich = { ...(cur.custom_rich_templates ?? {}), [event]: richHtml };
-      const nextButtons = { ...(cur.custom_inline_buttons ?? {}) };
-      if (inlineButtons === null || inlineButtons === undefined) {
-        delete nextButtons[event];
-      } else {
-        nextButtons[event] = inlineButtons;
-      }
-      const nextActiveIds = { ...(cur.active_template_ids ?? {}), [event]: targetId };
-      commitConfig({
-        ...cur,
-        saved_templates: nextSaved,
-        custom_templates: nextStd,
-        custom_rich_templates: nextRich,
-        custom_inline_buttons: nextButtons,
-        active_template_ids: nextActiveIds,
-      });
-      notify('success', `已保存并应用自定义模板「${name}」（点击右上角「保存配置」持久化）`);
+    (payload: SaveAsTemplatePayload) => {
+      commitConfig(saveAsTemplateInConfig(valueRef.current, payload));
+      notify(
+        'success',
+        `已保存并应用自定义模板「${payload.name}」（点击右上角「保存配置」持久化）`
+      );
     },
     [commitConfig]
   );
 
   const handleApplySavedTemplate = useCallback(
     (tpl: TelegramSavedTemplate) => {
-      const cur = valueRef.current;
-      const ev = activeEventRef.current;
-      const nextStd = { ...(cur.custom_templates ?? {}) };
-      if (tpl.standard_template.trim()) {
-        nextStd[ev] = tpl.standard_template;
-      } else {
-        delete nextStd[ev];
-      }
-      const nextRich = { ...(cur.custom_rich_templates ?? {}) };
-      if (tpl.rich_html.trim()) {
-        nextRich[ev] = tpl.rich_html;
-      } else {
-        delete nextRich[ev];
-      }
-      const nextButtons = { ...(cur.custom_inline_buttons ?? {}) };
-      if (tpl.inline_buttons) {
-        nextButtons[ev] = tpl.inline_buttons;
-      } else {
-        delete nextButtons[ev];
-      }
-      commitConfig({
-        ...cur,
-        custom_templates: nextStd,
-        custom_rich_templates: nextRich,
-        custom_inline_buttons: nextButtons,
-        active_template_ids: { ...(cur.active_template_ids ?? {}), [ev]: tpl.id },
-      });
+      commitConfig(applySavedTemplateToConfig(valueRef.current, activeEventRef.current, tpl));
       notify('success', `已切换为我的模板「${tpl.name}」`);
     },
     [commitConfig]
@@ -232,18 +117,12 @@ export function useTelegramTemplateActions({
 
   const handleDuplicateSavedTemplate = useCallback(
     (tpl: TelegramSavedTemplate) => {
-      const cur = valueRef.current;
-      const ev = activeEventRef.current;
-      const copyRecord: TelegramSavedTemplate = {
-        ...tpl,
-        id: makeSavedTemplateId(),
-        name: `${tpl.name} 副本`,
-        event: ev,
-      };
-      commitConfig({
-        ...cur,
-        saved_templates: [copyRecord, ...(cur.saved_templates ?? [])],
-      });
+      const { nextConfig, copyRecord } = duplicateSavedTemplateInConfig(
+        valueRef.current,
+        activeEventRef.current,
+        tpl
+      );
+      commitConfig(nextConfig);
       notify('info', `已复制模板「${copyRecord.name}」`);
     },
     [commitConfig]
@@ -251,51 +130,14 @@ export function useTelegramTemplateActions({
 
   const handleDeleteSavedTemplate = useCallback(
     (tpl: TelegramSavedTemplate) => {
-      const cur = valueRef.current;
-      const nextSaved = (cur.saved_templates ?? []).filter((t) => t.id !== tpl.id);
-      const nextActiveIds = { ...(cur.active_template_ids ?? {}) };
-      const nextStd = { ...(cur.custom_templates ?? {}) };
-      const nextRich = { ...(cur.custom_rich_templates ?? {}) };
-      const nextButtons = { ...(cur.custom_inline_buttons ?? {}) };
-      for (const [evKey, activeId] of Object.entries(nextActiveIds)) {
-        if (activeId === tpl.id) {
-          delete nextActiveIds[evKey];
-          delete nextStd[evKey];
-          delete nextRich[evKey];
-          delete nextButtons[evKey];
-        }
-      }
-      commitConfig({
-        ...cur,
-        saved_templates: nextSaved,
-        active_template_ids: nextActiveIds,
-        custom_templates: nextStd,
-        custom_rich_templates: nextRich,
-        custom_inline_buttons: nextButtons,
-      });
+      commitConfig(deleteSavedTemplateFromConfig(valueRef.current, tpl.id));
       notify('info', `已删除自定义模板「${tpl.name}」`);
     },
     [commitConfig]
   );
 
   const handleResetEventTemplates = useCallback(() => {
-    const cur = valueRef.current;
-    const ev = activeEventRef.current;
-    const nextStd = { ...(cur.custom_templates ?? {}) };
-    const nextRich = { ...(cur.custom_rich_templates ?? {}) };
-    const nextButtons = { ...(cur.custom_inline_buttons ?? {}) };
-    const nextActiveIds = { ...(cur.active_template_ids ?? {}) };
-    delete nextStd[ev];
-    delete nextRich[ev];
-    delete nextButtons[ev];
-    delete nextActiveIds[ev];
-    commitConfig({
-      ...cur,
-      custom_templates: nextStd,
-      custom_rich_templates: nextRich,
-      custom_inline_buttons: nextButtons,
-      active_template_ids: nextActiveIds,
-    });
+    commitConfig(resetEventTemplatesInConfig(valueRef.current, activeEventRef.current));
     notify('info', '已恢复当前事件为预设默认模板');
   }, [commitConfig]);
 
@@ -307,19 +149,8 @@ export function useTelegramTemplateActions({
   }, []);
 
   const updateRoute = useCallback(
-    (
-      cat: TelegramTemplateEventKey,
-      patch: { chat_id?: string; message_thread_id?: number | null }
-    ) => {
-      const cur = valueRef.current;
-      const routes = { ...(cur.category_routes ?? {}) };
-      const merged = { ...(routes[cat] ?? {}), ...patch };
-      if (!merged.chat_id?.trim() && !merged.message_thread_id) {
-        delete routes[cat];
-      } else {
-        routes[cat] = merged;
-      }
-      commitConfig({ ...cur, category_routes: routes });
+    (cat: TelegramTemplateEventKey, patch: CategoryRoutePatch) => {
+      commitConfig(updateCategoryRouteInConfig(valueRef.current, cat, patch));
     },
     [commitConfig]
   );
