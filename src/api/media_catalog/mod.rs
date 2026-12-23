@@ -2,7 +2,7 @@
 
 use crate::api::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::cron_expr::validate_cron_expr;
-use crate::engine::media_catalog::{
+use crate::media_catalog::{
     execute_catalog_migration, get_media_catalog_entry_detail, list_task_media_catalog,
     resolve_catalog_poster_bytes, run_media_migration_rule, save_media_series_override,
     MediaCatalogEntryDetail, MediaCatalogListResp, MediaCatalogMigrateReq, MediaCatalogMigrateResp,

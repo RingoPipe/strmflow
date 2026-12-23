@@ -1,6 +1,8 @@
 use crate::api::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::engine::{ApprovalBatchInFlightError, ApprovalBatchNotFoundError};
-use crate::models::{PendingApprovalBatch, SyncExecutionStats, TaskRunStartResponse};
+use crate::models::{
+    ApprovalBatchKind, PendingApprovalBatch, SyncExecutionStats, TaskRunStartResponse,
+};
 use axum::{
     extract::{Path as AxumPath, Query, State},
     http::StatusCode,
@@ -39,11 +41,24 @@ pub(super) async fn approve_batch(
     body: Option<Json<ApproveBatchReq>>,
 ) -> ApiResult<SyncExecutionStats> {
     let selected_keys = body.and_then(|Json(req)| req.selected_keys);
-    let rep = st
+    let is_media_migration = st
         .coord
-        .approve_pending_batch_with_selection(&id, selected_keys)
+        .db
+        .get_pending_approval(&id)
         .await
-        .map_err(bad_request_err)?;
+        .ok()
+        .flatten()
+        .is_some_and(|b| b.kind == ApprovalBatchKind::MediaMigration);
+    let rep = if is_media_migration {
+        crate::media_catalog::approve_media_migration_batch(&st.coord, &id, selected_keys)
+            .await
+            .map_err(bad_request_err)?
+    } else {
+        st.coord
+            .approve_pending_batch_with_selection(&id, selected_keys)
+            .await
+            .map_err(bad_request_err)?
+    };
     Ok(Json(rep))
 }
 
@@ -53,19 +68,31 @@ pub(super) async fn start_approve_batch(
     body: Option<Json<ApproveBatchReq>>,
 ) -> ApiResult<TaskRunStartResponse> {
     let selected_keys = body.and_then(|Json(req)| req.selected_keys);
-    let resp = st
+    let is_media_migration = st
         .coord
-        .spawn_approve_pending_batch_with_selection(&id, selected_keys)
+        .db
+        .get_pending_approval(&id)
         .await
-        .map_err(|err| {
-            if let Some(conflict) = err.downcast_ref::<ApprovalBatchInFlightError>() {
-                err_resp(StatusCode::CONFLICT, conflict.to_string())
-            } else if let Some(not_found) = err.downcast_ref::<ApprovalBatchNotFoundError>() {
-                err_resp(StatusCode::NOT_FOUND, not_found.to_string())
-            } else {
-                bad_request_err(err)
-            }
-        })?;
+        .ok()
+        .flatten()
+        .is_some_and(|b| b.kind == ApprovalBatchKind::MediaMigration);
+    let res = if is_media_migration {
+        crate::media_catalog::spawn_approve_media_migration_batch(&st.coord, &id, selected_keys)
+            .await
+    } else {
+        st.coord
+            .spawn_approve_pending_batch_with_selection(&id, selected_keys)
+            .await
+    };
+    let resp = res.map_err(|err| {
+        if let Some(conflict) = err.downcast_ref::<ApprovalBatchInFlightError>() {
+            err_resp(StatusCode::CONFLICT, conflict.to_string())
+        } else if let Some(not_found) = err.downcast_ref::<ApprovalBatchNotFoundError>() {
+            err_resp(StatusCode::NOT_FOUND, not_found.to_string())
+        } else {
+            bad_request_err(err)
+        }
+    })?;
     Ok(Json(resp))
 }
 

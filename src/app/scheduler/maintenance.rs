@@ -167,10 +167,8 @@ pub(super) fn schedule_media_migration_rules(
         let rule_name = rule.name.clone();
         let key = format!("media_migration_rule:{}", rule_id);
         in_flight.spawn_if_idle_on(&key, scheduled_tasks, async move {
-            match strmflow::engine::media_catalog::run_media_migration_rule(
-                &coord_bg, &rule_id, false,
-            )
-            .await
+            match strmflow::media_catalog::run_media_migration_rule(&coord_bg, &rule_id, false)
+                .await
             {
                 Ok(report) => {
                     if report.matched_count > 0 {
