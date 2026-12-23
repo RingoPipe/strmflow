@@ -1,0 +1,146 @@
+import { useMemo } from 'react';
+import type { FilePaneController } from '../hooks/useFilePaneState';
+import type {
+  FilePaneDndSlice,
+  FilePaneModalsSlice,
+  FilePaneSelectionSlice,
+} from './filePaneContext';
+
+export function useFilePaneSelectionSlice(ctrl: FilePaneController): FilePaneSelectionSlice {
+  return useMemo<FilePaneSelectionSlice>(
+    () => ({
+      selectedIds: ctrl.selectedIds,
+      setSelectedIds: ctrl.setSelectedIds,
+      selectedItems: ctrl.selectedItems,
+      anchorIdxRef: ctrl.anchorIdxRef,
+      ctxMenu: ctrl.ctxMenu,
+      ctxMenuRef: ctrl.ctxMenuRef,
+      toggleSelectAll: ctrl.toggleSelectAll,
+      handleRowSelect: ctrl.handleRowSelect,
+      closeContextMenu: ctrl.closeContextMenu,
+      openRowContextMenu: ctrl.openRowContextMenu,
+      openBlankContextMenu: ctrl.openBlankContextMenu,
+      openRowContextMenuFromElement: ctrl.openRowContextMenuFromElement,
+      openBlankContextMenuFromElement: ctrl.openBlankContextMenuFromElement,
+    }),
+    [
+      ctrl.selectedIds,
+      ctrl.setSelectedIds,
+      ctrl.selectedItems,
+      ctrl.anchorIdxRef,
+      ctrl.ctxMenu,
+      ctrl.ctxMenuRef,
+      ctrl.toggleSelectAll,
+      ctrl.handleRowSelect,
+      ctrl.closeContextMenu,
+      ctrl.openRowContextMenu,
+      ctrl.openBlankContextMenu,
+      ctrl.openRowContextMenuFromElement,
+      ctrl.openBlankContextMenuFromElement,
+    ]
+  );
+}
+
+export function useFilePaneModalsSlice(ctrl: FilePaneController): FilePaneModalsSlice {
+  return useMemo<FilePaneModalsSlice>(
+    () => ({
+      showMkdir: ctrl.showMkdir,
+      setShowMkdir: ctrl.setShowMkdir,
+      mkdirName: ctrl.mkdirName,
+      setMkdirName: ctrl.setMkdirName,
+      mkdirBusy: ctrl.mkdirBusy,
+      mkdirError: ctrl.mkdirError,
+      setMkdirError: ctrl.setMkdirError,
+      renameTarget: ctrl.renameTarget,
+      setRenameTarget: ctrl.setRenameTarget,
+      renameDraft: ctrl.renameDraft,
+      setRenameDraft: ctrl.setRenameDraft,
+      renameBusy: ctrl.renameBusy,
+      renameError: ctrl.renameError,
+      setRenameError: ctrl.setRenameError,
+      previewTarget: ctrl.previewTarget,
+      setPreviewTarget: ctrl.setPreviewTarget,
+      showBatchRename: ctrl.showBatchRename,
+      setShowBatchRename: ctrl.setShowBatchRename,
+      transferAction: ctrl.transferAction,
+      setTransferAction: ctrl.setTransferAction,
+      showSyncModal: ctrl.showSyncModal,
+      setShowSyncModal: ctrl.setShowSyncModal,
+      showCompareStrm: ctrl.showCompareStrm,
+      setShowCompareStrm: ctrl.setShowCompareStrm,
+      showLocalOrganize: ctrl.showLocalOrganize,
+      setShowLocalOrganize: ctrl.setShowLocalOrganize,
+      busyAction: ctrl.busyAction,
+      handleStartRename: ctrl.handleStartRename,
+      handleMkdir: ctrl.handleMkdir,
+      handleSingleRename: ctrl.handleSingleRename,
+      handleDelete: ctrl.handleDelete,
+      handleDownloadDirect: ctrl.handleDownloadDirect,
+      handleDownloadArchive: ctrl.handleDownloadArchive,
+      handleTransferSelectedTo: ctrl.handleTransferSelectedTo,
+      handleCopyPath: ctrl.handleCopyPath,
+    }),
+    [
+      ctrl.showMkdir,
+      ctrl.setShowMkdir,
+      ctrl.mkdirName,
+      ctrl.setMkdirName,
+      ctrl.mkdirBusy,
+      ctrl.mkdirError,
+      ctrl.setMkdirError,
+      ctrl.renameTarget,
+      ctrl.setRenameTarget,
+      ctrl.renameDraft,
+      ctrl.setRenameDraft,
+      ctrl.renameBusy,
+      ctrl.renameError,
+      ctrl.setRenameError,
+      ctrl.previewTarget,
+      ctrl.setPreviewTarget,
+      ctrl.showBatchRename,
+      ctrl.setShowBatchRename,
+      ctrl.transferAction,
+      ctrl.setTransferAction,
+      ctrl.showSyncModal,
+      ctrl.setShowSyncModal,
+      ctrl.showCompareStrm,
+      ctrl.setShowCompareStrm,
+      ctrl.showLocalOrganize,
+      ctrl.setShowLocalOrganize,
+      ctrl.busyAction,
+      ctrl.handleStartRename,
+      ctrl.handleMkdir,
+      ctrl.handleSingleRename,
+      ctrl.handleDelete,
+      ctrl.handleDownloadDirect,
+      ctrl.handleDownloadArchive,
+      ctrl.handleTransferSelectedTo,
+      ctrl.handleCopyPath,
+    ]
+  );
+}
+
+export function useFilePaneDndSlice(ctrl: FilePaneController): FilePaneDndSlice {
+  return useMemo<FilePaneDndSlice>(
+    () => ({
+      dragPayload: ctrl.dragPayload,
+      dropHighlight: ctrl.dropHighlight,
+      setDropHighlight: ctrl.setDropHighlight,
+      clearDropHighlightForKey: ctrl.clearDropHighlightForKey,
+      handleRowDragStart: ctrl.handleRowDragStart,
+      handleRowDragEnd: ctrl.handleRowDragEnd,
+      handleDragOverTarget: ctrl.handleDragOverTarget,
+      handleDropOnTarget: ctrl.handleDropOnTarget,
+    }),
+    [
+      ctrl.dragPayload,
+      ctrl.dropHighlight,
+      ctrl.setDropHighlight,
+      ctrl.clearDropHighlightForKey,
+      ctrl.handleRowDragStart,
+      ctrl.handleRowDragEnd,
+      ctrl.handleDragOverTarget,
+      ctrl.handleDropOnTarget,
+    ]
+  );
+}
