@@ -5,6 +5,7 @@ import {
   executionRecordsViewLoader,
   fileManagerPanelLoader,
   liveLogsViewLoader,
+  mediaMigrationPanelLoader,
   notifyPipelinesPanelLoader,
   oauthStudioPanelLoader,
   storagePanelLoader,
@@ -29,6 +30,7 @@ export function ActiveWorkspacePanel({ activeTab, presets, actions }: WorkspaceP
   const OAuthStudioPanel = oauthStudioPanelLoader.getComponent();
   const DrivesPanel = drivesPanelLoader.getComponent();
   const FileManagerPanel = fileManagerPanelLoader.getComponent();
+  const MediaMigrationPanel = mediaMigrationPanelLoader.getComponent();
   const TasksPanel = tasksPanelLoader.getComponent();
   const WorkflowsPanel = workflowsPanelLoader.getComponent();
   const StoragePanel = storagePanelLoader.getComponent();
@@ -52,7 +54,9 @@ export function ActiveWorkspacePanel({ activeTab, presets, actions }: WorkspaceP
         />
       );
     case 'files':
-      return <FileManagerPanel />;
+      return <FileManagerPanel onNavigate={onNavigate} />;
+    case 'media-migrate':
+      return <MediaMigrationPanel />;
     case 'tasks':
       return (
         <TasksPanel

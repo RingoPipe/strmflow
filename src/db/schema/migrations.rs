@@ -3,7 +3,7 @@ use anyhow::Result;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::collections::HashSet;
 
-pub(in crate::db) const SCHEMA_VERSION: i32 = 5;
+pub(in crate::db) const SCHEMA_VERSION: i32 = 7;
 
 pub(in crate::db) struct SchemaMigration {
     pub(in crate::db) version: i32,
@@ -59,8 +59,16 @@ const SCHEMA_MIGRATIONS: &[SchemaMigration] = &[
         apply: Database::apply_task_delete_events_migration,
     },
     SchemaMigration {
-        version: SCHEMA_VERSION,
+        version: 5,
         apply: Database::apply_ignored_oversized_meta_migration,
+    },
+    SchemaMigration {
+        version: 6,
+        apply: Database::apply_cross_drive_move_stash_migration,
+    },
+    SchemaMigration {
+        version: SCHEMA_VERSION,
+        apply: Database::apply_media_catalog_v7_migration,
     },
 ];
 

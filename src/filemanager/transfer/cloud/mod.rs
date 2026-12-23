@@ -8,4 +8,4 @@ mod tests;
 
 pub(super) use context::CloudTransferContext;
 pub(super) use ops::{delete_cloud_items, mkdir_cloud};
-pub(super) use transfer::transfer_cloud_to_cloud;
+pub(super) use transfer::transfer_cloud_to_cloud_with_migration;

@@ -45,6 +45,7 @@ export function useFilePaneTransfers({
           dst_drive_id: target.drive_id,
           dst_path: target.path,
           dst_folder_id: target.folder_id,
+          ...(action === 'move' && target.migration ? { migration: target.migration } : {}),
         };
         const res =
           action === 'move'

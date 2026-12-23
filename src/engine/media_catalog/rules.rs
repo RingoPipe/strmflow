@@ -1,0 +1,333 @@
+use super::grouping::enrich_scanned_entry;
+use super::migrate::execute_catalog_migration;
+use super::scanner::scan_task_media_entries;
+use super::types::{
+    MediaCatalogEntryDetail, MediaCatalogMigrateItemReq, MediaCatalogMigrateReq,
+    MediaCatalogMigrateResp, RuleEvalReport, RuleMatchCandidate, SeasonCatalogDetail,
+};
+use crate::engine::SyncCoordinator;
+use crate::models::{
+    ApprovalBatchKind, MediaMigrationCompletionScope, MediaMigrationExecutionMode,
+    MediaMigrationGranularity, MediaMigrationRule, MediaMigrationVersionPolicy,
+    PendingApprovalBatch, PendingMediaMigrationItem,
+};
+use anyhow::{anyhow, Result};
+use chrono::Utc;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+fn season_matches_version_policy(
+    season: &SeasonCatalogDetail,
+    rule: &MediaMigrationRule,
+    now_ts: i64,
+) -> bool {
+    if season.versions.is_empty() {
+        return false;
+    }
+    match rule.version_policy {
+        MediaMigrationVersionPolicy::AllVersions => season.versions.iter().all(|v| v.complete),
+        MediaMigrationVersionPolicy::PreferredGroups => {
+            if rule.preferred_groups.is_empty() {
+                return season.versions.iter().any(|v| v.complete);
+            }
+            season.versions.iter().any(|v| {
+                v.complete
+                    && rule.preferred_groups.iter().any(|g| {
+                        let gl = g.trim().to_ascii_lowercase();
+                        !gl.is_empty()
+                            && (v.release_group.to_ascii_lowercase().contains(&gl)
+                                || v.version_key.to_ascii_lowercase().contains(&gl))
+                    })
+            })
+        }
+        MediaMigrationVersionPolicy::AnyVersionQuietDays => {
+            let quiet_secs = i64::from(rule.quiet_days) * 86_400;
+            let latest_mod = season
+                .versions
+                .iter()
+                .map(|v| v.latest_modified_at)
+                .max()
+                .unwrap_or(0);
+            let is_quiet = latest_mod == 0 || now_ts.saturating_sub(latest_mod) >= quiet_secs;
+            is_quiet && season.versions.iter().any(|v| v.complete)
+        }
+    }
+}
+
+pub(super) fn evaluate_entry_against_rule(
+    detail: &MediaCatalogEntryDetail,
+    rule: &MediaMigrationRule,
+    now_ts: i64,
+) -> Vec<RuleMatchCandidate> {
+    let mut out = Vec::new();
+    let non_special: Vec<&SeasonCatalogDetail> = detail
+        .seasons
+        .iter()
+        .filter(|s| s.season_number > 0)
+        .collect();
+    if non_special.is_empty() {
+        return out;
+    }
+
+    match rule.granularity {
+        MediaMigrationGranularity::Series => {
+            let completion_ok = match rule.completion_scope {
+                MediaMigrationCompletionScope::SeriesEnded => detail.card.series_ended,
+                MediaMigrationCompletionScope::SeasonEnded => {
+                    non_special.iter().all(|s| s.season_ended)
+                }
+            };
+            if !completion_ok {
+                return out;
+            }
+            let version_ok = non_special
+                .iter()
+                .all(|s| season_matches_version_policy(s, rule, now_ts));
+            if version_ok {
+                out.push(RuleMatchCandidate {
+                    item_key: format!("series:{}", detail.card.folder_id),
+                    folder_id: detail.card.folder_id.clone(),
+                    title: detail.card.title.clone(),
+                    granularity: MediaMigrationGranularity::Series,
+                    season_number: None,
+                    season_folder_id: String::new(),
+                    season_folder_name: String::new(),
+                    summary: format!(
+                        "整部完结（{} 季 / {} 集）",
+                        non_special.len(),
+                        detail.card.present_episodes
+                    ),
+                });
+            }
+        }
+        MediaMigrationGranularity::Season => {
+            for s in non_special {
+                if s.folder_id.is_empty() {
+                    continue;
+                }
+                let completion_ok = match rule.completion_scope {
+                    MediaMigrationCompletionScope::SeriesEnded => {
+                        detail.card.series_ended && s.season_ended
+                    }
+                    MediaMigrationCompletionScope::SeasonEnded => s.season_ended,
+                };
+                if completion_ok && season_matches_version_policy(s, rule, now_ts) {
+                    out.push(RuleMatchCandidate {
+                        item_key: format!("season:{}:{}", detail.card.folder_id, s.season_number),
+                        folder_id: detail.card.folder_id.clone(),
+                        title: format!("{} · {}", detail.card.title, s.season_name),
+                        granularity: MediaMigrationGranularity::Season,
+                        season_number: Some(s.season_number),
+                        season_folder_id: s.folder_id.clone(),
+                        season_folder_name: s.folder_name.clone(),
+                        summary: format!(
+                            "{} 完结（{}/{} 集，{} 个版本）",
+                            s.season_name,
+                            s.versions
+                                .iter()
+                                .map(|v| v.present_count)
+                                .max()
+                                .unwrap_or(0),
+                            s.expected_episodes,
+                            s.versions.len()
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+pub async fn run_media_migration_rule(
+    coord: &SyncCoordinator,
+    rule_id: &str,
+    dry_run: bool,
+) -> Result<RuleEvalReport> {
+    let mut rule = coord
+        .db
+        .get_media_migration_rule(rule_id)
+        .await?
+        .ok_or_else(|| anyhow!("自动归档规则不存在: {}", rule_id))?;
+    let cfg = coord.db.load_config()?;
+    let src_task = coord
+        .db
+        .get_task(&rule.src_task_id)
+        .await?
+        .ok_or_else(|| anyhow!("规则关联的源任务不存在: {}", rule.src_task_id))?;
+    let src_drive = coord
+        .db
+        .get_drive(&src_task.drive_id)
+        .await?
+        .ok_or_else(|| anyhow!("源网盘不存在: {}", src_task.drive_id))?;
+
+    let scanned = scan_task_media_entries(coord, &cfg, &src_drive, &src_task, None).await?;
+    let overrides = coord
+        .db
+        .list_media_series_overrides()
+        .await
+        .unwrap_or_default();
+    let now_ts = Utc::now().timestamp();
+
+    let mut candidates = Vec::new();
+    for entry in &scanned {
+        let ov = overrides.get(&entry.series_key);
+        let detail = enrich_scanned_entry(coord, &cfg, entry, ov, true, false).await;
+        candidates.extend(evaluate_entry_against_rule(&detail, &rule, now_ts));
+    }
+
+    let mut report = RuleEvalReport {
+        rule_id: rule.id.clone(),
+        rule_name: rule.name.clone(),
+        dry_run,
+        matched_count: candidates.len(),
+        executed_count: 0,
+        approval_batch_id: None,
+        candidates: candidates.clone(),
+        errors: Vec::new(),
+    };
+
+    if dry_run || candidates.is_empty() {
+        if !dry_run {
+            rule.last_run_at = Some(Utc::now().to_rfc3339());
+            rule.last_summary = "扫描完成，暂无符合归档条件的条目".to_string();
+            let _ = coord.db.upsert_media_migration_rule(&rule).await;
+        }
+        return Ok(report);
+    }
+
+    match rule.execution_mode {
+        MediaMigrationExecutionMode::Approval => {
+            let batch_id = Uuid::new_v4().to_string();
+            let items: Vec<PendingMediaMigrationItem> = candidates
+                .iter()
+                .map(|c| PendingMediaMigrationItem {
+                    item_key: c.item_key.clone(),
+                    rule_id: rule.id.clone(),
+                    rule_name: rule.name.clone(),
+                    src_task_id: rule.src_task_id.clone(),
+                    dst_task_id: rule.dst_task_id.clone(),
+                    dst_subpath: rule.dst_subpath.clone(),
+                    folder_id: c.folder_id.clone(),
+                    title: c.title.clone(),
+                    granularity: c.granularity,
+                    season_number: c.season_number,
+                    season_folder_id: c.season_folder_id.clone(),
+                    season_folder_name: c.season_folder_name.clone(),
+                    summary: c.summary.clone(),
+                    conflict_policy: rule.conflict_policy.clone(),
+                    refresh_emby: rule.refresh_emby,
+                    refresh_rclone: rule.refresh_rclone,
+                })
+                .collect();
+            let batch = PendingApprovalBatch {
+                id: batch_id.clone(),
+                kind: ApprovalBatchKind::MediaMigration,
+                task_id: rule.src_task_id.clone(),
+                task_name: format!("归档规则: {}", rule.name),
+                created_at: Utc::now(),
+                reason: format!(
+                    "自动归档规则「{}」命中 {} 项可迁移媒体，待审核放行",
+                    rule.name,
+                    items.len()
+                ),
+                media_migration_items: items,
+                ..Default::default()
+            };
+            coord.db.save_pending_approval(&batch).await?;
+            report.approval_batch_id = Some(batch_id);
+            rule.last_run_at = Some(Utc::now().to_rfc3339());
+            rule.last_summary = format!("命中 {} 项，已生成待办审批", candidates.len());
+            let _ = coord.db.upsert_media_migration_rule(&rule).await;
+        }
+        MediaMigrationExecutionMode::Auto => {
+            let req = MediaCatalogMigrateReq {
+                src_task_id: rule.src_task_id.clone(),
+                dst_task_id: rule.dst_task_id.clone(),
+                dst_subpath: rule.dst_subpath.clone(),
+                conflict_policy: rule.conflict_policy.clone(),
+                refresh_emby: rule.refresh_emby,
+                refresh_rclone: rule.refresh_rclone,
+                items: candidates
+                    .iter()
+                    .map(|c| MediaCatalogMigrateItemReq {
+                        folder_id: c.folder_id.clone(),
+                        granularity: c.granularity,
+                        season_number: c.season_number,
+                        season_folder_id: c.season_folder_id.clone(),
+                        season_folder_name: c.season_folder_name.clone(),
+                    })
+                    .collect(),
+            };
+            let res = execute_catalog_migration(coord, &req).await?;
+            report.executed_count = res.migrated_items;
+            report.errors = res.errors;
+            rule.last_run_at = Some(Utc::now().to_rfc3339());
+            rule.last_summary = format!(
+                "自动归档 {} / {} 项（搬移 {} 个元数据，重建 {} 个 STRM）",
+                res.migrated_items,
+                candidates.len(),
+                res.moved_meta_files,
+                res.regenerated_strms
+            );
+            let _ = coord.db.upsert_media_migration_rule(&rule).await;
+        }
+    }
+    Ok(report)
+}
+
+type PendingMigrationGroupKey = (String, String, String, String, bool, bool);
+
+pub async fn execute_pending_media_migration_items(
+    coord: &SyncCoordinator,
+    items: &[PendingMediaMigrationItem],
+) -> Result<MediaCatalogMigrateResp> {
+    let mut grouped: HashMap<PendingMigrationGroupKey, Vec<MediaCatalogMigrateItemReq>> =
+        HashMap::new();
+    for it in items {
+        let key = (
+            it.src_task_id.clone(),
+            it.dst_task_id.clone(),
+            it.dst_subpath.clone(),
+            it.conflict_policy.clone(),
+            it.refresh_emby,
+            it.refresh_rclone,
+        );
+        grouped
+            .entry(key)
+            .or_default()
+            .push(MediaCatalogMigrateItemReq {
+                folder_id: it.folder_id.clone(),
+                granularity: it.granularity,
+                season_number: it.season_number,
+                season_folder_id: it.season_folder_id.clone(),
+                season_folder_name: it.season_folder_name.clone(),
+            });
+    }
+    let mut total = MediaCatalogMigrateResp::default();
+    for (
+        (src_task_id, dst_task_id, dst_subpath, conflict_policy, refresh_emby, refresh_rclone),
+        batch_items,
+    ) in grouped
+    {
+        let res = execute_catalog_migration(
+            coord,
+            &MediaCatalogMigrateReq {
+                src_task_id,
+                dst_task_id,
+                dst_subpath,
+                conflict_policy,
+                refresh_emby,
+                refresh_rclone,
+                items: batch_items,
+            },
+        )
+        .await?;
+        total.migrated_items += res.migrated_items;
+        total.moved_meta_files += res.moved_meta_files;
+        total.regenerated_strms += res.regenerated_strms;
+        total.skipped_conflicts += res.skipped_conflicts;
+        total.errors.extend(res.errors);
+    }
+    Ok(total)
+}

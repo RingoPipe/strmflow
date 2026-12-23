@@ -187,6 +187,7 @@ async fn finalize_oversized_meta_approval(
             delete_folder_paths: batch.delete_folder_paths,
             delete_meta_paths: batch.delete_meta_paths,
             oversized_meta_items: failed_items,
+            media_migration_items: Vec::new(),
         };
         coord.db.replace_pending_approval(&pruned_batch).await?;
     }

@@ -88,6 +88,7 @@ mod tests {
             delete_folder_paths: vec!["/dir1".into()],
             delete_meta_paths: vec!["/a.nfo".into()],
             oversized_meta_items: Vec::new(),
+            media_migration_items: Vec::new(),
         };
         let second = PendingApprovalBatch {
             delete_strm_paths: vec!["/b.strm".into(), "/c.strm".into()],

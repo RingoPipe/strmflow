@@ -35,6 +35,7 @@ fn make_oversized_batch(
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: items,
+        media_migration_items: Vec::new(),
     }
 }
 
@@ -90,6 +91,7 @@ fn test_save_pending_approval_oversized_meta_merges_sorts_and_truncates_to_200()
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&delete_batch).unwrap();
 

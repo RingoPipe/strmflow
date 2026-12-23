@@ -1,5 +1,6 @@
 use super::roots::dedupe_and_prune_strm_roots;
 use crate::engine::full_sync::meta_stage::META_STAGE_DIR_PREFIX;
+use crate::engine::media_migrate::MOVE_STASH_DIR_NAME;
 use crate::job_control::JobControl;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,10 @@ pub(super) fn cleanup_single_strm_root(
         }
         let fname = entry.file_name().to_string_lossy();
         let ftype = entry.file_type();
+        if ftype.is_dir() && fname == MOVE_STASH_DIR_NAME {
+            iter.skip_current_dir();
+            continue;
+        }
         if ftype.is_dir() && fname.starts_with(META_STAGE_DIR_PREFIX) {
             match std::fs::remove_dir_all(crate::path_utils::to_windows_io_path(entry.path())) {
                 Ok(()) => report.removed_stage_dirs += 1,

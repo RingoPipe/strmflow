@@ -47,6 +47,12 @@ pub(super) fn prepare_notification_and_integration_secrets(
         incoming.telegram.tmdb_api_key = existing.telegram.tmdb_api_key.clone();
     }
     incoming.telegram.clear_tmdb_api_key = false;
+    if incoming.strm_defaults.clear_tmdb_api_key {
+        incoming.strm_defaults.tmdb_api_key.clear();
+    } else if incoming.strm_defaults.tmdb_api_key.trim().is_empty() {
+        incoming.strm_defaults.tmdb_api_key = existing.strm_defaults.tmdb_api_key.clone();
+    }
+    incoming.strm_defaults.clear_tmdb_api_key = false;
     if wechat_origin_matches(&incoming.wechat.proxy_url, &existing.wechat.proxy_url) {
         if incoming.wechat.appsecret.trim().is_empty() {
             incoming.wechat.appsecret = existing.wechat.appsecret.clone();

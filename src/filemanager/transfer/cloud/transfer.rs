@@ -2,9 +2,12 @@ use super::context::{
     load_and_verify_transfer_nodes, resolve_cloud_transfer_context, CloudTransferContext,
 };
 use crate::db::CloudTransferDbBatch;
+use crate::engine::media_migrate::{
+    execute_fm_move_migration, CloudMovedItem, FmMoveMigrationOpts, FmMoveMigrationSummary,
+};
 use crate::engine::{ReconcileOutcome, SyncCoordinator};
 use crate::filemanager::notify_rclone_paths;
-use crate::filemanager::transfer::cloud_copy::copy_cloud_items_batch;
+use crate::filemanager::transfer::cloud_copy::copy_cloud_items_batch_with_migration;
 use crate::filemanager::types::{FmOpResult, FmTransferReq};
 use crate::integrations::RcloneRefreshHint;
 use crate::models::CloudNode;
@@ -12,6 +15,7 @@ use anyhow::Result;
 use futures::stream::{self, StreamExt};
 use std::collections::{HashMap, HashSet};
 
+#[cfg(test)]
 pub(super) async fn move_cloud_items_same_drive_batch(
     coord: &SyncCoordinator,
     ctx: &CloudTransferContext,
@@ -20,6 +24,76 @@ pub(super) async fn move_cloud_items_same_drive_batch(
     hints: &mut Vec<RcloneRefreshHint>,
     out: &mut FmOpResult,
 ) {
+    let _ = move_cloud_items_same_drive_batch_with_migration(
+        coord, ctx, item_ids, nodes_map, None, hints, out,
+    )
+    .await;
+}
+
+async fn run_same_drive_local_migration(
+    coord: &SyncCoordinator,
+    ctx: &CloudTransferContext,
+    migration: Option<&FmMoveMigrationOpts>,
+    succeeded_moves: &[(CloudNode, Option<String>)],
+    out: &mut FmOpResult,
+) -> Option<FmMoveMigrationSummary> {
+    let opts = migration.filter(|m| m.enabled)?;
+    let dst_fid = ctx.dst_fid.clone();
+    let dst_fallback = format!("/{}", ctx.dst_drive.drive_name.trim_matches('/'));
+    let dst_dir_path = coord
+        .db
+        .run_blocking(move |db| db.resolve_node_path(&dst_fid))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(dst_fallback);
+    let moved_items: Vec<CloudMovedItem> = succeeded_moves
+        .iter()
+        .filter_map(|(node, old_p)| {
+            let src_cloud = old_p.as_ref()?.clone();
+            let dst_cloud = format!("{}/{}", dst_dir_path.trim_end_matches('/'), node.name);
+            Some(CloudMovedItem {
+                file_id: node.id.clone(),
+                item_name: node.name.clone(),
+                is_dir: node.is_dir,
+                src_cloud_path: src_cloud,
+                dst_cloud_path: dst_cloud,
+            })
+        })
+        .collect();
+    if moved_items.is_empty() {
+        return None;
+    }
+    match execute_fm_move_migration(
+        coord,
+        &ctx.dst_drive.drive_id,
+        &ctx.dst_drive.drive_id,
+        opts,
+        &moved_items,
+    )
+    .await
+    {
+        Ok(summary) => {
+            out.messages.extend(summary.messages.clone());
+            Some(summary)
+        }
+        Err(err) => {
+            out.errors
+                .push(format!("同盘本地元数据联动迁移失败: {}", err));
+            None
+        }
+    }
+}
+
+async fn move_cloud_items_same_drive_batch_with_migration(
+    coord: &SyncCoordinator,
+    ctx: &CloudTransferContext,
+    item_ids: &[String],
+    nodes_map: &HashMap<String, (CloudNode, Option<String>)>,
+    migration: Option<&FmMoveMigrationOpts>,
+    hints: &mut Vec<RcloneRefreshHint>,
+    out: &mut FmOpResult,
+) -> Option<FmMoveMigrationSummary> {
     let mut move_jobs: Vec<(CloudNode, Option<String>)> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
     for id in item_ids {
@@ -38,7 +112,7 @@ pub(super) async fn move_cloud_items_same_drive_batch(
         move_jobs.push((node.clone(), old_p.clone()));
     }
     if move_jobs.is_empty() {
-        return;
+        return None;
     }
 
     let max_streams =
@@ -77,13 +151,16 @@ pub(super) async fn move_cloud_items_same_drive_batch(
         }
     }
     if succeeded_moves.is_empty() {
-        return;
+        return None;
     }
 
     for (node, _) in &succeeded_moves {
         out.succeeded += 1;
         out.messages.push(format!("已移动 {}", node.name));
     }
+
+    let migration_summary =
+        run_same_drive_local_migration(coord, ctx, migration, &succeeded_moves, out).await;
 
     match coord
         .reconcile_drive_after_cloud_mutation(
@@ -145,14 +222,27 @@ pub(super) async fn move_cloud_items_same_drive_batch(
             out.errors.push(format!("移动后同步追平失败: {}", e));
         }
     }
+    migration_summary
 }
 
-pub(in super::super) async fn transfer_cloud_to_cloud(
+#[cfg(test)]
+pub(super) async fn transfer_cloud_to_cloud(
     coord: &SyncCoordinator,
     req: &FmTransferReq,
     is_move: bool,
-    mut out: FmOpResult,
+    out: FmOpResult,
 ) -> Result<FmOpResult> {
+    let (res, _) = transfer_cloud_to_cloud_with_migration(coord, req, is_move, None, out).await?;
+    Ok(res)
+}
+
+pub(in super::super) async fn transfer_cloud_to_cloud_with_migration(
+    coord: &SyncCoordinator,
+    req: &FmTransferReq,
+    is_move: bool,
+    migration: Option<&FmMoveMigrationOpts>,
+    mut out: FmOpResult,
+) -> Result<(FmOpResult, Option<FmMoveMigrationSummary>)> {
     let ctx = resolve_cloud_transfer_context(coord, req, is_move).await?;
     let nodes_map = load_and_verify_transfer_nodes(
         coord,
@@ -163,19 +253,30 @@ pub(in super::super) async fn transfer_cloud_to_cloud(
     .await?;
 
     let mut hints = Vec::new();
-    if is_move && ctx.same_drive {
-        move_cloud_items_same_drive_batch(
+    let migration_summary = if is_move && ctx.same_drive {
+        move_cloud_items_same_drive_batch_with_migration(
             coord,
             &ctx,
             &req.item_ids,
             &nodes_map,
+            migration,
             &mut hints,
             &mut out,
         )
-        .await;
+        .await
     } else {
-        copy_cloud_items_batch(coord, &ctx, &req.item_ids, &nodes_map, &mut hints, &mut out).await;
-    }
+        copy_cloud_items_batch_with_migration(
+            coord,
+            &ctx,
+            req.src_drive_id.trim(),
+            &req.item_ids,
+            &nodes_map,
+            if is_move { migration } else { None },
+            &mut hints,
+            &mut out,
+        )
+        .await
+    };
     notify_rclone_paths(coord, hints).await;
-    Ok(out)
+    Ok((out, migration_summary))
 }

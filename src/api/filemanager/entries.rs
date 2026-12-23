@@ -84,14 +84,32 @@ pub(super) async fn fm_copy(
     Ok(Json(res))
 }
 
-pub(super) async fn fm_move(
+pub(super) async fn fm_move_inspect(
     State(st): State<ApiState>,
-    Json(req): Json<filemanager::FmTransferReq>,
-) -> ApiResult<filemanager::FmOpResult> {
-    let res = filemanager::transfer_items(&st.coord, &req, true)
+    Json(req): Json<crate::engine::media_migrate::FmMoveInspectReq>,
+) -> ApiResult<crate::engine::media_migrate::FmMoveInspectResp> {
+    let res = crate::engine::media_migrate::inspect_fm_move_migration(&st.coord, &req)
         .await
         .map_err(fm_err)?;
     Ok(Json(res))
+}
+
+pub(super) async fn fm_move(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmMoveApiReq>,
+) -> ApiResult<filemanager::FmMoveApiResp> {
+    let (op, migration_summary) = filemanager::transfer_items_with_migration(
+        &st.coord,
+        &req.transfer,
+        true,
+        req.migration.as_ref(),
+    )
+    .await
+    .map_err(fm_err)?;
+    Ok(Json(filemanager::FmMoveApiResp {
+        op,
+        migration_summary,
+    }))
 }
 
 pub(super) async fn fm_preview(

@@ -1,0 +1,81 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { mediaCatalogApi } from './mediaCatalog';
+import * as client from './client';
+
+describe('mediaCatalogApi', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('calls all catalog and rule endpoints with encoded params', async () => {
+    const reqSpy = vi.spyOn(client, 'req').mockResolvedValue({} as never);
+
+    await mediaCatalogApi.listEntries('task/1', true);
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      '/api/media-catalog/entries?task_id=task%2F1&refresh=true',
+      { signal: undefined }
+    );
+
+    await mediaCatalogApi.listEntries('t1');
+    expect(reqSpy).toHaveBeenLastCalledWith('/api/media-catalog/entries?task_id=t1', {
+      signal: undefined,
+    });
+
+    await mediaCatalogApi.getEntryDetail('t1', 'f1', true);
+    expect(reqSpy).toHaveBeenLastCalledWith('/api/media-catalog/entry/t1/f1?refresh=true', {
+      signal: undefined,
+    });
+
+    await mediaCatalogApi.getEntryDetail('t1', 'f1');
+    expect(reqSpy).toHaveBeenLastCalledWith('/api/media-catalog/entry/t1/f1', {
+      signal: undefined,
+    });
+
+    await mediaCatalogApi.saveOverride({
+      task_id: 't1',
+      folder_id: 'f1',
+      grouping_mode: 'tmdb_default',
+    });
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      '/api/media-catalog/override',
+      expect.objectContaining({ method: 'PUT' })
+    );
+
+    await mediaCatalogApi.migrate({
+      src_task_id: 't1',
+      dst_task_id: 't2',
+      conflict_policy: 'skip_existing',
+      refresh_emby: true,
+      refresh_rclone: true,
+      items: [{ folder_id: 'f1', granularity: 'series' }],
+    });
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      '/api/media-catalog/migrate',
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    await mediaCatalogApi.listRules();
+    expect(reqSpy).toHaveBeenLastCalledWith('/api/media-catalog/rules', { signal: undefined });
+
+    await mediaCatalogApi.createRule({ name: 'R1' });
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      '/api/media-catalog/rules',
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    await mediaCatalogApi.updateRule('r1', { id: 'r1', name: 'R1' } as never);
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      '/api/media-catalog/rules/r1',
+      expect.objectContaining({ method: 'PUT' })
+    );
+
+    await mediaCatalogApi.deleteRule('r1');
+    expect(reqSpy).toHaveBeenLastCalledWith('/api/media-catalog/rules/r1', { method: 'DELETE' });
+
+    await mediaCatalogApi.runRule('r1', true);
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      '/api/media-catalog/rules/r1/run',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ dry_run: true }) })
+    );
+  });
+});

@@ -7,6 +7,7 @@ mod template;
 mod tests;
 
 pub use local::{recover_local_batch_rename_journals, RenameJournalRecoveryReport};
+pub(crate) use rules::parse_episode_parts;
 pub(super) use rules::VIDEO_EXTS;
 pub use rules::{classify_media_kind, compute_batch_rename_preview};
 

@@ -44,6 +44,7 @@ pub(super) fn router(archive_tokens: Arc<ArchiveTokenStore>) -> Router<ApiState>
         .route("/fm/delete", post(entries::fm_delete))
         .route("/fm/copy", post(entries::fm_copy))
         .route("/fm/move", post(entries::fm_move))
+        .route("/fm/move/inspect", post(entries::fm_move_inspect))
         .route("/fm/preview", get(entries::fm_preview))
         .route("/fm/file-content", put(entries::fm_save_content))
         .route("/fm/raw", get(downloads::fm_raw_file))

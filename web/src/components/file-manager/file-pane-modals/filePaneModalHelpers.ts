@@ -17,6 +17,7 @@ export interface TransferModalData {
   action: TransferAction;
   medium: FmStorageMedium;
   itemCount: number;
+  itemIds: string[];
 }
 
 export interface SyncCloudModalData {
@@ -56,7 +57,12 @@ export function resolveTransferModalData(
   selectedItems: FmEntry[]
 ): TransferModalData | null {
   return transferAction && activeMedium && selectedItems.length > 0
-    ? { action: transferAction, medium: activeMedium, itemCount: selectedItems.length }
+    ? {
+        action: transferAction,
+        medium: activeMedium,
+        itemCount: selectedItems.length,
+        itemIds: selectedItems.map((i) => i.id),
+      }
     : null;
 }
 

@@ -1,4 +1,4 @@
-use super::OverviewCounts;
+use super::{CrossDriveMoveStashRecord, OverviewCounts};
 use crate::db::Database;
 use crate::models::{MediaActivityRecord, PendingApprovalBatch, SyncExecutionStats, SyncTask};
 use anyhow::Result;
@@ -146,5 +146,158 @@ impl Database {
             db.record_task_delete_event_at(&task_id, net_deletes, now_epoch_secs, window_secs)
         })
         .await
+    }
+
+    pub async fn insert_cross_drive_move_stash(
+        &self,
+        rec: CrossDriveMoveStashRecord,
+    ) -> Result<()> {
+        self.run_blocking_write(move |db| db.insert_cross_drive_move_stash(&rec))
+            .await
+    }
+
+    pub async fn find_unclaimed_move_stash_by_file_id(
+        &self,
+        file_id: &str,
+        now_ts: i64,
+    ) -> Result<Option<CrossDriveMoveStashRecord>> {
+        let file_id = file_id.to_string();
+        self.run_blocking(move |db| db.find_unclaimed_move_stash_by_file_id(&file_id, now_ts))
+            .await
+    }
+
+    pub async fn list_unclaimed_move_stashes(
+        &self,
+        now_ts: i64,
+    ) -> Result<Vec<CrossDriveMoveStashRecord>> {
+        self.run_blocking(move |db| db.list_unclaimed_move_stashes(now_ts))
+            .await
+    }
+
+    pub async fn has_claimed_move_receipt(
+        &self,
+        src_drive_id: &str,
+        src_task_id: &str,
+        file_id: &str,
+        min_ts: i64,
+    ) -> Result<bool> {
+        let src_drive_id = src_drive_id.to_string();
+        let src_task_id = src_task_id.to_string();
+        let file_id = file_id.to_string();
+        self.run_blocking(move |db| {
+            db.has_claimed_move_receipt(&src_drive_id, &src_task_id, &file_id, min_ts)
+        })
+        .await
+    }
+
+    pub async fn mark_move_stash_claimed(
+        &self,
+        id: &str,
+        claimed_by_drive_id: &str,
+        claimed_at: i64,
+    ) -> Result<bool> {
+        let id = id.to_string();
+        let claimed_by_drive_id = claimed_by_drive_id.to_string();
+        self.run_blocking_write(move |db| {
+            db.mark_move_stash_claimed(&id, &claimed_by_drive_id, claimed_at)
+        })
+        .await
+    }
+
+    pub async fn list_expired_unclaimed_move_stashes(
+        &self,
+        now_ts: i64,
+    ) -> Result<Vec<CrossDriveMoveStashRecord>> {
+        self.run_blocking(move |db| db.list_expired_unclaimed_move_stashes(now_ts))
+            .await
+    }
+
+    pub async fn delete_move_stash_by_id(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.delete_move_stash_by_id(&id))
+            .await
+    }
+
+    pub async fn prune_old_claimed_move_stashes(&self, before_ts: i64) -> Result<usize> {
+        self.run_blocking_write(move |db| db.prune_old_claimed_move_stashes(before_ts))
+            .await
+    }
+
+    pub async fn get_media_meta_cache(
+        &self,
+        cache_key: &str,
+        now_ts: i64,
+    ) -> Result<Option<crate::models::MediaMetaCacheRecord>> {
+        let cache_key = cache_key.to_string();
+        self.run_blocking(move |db| db.get_media_meta_cache(&cache_key, now_ts))
+            .await
+    }
+
+    pub async fn upsert_media_meta_cache(
+        &self,
+        rec: crate::models::MediaMetaCacheRecord,
+    ) -> Result<()> {
+        self.run_blocking_write(move |db| db.upsert_media_meta_cache(&rec))
+            .await
+    }
+
+    pub async fn prune_expired_media_meta_cache(&self, now_ts: i64) -> Result<usize> {
+        self.run_blocking_write(move |db| db.prune_expired_media_meta_cache(now_ts))
+            .await
+    }
+
+    pub async fn get_media_series_override(
+        &self,
+        series_key: &str,
+    ) -> Result<Option<crate::models::MediaSeriesOverrideRecord>> {
+        let series_key = series_key.to_string();
+        self.run_blocking(move |db| db.get_media_series_override(&series_key))
+            .await
+    }
+
+    pub async fn list_media_series_overrides(
+        &self,
+    ) -> Result<HashMap<String, crate::models::MediaSeriesOverrideRecord>> {
+        self.run_blocking(|db| db.list_media_series_overrides())
+            .await
+    }
+
+    pub async fn upsert_media_series_override(
+        &self,
+        rec: crate::models::MediaSeriesOverrideRecord,
+    ) -> Result<()> {
+        self.run_blocking_write(move |db| db.upsert_media_series_override(&rec))
+            .await
+    }
+
+    pub async fn list_media_migration_rules(
+        &self,
+    ) -> Result<Vec<crate::models::MediaMigrationRule>> {
+        self.run_blocking(|db| db.list_media_migration_rules())
+            .await
+    }
+
+    pub async fn get_media_migration_rule(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::models::MediaMigrationRule>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_media_migration_rule(&id))
+            .await
+    }
+
+    pub async fn upsert_media_migration_rule(
+        &self,
+        rule: &crate::models::MediaMigrationRule,
+    ) -> Result<()> {
+        let rule = rule.clone();
+        self.run_blocking_write(move |db| db.upsert_media_migration_rule(&rule))
+            .await
+    }
+
+    pub async fn delete_media_migration_rule(&self, id: &str) -> Result<bool> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.delete_media_migration_rule(&id))
+            .await
     }
 }

@@ -336,6 +336,7 @@ async fn test_get_overview_uses_aggregates_and_supports_summary_mode() {
             delete_folder_paths: vec![],
             delete_meta_paths: vec![],
             oversized_meta_items: Vec::new(),
+            media_migration_items: Vec::new(),
         })
         .unwrap();
 
@@ -535,6 +536,7 @@ async fn bench_get_overview_seeded_latency_and_bytes() {
                 delete_folder_paths: vec![format!("/tmp/strm/{}/OldFolder", i)],
                 delete_meta_paths: vec![],
                 oversized_meta_items: Vec::new(),
+                media_migration_items: Vec::new(),
             })
             .unwrap();
         }

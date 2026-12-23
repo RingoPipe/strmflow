@@ -25,6 +25,7 @@ mod config;
 mod drives;
 mod filemanager;
 mod integrations;
+mod media_catalog;
 mod oauth;
 mod pools;
 mod sa_provision;
@@ -198,6 +199,7 @@ pub fn build_router_with_archive_token_config(
         .merge(tasks::router())
         .merge(workflows::router())
         .merge(integrations::router())
+        .merge(media_catalog::router())
         .merge(filemanager::router(archive_tokens))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

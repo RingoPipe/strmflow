@@ -29,6 +29,7 @@ export type ModuleTabKey =
   | 'accounts'
   | 'drives'
   | 'files'
+  | 'media-migrate'
   | 'tasks'
   | 'workflows'
   | 'records'
