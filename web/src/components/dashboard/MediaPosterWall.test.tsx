@@ -218,4 +218,77 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     expect(fallbackLabel.className).not.toContain('text-ink-muted/80');
     expect(container.innerHTML).not.toContain('text-ink-muted/80');
   });
+
+  it('renders loading skeleton and disconnected Emby state with navigation CTA', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+
+    const { container, rerender } = render(
+      <MediaPosterWall
+        mediaData={null}
+        loadingMedia={true}
+        allLibraries={[]}
+        onNavigate={onNavigate}
+      />
+    );
+    expect(container.querySelectorAll('.aspect-\\[2\\/3\\]').length).toBe(8);
+
+    rerender(
+      <MediaPosterWall
+        mediaData={{ ...makeMediaResp(), emby_connected: false }}
+        loadingMedia={false}
+        allLibraries={[]}
+        onNavigate={onNavigate}
+      />
+    );
+    expect(screen.getByText('暂未连接到 Emby 媒体服务器')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '前往配置 Emby' }));
+    expect(onNavigate).toHaveBeenCalledWith('emby');
+  });
+
+  it('handles broken poster image fallback, public host link, and Movie metadata formatting', () => {
+    const mediaData = makeMediaResp();
+    mediaData.emby_summaries = [
+      {
+        server_id: 'emby-1',
+        server_name: 'Main Emby',
+        public_host: 'https://emby.example.com',
+        emby_server_uid: 'uid-1',
+        movie_count: 1,
+        series_count: 0,
+        episode_count: 0,
+        libraries: [],
+      },
+    ];
+    mediaData.latest_items = [
+      {
+        ...mediaData.latest_items[0],
+        name: 'Broken Movie',
+        item_type: 'Movie',
+        year: null,
+        rating: 0,
+        child_count: 0,
+        emby_web_url: '',
+      },
+    ];
+
+    render(
+      <MediaPosterWall
+        mediaData={mediaData}
+        loadingMedia={false}
+        allLibraries={['Anime']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const embyLink = screen.getByRole('link', { name: '打开 Emby' });
+    expect(embyLink).toHaveAttribute('href', 'https://emby.example.com');
+    expect(screen.getByText('-')).toBeInTheDocument();
+    expect(screen.getByText('电影')).toBeInTheDocument();
+
+    const img = screen.getByRole('img', { name: 'Broken Movie' });
+    fireEvent.error(img);
+    expect(screen.queryByRole('img', { name: 'Broken Movie' })).not.toBeInTheDocument();
+    expect(screen.getByText('Anime')).toBeInTheDocument();
+  });
 });

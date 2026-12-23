@@ -344,4 +344,46 @@ describe('useFilePaneState', () => {
     });
     expect(listRequests[listRequests.length - 1]).toContain(encodeURIComponent('/data/strm'));
   });
+
+  it('ignores open-entry when no medium is active and parent navigation at root breadcrumb', async () => {
+    const fileEntry = makeFmEntry({
+      id: 'file-root',
+      name: 'Root.strm',
+      path: '/data/strm/Root.strm',
+      is_dir: false,
+    });
+
+    const listRequests: string[] = [];
+    installFetchRouter({
+      'GET /api/fm/list': (req) => {
+        listRequests.push(req.url);
+        return makeListing([fileEntry], {
+          current_path: '/data/strm',
+          current_id: '/data/strm',
+          breadcrumbs: [{ id: '/data/strm', name: 'strm', path: '/data/strm' }],
+        });
+      },
+    });
+
+    const { result: emptyResult } = renderHook(
+      () => useFilePaneState(makeProps({ media: [], initialMediumId: undefined })),
+      { wrapper }
+    );
+    act(() => {
+      emptyResult.current.handleOpenEntry(fileEntry);
+      emptyResult.current.handleGoParent();
+    });
+    expect(emptyResult.current.previewTarget).toBeNull();
+
+    const { result } = renderHook(() => useFilePaneState(makeProps()), { wrapper });
+    await waitFor(() => {
+      expect(result.current.displayedEntries).toHaveLength(1);
+    });
+
+    const countBefore = listRequests.length;
+    act(() => {
+      result.current.handleGoParent();
+    });
+    expect(listRequests.length).toBe(countBefore);
+  });
 });
