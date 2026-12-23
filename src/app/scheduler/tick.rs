@@ -1,0 +1,174 @@
+use std::collections::HashMap;
+use strmflow::db::DEFAULT_SELF_UPLOAD_TTL_SECS;
+use strmflow::engine::SyncCoordinator;
+use strmflow::models::{AppConfig, DriveRecord, SyncTask, WorkflowDefinition};
+use tokio::time::Instant;
+
+use super::in_flight::InFlightJobTracker;
+use super::maintenance::{
+    schedule_log_retention_cleanup, schedule_sqlite_maintenance, SqliteMaintenanceConfig,
+    SqliteMaintenanceState, SELF_UPLOADS_PRUNE_INTERVAL, WAL_MAINTENANCE_INTERVAL,
+    WAL_MAINTENANCE_THRESHOLD_BYTES, WAL_MAINTENANCE_TIMEOUT,
+};
+use super::sync_jobs::{schedule_task_syncs, schedule_watch_drive_maintenance, SyncScheduleState};
+use super::update_check::schedule_update_check;
+
+pub(super) struct SchedulerRuntimeState {
+    sync_state: SyncScheduleState,
+    fired_cron_minutes: HashMap<String, String>,
+    last_log_cleanup_minute: Option<String>,
+    sqlite_maintenance: SqliteMaintenanceState,
+    sqlite_maintenance_cfg: SqliteMaintenanceConfig,
+    last_update_check: Option<Instant>,
+    in_flight: InFlightJobTracker,
+    pub(super) scheduled_tasks: tokio::task::JoinSet<()>,
+}
+
+impl SchedulerRuntimeState {
+    pub(super) fn new() -> Self {
+        Self {
+            sync_state: SyncScheduleState::default(),
+            fired_cron_minutes: HashMap::new(),
+            last_log_cleanup_minute: None,
+            sqlite_maintenance: SqliteMaintenanceState {
+                last_wal_checkpoint: Some(Instant::now()),
+                last_self_uploads_prune: None,
+            },
+            sqlite_maintenance_cfg: SqliteMaintenanceConfig {
+                wal_threshold_bytes: WAL_MAINTENANCE_THRESHOLD_BYTES,
+                wal_interval: WAL_MAINTENANCE_INTERVAL,
+                wal_timeout: WAL_MAINTENANCE_TIMEOUT,
+                self_uploads_prune_interval: SELF_UPLOADS_PRUNE_INTERVAL,
+                self_uploads_ttl_secs: DEFAULT_SELF_UPLOAD_TTL_SECS,
+            },
+            last_update_check: None,
+            in_flight: InFlightJobTracker::default(),
+            scheduled_tasks: tokio::task::JoinSet::new(),
+        }
+    }
+}
+
+struct SchedulerSnapshot {
+    cfg: AppConfig,
+    workflows: Vec<WorkflowDefinition>,
+    tasks: Vec<SyncTask>,
+    drives: Vec<DriveRecord>,
+}
+
+async fn load_scheduler_snapshot(coord: &SyncCoordinator) -> Option<SchedulerSnapshot> {
+    let cfg = match coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                component = "scheduler",
+                kind = "load_config",
+                error = %err,
+                "Background scheduler failed to load config"
+            );
+            strmflow::metrics::record_background_error("scheduler", "load_config");
+            coord.emit_log(
+                "ERROR",
+                "Scheduler",
+                format!("定时调度器加载配置失败: {}", err),
+            );
+            return None;
+        }
+    };
+    let (workflows, tasks, drives) = match coord
+        .db
+        .run_blocking(|db| {
+            let workflows = db.list_workflows()?;
+            let tasks = db.list_tasks()?;
+            let drives = db.list_drives()?;
+            Ok((workflows, tasks, drives))
+        })
+        .await
+    {
+        Ok(data) => data,
+        Err(err) => {
+            tracing::error!(
+                component = "scheduler",
+                kind = "load_state",
+                error = %err,
+                "Background scheduler failed to load workflows/tasks/drives"
+            );
+            strmflow::metrics::record_background_error("scheduler", "load_state");
+            coord.emit_log(
+                "ERROR",
+                "Scheduler",
+                format!("定时调度器读取任务/网盘状态失败: {}", err),
+            );
+            return None;
+        }
+    };
+
+    Some(SchedulerSnapshot {
+        cfg,
+        workflows,
+        tasks,
+        drives,
+    })
+}
+
+pub(super) async fn run_scheduler_tick(
+    coord: &SyncCoordinator,
+    shutdown_rx: &tokio::sync::watch::Receiver<bool>,
+    state: &mut SchedulerRuntimeState,
+) {
+    strmflow::metrics::reap_join_set_finished(&mut state.scheduled_tasks, "scheduled", Some(coord));
+
+    schedule_log_retention_cleanup(
+        coord,
+        &state.in_flight,
+        &mut state.scheduled_tasks,
+        &mut state.last_log_cleanup_minute,
+    );
+
+    let Some(snapshot) = load_scheduler_snapshot(coord).await else {
+        return;
+    };
+
+    strmflow::workflow::tick_cron_workflows_with_loaded(
+        coord,
+        snapshot.workflows,
+        &mut state.fired_cron_minutes,
+        shutdown_rx,
+        &mut state.scheduled_tasks,
+    );
+
+    let now = Instant::now();
+
+    schedule_sqlite_maintenance(
+        &coord.db,
+        &state.in_flight,
+        &mut state.scheduled_tasks,
+        now,
+        &mut state.sqlite_maintenance,
+        &state.sqlite_maintenance_cfg,
+    );
+    schedule_update_check(
+        coord,
+        &snapshot.cfg,
+        &state.in_flight,
+        &mut state.scheduled_tasks,
+        now,
+        &mut state.last_update_check,
+    );
+    schedule_task_syncs(
+        coord,
+        &snapshot.tasks,
+        &state.in_flight,
+        &mut state.scheduled_tasks,
+        now,
+        &mut state.sync_state,
+    );
+    schedule_watch_drive_maintenance(
+        coord,
+        &snapshot.cfg,
+        snapshot.drives,
+        &state.in_flight,
+        &mut state.scheduled_tasks,
+        now,
+        &mut state.sync_state.last_drive_fallback,
+    );
+}
