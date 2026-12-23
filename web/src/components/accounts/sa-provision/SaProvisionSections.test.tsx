@@ -323,6 +323,69 @@ describe('SaProvisionSections', () => {
       expect(screen.getByText(/高风控预警/)).toBeInTheDocument();
       expect(screen.queryByPlaceholderText(/新号池名称/)).not.toBeInTheDocument();
     });
+
+    it('handles account loading/errors, manual project ID, Drive API auto-enable badge, safe risk, and pool/lock controls', async () => {
+      const user = userEvent.setup();
+      const ctrl = makeController({
+        gcpAccountId: 'acc-gcp',
+        gcpCapableAccounts: [],
+        selectedGcpHasScope: false,
+        loadingProjects: false,
+        gcpApiError: 'SERVICE_DISABLED',
+        projects: [],
+        selectedProject: {
+          project_id: 'proj-2',
+          name: 'Auto Drive Proj',
+          lifecycle_state: 'ACTIVE',
+          existing_sa_count: 5,
+          drive_api_enabled: false,
+        },
+        projectedProjectSas: 25,
+        targetPoolId: '',
+        readOnlyLock: true,
+      });
+
+      render(
+        <TooltipProvider>
+          <GcpProjectQuotaSection ctrl={ctrl} pools={pools} onOpenAddOAuth={vi.fn()} />
+        </TooltipProvider>
+      );
+
+      expect(screen.getByText(/尚未授权带 GCP 建号权限/)).toBeInTheDocument();
+      expect(screen.getByText('Drive API 将自动启用')).toBeInTheDocument();
+      expect(screen.getByText(/安全水位：签发后预计 25 个 SA/)).toBeInTheDocument();
+
+      fireEvent.change(screen.getByRole('combobox', { name: /GCP 建号账号/ }), {
+        target: { value: 'acc-legacy' },
+      });
+      expect(ctrl.handleGcpAccountChange).toHaveBeenCalledWith('acc-legacy');
+
+      await user.click(screen.getByRole('button', { name: '读取 GCP 项目' }));
+      expect(ctrl.handleLoadProjects).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(screen.getByLabelText('GCP Project ID'), {
+        target: { value: 'custom-proj' },
+      });
+      expect(ctrl.setProjectId).toHaveBeenCalledWith('custom-proj');
+
+      fireEvent.change(screen.getByLabelText('SA ID 前缀'), {
+        target: { value: 'media-sa' },
+      });
+      expect(ctrl.setSaPrefix).toHaveBeenCalledWith('media-sa');
+
+      fireEvent.change(screen.getByLabelText('归属号池'), {
+        target: { value: 'pool-1' },
+      });
+      expect(ctrl.setTargetPoolId).toHaveBeenCalledWith('pool-1');
+
+      fireEvent.change(screen.getByLabelText('新号池名称'), {
+        target: { value: 'Fresh Pool' },
+      });
+      expect(ctrl.setNewPoolName).toHaveBeenCalledWith('Fresh Pool');
+
+      await user.click(screen.getByRole('switch', { name: /新签发的 SA 默认启用本地只读安全锁/ }));
+      expect(ctrl.setReadOnlyLock).toHaveBeenCalledWith(false);
+    });
   });
 
   describe('SaAuthExecutionPanel & accessibility', () => {
