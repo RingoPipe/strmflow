@@ -124,6 +124,8 @@ pub struct MediaCatalogEntryDetail {
     pub available_episode_groups: Vec<TmdbEpisodeGroupBrief>,
     pub selected_episode_group_id: String,
     pub seasons: Vec<SeasonCatalogDetail>,
+    #[serde(default)]
+    pub movie_versions: Vec<VersionProgressRow>,
     pub has_tmdb_key: bool,
     pub bangumi_enabled: bool,
 }

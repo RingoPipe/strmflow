@@ -14,7 +14,7 @@ mod version_merge;
 mod tests;
 
 pub use migrate::execute_catalog_migration;
-pub use poster::resolve_catalog_poster_bytes;
+pub use poster::{resolve_catalog_poster_bytes, CatalogPosterLookup};
 pub use rules::{
     approve_media_migration_batch, execute_pending_media_migration_items, run_media_migration_rule,
     spawn_approve_media_migration_batch,
@@ -136,8 +136,7 @@ pub async fn list_task_media_catalog(
             &today,
         );
         items.push(card);
-        if (force_refresh && !entry.is_movie && (effective_key || bangumi_enabled)) || needs_remote
-        {
+        if (force_refresh && (effective_key || bangumi_enabled)) || needs_remote {
             to_enrich.push(entry.clone());
         }
     }

@@ -11,8 +11,8 @@ use super::parser::{
 use super::poster::read_confined_poster_under_roots;
 use super::rules::evaluate_entry_against_rule;
 use super::scanner::{
-    group_bulk_subtree_into_raw_entries, ScannedMediaEntry, ScannedSeasonBucket,
-    ScannedVersionBucket,
+    group_bulk_subtree_into_raw_entries, is_movie_library_path, ScannedMediaEntry,
+    ScannedSeasonBucket, ScannedVersionBucket,
 };
 use super::types::{
     EpisodeCellState, MediaCatalogCard, MediaCatalogEntryDetail, SeasonCatalogDetail,
@@ -616,6 +616,7 @@ async fn test_bulk_subtree_grouping_and_cache_only_fast_card_assembly() {
         total_video_files: 1,
         latest_modified_at: 1_700_000_000,
         seasons: BTreeMap::new(),
+        movie_versions: Vec::new(),
     };
     let empty_cache: HashMap<String, MediaMetaCacheRecord> = HashMap::new();
     let (card_miss, needs_miss) =
@@ -647,4 +648,74 @@ async fn test_bulk_subtree_grouping_and_cache_only_fast_card_assembly() {
     assert!(!needs_hit);
     assert_eq!(card_hit.title, "ShowA Official");
     assert_eq!(card_hit.grouping_mode, "tmdb_default");
+    assert!(card_hit.poster_url.contains("title="));
+    assert!(card_hit.poster_url.contains("year=2026"));
+
+    // Movie filenames with - 1080p / - 2160p / - 10bit must NEVER be parsed as episode 1080
+    let cfg = AppConfig::default();
+    assert!(parse_video_episode_and_version(
+        "m1",
+        "高校舰队 剧场版 (2020)/高校舰队 剧场版 (2020) - 1080p BluRay x265-LoliHouse.mkv",
+        "高校舰队 剧场版 (2020) - 1080p BluRay x265-LoliHouse.mkv",
+        None,
+        5_000_000_000,
+        1_700_000_000,
+        &cfg,
+    )
+    .is_none());
+    assert!(parse_video_episode_and_version(
+        "m2",
+        "Movie (2025)/Movie - 2160p HDR.mkv",
+        "Movie - 2160p HDR.mkv",
+        None,
+        8_000_000_000,
+        1_700_000_000,
+        &cfg,
+    )
+    .is_none());
+    assert!(parse_video_episode_and_version(
+        "m3",
+        "Movie (2025)/Movie - 10bit.mkv",
+        "Movie - 10bit.mkv",
+        None,
+        2_000_000_000,
+        1_700_000_000,
+        &cfg,
+    )
+    .is_none());
+    // Legitimate generic episode numbers still parse cleanly
+    let valid_ep = parse_video_episode_and_version(
+        "e5",
+        "Show/Show - 05 [1080p].mkv",
+        "Show - 05 [1080p].mkv",
+        None,
+        1_000_000_000,
+        1_700_000_000,
+        &cfg,
+    )
+    .expect("legitimate - 05 episode must still parse");
+    assert_eq!(valid_ep.episode, 5);
+    assert!(is_movie_library_path(
+        "/EMBY/EMBY/Movie/高校舰队 剧场版 (2020)"
+    ));
+    assert!(!is_movie_library_path("/EMBY/EMBY/Anime/高校舰队 (2016)"));
+
+    // Enhanced local poster discovery covers uppercase Poster.JPG, 第1季 subdir, and backdrop.jpg fallback
+    let p_tmp = TempDir::new().unwrap();
+    let p_root = p_tmp.path().join("out");
+    let show_bd = p_root.join("BackdropShow");
+    std::fs::create_dir_all(&show_bd).unwrap();
+    std::fs::write(show_bd.join("backdrop.jpg"), b"bd-img").unwrap();
+    let (bd_bytes, _) =
+        read_confined_poster_under_roots(std::slice::from_ref(&p_root), "BackdropShow")
+            .expect("backdrop fallback");
+    assert_eq!(bd_bytes, b"bd-img");
+
+    let show_cn = p_root.join("CnSeasonShow");
+    std::fs::create_dir_all(show_cn.join("第1季")).unwrap();
+    std::fs::write(show_cn.join("第1季").join("Poster.JPG"), b"cn-poster").unwrap();
+    let (cn_bytes, _) =
+        read_confined_poster_under_roots(std::slice::from_ref(&p_root), "CnSeasonShow")
+            .expect("cn season poster");
+    assert_eq!(cn_bytes, b"cn-poster");
 }

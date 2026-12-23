@@ -30,6 +30,20 @@ pub struct TmdbTvSummary {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct TmdbMovieSummary {
+    pub id: i64,
+    pub title: String,
+    pub original_title: String,
+    pub status: String,
+    pub release_date: String,
+    pub overview: String,
+    pub poster_path: String,
+    pub backdrop_path: String,
+    pub genre_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TmdbEpisodeInfo {
     pub episode_number: u32,
     pub name: String,
@@ -80,6 +94,7 @@ pub struct BangumiSubjectDetail {
     pub name: String,
     pub name_cn: String,
     pub date: String,
+    pub poster_url: String,
     pub total_episodes: u32,
     pub episodes: Vec<BangumiEpisodeInfo>,
 }

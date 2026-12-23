@@ -356,4 +356,71 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
     fireEvent.keyDown(buttons[0], { key: 'Enter' });
     expect(onOpen).toHaveBeenCalled();
   });
+
+  it('renders dedicated movie detail drawer without TV grouping dropdown or season matrix', async () => {
+    const movieCard: MediaCatalogCard = {
+      ...MOCK_CARD,
+      folder_id: 'f-movie1',
+      title: '高校舰队 剧场版',
+      media_kind: 'movie',
+      season_count: 0,
+      version_count: 1,
+      expected_episodes: 0,
+      present_episodes: 0,
+    };
+    const movieDetail: MediaCatalogEntryDetail = {
+      card: movieCard,
+      overview: '剧场版剧情简介',
+      available_episode_groups: [],
+      selected_episode_group_id: '',
+      seasons: [],
+      movie_versions: [
+        {
+          version_key: 'LoliHouse · 1080p',
+          release_group: 'LoliHouse',
+          quality: '1080p',
+          language: '简繁',
+          present_count: 1,
+          expected_count: 1,
+          aired_count: 1,
+          complete: true,
+          latest_modified_at: 1700000000,
+          file_ids: ['mf-1'],
+          cells: [
+            {
+              episode: 1,
+              state: 'present',
+              file_id: 'mf-1',
+              file_name: '高校舰队 剧场版 (2020) - 1080p BluRay-LoliHouse.mkv',
+              file_size: 4_000_000_000,
+              air_date: '',
+              ep_title: '',
+            },
+          ],
+        },
+      ],
+      has_tmdb_key: true,
+      bangumi_enabled: true,
+    };
+
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockResolvedValue({
+      task_id: 't-air',
+      task_name: 'Movie',
+      drive_id: 'drv1',
+      has_tmdb_key: true,
+      tmdb_source: 'global',
+      bangumi_enabled: true,
+      items: [movieCard],
+    });
+    vi.spyOn(mediaCatalogApi, 'getEntryDetail').mockResolvedValue(movieDetail);
+
+    render(<MediaMigrationPanel />);
+    expect(await screen.findByText('高校舰队 剧场版')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('详情与迁移'));
+
+    expect(await screen.findByText('剧场版剧情简介')).toBeInTheDocument();
+    expect(screen.getByText('电影版本文件（1 个版本）')).toBeInTheDocument();
+    expect(screen.getByText('迁移整部电影')).toBeInTheDocument();
+    expect(screen.queryByLabelText('集数编集基准')).not.toBeInTheDocument();
+  });
 });

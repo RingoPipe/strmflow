@@ -1,3 +1,4 @@
+use super::parser::build_version_key;
 use super::scanner::{ScannedMediaEntry, ScannedSeasonBucket};
 use super::types::{
     EpisodeCellState, MediaCatalogCard, MediaCatalogEntryDetail, SeasonBriefSummary,
@@ -5,10 +6,11 @@ use super::types::{
 };
 use crate::engine::SyncCoordinator;
 use crate::integrations::media_meta::{
-    fetch_episode_group_detail_cached, fetch_subject_and_episodes_cached, fetch_tv_details_cached,
-    fetch_tv_episode_groups_cached, fetch_tv_season_cached, is_tmdb_series_ended,
-    search_anime_cached, search_tv_cached, BangumiSubjectDetail, TmdbEpisodeGroupBrief,
-    TmdbEpisodeGroupDetail, TmdbEpisodeInfo, TmdbTvSummary,
+    fetch_episode_group_detail_cached, fetch_movie_details_cached,
+    fetch_subject_and_episodes_cached, fetch_tv_details_cached, fetch_tv_episode_groups_cached,
+    fetch_tv_season_cached, is_tmdb_series_ended, search_anime_cached, search_movie_cached,
+    search_tv_cached, BangumiSubjectDetail, TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail,
+    TmdbEpisodeInfo, TmdbMovieSummary, TmdbTvSummary,
 };
 use crate::models::{
     resolve_effective_tmdb_api_key, AppConfig, MediaMetaCacheRecord, MediaSeriesOverrideRecord,
@@ -329,19 +331,42 @@ pub(super) async fn enrich_scanned_entry(
     };
 
     let mut tmdb_id = override_rec.and_then(|o| o.tmdb_id).or(entry.tmdb_id);
-    if tmdb_id.is_none() && has_tmdb_key && !entry.is_movie {
-        tmdb_id = search_tv_cached(
-            &coord.db,
-            &http,
-            api_key,
-            &entry.title,
-            entry.year,
-            force_refresh,
-        )
-        .await
-        .ok()
-        .flatten();
+    if tmdb_id.is_none() && has_tmdb_key {
+        tmdb_id = if entry.is_movie {
+            search_movie_cached(
+                &coord.db,
+                &http,
+                api_key,
+                &entry.title,
+                entry.year,
+                force_refresh,
+            )
+            .await
+            .ok()
+            .flatten()
+        } else {
+            search_tv_cached(
+                &coord.db,
+                &http,
+                api_key,
+                &entry.title,
+                entry.year,
+                force_refresh,
+            )
+            .await
+            .ok()
+            .flatten()
+        };
     }
+
+    let movie_summary = if let (Some(tid), true) = (tmdb_id, has_tmdb_key && entry.is_movie) {
+        fetch_movie_details_cached(&coord.db, &http, api_key, tid, force_refresh)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
 
     let tv_summary = if let (Some(tid), true) = (tmdb_id, has_tmdb_key && !entry.is_movie) {
         fetch_tv_details_cached(&coord.db, &http, api_key, tid, force_refresh)
@@ -450,11 +475,11 @@ pub(super) async fn enrich_scanned_entry(
     let mut bangumi_id = override_rec.and_then(|o| o.bangumi_id);
     let mut bangumi_detail = None;
     let should_try_bgm = bangumi_enabled
-        && !entry.is_movie
-        && (override_mode == "bangumi"
+        && ((!entry.is_movie && override_mode == "bangumi")
             || (fetch_episode_details
                 && tv_summary.is_none()
-                && is_likely_anime(entry, tv_summary.as_ref())));
+                && movie_summary.is_none()
+                && (entry.is_movie || is_likely_anime(entry, tv_summary.as_ref()))));
     if should_try_bgm {
         if bangumi_id.is_none() {
             bangumi_id =
@@ -609,46 +634,77 @@ pub(super) async fn enrich_scanned_entry(
         ),
     };
 
-    let poster_url = if !entry.rel_path.is_empty() || tmdb_id.is_some() {
-        let enc_task: String =
-            url::form_urlencoded::byte_serialize(entry.task_id.as_bytes()).collect();
-        let enc_rel: String =
-            url::form_urlencoded::byte_serialize(entry.rel_path.as_bytes()).collect();
-        let mut q = format!(
-            "/api/media-catalog/poster?task_id={}&rel_path={}&media_kind={}",
-            enc_task,
-            enc_rel,
-            if entry.is_movie { "movie" } else { "tv" }
-        );
-        if let Some(tid) = tmdb_id {
-            q.push_str(&format!("&tmdb_id={}", tid));
-        }
-        q
+    let poster_url = build_catalog_poster_url(entry, tmdb_id, bangumi_id);
+    let movie_versions = if entry.is_movie {
+        build_movie_version_rows(entry)
     } else {
-        String::new()
+        Vec::new()
+    };
+    let effective_version_count = if entry.is_movie {
+        movie_versions.len()
+    } else {
+        version_count
     };
 
     let display_title = tv_summary
         .as_ref()
         .map(|t| t.name.trim())
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            movie_summary
+                .as_ref()
+                .map(|m| m.title.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            bangumi_detail
+                .as_ref()
+                .map(|b| {
+                    if b.name_cn.trim().is_empty() {
+                        b.name.trim()
+                    } else {
+                        b.name_cn.trim()
+                    }
+                })
+                .filter(|s| !s.is_empty())
+        })
         .map(str::to_string)
         .unwrap_or_else(|| entry.title.clone());
     let original_title = tv_summary
         .as_ref()
         .map(|t| t.original_name.trim())
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            movie_summary
+                .as_ref()
+                .map(|m| m.original_title.trim())
+                .filter(|s| !s.is_empty())
+        })
         .map(str::to_string)
         .unwrap_or_else(|| entry.original_title.clone());
-    let status = tv_summary
-        .as_ref()
-        .map(|t| t.status.clone())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| entry.nfo_status.clone());
+    let status = if entry.is_movie {
+        movie_summary
+            .as_ref()
+            .map(|m| m.status.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Released".to_string())
+    } else {
+        tv_summary
+            .as_ref()
+            .map(|t| t.status.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| entry.nfo_status.clone())
+    };
     let overview = tv_summary
         .as_ref()
         .map(|t| t.overview.clone())
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            movie_summary
+                .as_ref()
+                .map(|m| m.overview.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
         .unwrap_or_else(|| entry.nfo_plot.clone());
 
     let seasons_brief = seasons
@@ -697,7 +753,7 @@ pub(super) async fn enrich_scanned_entry(
         poster_url,
         has_local_poster: entry.has_local_poster,
         season_count: seasons.len(),
-        version_count,
+        version_count: effective_version_count,
         present_episodes,
         expected_episodes,
         aired_episodes,
@@ -713,9 +769,87 @@ pub(super) async fn enrich_scanned_entry(
         available_episode_groups: available_groups,
         selected_episode_group_id,
         seasons,
+        movie_versions,
         has_tmdb_key,
         bangumi_enabled,
     }
+}
+
+fn build_catalog_poster_url(
+    entry: &ScannedMediaEntry,
+    tmdb_id: Option<i64>,
+    bangumi_id: Option<i64>,
+) -> String {
+    if entry.rel_path.is_empty() && tmdb_id.is_none() && entry.title.trim().is_empty() {
+        return String::new();
+    }
+    let enc_task: String = url::form_urlencoded::byte_serialize(entry.task_id.as_bytes()).collect();
+    let enc_rel: String = url::form_urlencoded::byte_serialize(entry.rel_path.as_bytes()).collect();
+    let mut q = format!(
+        "/api/media-catalog/poster?task_id={}&rel_path={}&media_kind={}",
+        enc_task,
+        enc_rel,
+        if entry.is_movie { "movie" } else { "tv" }
+    );
+    if !entry.title.trim().is_empty() {
+        let enc_title: String =
+            url::form_urlencoded::byte_serialize(entry.title.trim().as_bytes()).collect();
+        q.push_str(&format!("&title={}", enc_title));
+    }
+    if let Some(y) = entry.year {
+        q.push_str(&format!("&year={}", y));
+    }
+    if let Some(tid) = tmdb_id {
+        q.push_str(&format!("&tmdb_id={}", tid));
+    }
+    if let Some(bid) = bangumi_id {
+        q.push_str(&format!("&bangumi_id={}", bid));
+    }
+    q
+}
+
+fn build_movie_version_rows(entry: &ScannedMediaEntry) -> Vec<VersionProgressRow> {
+    let mut grouped: BTreeMap<String, Vec<&super::parser::ParsedEpisodeFile>> = BTreeMap::new();
+    for mv in &entry.movie_versions {
+        let vkey = build_version_key(&mv.release_group, &mv.quality);
+        grouped.entry(vkey).or_default().push(mv);
+    }
+    let mut out = Vec::with_capacity(grouped.len());
+    for (vkey, files) in grouped {
+        let first = files[0];
+        let mut file_ids = Vec::new();
+        let mut latest_modified_at = 0i64;
+        let mut cells = Vec::new();
+        for (idx, f) in files.iter().enumerate() {
+            if !f.file_id.is_empty() && !file_ids.contains(&f.file_id) {
+                file_ids.push(f.file_id.clone());
+            }
+            latest_modified_at = latest_modified_at.max(f.modified_time);
+            cells.push(VersionEpisodeCell {
+                episode: (idx as u32) + 1,
+                state: EpisodeCellState::Present,
+                file_id: f.file_id.clone(),
+                file_name: f.file_name.clone(),
+                file_size: f.file_size,
+                air_date: String::new(),
+                ep_title: f.file_name.clone(),
+            });
+        }
+        out.push(VersionProgressRow {
+            version_key: vkey,
+            release_group: first.release_group.clone(),
+            quality: first.quality.clone(),
+            language: first.language.clone(),
+            present_count: files.len(),
+            expected_count: files.len(),
+            aired_count: files.len(),
+            complete: true,
+            latest_modified_at,
+            file_ids,
+            cells,
+        });
+    }
+    out
 }
 
 fn read_map_cached_json<T: DeserializeOwned>(
@@ -738,11 +872,12 @@ pub(super) fn build_card_from_cached_meta(
     let mut tmdb_id = override_rec.and_then(|o| o.tmdb_id).or(entry.tmdb_id);
     let mut needs_remote_enrich = false;
 
-    if tmdb_id.is_none() && has_tmdb_key && !entry.is_movie {
+    if tmdb_id.is_none() && has_tmdb_key {
         let clean = entry.title.trim().to_ascii_lowercase();
         if !clean.is_empty() {
             let search_key = format!(
-                "tmdb:search:tv:{}:{}",
+                "tmdb:search:{}:{}:{}",
+                if entry.is_movie { "movie" } else { "tv" },
                 clean,
                 entry.year.map(|y| y.to_string()).unwrap_or_default()
             );
@@ -753,6 +888,17 @@ pub(super) fn build_card_from_cached_meta(
             }
         }
     }
+
+    let movie_summary = if let (Some(tid), true) = (tmdb_id, has_tmdb_key && entry.is_movie) {
+        let key = format!("tmdb:movie:{}", tid);
+        let hit = read_map_cached_json::<TmdbMovieSummary>(cache_map, &key);
+        if hit.is_none() {
+            needs_remote_enrich = true;
+        }
+        hit
+    } else {
+        None
+    };
 
     let tv_summary = if let (Some(tid), true) = (tmdb_id, has_tmdb_key && !entry.is_movie) {
         let key = format!("tmdb:tv:{}", tid);
@@ -991,42 +1137,50 @@ pub(super) fn build_card_from_cached_meta(
         SelectedGrouping::Bangumi { .. } => ("bangumi".to_string(), "Bangumi 番剧".to_string()),
     };
 
-    let poster_url = if !entry.rel_path.is_empty() || tmdb_id.is_some() {
-        let enc_task: String =
-            url::form_urlencoded::byte_serialize(entry.task_id.as_bytes()).collect();
-        let enc_rel: String =
-            url::form_urlencoded::byte_serialize(entry.rel_path.as_bytes()).collect();
-        let mut q = format!(
-            "/api/media-catalog/poster?task_id={}&rel_path={}&media_kind={}",
-            enc_task,
-            enc_rel,
-            if entry.is_movie { "movie" } else { "tv" }
-        );
-        if let Some(tid) = tmdb_id {
-            q.push_str(&format!("&tmdb_id={}", tid));
-        }
-        q
+    let poster_url = build_catalog_poster_url(entry, tmdb_id, bangumi_id);
+    let effective_version_count = if entry.is_movie {
+        build_movie_version_rows(entry).len()
     } else {
-        String::new()
+        version_count
     };
 
     let display_title = tv_summary
         .as_ref()
         .map(|t| t.name.trim())
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            movie_summary
+                .as_ref()
+                .map(|m| m.title.trim())
+                .filter(|s| !s.is_empty())
+        })
         .map(str::to_string)
         .unwrap_or_else(|| entry.title.clone());
     let original_title = tv_summary
         .as_ref()
         .map(|t| t.original_name.trim())
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            movie_summary
+                .as_ref()
+                .map(|m| m.original_title.trim())
+                .filter(|s| !s.is_empty())
+        })
         .map(str::to_string)
         .unwrap_or_else(|| entry.original_title.clone());
-    let status = tv_summary
-        .as_ref()
-        .map(|t| t.status.clone())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| entry.nfo_status.clone());
+    let status = if entry.is_movie {
+        movie_summary
+            .as_ref()
+            .map(|m| m.status.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Released".to_string())
+    } else {
+        tv_summary
+            .as_ref()
+            .map(|t| t.status.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| entry.nfo_status.clone())
+    };
 
     let seasons_brief = seasons
         .iter()
@@ -1074,7 +1228,7 @@ pub(super) fn build_card_from_cached_meta(
         poster_url,
         has_local_poster: entry.has_local_poster,
         season_count: seasons.len(),
-        version_count,
+        version_count: effective_version_count,
         present_episodes,
         expected_episodes,
         aired_episodes,

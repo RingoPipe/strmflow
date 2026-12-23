@@ -1,8 +1,11 @@
 use super::types::{BangumiEpisodeInfo, BangumiSubjectDetail};
 use crate::db::Database;
+use crate::integrations::emby_dashboard::fetch_cached_image_url;
 use crate::integrations::http::{
-    drain_and_discard, read_bounded_json, MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
+    drain_and_discard, read_bounded_json, IntegrationTarget, MAX_DRAIN_BYTES,
+    MAX_JSON_RESPONSE_BYTES,
 };
+use crate::integrations::IntegrationDispatcher;
 use crate::models::MediaMetaCacheRecord;
 use anyhow::Result;
 use chrono::Utc;
@@ -203,6 +206,19 @@ pub async fn fetch_subject_and_episodes_cached(
         .or_else(|| subj.get("eps").and_then(|v| v.as_u64()))
         .unwrap_or(episodes.len() as u64) as u32;
 
+    let poster_url = subj
+        .get("images")
+        .and_then(|imgs| {
+            imgs.get("large")
+                .or_else(|| imgs.get("common"))
+                .or_else(|| imgs.get("medium"))
+                .and_then(|v| v.as_str())
+        })
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .unwrap_or("")
+        .to_string();
+
     let detail = BangumiSubjectDetail {
         id: subject_id,
         name: subj
@@ -220,6 +236,7 @@ pub async fn fetch_subject_and_episodes_cached(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
+        poster_url,
         total_episodes: total_episodes.max(episodes.len() as u32),
         episodes,
     };
@@ -236,4 +253,29 @@ pub async fn fetch_subject_and_episodes_cached(
             .await;
     }
     Ok(Some(detail))
+}
+
+pub async fn fetch_bangumi_cover_bytes(
+    dispatcher: &IntegrationDispatcher,
+    db: &Database,
+    http: &reqwest::Client,
+    subject_id: i64,
+) -> Option<(Vec<u8>, &'static str)> {
+    if subject_id <= 0 {
+        return None;
+    }
+    let cache_key = format!("bgm_cover|{}", subject_id);
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Some(hit);
+    }
+    let detail = fetch_subject_and_episodes_cached(db, http, subject_id, false)
+        .await
+        .ok()??;
+    let url = detail.poster_url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    fetch_cached_image_url(dispatcher, http, IntegrationTarget::Tmdb, &cache_key, url)
+        .await
+        .ok()
 }

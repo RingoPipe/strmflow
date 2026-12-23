@@ -108,6 +108,7 @@ export interface MediaCatalogEntryDetail {
   available_episode_groups: TmdbEpisodeGroupBrief[];
   selected_episode_group_id: string;
   seasons: SeasonCatalogDetail[];
+  movie_versions?: VersionProgressRow[];
   has_tmdb_key: boolean;
   bangumi_enabled: boolean;
 }

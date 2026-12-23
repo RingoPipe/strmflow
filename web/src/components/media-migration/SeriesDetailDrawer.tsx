@@ -136,24 +136,31 @@ export function SeriesDetailDrawer({
     };
   }, [open, cardTaskId, cardFolderId, loadDetail]);
 
-  const currentSeason = detail?.seasons.find((s) => s.season_number === activeSeason) ?? null;
-  const canMigrateSeason = Boolean(currentSeason && currentSeason.folder_id);
-  const canMigrateVersion = Boolean(currentSeason && currentSeason.versions.length > 0);
+  const isMovie = detail?.card.media_kind === 'movie';
+  const currentSeason = isMovie
+    ? null
+    : (detail?.seasons.find((s) => s.season_number === activeSeason) ?? null);
+  const availableVersions = useMemo(
+    () => (isMovie ? (detail?.movie_versions ?? []) : (currentSeason?.versions ?? [])),
+    [isMovie, detail?.movie_versions, currentSeason]
+  );
+  const canMigrateSeason = Boolean(!isMovie && currentSeason && currentSeason.folder_id);
+  const canMigrateVersion = availableVersions.length > 0;
   const targetTasks = tasks.filter((t) => t.id !== card?.task_id);
 
   useEffect(() => {
-    if (!currentSeason || currentSeason.versions.length === 0) {
+    if (availableVersions.length === 0) {
       setSelectedVersionKey('');
       return;
     }
-    if (!currentSeason.versions.some((v) => v.version_key === selectedVersionKey)) {
-      setSelectedVersionKey(currentSeason.versions[0].version_key);
+    if (!availableVersions.some((v) => v.version_key === selectedVersionKey)) {
+      setSelectedVersionKey(availableVersions[0].version_key);
     }
-  }, [currentSeason, selectedVersionKey]);
+  }, [availableVersions, selectedVersionKey]);
 
   const selectedVersion = useMemo(
-    () => currentSeason?.versions.find((v) => v.version_key === selectedVersionKey) ?? null,
-    [currentSeason, selectedVersionKey]
+    () => availableVersions.find((v) => v.version_key === selectedVersionKey) ?? null,
+    [availableVersions, selectedVersionKey]
   );
 
   const activeCluster = useMemo(
@@ -337,7 +344,9 @@ export function SeriesDetailDrawer({
         ? sharedMetaMode === 'copy'
           ? '单季迁移将移动本季目录，并复制剧集根目录 tvshow.nfo 与海报到目标，源端剩余季保持完整'
           : '单季迁移将移动本季目录，不复制剧集根目录整体元数据（由目标端 Emby 自行刮削）'
-        : '整部迁移将无损搬移全部本地元数据、按目标任务重建 STRM 并通知 Emby';
+        : isMovie
+          ? '整部电影迁移将无损搬移全部本地元数据、按目标任务重建 STRM 并通知 Emby'
+          : '整部迁移将无损搬移全部本地元数据、按目标任务重建 STRM 并通知 Emby';
 
   const primaryButtonLabel =
     granularity === 'version' && selectedVersion
@@ -418,12 +427,18 @@ export function SeriesDetailDrawer({
                 <span
                   className={cn(
                     'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold',
-                    detail.card.series_ended
-                      ? 'border-border-success bg-surface-success text-ink-success'
-                      : 'border-border-warning bg-surface-warning text-ink-warning'
+                    isMovie
+                      ? 'border-border-badge bg-surface-badge text-ink-badge'
+                      : detail.card.series_ended
+                        ? 'border-border-success bg-surface-success text-ink-success'
+                        : 'border-border-warning bg-surface-warning text-ink-warning'
                   )}
                 >
-                  {detail.card.series_ended ? '全剧已完结' : detail.card.status || '连载中'}
+                  {isMovie
+                    ? '电影'
+                    : detail.card.series_ended
+                      ? '全剧已完结'
+                      : detail.card.status || '连载中'}
                 </span>
                 {detail.card.year && (
                   <span className="rounded-md bg-surface-badge border border-border-badge px-2 py-0.5 text-xs text-ink-badge tabular-nums">
@@ -469,35 +484,100 @@ export function SeriesDetailDrawer({
                 </p>
               )}
 
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <label className="text-xs font-medium text-ink-muted flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5" />
-                  集数编集基准:
-                </label>
-                <select
-                  aria-label="集数编集基准"
-                  value={selectedGroupingValue}
-                  disabled={savingGrouping}
-                  onChange={(e) => void handleGroupingChange(e.target.value)}
-                  className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1 text-xs text-ink-primary"
-                >
-                  <option value="auto">自动识别（当前：{detail.card.grouping_label}）</option>
-                  <option value="tmdb_default">TMDB 默认季</option>
-                  {detail.available_episode_groups.map((g) => (
-                    <option key={g.id} value={`eg:${g.id}`}>
-                      TMDB 剧集组：{g.name}（{g.group_count} 组 / {g.episode_count} 集）
-                    </option>
-                  ))}
-                  {detail.bangumi_enabled && <option value="bangumi">Bangumi 番剧</option>}
-                </select>
-                {savingGrouping && (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-ink-success" />
-                )}
-              </div>
+              {!isMovie && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <label className="text-xs font-medium text-ink-muted flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5" />
+                    集数编集基准:
+                  </label>
+                  <select
+                    aria-label="集数编集基准"
+                    value={selectedGroupingValue}
+                    disabled={savingGrouping}
+                    onChange={(e) => void handleGroupingChange(e.target.value)}
+                    className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1 text-xs text-ink-primary"
+                  >
+                    <option value="auto">自动识别（当前：{detail.card.grouping_label}）</option>
+                    <option value="tmdb_default">TMDB 默认季</option>
+                    {detail.available_episode_groups.map((g) => (
+                      <option key={g.id} value={`eg:${g.id}`}>
+                        TMDB 剧集组：{g.name}（{g.group_count} 组 / {g.episode_count} 集）
+                      </option>
+                    ))}
+                    {detail.bangumi_enabled && <option value="bangumi">Bangumi 番剧</option>}
+                  </select>
+                  {savingGrouping && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-ink-success" />
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
-          {detail.seasons.length > 0 && (
+          {isMovie && availableVersions.length > 0 && (
+            <div className="rounded-xl border border-border-default surface-card overflow-hidden">
+              <div className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-3.5 py-2 text-xs font-medium text-ink-secondary">
+                <span className="inline-flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-ink-muted" />
+                  电影版本文件（{availableVersions.length} 个版本）
+                </span>
+              </div>
+              <ul className="divide-y divide-border-subtle text-xs">
+                {availableVersions.map((v) => {
+                  const isSelected =
+                    granularity === 'version' && selectedVersionKey === v.version_key;
+                  return (
+                    <li
+                      key={v.version_key}
+                      className={cn(
+                        'flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 transition-colors',
+                        isSelected ? 'bg-surface-success/75' : 'hover:bg-surface-subtle/60'
+                      )}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 font-semibold text-ink-primary">
+                          <span className="truncate">{v.release_group}</span>
+                          {v.quality && (
+                            <span className="rounded border border-border-badge bg-surface-badge px-1.5 py-0.2 text-[10px] font-medium text-ink-badge">
+                              {v.quality}
+                            </span>
+                          )}
+                          {v.language && (
+                            <span className="rounded border border-border-badge bg-surface-badge px-1.5 py-0.2 text-[10px] font-medium text-ink-badge">
+                              {v.language}
+                            </span>
+                          )}
+                        </div>
+                        {v.cells[0]?.file_name && (
+                          <div className="truncate text-[11px] text-ink-muted">
+                            {v.cells[0].file_name}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGranularity('version');
+                          setSelectedVersionKey(v.version_key);
+                        }}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors',
+                          isSelected
+                            ? 'sf-btn-primary border-transparent'
+                            : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
+                        )}
+                      >
+                        <ArrowRightLeft className="w-2.5 h-2.5 shrink-0" />
+                        仅迁此版
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
+          {!isMovie && detail.seasons.length > 0 && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 {detail.seasons.map((s) => (
@@ -545,21 +625,23 @@ export function SeriesDetailDrawer({
                       : 'text-ink-secondary hover:text-ink-primary'
                   )}
                 >
-                  迁移整部剧集
+                  {isMovie ? '迁移整部电影' : '迁移整部剧集'}
                 </button>
-                <button
-                  type="button"
-                  disabled={!canMigrateSeason}
-                  onClick={() => setGranularity('season')}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 font-medium transition-colors disabled:opacity-40',
-                    granularity === 'season'
-                      ? 'bg-surface-accent text-ink-accent'
-                      : 'text-ink-secondary hover:text-ink-primary'
-                  )}
-                >
-                  仅迁移 {currentSeason?.season_name ?? '当前季'}
-                </button>
+                {!isMovie && (
+                  <button
+                    type="button"
+                    disabled={!canMigrateSeason}
+                    onClick={() => setGranularity('season')}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 font-medium transition-colors disabled:opacity-40',
+                      granularity === 'season'
+                        ? 'bg-surface-accent text-ink-accent'
+                        : 'text-ink-secondary hover:text-ink-primary'
+                    )}
+                  >
+                    仅迁移 {currentSeason?.season_name ?? '当前季'}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={!canMigrateVersion}
@@ -576,7 +658,7 @@ export function SeriesDetailDrawer({
               </div>
             </div>
 
-            {granularity === 'version' && currentSeason && (
+            {granularity === 'version' && availableVersions.length > 0 && (
               <div className="space-y-2.5 rounded-xl border border-border-subtle bg-surface-card/80 p-3">
                 <label className="block space-y-1 text-xs">
                   <span className="text-ink-muted">选择要迁移的版本</span>
@@ -586,9 +668,11 @@ export function SeriesDetailDrawer({
                     onChange={(e) => setSelectedVersionKey(e.target.value)}
                     className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary"
                   >
-                    {currentSeason.versions.map((v) => (
+                    {availableVersions.map((v) => (
                       <option key={v.version_key} value={v.version_key}>
-                        {v.version_key}（{v.present_count}/{v.expected_count} 集）
+                        {isMovie
+                          ? `${v.version_key}（${v.cells[0]?.file_name ?? `${v.present_count} 文件`}）`
+                          : `${v.version_key}（${v.present_count}/${v.expected_count} 集）`}
                       </option>
                     ))}
                   </select>

@@ -1,6 +1,6 @@
 use super::parser::{
     build_version_key, extract_folder_identity, extract_season_from_folder_name,
-    parse_video_episode_and_version, ParsedEpisodeFile,
+    parse_movie_version, parse_video_episode_and_version, ParsedEpisodeFile,
 };
 use crate::engine::SyncCoordinator;
 use crate::metadata::{parse_nfo_file, ParsedNfoMetadata};
@@ -47,6 +47,7 @@ pub(super) struct ScannedMediaEntry {
     pub total_video_files: usize,
     pub latest_modified_at: i64,
     pub seasons: BTreeMap<u32, ScannedSeasonBucket>,
+    pub movie_versions: Vec<ParsedEpisodeFile>,
 }
 
 fn task_video_exts(task: &SyncTask) -> HashSet<String> {
@@ -78,19 +79,46 @@ fn is_poster_filename(lower: &str) -> bool {
             || lower.contains("poster"))
 }
 
-fn scan_local_dir_fast(dir: &Path) -> (bool, Option<ParsedNfoMetadata>) {
+pub(super) fn is_movie_library_path(cloud_path: &str) -> bool {
+    cloud_path.replace('\\', "/").split('/').any(|seg| {
+        let lower = seg.trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "movie" | "movies" | "film" | "films" | "anime_movie" | "anime-movie"
+        ) || seg.contains("电影")
+            || seg.contains("剧场版")
+    })
+}
+
+fn has_explicit_tv_episode_tag(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(3) {
+        if bytes[i] == b's' && bytes[i + 1].is_ascii_digit() {
+            let mut j = i + 2;
+            if j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j + 1 < bytes.len() && bytes[j] == b'e' && bytes[j + 1].is_ascii_digit() {
+                return true;
+            }
+        }
+    }
+    file_name.contains('第')
+        && (file_name.contains('集') || file_name.contains('话') || file_name.contains('話'))
+}
+
+fn scan_local_dir_fast(dir: &Path) -> (bool, Option<ParsedNfoMetadata>, bool, bool) {
     let dir_io = to_windows_io_path(dir);
     let Ok(rd) = std::fs::read_dir(dir_io.as_ref()) else {
-        return (false, None);
+        return (false, None, false, false);
     };
     let mut has_poster = false;
     let mut tvshow_nfo: Option<PathBuf> = None;
     let mut movie_nfo: Option<PathBuf> = None;
     for ent in rd.flatten() {
-        let Ok(ft) = ent.file_type() else {
-            continue;
-        };
-        if !ft.is_file() {
+        let ent_path = ent.path();
+        if !ent_path.is_file() {
             continue;
         }
         let fname = ent.file_name();
@@ -104,11 +132,13 @@ fn scan_local_dir_fast(dir: &Path) -> (bool, Option<ParsedNfoMetadata>) {
             movie_nfo = Some(dir.join(&fname));
         }
     }
+    let has_movie_nfo = movie_nfo.is_some();
+    let has_tvshow_nfo = tvshow_nfo.is_some();
     let nfo = tvshow_nfo
         .as_deref()
         .and_then(parse_nfo_file)
         .or_else(|| movie_nfo.as_deref().and_then(parse_nfo_file));
-    (has_poster, nfo)
+    (has_poster, nfo, has_movie_nfo, has_tvshow_nfo)
 }
 
 pub(super) fn group_bulk_subtree_into_raw_entries(
@@ -286,6 +316,8 @@ pub(super) async fn scan_task_media_entries(
             }
 
             let mut seasons: BTreeMap<u32, ScannedSeasonBucket> = BTreeMap::new();
+            let mut movie_versions: Vec<ParsedEpisodeFile> = Vec::new();
+            let mut has_explicit_tv_ep = false;
             let mut total_video_files = 0usize;
             let mut latest_modified_at = entry_node.modified_time;
 
@@ -298,6 +330,9 @@ pub(super) async fn scan_task_media_entries(
                 }
                 total_video_files += 1;
                 latest_modified_at = latest_modified_at.max(file_node.modified_time);
+                if has_explicit_tv_episode_tag(&file_node.name) {
+                    has_explicit_tv_ep = true;
+                }
 
                 let norm_rel = rel_under_entry.replace('\\', "/");
                 let first_seg = norm_rel.split('/').next().unwrap_or("");
@@ -310,6 +345,14 @@ pub(super) async fn scan_task_media_entries(
                     None
                 };
                 let full_rel_for_parse = format!("{}/{}", entry_node.name, norm_rel);
+                movie_versions.push(parse_movie_version(
+                    &file_node.id,
+                    &full_rel_for_parse,
+                    &file_node.name,
+                    file_node.size,
+                    file_node.modified_time,
+                    &cfg_clone,
+                ));
                 if let Some(ep_file) = parse_video_episode_and_version(
                     &file_node.id,
                     &full_rel_for_parse,
@@ -364,7 +407,8 @@ pub(super) async fn scan_task_media_entries(
             }
 
             let local_dir = local_strm_root.join(&entry_node.name);
-            let (has_local_poster, nfo) = scan_local_dir_fast(&local_dir);
+            let (has_local_poster, nfo, has_movie_nfo, has_tvshow_nfo) =
+                scan_local_dir_fast(&local_dir);
             let (folder_title, folder_year, folder_tmdb) =
                 extract_folder_identity(&entry_node.name);
 
@@ -382,12 +426,21 @@ pub(super) async fn scan_task_media_entries(
             let tmdb_id = nfo.as_ref().and_then(|n| n.tmdb_id).or(folder_tmdb);
             let nfo_status = nfo.as_ref().map(|n| n.status.clone()).unwrap_or_default();
             let nfo_plot = nfo.as_ref().map(|n| n.plot.clone()).unwrap_or_default();
-            let is_movie = seasons.is_empty() && total_video_files > 0;
             let cloud_path = format!(
                 "{}/{}",
                 root_cloud_path.trim_end_matches('/'),
                 entry_node.name
             );
+            let is_movie = total_video_files > 0
+                && season_dirs_by_num.is_empty()
+                && ((has_movie_nfo && !has_tvshow_nfo)
+                    || seasons.is_empty()
+                    || (is_movie_library_path(&cloud_path) && !has_explicit_tv_ep));
+            if is_movie {
+                seasons.clear();
+            } else {
+                movie_versions.clear();
+            }
 
             results.push(ScannedMediaEntry {
                 series_key: format!("{}:{}", drive_id_owned, entry_node.id),
@@ -408,6 +461,7 @@ pub(super) async fn scan_task_media_entries(
                 total_video_files,
                 latest_modified_at,
                 seasons,
+                movie_versions,
             });
         }
         results.sort_by(|a, b| {

@@ -5,7 +5,7 @@ use crate::cron_expr::validate_cron_expr;
 use crate::media_catalog::{
     execute_catalog_migration, get_media_catalog_entry_detail, list_task_media_catalog,
     merge_version_filenames, resolve_catalog_poster_bytes, run_media_migration_rule,
-    save_media_series_override, MediaCatalogEntryDetail, MediaCatalogListResp,
+    save_media_series_override, CatalogPosterLookup, MediaCatalogEntryDetail, MediaCatalogListResp,
     MediaCatalogMigrateReq, MediaCatalogMigrateResp, MediaSeriesOverrideReq, MergeVersionsReq,
     MergeVersionsResp, RuleEvalReport,
 };
@@ -61,6 +61,12 @@ struct PosterQuery {
     rel_path: String,
     #[serde(default)]
     tmdb_id: Option<i64>,
+    #[serde(default)]
+    bangumi_id: Option<i64>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    year: Option<u32>,
     #[serde(default)]
     media_kind: String,
 }
@@ -147,10 +153,15 @@ async fn get_poster(State(st): State<ApiState>, Query(q): Query<PosterQuery>) ->
     let Some((bytes, mime)) = resolve_catalog_poster_bytes(
         &st.coord,
         &cfg,
-        q.task_id.trim(),
-        q.rel_path.trim(),
-        q.tmdb_id,
-        q.media_kind.trim(),
+        &CatalogPosterLookup {
+            task_id: q.task_id.trim(),
+            rel_path: q.rel_path.trim(),
+            tmdb_id: q.tmdb_id,
+            bangumi_id: q.bangumi_id,
+            title: q.title.trim(),
+            year: q.year,
+            media_kind: q.media_kind.trim(),
+        },
     )
     .await
     else {
