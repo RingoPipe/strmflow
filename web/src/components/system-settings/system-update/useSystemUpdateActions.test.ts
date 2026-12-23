@@ -1,0 +1,172 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { authApi } from '../../../api/auth';
+import { getToasts } from '../../../stores/toastStore';
+import type { UpdateStatusSnapshot } from '../../../types/config';
+import * as clipboardUtils from '../../../utils/clipboard';
+import { useSystemUpdateActions } from './useSystemUpdateActions';
+
+function makeSnapshot(overrides: Partial<UpdateStatusSnapshot> = {}): UpdateStatusSnapshot {
+  return {
+    current_version: '0.3.3',
+    current_commit: '958231e',
+    current_channel: 'stable',
+    effective_channel: 'stable',
+    capability: 'docker_socket',
+    can_self_update: true,
+    in_docker: true,
+    container_image: 'ghcr.io/ringopipe/strmflow:latest',
+    target_image: 'ghcr.io/ringopipe/strmflow:latest',
+    compose_drift_warning: null,
+    pinned_tag_warning: null,
+    manual_command: null,
+    applying: false,
+    last_error: null,
+    latest: null,
+    ...overrides,
+  };
+}
+
+describe('useSystemUpdateActions', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('handles update checks for available update, up-to-date, and error states', async () => {
+    const setStatus = vi.fn();
+    const loadStatus = vi.fn().mockResolvedValue(undefined);
+    const startRestartPolling = vi.fn();
+
+    const checkSpy = vi
+      .spyOn(authApi, 'checkUpdate')
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          latest: {
+            channel: 'stable',
+            latest_version: 'v0.3.4',
+            latest_commit: '1234567',
+            has_update: true,
+            published_at: '2026-12-16T06:00:00Z',
+            release_url: 'https://github.com/RingoPipe/strmflow/releases/v0.3.4',
+            release_notes: '',
+            checked_at: '2026-12-16T06:01:00Z',
+          },
+        })
+      )
+      .mockResolvedValueOnce(makeSnapshot({ current_version: '0.3.4', latest: null }))
+      .mockRejectedValueOnce(new Error('network down'));
+
+    const { result } = renderHook(() =>
+      useSystemUpdateActions({
+        channel: 'stable',
+        status: makeSnapshot(),
+        setStatus,
+        loadStatus,
+        startRestartPolling,
+      })
+    );
+
+    await act(async () => {
+      await result.current.handleCheck();
+    });
+    expect(checkSpy).toHaveBeenCalledWith('stable');
+    expect(setStatus).toHaveBeenCalledTimes(1);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '发现新版本 v0.3.4' })
+    );
+
+    await act(async () => {
+      await result.current.handleCheck();
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '当前已是最新版本（v0.3.4）' })
+    );
+
+    await act(async () => {
+      await result.current.handleCheck();
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'network down' })
+    );
+    expect(result.current.checking).toBe(false);
+  });
+
+  it('gates compose drift, dispatches restart polling or status reload, and handles copy errors', async () => {
+    const setStatus = vi.fn();
+    const loadStatus = vi.fn().mockResolvedValue(undefined);
+    const startRestartPolling = vi.fn();
+
+    vi.spyOn(authApi, 'applyUpdate')
+      .mockResolvedValueOnce({
+        started: true,
+        will_restart: true,
+        capability: 'docker_socket',
+        target_version: 'v0.3.4',
+        message: '已触发重启更新',
+      })
+      .mockResolvedValueOnce({
+        started: false,
+        will_restart: false,
+        capability: 'docker_socket',
+        target_version: 'v0.3.4',
+        message: '等待镜像构建',
+      })
+      .mockRejectedValueOnce(new Error('apply failed'));
+
+    const copySpy = vi
+      .spyOn(clipboardUtils, 'copyToClipboard')
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+
+    const { result } = renderHook(() =>
+      useSystemUpdateActions({
+        channel: 'dev',
+        status: makeSnapshot({
+          boot_id: 'boot-1',
+          compose_drift_warning: '需要确认跨通道更新',
+          manual_command: 'docker compose pull',
+        }),
+        setStatus,
+        loadStatus,
+        startRestartPolling,
+      })
+    );
+
+    await act(async () => {
+      await result.current.handleApply(false);
+    });
+    expect(result.current.confirmDrift).toBe(true);
+    expect(startRestartPolling).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.handleApply(true);
+    });
+    expect(result.current.confirmDrift).toBe(false);
+    expect(startRestartPolling).toHaveBeenCalledWith('boot-1');
+
+    await act(async () => {
+      await result.current.handleApply(true);
+    });
+    expect(loadStatus).toHaveBeenCalledWith('dev');
+
+    await act(async () => {
+      await result.current.handleApply(true);
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'apply failed' })
+    );
+    expect(result.current.applying).toBe(false);
+
+    await act(async () => {
+      await result.current.handleCopyCommand();
+    });
+    expect(copySpy).toHaveBeenCalledWith('docker compose pull');
+
+    await act(async () => {
+      await result.current.handleCopyCommand();
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '复制失败，请手动选中复制' })
+    );
+  });
+});

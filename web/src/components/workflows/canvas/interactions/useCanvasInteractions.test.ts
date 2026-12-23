@@ -1,9 +1,13 @@
 import { act, renderHook } from '@testing-library/react';
+import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowEdge, WorkflowNode } from '../../../../types/workflows';
 import type { WiringState } from '../canvasViewportGeometry';
 import { formatPortLabel, useCanvasConnections } from './useCanvasConnections';
 import { useCanvasDeletionHandlers } from './useCanvasDeletionHandlers';
+import { isCanvasBackgroundTarget, useCanvasSurfaceHandlers } from './useCanvasSurfaceHandlers';
+import { useWorkflowCanvasContextValue } from './useWorkflowCanvasContextValue';
+import type { WorkflowCanvasContextValue } from '../workflowCanvasContext';
 
 const triggerNode: WorkflowNode = {
   id: 'n1',
@@ -225,5 +229,126 @@ describe('useCanvasDeletionHandlers', () => {
     } finally {
       rafSpy.mockRestore();
     }
+  });
+});
+
+describe('useCanvasSurfaceHandlers', () => {
+  it('detects canvas background targets accurately', () => {
+    const container = document.createElement('div');
+    const bgChild = document.createElement('div');
+    bgChild.dataset.canvasBg = '1';
+    const nodeChild = document.createElement('div');
+
+    expect(isCanvasBackgroundTarget(container, container)).toBe(true);
+    expect(isCanvasBackgroundTarget(bgChild, container)).toBe(true);
+    expect(isCanvasBackgroundTarget(nodeChild, container)).toBe(false);
+    expect(isCanvasBackgroundTarget(null, container)).toBe(false);
+  });
+
+  it('handles auto layout, keyboard events, and background pointer pan initiation', () => {
+    const cancelPendingConnection = vi.fn();
+    const onSelectNode = vi.fn();
+    const onSelectEdge = vi.fn();
+    const onAutoLayout = vi.fn();
+    const startPan = vi.fn();
+    const panBy = vi.fn();
+    const zoomBy = vi.fn();
+    const fitView = vi.fn();
+    const scheduleFitViewAfterLayout = vi.fn();
+
+    const { result } = renderHook(() =>
+      useCanvasSurfaceHandlers({
+        hasPendingConnection: true,
+        cancelPendingConnection,
+        onSelectNode,
+        onSelectEdge,
+        onAutoLayout,
+        startPan,
+        panBy,
+        zoomBy,
+        fitView,
+        scheduleFitViewAfterLayout,
+      })
+    );
+
+    act(() => {
+      result.current.handleAutoLayout();
+    });
+    expect(onAutoLayout).toHaveBeenCalledTimes(1);
+    expect(scheduleFitViewAfterLayout).toHaveBeenCalledTimes(1);
+
+    const container = document.createElement('div');
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    act(() => {
+      result.current.handleCanvasKeyDown({
+        key: 'Escape',
+        target: container,
+        currentTarget: container,
+        preventDefault,
+        stopPropagation,
+      } as unknown as KeyboardEvent<HTMLDivElement>);
+    });
+    expect(cancelPendingConnection).toHaveBeenCalledTimes(1);
+
+    const bgChild = document.createElement('div');
+    bgChild.dataset.canvasBg = '1';
+    act(() => {
+      result.current.handleCanvasPointerDown({
+        target: bgChild,
+        currentTarget: container,
+        clientX: 42,
+        clientY: 84,
+      } as unknown as ReactPointerEvent<HTMLDivElement>);
+    });
+    expect(onSelectNode).toHaveBeenCalledWith(null);
+    expect(onSelectEdge).toHaveBeenCalledWith(null);
+    expect(startPan).toHaveBeenCalledWith(42, 84);
+
+    const nodeChild = document.createElement('div');
+    act(() => {
+      result.current.handleCanvasPointerDown({
+        target: nodeChild,
+        currentTarget: container,
+        clientX: 10,
+        clientY: 20,
+      } as unknown as ReactPointerEvent<HTMLDivElement>);
+    });
+    expect(startPan).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useWorkflowCanvasContextValue', () => {
+  it('memoizes the context object when dependencies are unchanged', () => {
+    const props: WorkflowCanvasContextValue = {
+      driveNameById: { d1: 'Drive 1' },
+      taskNameById: { t1: 'Task 1' },
+      pendingConnection: null,
+      activeWire: null,
+      suppressNextPortClickRef: { current: false },
+      nodeRef: vi.fn(),
+      onSelectNode: vi.fn(),
+      onSelectEdge: vi.fn(),
+      onStartDrag: vi.fn(),
+      onMoveNode: vi.fn(),
+      onDeleteNode: vi.fn(),
+      onStartWiring: vi.fn(),
+      onClearWiring: vi.fn(),
+      onTogglePendingConnection: vi.fn(),
+      onCompleteConnection: vi.fn(() => true),
+      announce: vi.fn(),
+    };
+
+    const { result, rerender } = renderHook((p) => useWorkflowCanvasContextValue(p), {
+      initialProps: props,
+    });
+    const first = result.current;
+
+    rerender({ ...props });
+    expect(result.current).toBe(first);
+
+    rerender({ ...props, pendingConnection: { sourceId: 'n1', sourcePort: 'out' } });
+    expect(result.current).not.toBe(first);
+    expect(result.current.pendingConnection).toEqual({ sourceId: 'n1', sourcePort: 'out' });
   });
 });
