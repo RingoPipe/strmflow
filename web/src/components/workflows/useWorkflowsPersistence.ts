@@ -1,22 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WorkflowDefinition } from '../../types/workflows';
-import { isAbortError } from '../../api/client';
-import { workflowsApi } from '../../api/workflows';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { getActiveJobsSessionEpoch } from '../../stores/activeJobsStore';
-import { notify } from '../../stores/toastStore';
-import { getErrorMessage } from '../../utils/error';
-import { useConfirm } from '../ui/confirmContext';
+import type { UseWorkflowsPersistenceOptions } from './persistence/types';
+import { useWorkflowListLoader } from './persistence/useWorkflowListLoader';
+import { useWorkflowSelection } from './persistence/useWorkflowSelection';
 import { useWorkflowHistory } from './useWorkflowHistory';
 import { useWorkflowMutations } from './useWorkflowMutations';
 import { useWorkflowRuns } from './useWorkflowRuns';
-import { selectTargetWorkflow, UNSAVED_WORKFLOW_GUARD_OPTIONS } from './workflowPersistenceHelpers';
-
-interface UseWorkflowsPersistenceOptions {
-  onResetSelection: () => void;
-  onWorkflowCreated: () => void;
-  onShowRuns: () => void;
-}
+import { UNSAVED_WORKFLOW_GUARD_OPTIONS } from './workflowPersistenceHelpers';
 
 export function useWorkflowsPersistence({
   onResetSelection,
@@ -24,7 +16,6 @@ export function useWorkflowsPersistence({
   onShowRuns,
 }: UseWorkflowsPersistenceOptions) {
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
-  const [loadingWorkflows, setLoadingWorkflows] = useState(true);
   const [activeId, setActiveId] = useState<string>('');
   const activeIdRef = useRef<string>(activeId);
   activeIdRef.current = activeId;
@@ -42,8 +33,6 @@ export function useWorkflowsPersistence({
     redo,
   } = useWorkflowHistory();
 
-  const confirmDialog = useConfirm();
-  const workflowsAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const isSessionActive = useCallback(
     (sessionEpoch: number) => mountedRef.current && getActiveJobsSessionEpoch() === sessionEpoch,
@@ -72,39 +61,15 @@ export function useWorkflowsPersistence({
 
   useUnsavedChangesGuard(dirty, UNSAVED_WORKFLOW_GUARD_OPTIONS);
 
-  const loadWorkflows = useCallback(
-    async (preferId?: string) => {
-      workflowsAbortRef.current?.abort();
-      const ctrl = new AbortController();
-      workflowsAbortRef.current = ctrl;
-      setLoadingWorkflows(true);
-      try {
-        const list = await workflowsApi.listWorkflows({ signal: ctrl.signal });
-        if (workflowsAbortRef.current !== ctrl) return;
-        setWorkflows(list);
-        const target = selectTargetWorkflow(list, preferId, activeId);
-        if (target) {
-          activeIdRef.current = target.id;
-          setActiveId(target.id);
-          resetHistory(target);
-          void loadRuns(target.id);
-        } else {
-          activeIdRef.current = '';
-          setActiveId('');
-          resetHistory(null);
-          resetRuns();
-        }
-      } catch (e: unknown) {
-        if (isAbortError(e)) return;
-        notify('error', getErrorMessage(e));
-      } finally {
-        if (workflowsAbortRef.current === ctrl) {
-          setLoadingWorkflows(false);
-        }
-      }
-    },
-    [activeId, loadRuns, resetHistory, resetRuns]
-  );
+  const { loadingWorkflows, loadWorkflows, abortWorkflowsLoad } = useWorkflowListLoader({
+    activeId,
+    activeIdRef,
+    setActiveId,
+    setWorkflows,
+    resetHistory,
+    loadRuns,
+    resetRuns,
+  });
 
   const {
     saving,
@@ -148,32 +113,22 @@ export function useWorkflowsPersistence({
       mountedRef.current = false;
       cancelRunPolling();
       abortRunsLoad();
-      workflowsAbortRef.current?.abort();
+      abortWorkflowsLoad();
       abortRunRefresh();
     };
-  }, [cancelRunPolling, abortRunsLoad, abortRunRefresh]);
+  }, [cancelRunPolling, abortRunsLoad, abortWorkflowsLoad, abortRunRefresh]);
 
-  const selectWorkflow = async (wf: WorkflowDefinition) => {
-    const sessionEpoch = getActiveJobsSessionEpoch();
-    if (
-      dirty &&
-      !(await confirmDialog({
-        title: '切换工作流',
-        message: '当前工作流有未保存修改，确认切换吗？',
-        confirmLabel: '放弃修改并切换',
-      }))
-    ) {
-      return;
-    }
-    if (!isSessionActive(sessionEpoch)) return;
-    cancelRunPolling();
-    activeIdRef.current = wf.id;
-    setActiveId(wf.id);
-    resetHistory(wf);
-    resetRuns();
-    onResetSelection();
-    void loadRuns(wf.id);
-  };
+  const { selectWorkflow } = useWorkflowSelection({
+    dirty,
+    activeIdRef,
+    isSessionActive,
+    setActiveId,
+    resetHistory,
+    resetRuns,
+    cancelRunPolling,
+    loadRuns,
+    onResetSelection,
+  });
 
   return {
     workflows,
