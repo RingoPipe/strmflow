@@ -245,6 +245,31 @@ describe('useTelegramStudioDraftState', () => {
     expect(result.current.richDraft).toBe('updated-rich');
   });
 
+  it('preserves referential stability for setCurrentCode, addButtonRow, and setters across re-renders', () => {
+    const initialParams = makeParams();
+    const { result, rerender } = renderHook(
+      (props: UseTelegramStudioDraftStateParams) => useTelegramStudioDraftState(props),
+      { initialProps: initialParams }
+    );
+
+    const firstSetCurrentCode = result.current.setCurrentCode;
+    const firstAddButtonRow = result.current.addButtonRow;
+    const firstSetViewMode = result.current.setViewMode;
+
+    act(() => {
+      result.current.setTemplateName('Renamed');
+    });
+
+    expect(result.current.setCurrentCode).toBe(firstSetCurrentCode);
+    expect(result.current.addButtonRow).toBe(firstAddButtonRow);
+    expect(result.current.setViewMode).toBe(firstSetViewMode);
+
+    rerender(makeParams({ event: 'sync_task' }));
+    expect(result.current.setCurrentCode).toBe(firstSetCurrentCode);
+    expect(result.current.setViewMode).toBe(firstSetViewMode);
+    expect(result.current.addButtonRow).not.toBe(firstAddButtonRow);
+  });
+
   it('dispatches all expected actions from createDraftStateSetters', () => {
     const dispatch = vi.fn();
     const setters = createDraftStateSetters(dispatch);

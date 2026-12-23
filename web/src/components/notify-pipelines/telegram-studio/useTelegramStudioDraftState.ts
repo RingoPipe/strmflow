@@ -33,7 +33,10 @@ export function useTelegramStudioDraftState(params: UseTelegramStudioDraftStateP
     createInitialDraftState(params, isCompactStudio)
   );
   const [varMenuContainer, setVarMenuContainer] = useState<HTMLDivElement | null>(null);
-  const { addButtonRowForEvent, ...setters } = useMemo(() => createDraftStateSetters(dispatch), []);
+  const { addButtonRowForEvent, setters } = useMemo(() => {
+    const { addButtonRowForEvent: addRow, ...rest } = createDraftStateSetters(dispatch);
+    return { addButtonRowForEvent: addRow, setters: rest };
+  }, []);
 
   useEffect(() => {
     dispatch({
@@ -100,6 +103,11 @@ export function useTelegramStudioDraftState(params: UseTelegramStudioDraftStateP
     [onPosterStyleChange]
   );
 
+  const addButtonRow = useCallback(
+    () => addButtonRowForEvent(event),
+    [addButtonRowForEvent, event]
+  );
+
   const isDirty = isDraftStateDirty(open, getCurrentDraftSnapshot(state), state.baselineSnapshot);
 
   return {
@@ -122,7 +130,7 @@ export function useTelegramStudioDraftState(params: UseTelegramStudioDraftStateP
     showSyntaxHelp: state.showSyntaxHelp,
     isDirty,
     handlePosterStyleSwitch,
-    addButtonRow: () => addButtonRowForEvent(event),
+    addButtonRow,
     ...setters,
   };
 }
