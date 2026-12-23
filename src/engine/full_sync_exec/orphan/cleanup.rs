@@ -1,0 +1,115 @@
+use super::super::state::{FullSyncRunCtx, FullSyncRunState};
+use super::approval::evaluate_orphan_delete_guard;
+use crate::engine::{CircuitBreakerReason, SyncCoordinator, MAX_SAMPLE_ACTIONS};
+use crate::metadata::gc_after_strms_deleted_batch;
+use crate::models::{DownstreamChangeEvent, PendingApprovalBatch, SyncTask};
+use anyhow::{anyhow, Result};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+pub(in crate::engine::full_sync_exec) async fn execute_or_guard_orphan_strms(
+    coord: &SyncCoordinator,
+    task: &SyncTask,
+    ctx: &FullSyncRunCtx<'_>,
+    expected_strm_count: usize,
+    stale_strms: Vec<(PathBuf, PathBuf)>,
+    state: &mut FullSyncRunState,
+) -> Result<Option<(PendingApprovalBatch, CircuitBreakerReason)>> {
+    let dry_run = ctx.dry_run;
+    if let Some(pending) = evaluate_orphan_delete_guard(
+        coord,
+        task,
+        dry_run,
+        expected_strm_count,
+        &stale_strms,
+        state,
+    )
+    .await?
+    {
+        return Ok(Some(pending));
+    }
+
+    if stale_strms.is_empty() {
+        return Ok(None);
+    }
+
+    let enable_gc = task.enable_paired_orphan_gc;
+    let protect_subs = task.protect_subtitles_on_delete;
+    let clean_empty = task.clean_empty_folders;
+    let sample_room = MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
+    let (deleted_cnt, gc_cnt, sample_actions, del_events) =
+        tokio::task::spawn_blocking(move || {
+            delete_stale_strms_blocking(
+                stale_strms,
+                enable_gc,
+                protect_subs,
+                clean_empty,
+                dry_run,
+                sample_room,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("清理失效 STRM 任务异常: {}", e))?;
+
+    state.stats.strm_deleted += deleted_cnt;
+    state.stats.meta_deleted_or_gc += gc_cnt;
+    state.stats.sample_actions.extend(sample_actions);
+    state.downstream_events.extend(del_events);
+    if !dry_run {
+        let actual_net_deletes = deleted_cnt.saturating_sub(state.stats.strm_created);
+        coord
+            .record_task_deletes(&task.id, actual_net_deletes)
+            .await?;
+    }
+    Ok(None)
+}
+
+fn delete_stale_strms_blocking(
+    stale_strms: Vec<(PathBuf, PathBuf)>,
+    enable_gc: bool,
+    protect_subs: bool,
+    clean_empty: bool,
+    dry_run: bool,
+    sample_room: usize,
+) -> (usize, usize, Vec<String>, Vec<DownstreamChangeEvent>) {
+    let mut del_cnt = 0usize;
+    let mut gc_total = 0usize;
+    let mut samples: Vec<String> = Vec::new();
+    let mut events: Vec<DownstreamChangeEvent> = Vec::with_capacity(stale_strms.len());
+    let mut gc_batches_by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for (sp, m_strm_root) in &stale_strms {
+        if !dry_run {
+            let _ = std::fs::remove_file(sp);
+        }
+        del_cnt += 1;
+        if samples.len() < sample_room {
+            samples.push(format!("[-失效STRM] {}", sp.display()));
+        }
+        events.push(DownstreamChangeEvent {
+            action: "delete".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: String::new(),
+            local_path: sp.to_string_lossy().to_string(),
+            file_size: 0,
+        });
+        if enable_gc {
+            gc_batches_by_root
+                .entry(m_strm_root.clone())
+                .or_default()
+                .push(sp.clone());
+        }
+    }
+    for (m_strm_root, batch_paths) in gc_batches_by_root {
+        if let Ok(gc_list) = gc_after_strms_deleted_batch(
+            &m_strm_root,
+            &batch_paths,
+            protect_subs,
+            clean_empty,
+            dry_run,
+        ) {
+            gc_total += gc_list.len();
+        }
+    }
+    (del_cnt, gc_total, samples, events)
+}
