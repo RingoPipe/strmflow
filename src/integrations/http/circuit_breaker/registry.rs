@@ -1,5 +1,4 @@
 use super::super::metrics::IntegrationTarget;
-use super::permit::CircuitPermit;
 use super::state::{
     CircuitBreakerPolicy, CircuitEntry, CircuitKey, CircuitState, CIRCUIT_BREAKER_MAX_ENTRIES,
 };
@@ -8,7 +7,6 @@ use super::transitions::{
 };
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
@@ -59,26 +57,14 @@ impl CircuitBreakerRegistry {
         open_remaining(&entry.state)
     }
 
-    pub(in crate::integrations) fn acquire(
-        self: &Arc<Self>,
-        target: IntegrationTarget,
-        host: &str,
-        policy: CircuitBreakerPolicy,
-    ) -> std::result::Result<CircuitPermit, Duration> {
-        let key = CircuitKey {
-            target,
-            host: host.to_string(),
-        };
-        let now = Instant::now();
+    pub(super) fn try_acquire_entry(
+        &self,
+        key: &CircuitKey,
+        now: Instant,
+    ) -> std::result::Result<bool, Duration> {
         let mut guard = self.entries.lock();
-        if let Some(entry) = guard.get_mut(&key) {
-            let is_half_open = try_acquire_existing(entry, now)?;
-            return Ok(CircuitPermit::new(
-                Arc::clone(self),
-                key,
-                policy,
-                is_half_open,
-            ));
+        if let Some(entry) = guard.get_mut(key) {
+            return try_acquire_existing(entry, now);
         }
 
         Self::evict_oldest_if_full(&mut guard);
@@ -91,7 +77,7 @@ impl CircuitBreakerRegistry {
                 updated_at: now,
             },
         );
-        Ok(CircuitPermit::new(Arc::clone(self), key, policy, false))
+        Ok(false)
     }
 
     pub(super) fn record_success(&self, key: &CircuitKey) {

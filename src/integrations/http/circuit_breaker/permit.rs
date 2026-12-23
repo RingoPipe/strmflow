@@ -1,7 +1,8 @@
+use super::super::metrics::IntegrationTarget;
 use super::registry::CircuitBreakerRegistry;
 use super::state::{CircuitBreakerPolicy, CircuitKey};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(in crate::integrations) struct CircuitPermit {
     registry: Arc<CircuitBreakerRegistry>,
@@ -12,7 +13,7 @@ pub(in crate::integrations) struct CircuitPermit {
 }
 
 impl CircuitPermit {
-    pub(super) fn new(
+    fn new(
         registry: Arc<CircuitBreakerRegistry>,
         key: CircuitKey,
         policy: CircuitBreakerPolicy,
@@ -55,5 +56,26 @@ impl Drop for CircuitPermit {
         if !self.resolved && self.is_half_open {
             self.registry.release_half_open_probe(&self.key);
         }
+    }
+}
+
+impl CircuitBreakerRegistry {
+    pub(in crate::integrations) fn acquire(
+        self: &Arc<Self>,
+        target: IntegrationTarget,
+        host: &str,
+        policy: CircuitBreakerPolicy,
+    ) -> std::result::Result<CircuitPermit, Duration> {
+        let key = CircuitKey {
+            target,
+            host: host.to_string(),
+        };
+        let is_half_open = self.try_acquire_entry(&key, Instant::now())?;
+        Ok(CircuitPermit::new(
+            Arc::clone(self),
+            key,
+            policy,
+            is_half_open,
+        ))
     }
 }
