@@ -489,4 +489,54 @@ describe('api/client helpers', () => {
       });
     }
   });
+
+  it('retries transient TypeError once for idempotent GET requests and does not retry POST', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+      const getPromise = req<{ ok: boolean }>('/api/retry-get');
+      await vi.advanceTimersByTimeAsync(350);
+      await expect(getPromise).resolves.toEqual({ ok: true });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await expect(req('/api/no-retry-post', { method: 'POST', body: '{}' })).rejects.toThrow(
+        TypeError
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts transient retry backoff when AbortSignal fires', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      const pending = req('/api/retry-abort', { signal: controller.signal });
+      const settled = pending.catch((err: unknown) => err);
+      await Promise.resolve();
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(350);
+
+      const error = await settled;
+      expect(isAbortError(error)).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const customReason = new Error('custom abort reason');
+      const abortedController = new AbortController();
+      abortedController.abort(customReason);
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await expect(req('/api/already-aborted', { signal: abortedController.signal })).rejects.toBe(
+        customReason
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

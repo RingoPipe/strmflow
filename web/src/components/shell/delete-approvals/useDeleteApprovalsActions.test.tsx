@@ -111,4 +111,88 @@ describe('useDeleteApprovalsActions', () => {
     });
     expect(result.current.approvalBusyId).toBe('');
   });
+
+  it('manages batch selections, tracks and prunes running oversized jobs, and completes batch mutations', async () => {
+    resetActiveJobsStore();
+    const onClose = vi.fn();
+    const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
+
+    let rejectAllCalls = 0;
+    installFetchRouter({
+      'GET /api/approvals': () => [],
+      'POST /api/approvals/meta-ok/approve/start': () => ({
+        started: true,
+        job_id: 'job-meta-1',
+        message: '已启动拉取',
+      }),
+      'DELETE /api/approvals/meta-ok': () => ({ ok: true }),
+      'POST /api/approvals/del-ok/approve': () => ({
+        strm_deleted: 3,
+        meta_deleted_or_gc: 2,
+      }),
+      'DELETE /api/approvals/del-ok': () => {
+        rejectAllCalls += 1;
+        return { ok: true };
+      },
+    });
+
+    const oversized = makeApproval({
+      id: 'meta-ok',
+      kind: 'oversized_meta',
+      task_id: 'task-meta-ok',
+      task_name: 'MetaOk',
+      delete_folder_paths: [],
+      delete_strm_paths: [],
+    });
+    const delBatch = makeApproval({
+      id: 'del-ok',
+      kind: 'delete_circuit_breaker',
+      task_id: 'task-del-ok',
+      task_name: 'DelOk',
+    });
+
+    setAppDomainsStateForTest({ approvals: [oversized, delBatch] });
+    const { result, rerender } = renderHook(() => useDeleteApprovalsActions({ onClose }));
+
+    act(() => {
+      result.current.toggleItem('meta-ok', 'k-1');
+    });
+    expect(result.current.selectedByBatch['meta-ok']).toEqual({ 'k-1': true });
+
+    act(() => {
+      result.current.setBatchAll('meta-ok', ['k-1', 'k-2'], true);
+    });
+    expect(result.current.selectedByBatch['meta-ok']).toEqual({ 'k-1': true, 'k-2': true });
+
+    await act(async () => {
+      await result.current.startApproveOversizedBatch(oversized, ['k-1', 'k-2']);
+    });
+    expect(result.current.selectedByBatch['meta-ok']).toBeUndefined();
+    expect(result.current.runningBatchIds.has('meta-ok')).toBe(true);
+
+    // Pruning removes tracked job once the batch leaves the approvals list
+    act(() => {
+      setAppDomainsStateForTest({ approvals: [delBatch] });
+    });
+    rerender();
+    expect(result.current.runningBatchIds.has('meta-ok')).toBe(false);
+
+    act(() => {
+      setAppDomainsStateForTest({ approvals: [oversized, delBatch] });
+    });
+    rerender();
+
+    await act(async () => {
+      await result.current.approveDeleteBatch(delBatch);
+      await result.current.rejectDeleteBatch(delBatch);
+      await result.current.rejectOversizedBatch(oversized);
+      await result.current.rejectOversizedBatch(oversized, { mute: true });
+      await result.current.rejectAllBatches();
+    });
+
+    expect(rejectAllCalls).toBeGreaterThanOrEqual(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(result.current.approvalBusyId).toBe('');
+  });
 });
