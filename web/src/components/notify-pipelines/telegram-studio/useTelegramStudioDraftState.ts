@@ -1,37 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
-import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types/config';
 import type { TelegramPosterStyle } from '../TelegramRichPreview';
 import {
-  TELEGRAM_EVENT_SCENARIOS,
-  type TelegramTemplateEventKey,
-} from '../telegramTemplateHelpers';
-import type { TelegramConfig } from '../types';
-import {
-  appendButtonInRow,
-  appendButtonRow,
-  buildInitialDraft,
-  deleteButtonAt,
-  patchButtonField,
-  toDraftSnapshot,
-  type StudioDraftSnapshot,
-  type StudioTab,
-  type StudioViewMode,
-} from './studioDraftHelpers';
+  createInitialDraftState,
+  getCurrentDraftSnapshot,
+  isDraftStateDirty,
+  resolvePosterStyle,
+} from './draft-state/draftStateDefaults';
+import { telegramStudioDraftReducer } from './draft-state/draftStateReducer';
+import { createDraftStateSetters } from './draft-state/draftStateSetters';
+import type { UseTelegramStudioDraftStateParams } from './draft-state/types';
 
-export interface UseTelegramStudioDraftStateParams {
-  open: boolean;
-  event: TelegramTemplateEventKey;
-  eventLabel: string;
-  initialTab: 'standard' | 'rich';
-  telegramConfig: TelegramConfig;
-  editingTemplate?: TelegramSavedTemplate | null;
-  startBlank: boolean;
-  defaultStd: string;
-  defaultRich: string;
-  defaultButtons: TelegramInlineButtonTemplate[][];
-  onPosterStyleChange?: (next: TelegramPosterStyle) => void;
-}
+export type { UseTelegramStudioDraftStateParams } from './draft-state/types';
 
 export function useTelegramStudioDraftState(params: UseTelegramStudioDraftStateParams) {
   const {
@@ -47,79 +27,45 @@ export function useTelegramStudioDraftState(params: UseTelegramStudioDraftStateP
     defaultButtons,
     onPosterStyleChange,
   } = params;
-  const scenarios = TELEGRAM_EVENT_SCENARIOS[event];
 
-  const initialDraft = useMemo(
-    () =>
-      buildInitialDraft({
+  const isCompactStudio = useMediaQuery('(max-width: 1023px)');
+  const [state, dispatch] = useReducer(telegramStudioDraftReducer, undefined, () =>
+    createInitialDraftState(params, isCompactStudio)
+  );
+  const [varMenuContainer, setVarMenuContainer] = useState<HTMLDivElement | null>(null);
+  const { addButtonRowForEvent, ...setters } = useMemo(() => createDraftStateSetters(dispatch), []);
+
+  useEffect(() => {
+    dispatch({
+      type: 'set_poster_style',
+      posterStyle: resolvePosterStyle(telegramConfig.emby_poster_style),
+    });
+  }, [telegramConfig.emby_poster_style]);
+
+  useEffect(() => {
+    if (open && isCompactStudio && state.viewMode === 'split') {
+      setters.setViewMode('code');
+    }
+  }, [isCompactStudio, open, setters, state.viewMode]);
+
+  useEffect(() => {
+    if (!open) return;
+    dispatch({
+      type: 'reset_for_open',
+      params: {
+        open,
         event,
         eventLabel,
+        initialTab,
+        telegramConfig,
         editingTemplate,
         startBlank,
         defaultStd,
         defaultRich,
         defaultButtons,
-        telegramConfig,
-      }),
-    // Only used to seed initial state on mount; open effect handles re-opening.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
-  );
-
-  const isCompactStudio = useMediaQuery('(max-width: 1023px)');
-  const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
-  const [lastCodeTab, setLastCodeTab] = useState<'standard' | 'rich'>(initialTab);
-  const [viewMode, setViewMode] = useState<StudioViewMode>(() =>
-    isCompactStudio ? 'code' : 'split'
-  );
-  const [scenarioKey, setScenarioKey] = useState(scenarios[0]?.key ?? 'single');
-  const [stdDraft, setStdDraft] = useState(initialDraft.stdDraft);
-  const [richDraft, setRichDraft] = useState(initialDraft.richDraft);
-  const [buttonsDraft, setButtonsDraft] = useState(initialDraft.buttonsDraft);
-  const [posterStyleDraft, setPosterStyleDraft] = useState(initialDraft.posterStyleDraft);
-  const [templateName, setTemplateName] = useState(initialDraft.templateName);
-  const [showSaveAsBar, setShowSaveAsBar] = useState(initialDraft.showSaveAsBar);
-  const [detachedNew, setDetachedNew] = useState(false);
-  const [baselineSnapshot, setBaselineSnapshot] = useState<StudioDraftSnapshot>(() =>
-    toDraftSnapshot(initialDraft)
-  );
-  const [showVarMenu, setShowVarMenu] = useState(false);
-  const [varMenuContainer, setVarMenuContainer] = useState<HTMLDivElement | null>(null);
-  const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
-
-  useEffect(() => {
-    setPosterStyleDraft(telegramConfig.emby_poster_style === 'poster' ? 'poster' : 'backdrop');
-  }, [telegramConfig.emby_poster_style]);
-
-  useEffect(() => {
-    if (open && isCompactStudio && viewMode === 'split') setViewMode('code');
-  }, [isCompactStudio, open, viewMode]);
-
-  useEffect(() => {
-    if (!open) return;
-    const seeded = buildInitialDraft({
-      event,
-      eventLabel,
-      editingTemplate,
-      startBlank,
-      defaultStd,
-      defaultRich,
-      defaultButtons,
-      telegramConfig,
+        onPosterStyleChange,
+      },
     });
-    setActiveTab(initialTab);
-    setLastCodeTab(initialTab);
-    setDetachedNew(false);
-    setScenarioKey(TELEGRAM_EVENT_SCENARIOS[event][0]?.key ?? 'single');
-    setStdDraft(seeded.stdDraft);
-    setRichDraft(seeded.richDraft);
-    setButtonsDraft(seeded.buttonsDraft);
-    setPosterStyleDraft(seeded.posterStyleDraft);
-    setTemplateName(seeded.templateName);
-    setShowSaveAsBar(seeded.showSaveAsBar);
-    setBaselineSnapshot(toDraftSnapshot(seeded));
-    setShowVarMenu(false);
-    setShowSyntaxHelp(false);
     // Intentionally excludes telegramConfig.emby_poster_style so poster toggles do not reset drafts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -137,82 +83,46 @@ export function useTelegramStudioDraftState(params: UseTelegramStudioDraftStateP
     telegramConfig.custom_inline_buttons,
   ]);
 
-  const previewCodeTab: 'standard' | 'rich' = activeTab === 'buttons' ? lastCodeTab : activeTab;
-  const currentCode = previewCodeTab === 'rich' ? richDraft : stdDraft;
+  const previewCodeTab: 'standard' | 'rich' =
+    state.activeTab === 'buttons' ? state.lastCodeTab : state.activeTab;
+  const currentCode = previewCodeTab === 'rich' ? state.richDraft : state.stdDraft;
   const setCurrentCode = useCallback(
-    (next: string) => (previewCodeTab === 'rich' ? setRichDraft(next) : setStdDraft(next)),
-    [previewCodeTab]
+    (next: string) =>
+      previewCodeTab === 'rich' ? setters.setRichDraft(next) : setters.setStdDraft(next),
+    [previewCodeTab, setters]
   );
 
-  const handleSelectTab = (tab: StudioTab) => {
-    setActiveTab(tab);
-    if (tab === 'standard' || tab === 'rich') setLastCodeTab(tab);
-  };
+  const handlePosterStyleSwitch = useCallback(
+    (next: TelegramPosterStyle) => {
+      dispatch({ type: 'set_poster_style', posterStyle: next });
+      onPosterStyleChange?.(next);
+    },
+    [onPosterStyleChange]
+  );
 
-  const handlePosterStyleSwitch = (next: TelegramPosterStyle) => {
-    setPosterStyleDraft(next);
-    onPosterStyleChange?.(next);
-  };
-
-  const currentSnapshot = toDraftSnapshot({
-    stdDraft,
-    richDraft,
-    buttonsDraft,
-    templateName,
-    detachedNew,
-  });
-  const markClean = () => setBaselineSnapshot(currentSnapshot);
-
-  const isDirty =
-    open &&
-    (Object.keys(currentSnapshot) as Array<keyof typeof currentSnapshot>).some(
-      (k) => currentSnapshot[k] !== baselineSnapshot[k]
-    );
+  const isDirty = isDraftStateDirty(open, getCurrentDraftSnapshot(state), state.baselineSnapshot);
 
   return {
-    activeTab,
-    setActiveTab,
-    setLastCodeTab,
+    activeTab: state.activeTab,
     previewCodeTab,
-    viewMode,
-    setViewMode,
-    scenarioKey,
-    setScenarioKey,
-    stdDraft,
-    setStdDraft,
-    richDraft,
-    setRichDraft,
+    viewMode: state.viewMode,
+    scenarioKey: state.scenarioKey,
+    stdDraft: state.stdDraft,
+    richDraft: state.richDraft,
     currentCode,
     setCurrentCode,
-    buttonsDraft,
-    setButtonsDraft,
-    posterStyleDraft,
-    templateName,
-    setTemplateName,
-    showSaveAsBar,
-    setShowSaveAsBar,
-    detachedNew,
-    setDetachedNew,
-    showVarMenu,
-    setShowVarMenu,
+    buttonsDraft: state.buttonsDraft,
+    posterStyleDraft: state.posterStyleDraft,
+    templateName: state.templateName,
+    showSaveAsBar: state.showSaveAsBar,
+    detachedNew: state.detachedNew,
+    showVarMenu: state.showVarMenu,
     varMenuContainer,
     setVarMenuContainer,
-    showSyntaxHelp,
-    setShowSyntaxHelp,
+    showSyntaxHelp: state.showSyntaxHelp,
     isDirty,
-    markClean,
-    handleSelectTab,
     handlePosterStyleSwitch,
-    addButtonRow: () => setButtonsDraft((prev) => appendButtonRow(prev, event)),
-    addButtonInRow: (rowIdx: number) => setButtonsDraft((prev) => appendButtonInRow(prev, rowIdx)),
-    updateButtonField: (
-      rowIdx: number,
-      btnIdx: number,
-      patch: Partial<TelegramInlineButtonTemplate>
-    ) => setButtonsDraft((prev) => patchButtonField(prev, rowIdx, btnIdx, patch)),
-    removeButton: (rowIdx: number, btnIdx: number) =>
-      setButtonsDraft((prev) => deleteButtonAt(prev, rowIdx, btnIdx)),
-    removeButtonRow: (rowIdx: number) =>
-      setButtonsDraft((prev) => prev.filter((_, r) => r !== rowIdx)),
+    addButtonRow: () => addButtonRowForEvent(event),
+    ...setters,
   };
 }
