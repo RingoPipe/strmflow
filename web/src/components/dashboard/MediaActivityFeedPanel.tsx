@@ -1,0 +1,72 @@
+import { ArrowRight } from 'lucide-react';
+import type { MediaActivityRecord } from '../../types/dashboard';
+import { Skeleton } from '../ui/Status';
+import { MediaActivityRow } from './MediaActivityRow';
+import { MAX_ACTIVITY_FEED_ITEMS, type ActivityFeedKind } from './mediaActivityHelpers';
+
+interface MediaActivityFeedPanelProps {
+  title: string;
+  actionLabel: string;
+  emptyLabel: string;
+  kind: ActivityFeedKind;
+  records: MediaActivityRecord[] | undefined;
+  isLoading: boolean;
+  onNavigateRecords: () => void;
+}
+
+export function MediaActivityFeedPanel({
+  title,
+  actionLabel,
+  emptyLabel,
+  kind,
+  records,
+  isLoading,
+  onNavigateRecords,
+}: MediaActivityFeedPanelProps) {
+  return (
+    <section className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink-primary">
+            {title}
+          </h2>
+          <span className="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums">
+            {records?.length ?? 0}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onNavigateRecords}
+          className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs font-medium text-ink-secondary hover:text-ink-primary transition-colors"
+        >
+          <span>{actionLabel}</span>
+          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
+        <div className="inset-divider-list max-h-[420px] overflow-y-auto sf-no-scrollbar overscroll-y-contain">
+          {isLoading ? (
+            <div className="p-4 space-y-3">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="flex items-center gap-3.5">
+                  <Skeleton className="h-10 w-8 rounded-[6px] shrink-0" />
+                  <div className="flex-1 space-y-2">
+                    <Skeleton className="h-3.5 w-2/3" />
+                    <Skeleton className="h-3 w-1/2" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : !records?.length ? (
+            <div className="py-10 text-center text-sm text-ink-muted">{emptyLabel}</div>
+          ) : (
+            records
+              .slice(0, MAX_ACTIVITY_FEED_ITEMS)
+              .map((rec) => <MediaActivityRow key={rec.id} rec={rec} kind={kind} />)
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
