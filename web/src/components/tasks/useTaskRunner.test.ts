@@ -86,11 +86,11 @@ describe('useTaskRunner', () => {
 
     await waitFor(() => {
       expect(statusCalls).toBe(2);
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'remote quota exceeded' })
+      );
+      expect(result.current.runningLabel).toBe('');
     });
-    expect(getToasts()).toContainEqual(
-      expect.objectContaining({ type: 'error', text: 'remote quota exceeded' })
-    );
-    expect(result.current.runningLabel).toBe('');
   });
 
   it('cleans up tracked run state when polling getTaskRunStatus rejects', async () => {
