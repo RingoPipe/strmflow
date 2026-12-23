@@ -294,4 +294,39 @@ describe('saCleanupHelpers', () => {
     expect(matchCleanupActiveJob([provisionCleanup, directCleanup], false)).toEqual(directCleanup);
     expect(matchCleanupActiveJob([provisionCleanup], false)).toBeUndefined();
   });
+
+  it('populates enabled drive, domain org group, and GCP fields in pool cleanup payloads', () => {
+    expect(
+      buildPoolCleanupRequest({
+        dryRun: false,
+        poolId: 'pool-2',
+        revokeDrive: true,
+        driveAdminId: 'acc-drive',
+        selectedDriveIds: ['d-1', 'd-2'],
+        groupEmail: '  sa-group@example.com  ',
+        isFreeGroupEmailInput: false,
+        removeOrgMembers: true,
+        deleteOrgGroup: true,
+        orgGroupAdminId: 'acc-org',
+        deleteGcpSas: true,
+        gcpAccountId: 'acc-gcp',
+        deleteLocalSas: false,
+        deletePool: false,
+      })
+    ).toEqual({
+      dry_run: false,
+      pool_id: 'pool-2',
+      revoke_drive_permissions: true,
+      drive_admin_account_id: 'acc-drive',
+      drive_ids: ['d-1', 'd-2'],
+      group_email: 'sa-group@example.com',
+      remove_from_org_group: true,
+      delete_org_group: true,
+      org_group_account_id: 'acc-org',
+      delete_gcp_sas: true,
+      gcp_account_id: 'acc-gcp',
+      delete_local_sas: false,
+      delete_pool: false,
+    });
+  });
 });
