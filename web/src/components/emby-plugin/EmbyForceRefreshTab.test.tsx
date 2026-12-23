@@ -40,6 +40,7 @@ function buildTabProps(overrides: FlatTabOverrides = {}) {
     onChangeServerId: overrides.onChangeServerId ?? vi.fn(),
     onChangePath: overrides.onChangePath ?? vi.fn(),
     onChangeRefreshMode: overrides.onChangeRefreshMode ?? vi.fn(),
+    onChangeCloudMetaSync: overrides.onChangeCloudMetaSync ?? vi.fn(),
     onChangeReplaceAllMeta: overrides.onChangeReplaceAllMeta ?? vi.fn(),
     onChangeReplaceAllImages: overrides.onChangeReplaceAllImages ?? vi.fn(),
     onChangeSyncExternalSubtitles: overrides.onChangeSyncExternalSubtitles ?? vi.fn(),
@@ -51,6 +52,10 @@ function buildTabProps(overrides: FlatTabOverrides = {}) {
     forcePath: overrides.forcePath ?? '',
     forcePathError: overrides.forcePathError,
     refreshMode: overrides.refreshMode ?? 'scan_files',
+    cloudMetaSync: overrides.cloudMetaSync ?? 'none',
+    inspectResult: overrides.inspectResult ?? null,
+    inspectLoading: overrides.inspectLoading ?? false,
+    inspectError: overrides.inspectError ?? '',
     replaceAllMeta: overrides.replaceAllMeta ?? false,
     replaceAllImages: overrides.replaceAllImages ?? false,
     syncExternalSubtitles: overrides.syncExternalSubtitles ?? false,
@@ -215,5 +220,58 @@ describe('EmbyForceRefreshTab', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('renders cloud metadata inspect banner, pre-pull selector, and overwrite conflict warning', async () => {
+    const user = userEvent.setup();
+    const onChangeCloudMetaSync = vi.fn();
+    const { rerenderWith } = renderTab({
+      forcePath: '/E/Anime/ShowA',
+      inspectLoading: true,
+    });
+    expect(screen.getByText('正在探测网盘与本地元数据状态...')).toBeInTheDocument();
+
+    rerenderWith({
+      forcePath: '/E/Anime/ShowA',
+      inspectError: '索引不可用',
+    });
+    expect(screen.getByText('元数据状态探测失败：索引不可用')).toBeInTheDocument();
+
+    rerenderWith({
+      forcePath: '/E/Anime/ShowA',
+      cloudMetaSync: 'missing_only',
+      refreshMode: 'refresh_metadata',
+      replaceAllImages: true,
+      onChangeCloudMetaSync,
+      inspectResult: {
+        resolved_path: '/E/Anime/ShowA',
+        matched_task: {
+          task_id: 't1',
+          task_name: 'Anime',
+          drive_id: 'drv1',
+          drive_name: 'gdshare',
+          cloud_dir_path: '/gdshare/Anime/ShowA',
+          local_dir_path: '/E/Anime/ShowA',
+          conflict_policy: 'NewerWins',
+          download_missing_meta: true,
+        },
+        cloud_meta_count: 6,
+        missing_local_count: 2,
+        diff_local_count: 1,
+        synced_identical_count: 2,
+        oversized_count: 1,
+        sample_missing_names: ['banner.jpg', 'clearart.png'],
+        sample_diff_names: ['poster.jpg'],
+        can_pull_cloud_meta: true,
+      },
+    });
+
+    expect(screen.getByText(/关联任务「Anime」/)).toBeInTheDocument();
+    expect(screen.getByText(/缺失样例：banner.jpg、clearart.png/)).toBeInTheDocument();
+    expect(screen.getByText(/差异样例：poster.jpg/)).toBeInTheDocument();
+    expect(screen.getByText(/可能会再次覆盖刚拉取的本地文件/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /拉取并覆盖/ }));
+    expect(onChangeCloudMetaSync).toHaveBeenCalledWith('overwrite');
   });
 });

@@ -1,9 +1,30 @@
 use super::normalize::{join_strm_target, normalize_match_path, strip_normalized_prefix};
+use super::ManualEmbyTaskBinding;
 use crate::engine::SyncCoordinator;
 use crate::models::{StrmMode, SyncTask, TaskFolderMapping};
 use crate::strm::CloudUrlCodec;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) fn build_binding(
+    task: &SyncTask,
+    drive_name: &str,
+    mapping: &TaskFolderMapping,
+    strm_root: PathBuf,
+    rel: &str,
+) -> ManualEmbyTaskBinding {
+    let monitor_prefix =
+        SyncCoordinator::normalize_monitor_prefix(drive_name.trim(), mapping.cloud_path.trim());
+    let mount_root = SyncCoordinator::resolve_mapping_mount_root(task, drive_name.trim(), mapping);
+    ManualEmbyTaskBinding {
+        task_id: task.id.clone(),
+        drive_id: task.drive_id.clone(),
+        strm_root,
+        mount_root,
+        monitor_prefix,
+        rel_path: rel.trim_matches(['/', '\\']).replace('\\', "/"),
+    }
+}
 
 fn collect_cloud_prefixes_for_mapping(
     drive_name: &str,
@@ -45,8 +66,8 @@ pub(super) fn resolve_cloud_url_to_strm(
     raw_url: &str,
     tasks: &[SyncTask],
     drive_names: &HashMap<&str, &str>,
-) -> Option<String> {
-    let mut best: Option<(usize, bool, String)> = None;
+) -> Option<(String, ManualEmbyTaskBinding)> {
+    let mut best: Option<(usize, bool, String, ManualEmbyTaskBinding)> = None;
     for task in tasks {
         if task.strm_mode != StrmMode::Cloud || task.strm_output_dir.trim().is_empty() {
             continue;
@@ -74,7 +95,7 @@ pub(super) fn resolve_cloud_url_to_strm(
             .get(task.drive_id.as_str())
             .copied()
             .unwrap_or("");
-        let mut best_mapping: Option<(usize, String)> = None;
+        let mut best_mapping: Option<(usize, String, ManualEmbyTaskBinding)> = None;
         for mapping in task.effective_mappings() {
             let strm_root = SyncCoordinator::resolve_mapping_strm_root(
                 Path::new(task.strm_output_dir.trim()),
@@ -87,7 +108,7 @@ pub(super) fn resolve_cloud_url_to_strm(
                         let score = prefix.len();
                         if best_mapping
                             .as_ref()
-                            .is_none_or(|(best_score, _)| score > *best_score)
+                            .is_none_or(|(best_score, _, _)| score > *best_score)
                         {
                             let target = join_strm_target(
                                 &strm_root,
@@ -95,34 +116,36 @@ pub(super) fn resolve_cloud_url_to_strm(
                                 rel,
                                 &task.strm_exts,
                             );
-                            best_mapping = Some((score, target));
+                            let binding =
+                                build_binding(task, drive_name, &mapping, strm_root.clone(), rel);
+                            best_mapping = Some((score, target, binding));
                         }
                     }
                 }
             }
         }
-        if let Some((_, target)) = best_mapping {
+        if let Some((_, target, binding)) = best_mapping {
             let score = codec.base_url.len() + codec.intermediate_prefix.len();
             let replace = match &best {
                 None => true,
-                Some((best_score, best_enabled, _)) => {
+                Some((best_score, best_enabled, _, _)) => {
                     score > *best_score || (score == *best_score && task.enabled && !*best_enabled)
                 }
             };
             if replace {
-                best = Some((score, task.enabled, target));
+                best = Some((score, task.enabled, target, binding));
             }
         }
     }
-    best.map(|(_, _, target)| target)
+    best.map(|(_, _, target, binding)| (target, binding))
 }
 
 pub(super) fn match_manual_emby_mount_path(
     norm_input: &str,
     tasks: &[SyncTask],
     drive_names: &HashMap<&str, &str>,
-) -> Option<String> {
-    let mut best_mount: Option<(usize, bool, String)> = None;
+) -> Option<(String, ManualEmbyTaskBinding)> {
+    let mut best_mount: Option<(usize, bool, String, ManualEmbyTaskBinding)> = None;
     for task in tasks {
         if task.strm_output_dir.trim().is_empty() {
             continue;
@@ -150,30 +173,29 @@ pub(super) fn match_manual_emby_mount_path(
                 let score = norm_mount.len();
                 let replace = match &best_mount {
                     None => true,
-                    Some((best_score, best_enabled, _)) => {
+                    Some((best_score, best_enabled, _, _)) => {
                         score > *best_score
                             || (score == *best_score && task.enabled && !*best_enabled)
                     }
                 };
                 if replace {
-                    best_mount = Some((
-                        score,
-                        task.enabled,
-                        join_strm_target(&strm_root, &task.strm_output_dir, rel, &task.strm_exts),
-                    ));
+                    let target =
+                        join_strm_target(&strm_root, &task.strm_output_dir, rel, &task.strm_exts);
+                    let binding = build_binding(task, drive_name, &mapping, strm_root, rel);
+                    best_mount = Some((score, task.enabled, target, binding));
                 }
             }
         }
     }
-    best_mount.map(|(_, _, target)| target)
+    best_mount.map(|(_, _, target, binding)| (target, binding))
 }
 
 pub(super) fn match_manual_emby_cloud_path(
     norm_input: &str,
     tasks: &[SyncTask],
     drive_names: &HashMap<&str, &str>,
-) -> Option<String> {
-    let mut best_cloud: Option<(usize, bool, String)> = None;
+) -> Option<(String, ManualEmbyTaskBinding)> {
+    let mut best_cloud: Option<(usize, bool, String, ManualEmbyTaskBinding)> = None;
     for task in tasks {
         if task.strm_output_dir.trim().is_empty() {
             continue;
@@ -192,26 +214,25 @@ pub(super) fn match_manual_emby_cloud_path(
                     let score = prefix.len();
                     let replace = match &best_cloud {
                         None => true,
-                        Some((best_score, best_enabled, _)) => {
+                        Some((best_score, best_enabled, _, _)) => {
                             score > *best_score
                                 || (score == *best_score && task.enabled && !*best_enabled)
                         }
                     };
                     if replace {
-                        best_cloud = Some((
-                            score,
-                            task.enabled,
-                            join_strm_target(
-                                &strm_root,
-                                &task.strm_output_dir,
-                                rel,
-                                &task.strm_exts,
-                            ),
-                        ));
+                        let target = join_strm_target(
+                            &strm_root,
+                            &task.strm_output_dir,
+                            rel,
+                            &task.strm_exts,
+                        );
+                        let binding =
+                            build_binding(task, drive_name, &mapping, strm_root.clone(), rel);
+                        best_cloud = Some((score, task.enabled, target, binding));
                     }
                 }
             }
         }
     }
-    best_cloud.map(|(_, _, target)| target)
+    best_cloud.map(|(_, _, target, binding)| (target, binding))
 }

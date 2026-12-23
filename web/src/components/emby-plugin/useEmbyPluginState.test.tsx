@@ -178,8 +178,30 @@ describe('useEmbyPluginState', () => {
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
 
     installFetchRouter({
+      'POST /api/emby/force-refresh/inspect': () => ({
+        resolved_path: '/mnt/strm/Movies',
+        matched_task: {
+          task_id: 't1',
+          task_name: 'Movies',
+          drive_id: 'drv-1',
+          drive_name: 'gd',
+          cloud_dir_path: '/gd/Movies',
+          local_dir_path: '/mnt/strm/Movies',
+          conflict_policy: 'KeepLocal',
+          download_missing_meta: true,
+        },
+        cloud_meta_count: 3,
+        missing_local_count: 1,
+        diff_local_count: 1,
+        synced_identical_count: 1,
+        oversized_count: 0,
+        sample_missing_names: ['banner.jpg'],
+        sample_diff_names: ['poster.jpg'],
+        can_pull_cloud_meta: true,
+      }),
       'POST /api/emby/force-refresh': () => ({
         results: ['[OK] refreshed /mnt/strm/Movies'],
+        meta_downloaded: 1,
       }),
     });
 
@@ -268,9 +290,10 @@ describe('useEmbyPluginState', () => {
       })
     );
 
-    // Switching to refresh_metadata passes replace flags verbatim
+    // Switching to refresh_metadata passes replace flags and cloud_meta_sync verbatim
     forceSpy.mockClear();
     act(() => {
+      result.current.setCloudMetaSync('missing_only');
       result.current.setRefreshMode('refresh_metadata');
       result.current.setReplaceAllMeta(true);
       result.current.setReplaceAllImages(true);
@@ -281,6 +304,7 @@ describe('useEmbyPluginState', () => {
     expect(forceSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         refresh_mode: 'refresh_metadata',
+        cloud_meta_sync: 'missing_only',
         replace_all_metadata: true,
         replace_all_images: true,
       })
@@ -665,6 +689,19 @@ describe('useEmbyPluginState', () => {
     const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
 
     installFetchRouter({
+      'POST /api/emby/force-refresh/inspect': () => ({
+        resolved_path: '/mnt/strm/Movies',
+        matched_task: null,
+        cloud_meta_count: 0,
+        missing_local_count: 0,
+        diff_local_count: 0,
+        synced_identical_count: 0,
+        oversized_count: 0,
+        sample_missing_names: [],
+        sample_diff_names: [],
+        can_pull_cloud_meta: false,
+        reason: '未匹配到关联的网盘同步任务（仅可执行 Emby 刷新）',
+      }),
       'POST /api/emby/force-refresh': () => ({
         results: [
           'Emby [Emby OK] 深度刷新成功 ItemId=[ep-1]',

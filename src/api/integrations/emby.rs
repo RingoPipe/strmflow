@@ -1,3 +1,7 @@
+use super::emby_meta::{
+    inspect_manual_emby_metadata, pull_manual_emby_metadata, CloudMetaSyncPolicy,
+    EmbyForceRefreshInspectResp,
+};
 use super::emby_path::{is_http_url, resolve_manual_emby_refresh_path};
 use crate::api::config::target_origin_matches;
 use crate::api::{bad_request_err, default_true_fn, internal_err, ApiResult, ApiState};
@@ -41,11 +45,41 @@ pub(super) async fn test_emby_connection(
 }
 
 #[derive(Deserialize)]
+pub(super) struct EmbyForceRefreshInspectReq {
+    pub target_path: String,
+}
+
+pub(super) async fn emby_force_refresh_inspect(
+    State(st): State<ApiState>,
+    Json(req): Json<EmbyForceRefreshInspectReq>,
+) -> ApiResult<EmbyForceRefreshInspectResp> {
+    let raw_input = req.target_path.trim();
+    if raw_input.is_empty() {
+        return Err(bad_request_err(anyhow::anyhow!("请填写刷新路径")));
+    }
+    let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
+    let drives = st.coord.db.list_drives().await.unwrap_or_default();
+    let resolved = resolve_manual_emby_refresh_path(raw_input, &tasks, &drives);
+    if is_http_url(&resolved.effective_path) && resolved.rewritten_from.is_none() {
+        return Err(bad_request_err(anyhow::anyhow!(
+            "无法将云端直链 URL 匹配到已配置的 Cloud STRM 任务，请检查任务的云端 Base URL、协议类型和附加路径配置: {}",
+            resolved.effective_path
+        )));
+    }
+    let inspect = inspect_manual_emby_metadata(&st.coord, &resolved, &tasks, &drives)
+        .await
+        .map_err(bad_request_err)?;
+    Ok(Json(inspect))
+}
+
+#[derive(Deserialize)]
 pub(super) struct EmbyForceRefreshReq {
     pub server_id: Option<String>,
     pub target_path: String,
     #[serde(default)]
     pub refresh_mode: Option<EmbyManualRefreshMode>,
+    #[serde(default)]
+    pub cloud_meta_sync: CloudMetaSyncPolicy,
     #[serde(default)]
     pub replace_all_metadata: bool,
     #[serde(default = "default_true_fn")]
@@ -79,6 +113,39 @@ pub(super) async fn emby_force_refresh(
             resolved.effective_path
         )));
     }
+
+    let mut pre_msgs: Vec<String> = Vec::new();
+    let mut pre_failed_count = 0usize;
+    let mut meta_downloaded = 0usize;
+    if req.cloud_meta_sync != CloudMetaSyncPolicy::None {
+        let pull_summary =
+            pull_manual_emby_metadata(&st.coord, &resolved, &tasks, &drives, req.cloud_meta_sync)
+                .await
+                .map_err(bad_request_err)?;
+        meta_downloaded = pull_summary.downloaded;
+        pre_failed_count = pull_summary.failed;
+        for err_msg in &pull_summary.errors {
+            st.coord
+                .emit_log("WARN", "EmbyForceRefresh", err_msg.clone());
+        }
+        for msg in &pull_summary.messages {
+            let level = if pull_summary.failed > 0 {
+                "WARN"
+            } else {
+                "SUCCESS"
+            };
+            st.coord.emit_log(level, "EmbyForceRefresh", msg.clone());
+        }
+        if pull_summary.downloaded == 0 && pull_summary.failed > 0 {
+            return Err(bad_request_err(anyhow::anyhow!(
+                "{}",
+                pull_summary.errors.join("；")
+            )));
+        }
+        pre_msgs.extend(pull_summary.messages);
+        pre_msgs.extend(pull_summary.errors);
+    }
+
     let report = st
         .coord
         .dispatcher
@@ -96,27 +163,29 @@ pub(super) async fn emby_force_refresh(
         )
         .await
         .map_err(bad_request_err)?;
-    let mut msgs = Vec::with_capacity(report.entries.len() + 1);
-    for entry in &report.entries {
-        let level = if entry.failed { "WARN" } else { "SUCCESS" };
-        st.coord
-            .emit_log(level, "EmbyForceRefresh", entry.message.clone());
-        msgs.push(entry.message.clone());
-    }
+    let mut msgs = Vec::with_capacity(report.entries.len() + pre_msgs.len() + 1);
     if let Some(source_kind) = resolved.rewritten_from {
         let note = format!(
             "路径自动换算（{}）: {} -> {}",
             source_kind, raw_input, resolved.effective_path
         );
         st.coord.emit_log("INFO", "EmbyForceRefresh", note.clone());
-        msgs.insert(0, note);
+        msgs.push(note);
     }
-    let failed_count = report.failed_count;
+    msgs.extend(pre_msgs);
+    for entry in &report.entries {
+        let level = if entry.failed { "WARN" } else { "SUCCESS" };
+        st.coord
+            .emit_log(level, "EmbyForceRefresh", entry.message.clone());
+        msgs.push(entry.message.clone());
+    }
+    let failed_count = report.failed_count + pre_failed_count;
     let partial_failure = failed_count > 0;
     Ok(Json(json!({
         "results": msgs,
         "resolved_path": resolved.effective_path,
         "rewritten_from": resolved.rewritten_from,
+        "meta_downloaded": meta_downloaded,
         "failed_count": failed_count,
         "partial_failure": partial_failure
     })))

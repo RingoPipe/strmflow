@@ -1,6 +1,7 @@
 #![warn(clippy::too_many_lines)]
 
 mod emby;
+mod emby_meta;
 mod emby_path;
 mod emby_webhook;
 mod moviepilot;
@@ -26,6 +27,10 @@ pub(super) fn router() -> Router<ApiState> {
     Router::new()
         .route("/emby/test", post(emby::test_emby_connection))
         .route("/emby/force-refresh", post(emby::emby_force_refresh))
+        .route(
+            "/emby/force-refresh/inspect",
+            post(emby::emby_force_refresh_inspect),
+        )
         .route(
             "/moviepilot/test",
             post(moviepilot::test_moviepilot_connection),

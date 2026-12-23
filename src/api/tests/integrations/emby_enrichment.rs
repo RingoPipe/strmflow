@@ -276,6 +276,397 @@ async fn test_emby_force_refresh_rejects_empty_subtitles_only_mode() {
 }
 
 #[tokio::test]
+async fn test_emby_force_refresh_inspect_and_pre_pull_keeps_sync_state_consistent() {
+    use crate::metadata::{
+        compute_file_md5, evaluate_cloud_alive_metadata, AliveMetaDecision, CloudAliveMetaInput,
+    };
+    use crate::models::{
+        CloudNode, DriveRecord, GoogleAccount, GoogleAuthType, MetaConflictPolicy,
+        MetaDownloadSource, MetaLocalOnlyPolicy, SyncTask,
+    };
+    use axum::extract::State as AxumState;
+    use axum::http::Uri;
+    use axum::routing::{get, post};
+    use tokio::sync::Mutex;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_root = tmp.path().join("strm").join("Anime");
+    let mount_root = tmp.path().join("mount").join("Anime");
+    let show_strm = strm_root.join("ShowA");
+    let show_mount = mount_root.join("ShowA");
+    std::fs::create_dir_all(&show_strm).unwrap();
+    std::fs::create_dir_all(&show_mount).unwrap();
+
+    let nfo_bytes = b"<tvshow><title>ShowA</title></tvshow>";
+    let cloud_poster_bytes = b"cloud-poster-v2-bytes";
+    let local_poster_bytes = b"emby-scraped-poster-v1";
+    let cloud_banner_bytes = b"cloud-banner-bytes";
+
+    std::fs::write(show_mount.join("tvshow.nfo"), nfo_bytes).unwrap();
+    std::fs::write(show_mount.join("poster.jpg"), cloud_poster_bytes).unwrap();
+    std::fs::write(show_mount.join("banner.jpg"), cloud_banner_bytes).unwrap();
+
+    // Local has identical tvshow.nfo, different poster.jpg, and is missing banner.jpg.
+    std::fs::write(show_strm.join("tvshow.nfo"), nfo_bytes).unwrap();
+    std::fs::write(show_strm.join("poster.jpg"), local_poster_bytes).unwrap();
+
+    let nfo_md5 = compute_file_md5(&show_mount.join("tvshow.nfo")).unwrap();
+    let poster_md5 = compute_file_md5(&show_mount.join("poster.jpg")).unwrap();
+    let banner_md5 = compute_file_md5(&show_mount.join("banner.jpg")).unwrap();
+
+    let refresh_queries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mock_emby = Router::new()
+        .route(
+            "/emby/Items",
+            get(|| async { Json(json!({ "Items": [{ "Id": "show-a" }] })) }),
+        )
+        .route(
+            "/emby/Items/:id/Refresh",
+            post(
+                |AxumState(queries): AxumState<Arc<Mutex<Vec<String>>>>, uri: Uri| async move {
+                    queries
+                        .lock()
+                        .await
+                        .push(uri.query().unwrap_or_default().to_string());
+                    StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .with_state(Arc::clone(&refresh_queries));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let emby_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_emby).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-local".into(),
+        name: "LocalEmby".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    });
+
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let state = build_test_api_state(&data_dir, &cfg);
+    let token = state.coord.db.load_config().unwrap().auth.api_token;
+
+    let acc = GoogleAccount {
+        id: "acc-1".into(),
+        name: "Acc1".into(),
+        email: "acc1@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        oauth_scopes: String::new(),
+        created_at: chrono::Utc::now(),
+    };
+    state.coord.db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv-anime".into(),
+        account_id: "acc-1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "gdshare".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 6,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    state.coord.db.upsert_drive(&drive).await.unwrap();
+
+    let task = SyncTask {
+        id: "task-anime".into(),
+        name: "AnimeTask".into(),
+        enabled: true,
+        drive_id: "drv-anime".into(),
+        cloud_monitor_path: "/gdshare/Anime".into(),
+        local_mount_root: mount_root.to_string_lossy().to_string(),
+        strm_output_dir: strm_root.to_string_lossy().to_string(),
+        meta_download_source: MetaDownloadSource::LocalMount,
+        meta_exts: ".nfo;.jpg;.png".into(),
+        max_meta_size_mb: 1,
+        conflict_policy: MetaConflictPolicy::NewerWins,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        ..Default::default()
+    };
+    state.coord.db.upsert_task(&task).await.unwrap();
+
+    let nodes = vec![
+        CloudNode {
+            id: "drv-anime".into(),
+            drive_id: "drv-anime".into(),
+            parent_id: String::new(),
+            name: "gdshare".into(),
+            is_dir: true,
+            size: 0,
+            mime_type: "application/vnd.google-apps.folder".into(),
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        },
+        CloudNode {
+            id: "dir-anime".into(),
+            drive_id: "drv-anime".into(),
+            parent_id: "drv-anime".into(),
+            name: "Anime".into(),
+            is_dir: true,
+            size: 0,
+            mime_type: "application/vnd.google-apps.folder".into(),
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        },
+        CloudNode {
+            id: "dir-show-a".into(),
+            drive_id: "drv-anime".into(),
+            parent_id: "dir-anime".into(),
+            name: "ShowA".into(),
+            is_dir: true,
+            size: 0,
+            mime_type: "application/vnd.google-apps.folder".into(),
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        },
+        CloudNode {
+            id: "meta-nfo".into(),
+            drive_id: "drv-anime".into(),
+            parent_id: "dir-show-a".into(),
+            name: "tvshow.nfo".into(),
+            is_dir: false,
+            size: nfo_bytes.len() as i64,
+            mime_type: "application/xml".into(),
+            md5_checksum: nfo_md5,
+            modified_time: 1000,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        },
+        CloudNode {
+            id: "meta-poster".into(),
+            drive_id: "drv-anime".into(),
+            parent_id: "dir-show-a".into(),
+            name: "poster.jpg".into(),
+            is_dir: false,
+            size: cloud_poster_bytes.len() as i64,
+            mime_type: "image/jpeg".into(),
+            md5_checksum: poster_md5.clone(),
+            modified_time: 1000,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        },
+        CloudNode {
+            id: "meta-banner".into(),
+            drive_id: "drv-anime".into(),
+            parent_id: "dir-show-a".into(),
+            name: "banner.jpg".into(),
+            is_dir: false,
+            size: cloud_banner_bytes.len() as i64,
+            mime_type: "image/jpeg".into(),
+            md5_checksum: banner_md5.clone(),
+            modified_time: 1000,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        },
+        CloudNode {
+            id: "meta-huge".into(),
+            drive_id: "drv-anime".into(),
+            parent_id: "dir-show-a".into(),
+            name: "huge.jpg".into(),
+            is_dir: false,
+            size: 2 * 1024 * 1024,
+            mime_type: "image/jpeg".into(),
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        },
+    ];
+    state.coord.db.upsert_nodes_batch(&nodes).await.unwrap();
+
+    let app = build_router(state.clone());
+
+    // Inspect via cloud path returns exact 4-bucket counts.
+    let inspect_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/force-refresh/inspect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    json!({ "target_path": "/gdshare/Anime/ShowA" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inspect_resp.status(), StatusCode::OK);
+    let inspect_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(inspect_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inspect_json["cloud_meta_count"], 4);
+    assert_eq!(inspect_json["missing_local_count"], 1);
+    assert_eq!(inspect_json["diff_local_count"], 1);
+    assert_eq!(inspect_json["synced_identical_count"], 1);
+    assert_eq!(inspect_json["oversized_count"], 1);
+    assert_eq!(inspect_json["can_pull_cloud_meta"], true);
+    assert_eq!(inspect_json["matched_task"]["task_name"], "AnimeTask");
+
+    // missing_only pulls banner.jpg without overwriting local poster.jpg, then triggers Default scan.
+    let missing_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/force-refresh")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    json!({
+                        "target_path": show_strm.to_string_lossy(),
+                        "refresh_mode": "scan_files",
+                        "cloud_meta_sync": "missing_only",
+                        "replace_all_metadata": false,
+                        "replace_all_images": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_resp.status(), StatusCode::OK);
+    let missing_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(missing_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(missing_json["meta_downloaded"], 1);
+    assert_eq!(missing_json["partial_failure"], false);
+    assert_eq!(
+        std::fs::read(show_strm.join("banner.jpg")).unwrap(),
+        cloud_banner_bytes
+    );
+    assert_eq!(
+        std::fs::read(show_strm.join("poster.jpg")).unwrap(),
+        local_poster_bytes
+    );
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task,
+            CloudAliveMetaInput {
+                local_path: &show_strm.join("banner.jpg"),
+                cloud_size: cloud_banner_bytes.len() as i64,
+                cloud_md5: &banner_md5,
+                cloud_mtime: 1000,
+                allowed_for_upload: true,
+            },
+        ),
+        AliveMetaDecision::NoOp
+    );
+
+    // overwrite replaces diff poster.jpg while skipping already-identical tvshow.nfo & banner.jpg.
+    let overwrite_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/force-refresh")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    json!({
+                        "target_path": show_strm.to_string_lossy(),
+                        "refresh_mode": "scan_files",
+                        "cloud_meta_sync": "overwrite",
+                        "replace_all_metadata": false,
+                        "replace_all_images": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(overwrite_resp.status(), StatusCode::OK);
+    let overwrite_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(overwrite_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(overwrite_json["meta_downloaded"], 1);
+    assert_eq!(
+        std::fs::read(show_strm.join("poster.jpg")).unwrap(),
+        cloud_poster_bytes
+    );
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task,
+            CloudAliveMetaInput {
+                local_path: &show_strm.join("poster.jpg"),
+                cloud_size: cloud_poster_bytes.len() as i64,
+                cloud_md5: &poster_md5,
+                cloud_mtime: 1000,
+                allowed_for_upload: true,
+            },
+        ),
+        AliveMetaDecision::NoOp
+    );
+
+    let queries = refresh_queries.lock().await.clone();
+    assert_eq!(queries.len(), 2);
+    assert!(queries.iter().all(
+        |q| q.contains("MetadataRefreshMode=Default") && q.contains("ImageRefreshMode=Default")
+    ));
+
+    state.coord.shutdown_log_writer().await;
+    emby_handle.abort();
+}
+
+#[tokio::test]
 async fn test_emby_force_refresh_partial_failure_returns_counts_and_warn_log() {
     use axum::routing::{get, post};
     use tower::ServiceExt;

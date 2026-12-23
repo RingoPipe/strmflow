@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { EmbyServerConfig } from '../../types/config';
-import { type EmbyManualRefreshMode, integrationsApi } from '../../api/integrations';
+import {
+  type CloudMetaSyncPolicy,
+  type EmbyForceRefreshInspectResp,
+  type EmbyManualRefreshMode,
+  integrationsApi,
+} from '../../api/integrations';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
@@ -26,12 +31,54 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
     forceFieldErrors.clearField('forcePath');
   };
   const [refreshMode, setRefreshModeState] = useState<EmbyManualRefreshMode>('scan_files');
+  const [cloudMetaSync, setCloudMetaSync] = useState<CloudMetaSyncPolicy>('none');
   const [replaceAllMeta, setReplaceAllMeta] = useState(false);
   const [replaceAllImages, setReplaceAllImages] = useState(false);
   const [syncExternalSubtitles, setSyncExternalSubtitles] = useState(false);
   const [extractMissingMediaInfo, setExtractMissingMediaInfo] = useState(false);
   const [forcing, setForcing] = useState(false);
   const [forceLogs, setForceLogs] = useState<string[]>([]);
+  const [inspectResult, setInspectResult] = useState<EmbyForceRefreshInspectResp | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectError, setInspectError] = useState('');
+  const [inspectNonce, setInspectNonce] = useState(0);
+
+  const trimmedForcePath = forcePath.trim();
+
+  useEffect(() => {
+    if (!trimmedForcePath) {
+      setInspectResult(null);
+      setInspectError('');
+      setInspectLoading(false);
+      setCloudMetaSync('none');
+      return;
+    }
+    const ctrl = new AbortController();
+    setInspectLoading(true);
+    setInspectError('');
+    const timer = window.setTimeout(() => {
+      void integrationsApi
+        .inspectEmbyForceRefresh(trimmedForcePath, { signal: ctrl.signal })
+        .then((res) => {
+          if (ctrl.signal.aborted) return;
+          setInspectResult(res);
+          setInspectLoading(false);
+          if (!res.can_pull_cloud_meta) {
+            setCloudMetaSync('none');
+          }
+        })
+        .catch((e: unknown) => {
+          if (ctrl.signal.aborted) return;
+          setInspectResult(null);
+          setInspectError(getErrorMessage(e, '元数据状态探测失败'));
+          setInspectLoading(false);
+        });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [trimmedForcePath, inspectNonce]);
 
   const setRefreshMode = (next: EmbyManualRefreshMode) => {
     setRefreshModeState(next);
@@ -59,6 +106,10 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
       notify('error', '仅神医同步模式请至少开启一项神医同步开关');
       return;
     }
+    if (cloudMetaSync !== 'none' && inspectResult && !inspectResult.can_pull_cloud_meta) {
+      notify('error', inspectResult.reason || '当前路径无可拉取的网盘元数据');
+      return;
+    }
     setForcing(true);
     try {
       const isRefreshMetadata = refreshMode === 'refresh_metadata';
@@ -66,12 +117,16 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
         server_id: forceServerId || undefined,
         target_path: forcePath.trim(),
         refresh_mode: refreshMode,
+        cloud_meta_sync: cloudMetaSync,
         replace_all_metadata: isRefreshMetadata ? replaceAllMeta : false,
         replace_all_images: isRefreshMetadata ? replaceAllImages : false,
         sync_external_subtitles: syncExternalSubtitles,
         extract_missing_media_info: extractMissingMediaInfo,
       });
       setForceLogs(res.results);
+      if (cloudMetaSync !== 'none') {
+        setInspectNonce((n) => n + 1);
+      }
       if (res.partial_failure) {
         const failedCount = res.failed_count ?? 1;
         notify('error', `部分服务器刷新失败（${failedCount} 台失败），请查看下方日志`);
@@ -93,6 +148,11 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
     forcePathError: forceFieldErrors.errors.forcePath,
     refreshMode,
     setRefreshMode,
+    cloudMetaSync,
+    setCloudMetaSync,
+    inspectResult,
+    inspectLoading,
+    inspectError,
     replaceAllMeta,
     setReplaceAllMeta,
     replaceAllImages,
