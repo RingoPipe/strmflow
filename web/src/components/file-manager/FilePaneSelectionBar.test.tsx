@@ -244,4 +244,34 @@ describe('FilePaneSelectionBar', () => {
       FM_ARCHIVE_FORMATS[1].value
     );
   });
+
+  it('triggers direct download for single and multi-file selections and prefixes dock label with paneLabel', async () => {
+    const user = userEvent.setup();
+    const singleFile = [selectedEntries[0]];
+    const singleCtrl = createMockController({
+      paneLabel: '左侧面板',
+      selectedItems: singleFile,
+    });
+
+    const { rerender } = render(
+      <FilePaneProvider ctrl={singleCtrl}>
+        <FilePaneSelectionBar />
+      </FilePaneProvider>
+    );
+
+    expect(screen.getByRole('region', { name: '左侧面板已选文件批量操作' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '下载' }));
+    expect(singleCtrl.handleDownloadDirect).toHaveBeenCalledWith(singleFile);
+
+    const multiCtrl = createMockController({
+      selectedItems: selectedEntries,
+    });
+    rerender(
+      <FilePaneProvider ctrl={multiCtrl}>
+        <FilePaneSelectionBar />
+      </FilePaneProvider>
+    );
+    await user.click(screen.getByRole('button', { name: '直接下载' }));
+    expect(multiCtrl.handleDownloadDirect).toHaveBeenCalledWith(selectedEntries);
+  });
 });
