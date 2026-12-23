@@ -164,4 +164,30 @@ describe('telegramTemplateConfigMutators', () => {
     });
     expect(cleared.category_routes?.realtime_strm).toBeUndefined();
   });
+
+  it('handles undefined optional template and route maps safely', () => {
+    const bare = baseTelegramConfig({
+      custom_templates: undefined,
+      custom_rich_templates: undefined,
+      custom_inline_buttons: undefined,
+      active_template_ids: undefined,
+      category_routes: undefined,
+    });
+
+    const drafted = applyStudioDraftToConfig(bare, 'realtime_strm', {
+      standardTemplate: '<b>hi</b>',
+      richHtml: '<p>hi</p>',
+      inlineButtons: [[{ text: 'Open', url: 'https://example.com' }]],
+    });
+    expect(drafted.custom_templates?.realtime_strm).toBe('<b>hi</b>');
+
+    const reset = resetEventTemplatesInConfig(bare, 'realtime_strm');
+    expect(reset.custom_templates).toEqual({});
+    expect(reset.custom_rich_templates).toEqual({});
+    expect(reset.custom_inline_buttons).toEqual({});
+    expect(reset.active_template_ids).toEqual({});
+
+    const routed = updateCategoryRouteInConfig(bare, 'realtime_strm', { chat_id: '-1001' });
+    expect(routed.category_routes?.realtime_strm).toEqual({ chat_id: '-1001' });
+  });
 });
