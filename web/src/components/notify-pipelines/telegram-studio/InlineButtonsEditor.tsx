@@ -1,16 +1,10 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import type { TelegramInlineButtonTemplate } from '../../../types/config';
-import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
-import { btnPrimaryCls, inputCls } from '../../ui/styles';
+import { btnPrimaryCls } from '../../ui/styles';
 import type { TelegramTemplateEventKey } from '../telegramTemplateHelpers';
+import { InlineButtonRowCard } from './InlineButtonRowCard';
+import { canAddButtonRow } from './inlineButtonsEditorHelpers';
 import type { StudioViewMode } from './useTelegramTemplateStudio';
-
-const BUTTON_STYLE_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: '', label: '默认' },
-  { value: 'primary', label: '主色蓝' },
-  { value: 'success', label: '成功绿' },
-  { value: 'danger', label: '警示红' },
-];
 
 export interface InlineButtonsEditorProps {
   event: TelegramTemplateEventKey;
@@ -51,7 +45,7 @@ export function InlineButtonsEditor({
         </span>
         <button
           type="button"
-          disabled={buttonsDraft.length >= 8}
+          disabled={!canAddButtonRow(buttonsDraft.length)}
           onClick={onAddRow}
           className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-primary hover:border-border-strong disabled:opacity-45 transition-colors"
         >
@@ -85,117 +79,16 @@ export function InlineButtonsEditor({
         ) : (
           <div className="space-y-3">
             {buttonsDraft.map((row, rowIdx) => (
-              <div
+              <InlineButtonRowCard
                 key={`edit-row-${rowIdx}`}
-                className="rounded-xl border border-border-subtle bg-surface-card p-3 space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-ink-muted">
-                    第 {rowIdx + 1} 行（{row.length} / 4）
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {row.length < 4 && (
-                      <button
-                        type="button"
-                        onClick={() => onAddButtonInRow(rowIdx)}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-info hover:underline"
-                      >
-                        <Plus className="h-3 w-3" aria-hidden="true" />
-                        同行加按钮
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onRemoveRow(rowIdx)}
-                      className="inline-flex items-center gap-0.5 text-[11px] text-ink-muted hover:text-ink-danger transition-colors"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                      删行
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  {row.map((btn, btnIdx) => (
-                    <div
-                      key={`edit-btn-${rowIdx}-${btnIdx}`}
-                      className="rounded-lg border border-border-subtle/80 bg-surface-subtle/40 p-2.5 space-y-2"
-                    >
-                      <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_auto] gap-2 items-center">
-                        <input
-                          type="text"
-                          aria-label={`第 ${rowIdx + 1} 行按钮 ${btnIdx + 1} 文字`}
-                          value={btn.text}
-                          onChange={(e) => onUpdateField(rowIdx, btnIdx, { text: e.target.value })}
-                          placeholder="按钮文字（支持 Emoji）"
-                          className={`${inputCls} h-8 text-xs`}
-                        />
-                        <input
-                          type="text"
-                          aria-label={`第 ${rowIdx + 1} 行按钮 ${btnIdx + 1} 链接`}
-                          value={btn.url}
-                          onChange={(e) => onUpdateField(rowIdx, btnIdx, { url: e.target.value })}
-                          placeholder="https://... 或 {{emby_url}}"
-                          className={`${inputCls} h-8 font-mono text-xs`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => onRemoveButton(rowIdx, btnIdx)}
-                          title="删除该按钮"
-                          aria-label={`删除第 ${rowIdx + 1} 行按钮 ${btnIdx + 1}`}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border-subtle text-ink-muted hover:border-border-danger hover:text-ink-danger transition-colors"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <ToggleButtonGroup
-                          ariaLabel={`第 ${rowIdx + 1} 行按钮 ${btnIdx + 1} 配色`}
-                          className="inline-flex items-center gap-1 text-[11px]"
-                        >
-                          <span className="text-ink-muted mr-1">配色</span>
-                          {BUTTON_STYLE_OPTIONS.map((opt) => (
-                            <ToggleButton
-                              key={opt.value || 'default'}
-                              pressed={(btn.style ?? '') === opt.value}
-                              onClick={() => onUpdateField(rowIdx, btnIdx, { style: opt.value })}
-                              className={`inline-flex min-h-[24px] items-center rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                                (btn.style ?? '') === opt.value
-                                  ? 'border-border-strong bg-surface-accent text-ink-accent'
-                                  : 'border-border-subtle bg-surface-card text-ink-muted hover:text-ink-primary'
-                              }`}
-                            >
-                              {opt.label}
-                            </ToggleButton>
-                          ))}
-                        </ToggleButtonGroup>
-
-                        {event === 'emby_event' && (
-                          <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
-                            {(
-                              [
-                                { label: 'Emby 播放', token: '{{emby_url}}' },
-                                { label: 'TMDB', token: '{{tmdb_url}}' },
-                                { label: 'IMDb', token: '{{imdb_url}}' },
-                              ] as const
-                            ).map((chip) => (
-                              <button
-                                key={chip.token}
-                                type="button"
-                                onClick={() => onUpdateField(rowIdx, btnIdx, { url: chip.token })}
-                                className="inline-flex min-h-[24px] items-center rounded border border-border-subtle bg-surface-card px-1.5 py-0.5 text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
-                              >
-                                填入 {chip.label}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+                row={row}
+                rowIdx={rowIdx}
+                event={event}
+                onAddButtonInRow={onAddButtonInRow}
+                onUpdateField={onUpdateField}
+                onRemoveButton={onRemoveButton}
+                onRemoveRow={onRemoveRow}
+              />
             ))}
           </div>
         )}
