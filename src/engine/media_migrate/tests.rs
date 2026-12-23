@@ -532,3 +532,65 @@ async fn test_sweep_expired_move_stashes_cleans_disk_and_db() {
     assert!(!stash_dir.exists());
     let _unused: HashMap<String, String> = HashMap::new();
 }
+
+#[tokio::test]
+async fn test_intra_task_cross_folder_move_preserves_strm_for_incremental_engine() {
+    let tmp = TempDir::new().unwrap();
+    let coord = setup_test_coord(&tmp).await;
+    let strm_root = tmp.path().join("strm_single");
+    let inbox = strm_root.join("Inbox");
+    let archive = strm_root.join("Archive");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&archive).unwrap();
+
+    std::fs::write(inbox.join("Ep01.strm"), "/mnt/cloud/Inbox/Ep01.mkv").unwrap();
+    std::fs::write(inbox.join("Ep01.nfo"), "local-nfo").unwrap();
+
+    let drv = make_drive("drv-1", "MediaDrive");
+    coord.db.upsert_drive(&drv).await.unwrap();
+    let task = make_task(
+        "task-1",
+        "SingleTask",
+        "drv-1",
+        "/MediaDrive/Library",
+        &strm_root,
+        StrmMode::Local,
+    );
+    coord.db.upsert_task(&task).await.unwrap();
+
+    let cfg = coord.db.load_config().unwrap();
+    let res = reconcile_incremental_moves_before_plan(
+        &coord,
+        &cfg,
+        &drv,
+        &[ResolvedCloudChange {
+            file_id: "vid-1".to_string(),
+            is_dir: false,
+            old_path: Some("/MediaDrive/Library/Inbox/Ep01.mkv".to_string()),
+            new_path: Some("/MediaDrive/Library/Archive/Ep01.mkv".to_string()),
+            old_parent_id: "fld-inbox".to_string(),
+            old_name: "Ep01.mkv".to_string(),
+            old_md5: String::new(),
+            old_size: 4096,
+            new_node: Some(make_node(
+                "vid-1", "drv-1", "fld-arch", "Ep01.mkv", false, "", 4096,
+            )),
+            deleted_subtree_files: 0,
+        }],
+        &IncrementalApplySnapshot::default(),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert!(res.skip_delete_file_ids.is_empty());
+    assert!(res.skip_delete_rel_paths.is_empty());
+    assert!(inbox.join("Ep01.strm").exists());
+    assert!(!archive.join("Ep01.strm").exists());
+    assert!(!inbox.join("Ep01.nfo").exists());
+    assert_eq!(
+        std::fs::read_to_string(archive.join("Ep01.nfo")).unwrap(),
+        "local-nfo"
+    );
+}
