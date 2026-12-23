@@ -1,127 +1,14 @@
 import { Suspense, memo, useCallback, useState } from 'react';
-import { AlertCircle, RefreshCw } from 'lucide-react';
-import type { ModuleTabKey } from '../../types/common';
-import type { SyncTask, TaskFolderMapping } from '../../types/tasks';
 import { useBootstrapState } from '../../stores/appDomainsStore';
-import { Skeleton } from '../ui/Status';
-import { btnPrimaryCls } from '../ui/styles';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
 import { MODULE_TAB_LABELS } from './navConfig';
-import { createRetryableLazy } from './retryableLazy';
+import { ActiveWorkspacePanel } from './workspace-panel-router/ActiveWorkspacePanel';
+import { BootstrapErrorCard } from './workspace-panel-router/BootstrapErrorCard';
+import { ViewSkeleton } from './workspace-panel-router/ViewSkeleton';
+import { resetPanelLoader } from './workspace-panel-router/panelLoaders';
+import type { WorkspacePanelRouterProps } from './workspace-panel-router/types';
 
-const dashboardPanelLoader = createRetryableLazy(() =>
-  import('../DashboardPanel').then((m) => ({ default: m.DashboardPanel }))
-);
-const oauthStudioPanelLoader = createRetryableLazy(() =>
-  import('../OAuthStudioPanel').then((m) => ({ default: m.OAuthStudioPanel }))
-);
-const drivesPanelLoader = createRetryableLazy(() =>
-  import('../DrivesPanel').then((m) => ({ default: m.DrivesPanel }))
-);
-const fileManagerPanelLoader = createRetryableLazy(() =>
-  import('../FileManagerPanel').then((m) => ({ default: m.FileManagerPanel }))
-);
-const tasksPanelLoader = createRetryableLazy(() =>
-  import('../TasksPanel').then((m) => ({ default: m.TasksPanel }))
-);
-const workflowsPanelLoader = createRetryableLazy(() =>
-  import('../workflows').then((m) => ({ default: m.WorkflowsPanel }))
-);
-const storagePanelLoader = createRetryableLazy(() =>
-  import('../StoragePanel').then((m) => ({ default: m.StoragePanel }))
-);
-const embyPluginPanelLoader = createRetryableLazy(() =>
-  import('../EmbyPluginPanel').then((m) => ({ default: m.EmbyPluginPanel }))
-);
-const notifyPipelinesPanelLoader = createRetryableLazy(() =>
-  import('../notify-pipelines').then((m) => ({ default: m.NotifyPipelinesPanel }))
-);
-const executionRecordsViewLoader = createRetryableLazy(() =>
-  import('../logs-center/ExecutionRecordsView').then((m) => ({
-    default: m.ExecutionRecordsView,
-  }))
-);
-const liveLogsViewLoader = createRetryableLazy(() =>
-  import('../logs-center/LiveLogsView').then((m) => ({ default: m.LiveLogsView }))
-);
-const systemSettingsPanelLoader = createRetryableLazy(() =>
-  import('../system-settings').then((m) => ({ default: m.SystemSettingsPanel }))
-);
-
-const PANEL_LOADERS_BY_TAB: Record<ModuleTabKey, { reset: () => void }> = {
-  dashboard: dashboardPanelLoader,
-  accounts: oauthStudioPanelLoader,
-  drives: drivesPanelLoader,
-  files: fileManagerPanelLoader,
-  tasks: tasksPanelLoader,
-  workflows: workflowsPanelLoader,
-  records: executionRecordsViewLoader,
-  storage: storagePanelLoader,
-  emby: embyPluginPanelLoader,
-  notify: notifyPipelinesPanelLoader,
-  settings: systemSettingsPanelLoader,
-  logs: liveLogsViewLoader,
-};
-
-function resetPanelLoader(tab: ModuleTabKey): void {
-  PANEL_LOADERS_BY_TAB[tab].reset();
-}
-
-export function ViewSkeleton() {
-  return (
-    <div
-      className="space-y-5 animate-view-enter"
-      role="status"
-      aria-busy="true"
-      aria-label="加载中"
-    >
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {[0, 1, 2, 3].map((idx) => (
-          <div
-            key={idx}
-            className="rounded-xl border border-border-default surface-card p-5 space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <Skeleton className="h-3.5 w-24" />
-              <Skeleton className="h-8 w-8 rounded-lg" />
-            </div>
-            <Skeleton className="h-7 w-28" />
-            <Skeleton className="h-3 w-36" />
-          </div>
-        ))}
-      </div>
-      <div className="rounded-xl border border-border-default surface-card p-5 space-y-3.5">
-        <Skeleton className="h-4 w-44" />
-        <div className="space-y-2.5 pt-1">
-          <Skeleton className="h-10 w-full rounded-lg" />
-          <Skeleton className="h-10 w-full rounded-lg" />
-          <Skeleton className="h-10 w-4/5 rounded-lg" />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-interface WorkspacePresets {
-  taskDraft: SyncTask | null;
-  dupDriveId: string;
-}
-
-interface WorkspaceRouterActions {
-  onRetryBootstrap: () => void;
-  onNavigate: (tab: ModuleTabKey) => void;
-  onClearPresetDupDriveId: () => void;
-  onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
-  onClearPresetDraft: () => void;
-  onOpenDriveDuplicates: (driveId: string) => void;
-  onOpenApprovalsModal?: () => void;
-}
-
-interface WorkspacePanelRouterProps {
-  activeTab: ModuleTabKey;
-  presets: WorkspacePresets;
-  actions: WorkspaceRouterActions;
-}
+export { ViewSkeleton };
 
 export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   activeTab,
@@ -129,16 +16,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   actions,
 }: WorkspacePanelRouterProps) {
   const { config, error: bootstrapError, loading: bootstrapping } = useBootstrapState();
-  const { taskDraft: presetTaskDraft, dupDriveId: presetDupDriveId } = presets;
-  const {
-    onRetryBootstrap,
-    onNavigate,
-    onClearPresetDupDriveId,
-    onCreateTaskFromFolders,
-    onClearPresetDraft,
-    onOpenDriveDuplicates,
-    onOpenApprovalsModal,
-  } = actions;
+  const { onRetryBootstrap, onNavigate } = actions;
   const [retryNonce, setRetryNonce] = useState(0);
 
   const handlePanelError = useCallback(() => {
@@ -157,52 +35,15 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   if (!config) {
     if (bootstrapError) {
       return (
-        <div className="mx-auto my-12 max-w-md rounded-xl border border-red-200/90 dark:border-red-900/60 surface-elevated p-6 shadow-modal space-y-4 animate-view-enter">
-          <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-danger text-ink-danger">
-              <AlertCircle className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                初始化加载失败
-              </h2>
-              <p className="mt-1 text-xs text-ink-muted leading-relaxed">
-                未能从后端获取应用配置，可能是服务正在重启、反向代理异常或网络连接中断。
-              </p>
-            </div>
-          </div>
-          <div className="rounded-lg border border-border-danger/70 bg-surface-danger/70 px-3 py-2 text-xs font-mono text-ink-danger break-words">
-            {bootstrapError}
-          </div>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              disabled={bootstrapping}
-              onClick={onRetryBootstrap}
-              className={btnPrimaryCls}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${bootstrapping ? 'animate-spin' : ''}`} />
-              {bootstrapping ? '重试中...' : '重试'}
-            </button>
-          </div>
-        </div>
+        <BootstrapErrorCard
+          error={bootstrapError}
+          bootstrapping={bootstrapping}
+          onRetry={onRetryBootstrap}
+        />
       );
     }
     return <ViewSkeleton />;
   }
-
-  const DashboardPanel = dashboardPanelLoader.getComponent();
-  const OAuthStudioPanel = oauthStudioPanelLoader.getComponent();
-  const DrivesPanel = drivesPanelLoader.getComponent();
-  const FileManagerPanel = fileManagerPanelLoader.getComponent();
-  const TasksPanel = tasksPanelLoader.getComponent();
-  const WorkflowsPanel = workflowsPanelLoader.getComponent();
-  const StoragePanel = storagePanelLoader.getComponent();
-  const EmbyPluginPanel = embyPluginPanelLoader.getComponent();
-  const NotifyPipelinesPanel = notifyPipelinesPanelLoader.getComponent();
-  const ExecutionRecordsView = executionRecordsViewLoader.getComponent();
-  const LiveLogsView = liveLogsViewLoader.getComponent();
-  const SystemSettingsPanel = systemSettingsPanelLoader.getComponent();
 
   return (
     <PanelErrorBoundary
@@ -218,32 +59,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
           key={`${activeTab}-${retryNonce}`}
           className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col animate-view-enter"
         >
-          {activeTab === 'dashboard' && (
-            <DashboardPanel onOpenApprovalsModal={onOpenApprovalsModal} onNavigate={onNavigate} />
-          )}
-          {activeTab === 'accounts' && <OAuthStudioPanel />}
-          {activeTab === 'drives' && (
-            <DrivesPanel
-              presetDupDriveId={presetDupDriveId}
-              onClearPresetDupDriveId={onClearPresetDupDriveId}
-              onCreateTaskFromFolders={onCreateTaskFromFolders}
-            />
-          )}
-          {activeTab === 'files' && <FileManagerPanel />}
-          {activeTab === 'tasks' && (
-            <TasksPanel
-              presetDraft={presetTaskDraft}
-              onClearPresetDraft={onClearPresetDraft}
-              onOpenDriveDuplicates={onOpenDriveDuplicates}
-            />
-          )}
-          {activeTab === 'workflows' && <WorkflowsPanel />}
-          {activeTab === 'records' && <ExecutionRecordsView />}
-          {activeTab === 'storage' && <StoragePanel />}
-          {activeTab === 'emby' && <EmbyPluginPanel />}
-          {activeTab === 'notify' && <NotifyPipelinesPanel />}
-          {activeTab === 'settings' && <SystemSettingsPanel />}
-          {activeTab === 'logs' && <LiveLogsView />}
+          <ActiveWorkspacePanel activeTab={activeTab} presets={presets} actions={actions} />
         </div>
       </Suspense>
     </PanelErrorBoundary>
