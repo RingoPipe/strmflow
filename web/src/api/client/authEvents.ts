@@ -13,6 +13,8 @@ export function purgeLegacyStoredToken(): void {
   }
 }
 
+purgeLegacyStoredToken();
+
 export function subscribeUnauthorized(listener: () => void): () => void {
   unauthorizedListeners.add(listener);
   return () => {
