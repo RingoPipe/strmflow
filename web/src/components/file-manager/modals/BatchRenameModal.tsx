@@ -1,12 +1,15 @@
 import { useId } from 'react';
-import { Loader2, Wand2 } from 'lucide-react';
 import type { FmEntry } from '../../../types/filemanager';
-import { FieldInput, FormField } from '../../ui/FormControls';
 import { Modal } from '../../ui/Modal';
 import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';
-import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../../ui/styles';
 import { RenameDiffPreview } from './RenameDiffPreview';
 import { RenameTemplateBuilder } from './RenameTemplateBuilder';
+import { BatchRenameAffixPanel } from './batch-rename/BatchRenameAffixPanel';
+import { BatchRenameEpisodePanel } from './batch-rename/BatchRenameEpisodePanel';
+import { BatchRenameFooter } from './batch-rename/BatchRenameFooter';
+import { BatchRenameReplacePanel } from './batch-rename/BatchRenameReplacePanel';
+import { BatchRenameSequencePanel } from './batch-rename/BatchRenameSequencePanel';
+import { BATCH_RENAME_TABS } from './batch-rename/batchRenameTabs';
 import { useBatchRename } from './useBatchRename';
 
 export function BatchRenameModal({
@@ -51,59 +54,22 @@ export function BatchRenameModal({
           idPrefix={tabsPrefix}
           active={ruleState.mode}
           onChange={(nextMode) => setRuleField('mode', nextMode)}
-          tabs={[
-            { key: 'episode', label: '剧集格式化' },
-            { key: 'template', label: '积木模板' },
-            { key: 'replace', label: '查找替换 / 正则' },
-            { key: 'affix', label: '前后缀与裁剪' },
-            { key: 'sequence', label: '序号重排' },
-          ]}
+          tabs={BATCH_RENAME_TABS}
         />
       }
       onClose={onClose}
       footer={({ requestClose }) => (
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <div className="text-xs text-ink-muted">
-            {conflictCount > 0 ? (
-              <span className="text-ink-danger font-medium">
-                发现 {conflictCount} 处名称冲突，请调整规则后再执行
-              </span>
-            ) : (
-              <span>
-                将修改 <strong className="text-slate-800 dark:text-zinc-100">{changedCount}</strong>{' '}
-                / {rows.length} 项
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={executing ? onClose : requestClose}
-              className={btnSecondaryCls}
-            >
-              {executing ? '后台运行并关闭' : '取消'}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleExecute()}
-              disabled={
-                executing ||
-                loading ||
-                conflictCount > 0 ||
-                changedCount === 0 ||
-                Boolean(previewErr)
-              }
-              className={btnPrimaryCls}
-            >
-              {executing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Wand2 className="h-3.5 w-3.5" />
-              )}
-              执行重命名 ({changedCount})
-            </button>
-          </div>
-        </div>
+        <BatchRenameFooter
+          conflictCount={conflictCount}
+          changedCount={changedCount}
+          totalCount={rows.length}
+          executing={executing}
+          loading={loading}
+          previewErr={previewErr}
+          onClose={onClose}
+          requestClose={requestClose}
+          onExecute={() => void handleExecute()}
+        />
       )}
     >
       <div className="space-y-4">
@@ -125,204 +91,19 @@ export function BatchRenameModal({
           )}
 
           {ruleState.mode === 'episode' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
-              <FormField label="剧名（留空自动提取）" className="sm:col-span-2">
-                <FieldInput
-                  value={ruleState.title}
-                  onChange={(e) => setRuleField('title', e.target.value)}
-                  placeholder="例如：葬送的芙莉莲"
-                  className={inputCls}
-                />
-              </FormField>
-              <FormField label="季号 (S)">
-                <FieldInput
-                  type="number"
-                  min={0}
-                  value={ruleState.season}
-                  onChange={(e) => setRuleField('season', e.target.value)}
-                  placeholder="自动"
-                  className={inputCls}
-                />
-              </FormField>
-              <div className="grid grid-cols-2 gap-2">
-                <FormField label="集数偏移">
-                  <FieldInput
-                    type="number"
-                    value={ruleState.epOffset}
-                    onChange={(e) => setRuleField('epOffset', Number(e.target.value))}
-                    className={inputCls}
-                  />
-                </FormField>
-                <FormField label="补零位数">
-                  <FieldInput
-                    type="number"
-                    min={1}
-                    max={4}
-                    value={ruleState.epPad}
-                    onChange={(e) => setRuleField('epPad', Number(e.target.value))}
-                    className={inputCls}
-                  />
-                </FormField>
-              </div>
-              <FormField
-                label="输出模板（支持 {title} {season} {ep} {tags} {ext}）"
-                className="sm:col-span-3"
-              >
-                <FieldInput
-                  value={ruleState.episodeTpl}
-                  onChange={(e) => setRuleField('episodeTpl', e.target.value)}
-                  className={inputCls}
-                />
-              </FormField>
-              <div className="flex items-end pb-1.5">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ruleState.keepTags}
-                    onChange={(e) => setRuleField('keepTags', e.target.checked)}
-                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
-                  />
-                  保留尾部分辨率/字幕标签
-                </label>
-              </div>
-            </div>
+            <BatchRenameEpisodePanel ruleState={ruleState} setRuleField={setRuleField} />
           )}
 
           {ruleState.mode === 'replace' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
-              <FormField label="查找内容">
-                <FieldInput
-                  value={ruleState.find}
-                  onChange={(e) => setRuleField('find', e.target.value)}
-                  placeholder={ruleState.useRegex ? '正则表达式，如 \\[.*?\\]' : '需要替换的文本'}
-                  className={inputCls}
-                />
-              </FormField>
-              <FormField label="替换为">
-                <FieldInput
-                  value={ruleState.replace}
-                  onChange={(e) => setRuleField('replace', e.target.value)}
-                  placeholder={ruleState.useRegex ? '支持 $1 $2 分组引用' : '留空表示删除'}
-                  className={inputCls}
-                />
-              </FormField>
-              <div className="sm:col-span-2 flex flex-wrap items-center gap-5 pt-1">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ruleState.useRegex}
-                    onChange={(e) => setRuleField('useRegex', e.target.checked)}
-                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
-                  />
-                  启用正则表达式
-                </label>
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ruleState.caseSensitive}
-                    onChange={(e) => setRuleField('caseSensitive', e.target.checked)}
-                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
-                  />
-                  区分大小写
-                </label>
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ruleState.includeExt}
-                    onChange={(e) => setRuleField('includeExt', e.target.checked)}
-                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
-                  />
-                  同时匹配扩展名
-                </label>
-              </div>
-            </div>
+            <BatchRenameReplacePanel ruleState={ruleState} setRuleField={setRuleField} />
           )}
 
           {ruleState.mode === 'affix' && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
-              <FormField label="添加前缀">
-                <FieldInput
-                  value={ruleState.prefix}
-                  onChange={(e) => setRuleField('prefix', e.target.value)}
-                  className={inputCls}
-                />
-              </FormField>
-              <FormField label="添加后缀（扩展名前）">
-                <FieldInput
-                  value={ruleState.suffix}
-                  onChange={(e) => setRuleField('suffix', e.target.value)}
-                  className={inputCls}
-                />
-              </FormField>
-              <FormField label="裁去开头字符数">
-                <FieldInput
-                  type="number"
-                  min={0}
-                  value={ruleState.trimStart}
-                  onChange={(e) => setRuleField('trimStart', Number(e.target.value))}
-                  className={inputCls}
-                />
-              </FormField>
-              <FormField label="裁去末尾字符数">
-                <FieldInput
-                  type="number"
-                  min={0}
-                  value={ruleState.trimEnd}
-                  onChange={(e) => setRuleField('trimEnd', Number(e.target.value))}
-                  className={inputCls}
-                />
-              </FormField>
-            </div>
+            <BatchRenameAffixPanel ruleState={ruleState} setRuleField={setRuleField} />
           )}
 
           {ruleState.mode === 'sequence' && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
-              <FormField label="名称前缀 ({title})">
-                <FieldInput
-                  value={ruleState.title}
-                  onChange={(e) => setRuleField('title', e.target.value)}
-                  placeholder="留空保留原名"
-                  className={inputCls}
-                />
-              </FormField>
-              <FormField label="起始序号">
-                <FieldInput
-                  type="number"
-                  min={0}
-                  value={ruleState.startNum}
-                  onChange={(e) => setRuleField('startNum', Number(e.target.value))}
-                  className={inputCls}
-                />
-              </FormField>
-              <div className="grid grid-cols-2 gap-2">
-                <FormField label="步长">
-                  <FieldInput
-                    type="number"
-                    min={1}
-                    value={ruleState.step}
-                    onChange={(e) => setRuleField('step', Number(e.target.value))}
-                    className={inputCls}
-                  />
-                </FormField>
-                <FormField label="补零">
-                  <FieldInput
-                    type="number"
-                    min={1}
-                    max={5}
-                    value={ruleState.epPad}
-                    onChange={(e) => setRuleField('epPad', Number(e.target.value))}
-                    className={inputCls}
-                  />
-                </FormField>
-              </div>
-              <FormField label="模板">
-                <FieldInput
-                  value={ruleState.seqTpl}
-                  onChange={(e) => setRuleField('seqTpl', e.target.value)}
-                  className={inputCls}
-                />
-              </FormField>
-            </div>
+            <BatchRenameSequencePanel ruleState={ruleState} setRuleField={setRuleField} />
           )}
         </TabPanel>
 
