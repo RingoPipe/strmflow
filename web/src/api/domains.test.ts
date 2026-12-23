@@ -73,6 +73,60 @@ describe('domain API modules', () => {
     }
   });
 
+  it('accountsApi routes OAuth, service account import, CRUD, drive roles, cleanup, and health reset endpoints', async () => {
+    const calls = installFetchRouter({}, () => ({ ok: true }));
+
+    await accountsApi.generateOAuthUrl({
+      account_remark: 'Primary',
+      client_id: 'cid',
+      client_secret: 'csec',
+      redirect_uri: 'http://localhost/cb',
+      scope_mode: 'readonly',
+    });
+    await accountsApi.exchangeOAuthCode('auth-code', undefined, '  state-1  ');
+    await accountsApi.exchangeOAuthCode('auth-code');
+    await accountsApi.importServiceAccounts({
+      sa_json_text: '{"client_email":"sa@test.iam.gserviceaccount.com"}',
+      name_prefix: 'SA',
+    });
+    await accountsApi.listAccounts();
+    await accountsApi.saveAccount({
+      name: 'Acc 1',
+      client_id: 'cid',
+      client_secret: 'csec',
+      refresh_token: 'rtok',
+    });
+    await accountsApi.deleteAccount('acc-1');
+    await accountsApi.discoverDrives('acc-1');
+    await accountsApi.updateAccountDriveRoles('acc-1', 'admin-1', ['drv-1'], 'reader');
+    await accountsApi.cleanupInvalidAccounts({
+      account_ids: ['acc-1'],
+      mode: 'delete_accounts',
+    });
+    await accountsApi.resetAccountHealth('acc-1');
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST /api/oauth/url',
+      'POST /api/oauth/exchange',
+      'POST /api/oauth/exchange',
+      'POST /api/accounts/import-sa',
+      'GET /api/accounts',
+      'POST /api/accounts',
+      'DELETE /api/accounts/acc-1',
+      'POST /api/accounts/acc-1/discover-drives',
+      'POST /api/accounts/acc-1/drive-roles',
+      'POST /api/accounts/cleanup-invalid',
+      'POST /api/accounts/acc-1/reset-health',
+    ]);
+    expect(calls[1].body).toEqual({ code_or_url: 'auth-code', state: 'state-1' });
+    expect(calls[2].body).toEqual({ code_or_url: 'auth-code' });
+    expect(calls[8].body).toEqual({
+      admin_account_id: 'admin-1',
+      drive_ids: ['drv-1'],
+      role: 'reader',
+    });
+  });
+
   it('drivesApi builds pullTree calibration params, encodes browseTree parentId, and forces startDriveDedupe dry_run=false', async () => {
     const calls = installFetchRouter({}, () => ({ ok: true }));
 
