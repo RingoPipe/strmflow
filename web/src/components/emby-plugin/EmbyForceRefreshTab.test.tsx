@@ -274,4 +274,32 @@ describe('EmbyForceRefreshTab', () => {
     await user.click(screen.getByRole('button', { name: /拉取并覆盖/ }));
     expect(onChangeCloudMetaSync).toHaveBeenCalledWith('overwrite');
   });
+
+  it('shows unavailable pull reason when can_pull_cloud_meta is false and reflects replace_all mode', () => {
+    renderTab({
+      forcePath: '/E/Unmapped',
+      refreshMode: 'refresh_metadata',
+      replaceAllMeta: true,
+      cloudMetaSync: 'overwrite',
+      inspectResult: {
+        resolved_path: '/E/Unmapped',
+        matched_task: undefined,
+        cloud_meta_count: 0,
+        missing_local_count: 0,
+        diff_local_count: 0,
+        synced_identical_count: 0,
+        oversized_count: 0,
+        sample_missing_names: [],
+        sample_diff_names: [],
+        can_pull_cloud_meta: false,
+        reason: '未匹配到同步任务，无法预拉取网盘元数据',
+      },
+    });
+
+    expect(
+      screen.getAllByText('未匹配到同步任务，无法预拉取网盘元数据').length
+    ).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('button', { name: '不拉取' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('元数据刷新模式')).toHaveValue('replace_all');
+  });
 });
