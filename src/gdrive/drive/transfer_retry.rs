@@ -1,7 +1,8 @@
 use super::transfer_policy::{
-    is_retryable_transfer_status, transfer_retry_reason, TRANSFER_MAX_RETRIES,
+    is_retryable_transfer_status, transfer_retry_reason, TransferRetryCtx, TransferSuccessOutcome,
+    TRANSFER_MAX_RETRIES,
 };
-use super::{GdriveDriveClient, TransferRetryCtx, TransferSuccessOutcome};
+use super::GdriveDriveClient;
 use crate::gdrive::http::{
     compute_rate_limit_delay, extract_google_api_error_summary, read_bounded_error_text,
     MAX_GDRIVE_ERROR_BODY_BYTES,
