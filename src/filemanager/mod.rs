@@ -38,7 +38,7 @@ pub use security::{
 pub use sync::{
     compare_cloud_vs_local_strm, notify_refresh_paths, organize_local_dir, sync_selected_from_cloud,
 };
-pub use transfer::{delete_items, mkdir, transfer_items};
+pub use transfer::{delete_items, mkdir, transfer_items, transfer_items_with_migration};
 pub use types::*;
 
 use crate::engine::SyncCoordinator;

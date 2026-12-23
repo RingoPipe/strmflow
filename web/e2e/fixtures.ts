@@ -369,6 +369,22 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}) {
       });
       return;
     }
+    if (pathname === '/api/fm/move/inspect' && method === 'POST') {
+      await fulfillJson(route, {
+        same_drive: true,
+        src_task: null,
+        dst_task: null,
+        src_local_path: '',
+        dst_local_path: '',
+        local_strm_count: 0,
+        local_meta_count: 0,
+        target_conflict_count: 0,
+        default_enabled: false,
+        suggested_strm_mode: 'meta_only',
+        reason: '源与目标均未命中同步任务；可手动开启并指定本地源/目标目录进行元数据联动搬移',
+      });
+      return;
+    }
     if (pathname === '/api/fm/media') {
       await fulfillJson(route, []);
       return;

@@ -1,5 +1,6 @@
 use super::super::state::{FullSyncRules, FullSyncRunState, LocalOnlyMetaItem, OrphanScanResult};
 use crate::engine::full_sync::META_STAGE_DIR_PREFIX;
+use crate::engine::media_migrate::MOVE_STASH_DIR_NAME;
 use crate::engine::SyncCoordinator;
 use crate::job_control::JobControl;
 use crate::models::{SyncExecutionStats, SyncTask};
@@ -97,10 +98,9 @@ pub(in crate::engine::full_sync_exec) fn scan_orphan_files_blocking(
         for entry in WalkDir::new(m_strm_root)
             .into_iter()
             .filter_entry(|e| {
+                let name = e.file_name().to_string_lossy();
                 !(e.file_type().is_dir()
-                    && e.file_name()
-                        .to_string_lossy()
-                        .starts_with(META_STAGE_DIR_PREFIX))
+                    && (name.starts_with(META_STAGE_DIR_PREFIX) || name == MOVE_STASH_DIR_NAME))
             })
             .flatten()
         {

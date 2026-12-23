@@ -6,9 +6,9 @@ use tokio::time::Instant;
 
 use super::in_flight::InFlightJobTracker;
 use super::maintenance::{
-    schedule_log_retention_cleanup, schedule_sqlite_maintenance, SqliteMaintenanceConfig,
-    SqliteMaintenanceState, SELF_UPLOADS_PRUNE_INTERVAL, WAL_MAINTENANCE_INTERVAL,
-    WAL_MAINTENANCE_THRESHOLD_BYTES, WAL_MAINTENANCE_TIMEOUT,
+    schedule_log_retention_cleanup, schedule_move_stash_sweep, schedule_sqlite_maintenance,
+    SqliteMaintenanceConfig, SqliteMaintenanceState, SELF_UPLOADS_PRUNE_INTERVAL,
+    WAL_MAINTENANCE_INTERVAL, WAL_MAINTENANCE_THRESHOLD_BYTES, WAL_MAINTENANCE_TIMEOUT,
 };
 use super::sync_jobs::{schedule_task_syncs, schedule_watch_drive_maintenance, SyncScheduleState};
 use super::update_check::schedule_update_check;
@@ -19,6 +19,7 @@ pub(super) struct SchedulerRuntimeState {
     last_log_cleanup_minute: Option<String>,
     sqlite_maintenance: SqliteMaintenanceState,
     sqlite_maintenance_cfg: SqliteMaintenanceConfig,
+    last_move_stash_sweep: Option<Instant>,
     last_update_check: Option<Instant>,
     in_flight: InFlightJobTracker,
     pub(super) scheduled_tasks: tokio::task::JoinSet<()>,
@@ -41,6 +42,7 @@ impl SchedulerRuntimeState {
                 self_uploads_prune_interval: SELF_UPLOADS_PRUNE_INTERVAL,
                 self_uploads_ttl_secs: DEFAULT_SELF_UPLOAD_TTL_SECS,
             },
+            last_move_stash_sweep: None,
             last_update_check: None,
             in_flight: InFlightJobTracker::default(),
             scheduled_tasks: tokio::task::JoinSet::new(),
@@ -145,6 +147,13 @@ pub(super) async fn run_scheduler_tick(
         now,
         &mut state.sqlite_maintenance,
         &state.sqlite_maintenance_cfg,
+    );
+    schedule_move_stash_sweep(
+        coord,
+        &state.in_flight,
+        &mut state.scheduled_tasks,
+        now,
+        &mut state.last_move_stash_sweep,
     );
     schedule_update_check(
         coord,

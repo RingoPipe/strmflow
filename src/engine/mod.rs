@@ -7,6 +7,7 @@ mod incremental;
 mod lifecycle;
 mod locks;
 mod logging;
+pub mod media_migrate;
 mod overlay;
 mod pool;
 mod task_apply;

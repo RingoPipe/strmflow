@@ -43,6 +43,12 @@ pub struct StrmDefaultsConfig {
     pub default_oversized_meta_approval_enabled: bool,
     #[serde(default = "crate::models::default_true")]
     pub default_circuit_breaker_enabled: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub auto_migrate_cross_task_moves: bool,
+    #[serde(default = "default_cross_task_move_conflict_policy")]
+    pub cross_task_move_conflict_policy: String,
+    #[serde(default = "default_cross_drive_stash_ttl_minutes")]
+    pub cross_drive_stash_ttl_minutes: u32,
 }
 
 fn default_strm_root_dir() -> String {
@@ -63,6 +69,12 @@ fn default_exclude_kws() -> String {
 fn default_min_size_10() -> u64 {
     10
 }
+fn default_cross_task_move_conflict_policy() -> String {
+    "skip_existing".to_string()
+}
+fn default_cross_drive_stash_ttl_minutes() -> u32 {
+    15
+}
 
 impl Default for StrmDefaultsConfig {
     fn default() -> Self {
@@ -80,6 +92,9 @@ impl Default for StrmDefaultsConfig {
             default_max_meta_size_mb: default_max_meta_size_mb(),
             default_oversized_meta_approval_enabled: default_true(),
             default_circuit_breaker_enabled: default_true(),
+            auto_migrate_cross_task_moves: default_true(),
+            cross_task_move_conflict_policy: default_cross_task_move_conflict_policy(),
+            cross_drive_stash_ttl_minutes: default_cross_drive_stash_ttl_minutes(),
         }
     }
 }

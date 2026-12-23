@@ -93,6 +93,30 @@ impl Database {
                 PRIMARY KEY (task_id, item_key)
             );
 
+            CREATE TABLE IF NOT EXISTS cross_drive_move_stash (
+                id TEXT PRIMARY KEY,
+                src_drive_id TEXT NOT NULL,
+                src_task_id TEXT NOT NULL,
+                file_id TEXT NOT NULL,
+                is_dir INTEGER NOT NULL DEFAULT 0,
+                item_name TEXT NOT NULL DEFAULT '',
+                src_rel_path TEXT NOT NULL DEFAULT '',
+                src_local_path TEXT NOT NULL DEFAULT '',
+                stash_dir_path TEXT NOT NULL DEFAULT '',
+                fingerprint_json TEXT NOT NULL DEFAULT '[]',
+                meta_count INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                claimed_by_drive_id TEXT NOT NULL DEFAULT '',
+                claimed_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_move_stash_file_claimed
+                ON cross_drive_move_stash(file_id, claimed_at);
+            CREATE INDEX IF NOT EXISTS idx_move_stash_src_drive_rel
+                ON cross_drive_move_stash(src_drive_id, src_rel_path);
+            CREATE INDEX IF NOT EXISTS idx_move_stash_expires_claimed
+                ON cross_drive_move_stash(expires_at, claimed_at);
+
             CREATE TABLE IF NOT EXISTS sync_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at TEXT NOT NULL,
@@ -174,6 +198,35 @@ impl Database {
                 ignored_at TEXT NOT NULL,
                 PRIMARY KEY (task_id, item_key)
             );",
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn apply_cross_drive_move_stash_migration(tx: &Transaction<'_>) -> Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS cross_drive_move_stash (
+                id TEXT PRIMARY KEY,
+                src_drive_id TEXT NOT NULL,
+                src_task_id TEXT NOT NULL,
+                file_id TEXT NOT NULL,
+                is_dir INTEGER NOT NULL DEFAULT 0,
+                item_name TEXT NOT NULL DEFAULT '',
+                src_rel_path TEXT NOT NULL DEFAULT '',
+                src_local_path TEXT NOT NULL DEFAULT '',
+                stash_dir_path TEXT NOT NULL DEFAULT '',
+                fingerprint_json TEXT NOT NULL DEFAULT '[]',
+                meta_count INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                claimed_by_drive_id TEXT NOT NULL DEFAULT '',
+                claimed_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_move_stash_file_claimed
+                ON cross_drive_move_stash(file_id, claimed_at);
+            CREATE INDEX IF NOT EXISTS idx_move_stash_src_drive_rel
+                ON cross_drive_move_stash(src_drive_id, src_rel_path);
+            CREATE INDEX IF NOT EXISTS idx_move_stash_expires_claimed
+                ON cross_drive_move_stash(expires_at, claimed_at);",
         )?;
         Ok(())
     }

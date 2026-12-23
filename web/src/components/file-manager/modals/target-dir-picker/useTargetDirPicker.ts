@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FmListResp, FmStorageMedium } from '../../../../types/filemanager';
+import type {
+  FmListResp,
+  FmMoveMigrationOpts,
+  FmStorageMedium,
+} from '../../../../types/filemanager';
 import { fileManagerApi } from '../../../../api/filemanager';
 import { useAbortableRequest } from '../../../../hooks/useAbortableRequest';
 import { getErrorMessage } from '../../../../utils/error';
@@ -107,7 +111,7 @@ export function useTargetDirPicker({
     }
   };
 
-  const handleConfirm = async () => {
+  const handleConfirm = async (migration?: FmMoveMigrationOpts) => {
     if (!activeMedium || !listing || loading || !listingMatchesMedium) return;
     setSubmitting(true);
     try {
@@ -116,6 +120,7 @@ export function useTargetDirPicker({
         drive_id: activeMedium.drive_id,
         path: listing.current_path,
         folder_id: listing.current_id,
+        ...(migration ? { migration } : {}),
       });
       onClose();
     } finally {

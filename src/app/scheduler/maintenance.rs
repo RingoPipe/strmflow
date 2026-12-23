@@ -10,6 +10,7 @@ pub(super) const WAL_MAINTENANCE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const WAL_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 pub(super) const WAL_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const SELF_UPLOADS_PRUNE_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+pub(super) const MOVE_STASH_SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 pub(crate) fn should_run_wal_maintenance(
     wal_bytes: u64,
@@ -104,6 +105,33 @@ pub(crate) fn schedule_sqlite_maintenance(
         }) {
             state.last_self_uploads_prune = Some(now);
         }
+    }
+}
+
+pub(super) fn schedule_move_stash_sweep(
+    coord: &SyncCoordinator,
+    in_flight: &InFlightJobTracker,
+    scheduled_tasks: &mut tokio::task::JoinSet<()>,
+    now: Instant,
+    last_sweep: &mut Option<Instant>,
+) {
+    let due = last_sweep
+        .map(|ts| now.saturating_duration_since(ts) >= MOVE_STASH_SWEEP_INTERVAL)
+        .unwrap_or(true);
+    if !due {
+        return;
+    }
+    let coord_bg = coord.clone();
+    if in_flight.spawn_if_idle_on("move_stash_sweep", scheduled_tasks, async move {
+        if let Ok(swept) =
+            strmflow::engine::media_migrate::sweep_expired_move_stashes(&coord_bg).await
+        {
+            if swept > 0 {
+                tracing::debug!(swept, "Swept expired cross-drive move stash directories");
+            }
+        }
+    }) {
+        *last_sweep = Some(now);
     }
 }
 

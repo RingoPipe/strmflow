@@ -113,6 +113,51 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
           />
         </div>
       </FormRow>
+      <FormRow
+        label="网盘移动自动无损迁移"
+        tip="在 Google Drive 官方 App 或文件管理跨任务移动视频/目录（支持同盘与跨盘）时，自动无损搬移本地元数据、按目标规则重建 STRM 并豁免熔断"
+      >
+        <div className="pt-1">
+          <Switch
+            checked={defs.auto_migrate_cross_task_moves ?? true}
+            onChange={(v) => onPatchDefs({ auto_migrate_cross_task_moves: v })}
+          />
+        </div>
+      </FormRow>
+      <FormRow label="自动迁移同名元数据策略" tip="目标目录已存在同名 .nfo、海报或字幕时的处理方式">
+        <FieldSelect
+          value={defs.cross_task_move_conflict_policy ?? 'skip_existing'}
+          onChange={(e) => onPatchDefs({ cross_task_move_conflict_policy: e.target.value })}
+          className={selectCls}
+        >
+          <option value="skip_existing">保留目标已有（跳过）</option>
+          <option value="keep_newer">保留较新文件</option>
+          <option value="overwrite">覆盖目标文件</option>
+        </FieldSelect>
+      </FormRow>
+      <FormRow
+        label="跨盘暂存保留时长 (分钟)"
+        tip="跨不同网盘移动且源盘先触发增量同步时，本地元数据暂存等待目标盘自动认领的最长时长（1–120 分钟，默认 15 分钟）"
+      >
+        <FieldInput
+          type="number"
+          min={1}
+          max={120}
+          value={defs.cross_drive_stash_ttl_minutes ?? 15}
+          onChange={(e) => {
+            const raw = Number(e.target.value);
+            const next = Number.isFinite(raw) ? Math.min(120, Math.max(0, Math.round(raw))) : 0;
+            onPatchDefs({ cross_drive_stash_ttl_minutes: next });
+          }}
+          onBlur={() => {
+            const cur = defs.cross_drive_stash_ttl_minutes ?? 15;
+            if (cur < 1) {
+              onPatchDefs({ cross_drive_stash_ttl_minutes: 15 });
+            }
+          }}
+          className={`${inputCls} font-mono text-xs w-40`}
+        />
+      </FormRow>
     </div>
   );
 }

@@ -8,8 +8,12 @@ use crate::engine::incremental::{
     IncrementalSyncStatus, PendingTaskDownstream, StagedIncrementalWindow,
 };
 use crate::engine::locks::lock_mutex_cancellable;
+use crate::engine::media_migrate::{
+    reconcile_incremental_moves_before_plan, stash_incremental_removed_changes,
+};
 use crate::engine::{SyncCoordinator, MAX_CONSECUTIVE_TOKEN_DEFERRALS};
 use anyhow::Result;
+use std::collections::HashSet;
 use tokio::sync::OwnedMutexGuard;
 
 pub(in crate::engine::incremental) async fn execute_incremental_cas_attempt(
@@ -38,6 +42,29 @@ pub(in crate::engine::incremental) async fn execute_incremental_cas_attempt(
     }) else {
         return Ok(None);
     };
+
+    let migrated = reconcile_incremental_moves_before_plan(
+        coord,
+        ctx.cfg,
+        &window.drive,
+        &window.resolved_changes,
+        &apply_snapshot,
+        ctx.dry_run,
+        effective_ctrl_ref,
+    )
+    .await?;
+    if !migrated.skip_delete_file_ids.is_empty() || !migrated.skip_delete_rel_paths.is_empty() {
+        for ch in &mut window.resolved_changes {
+            let skip_id = migrated.skip_delete_file_ids.contains(&ch.file_id);
+            let skip_rel = ch
+                .old_path
+                .as_deref()
+                .is_some_and(|p| migrated.skip_delete_rel_paths.contains(p));
+            if skip_id || skip_rel {
+                ch.old_path = None;
+            }
+        }
+    }
 
     // Pre-commit planning, circuit-breaker evaluation, and deferred metadata transfers.
     let pre_commit =
@@ -77,6 +104,26 @@ pub(in crate::engine::incremental) async fn execute_incremental_cas_attempt(
     }
 
     let skip_local_deletes = !ctx.dry_run && window.defer_token_advance;
+    if !skip_local_deletes && !ctx.dry_run {
+        let blocked_task_ids: HashSet<String> = pre_commit
+            .pending_approval_batches
+            .iter()
+            .filter(|b| b.kind == crate::models::ApprovalBatchKind::DeleteCircuitBreaker)
+            .map(|b| b.task_id.clone())
+            .collect();
+        let _ = stash_incremental_removed_changes(
+            coord,
+            ctx.cfg,
+            &window.drive,
+            ctx.tasks,
+            &blocked_task_ids,
+            &window.resolved_changes,
+            &apply_snapshot,
+            &migrated,
+            effective_ctrl_ref,
+        )
+        .await;
+    }
     let mut agg = task_plan::apply_committed_incremental_tasks(
         coord,
         ctx,
@@ -141,6 +188,19 @@ pub(in crate::engine::incremental) async fn execute_incremental_cas_attempt(
             effective_ctrl_ref,
         )
         .await;
+        if !migrated.emby_events.is_empty() {
+            let emby_logs = coord
+                .dispatcher
+                .notify_emby_changes(
+                    &ctx.cfg.emby_servers,
+                    &migrated.emby_events,
+                    &migrated.protected_roots,
+                )
+                .await;
+            for line in emby_logs {
+                coord.emit_log("INFO", "MediaMigrate", line);
+            }
+        }
     }
 
     let status = if !ctx.dry_run && window.defer_token_advance {

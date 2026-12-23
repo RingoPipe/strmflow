@@ -15,6 +15,7 @@ pub(super) struct SourceTrashOutcome {
     pub(super) deleted_dir_ids: Vec<String>,
     pub(super) deleted_file_ids: Vec<String>,
     pub(super) deleted_hints: Vec<RcloneRefreshHint>,
+    pub(super) trashed_items: Vec<(CloudNode, Option<String>)>,
     pub(super) succeeded_messages: Vec<String>,
     pub(super) errors: Vec<String>,
 }
@@ -56,13 +57,16 @@ pub(super) async fn trash_copied_sources_pooled(
                 } else {
                     outcome.deleted_file_ids.push(candidate.node.id.clone());
                 }
-                if let Some(op) = candidate.old_path {
+                if let Some(op) = candidate.old_path.clone() {
                     outcome.deleted_hints.push(RcloneRefreshHint {
                         path: op,
                         is_dir: candidate.node.is_dir,
                         is_deleted: true,
                     });
                 }
+                outcome
+                    .trashed_items
+                    .push((candidate.node, candidate.old_path));
                 outcome.succeeded_messages.push(candidate.success_msg);
             }
             Err(e) => {
