@@ -1,0 +1,69 @@
+import { Bug } from 'lucide-react';
+import type { LogLevelStatus } from '../../../api/logs';
+import { FilterSelect, SearchField } from '../../ui/FormControls';
+import {
+  COMPACT_ACCENT_DISABLED_BTN_CLS,
+  COMPACT_BTN_CLS,
+  LOG_LEVEL_OPTIONS,
+  getRuntimeDebugButtonMeta,
+} from './types';
+
+interface LiveLogsFilterBarProps {
+  level: string;
+  keyword: string;
+  logLevelStatus: LogLevelStatus | null;
+  logLevelBusy: boolean;
+  onLevelChange: (level: string) => void;
+  onKeywordChange: (keyword: string) => void;
+  onChangeRuntimeLogLevel?: (level: string) => void;
+}
+
+export function LiveLogsFilterBar({
+  level,
+  keyword,
+  logLevelStatus,
+  logLevelBusy,
+  onLevelChange,
+  onKeywordChange,
+  onChangeRuntimeLogLevel,
+}: LiveLogsFilterBarProps) {
+  const debugMeta = getRuntimeDebugButtonMeta(logLevelStatus);
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 w-full sm:w-auto">
+      <FilterSelect
+        label="按日志级别筛选"
+        size="compact"
+        value={level}
+        onChange={(e) => onLevelChange(e.target.value)}
+        className="lg:h-8 max-lg:min-h-[44px] rounded-lg px-2.5 w-28"
+      >
+        {LOG_LEVEL_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </FilterSelect>
+      {onChangeRuntimeLogLevel && (
+        <button
+          type="button"
+          aria-pressed={debugMeta.isDebugActive}
+          disabled={logLevelBusy || debugMeta.isLevelOverridden}
+          title={debugMeta.title}
+          onClick={() => onChangeRuntimeLogLevel(debugMeta.nextLevel)}
+          className={debugMeta.isDebugActive ? COMPACT_ACCENT_DISABLED_BTN_CLS : COMPACT_BTN_CLS}
+        >
+          <Bug className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{debugMeta.label}</span>
+        </button>
+      )}
+      <SearchField
+        value={keyword}
+        onChange={onKeywordChange}
+        label="筛选模块或关键字"
+        placeholder="筛选模块或关键字..."
+        className="w-full sm:flex-1 sm:min-w-[160px] sm:max-w-xs lg:[&_input]:h-8 [&_input]:max-lg:min-h-[44px] [&_input]:text-base [&_input]:lg:text-xs"
+      />
+    </div>
+  );
+}
