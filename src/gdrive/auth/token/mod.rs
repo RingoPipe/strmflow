@@ -1,0 +1,75 @@
+mod backoff;
+mod refresh;
+mod state;
+
+pub(in crate::gdrive) use state::{
+    AuthBackoffState, CachedSigningKey, CachedToken, DEFAULT_TOKEN_TTL_SECS, MAX_TOKEN_TTL_SECS,
+    TOKEN_EXPIRY_SAFETY_MARGIN_SECS,
+};
+
+use super::super::{ControlledTokenOutcome, RequestAbortCtx};
+use super::GdriveAuthClient;
+use crate::models::GoogleAccount;
+use anyhow::{bail, Result};
+use std::time::{Duration, Instant};
+
+impl GdriveAuthClient<'_> {
+    /// Pre-seeds a cached OAuth access token for an account so integration tests can exercise
+    /// Drive HTTP serialization, pagination, and retry paths without external OAuth signing.
+    pub fn seed_access_token(&self, account_id: &str, access_token: &str) {
+        self.inner.tokens.write().insert(
+            account_id.to_string(),
+            CachedToken::new(
+                access_token.to_string(),
+                Instant::now(),
+                Duration::from_secs(DEFAULT_TOKEN_TTL_SECS),
+            ),
+        );
+    }
+
+    pub async fn get_access_token(
+        &self,
+        acc: &GoogleAccount,
+        force_refresh: bool,
+    ) -> Result<String> {
+        match self
+            .get_access_token_controlled(acc, force_refresh, None)
+            .await?
+        {
+            ControlledTokenOutcome::Token(token) => Ok(token),
+            ControlledTokenOutcome::Aborted(_) => bail!("OAuth2 令牌刷新已取消"),
+        }
+    }
+
+    pub(in crate::gdrive) async fn get_access_token_controlled(
+        &self,
+        acc: &GoogleAccount,
+        force_refresh: bool,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledTokenOutcome> {
+        if let Some(ctx) = abort_ctx {
+            if let Some(reason) = ctx.check_aborted() {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+        }
+        let now = Instant::now();
+        let prev_obtained_at = {
+            let tokens = self.inner.tokens.read();
+            if !force_refresh {
+                if let Some(tok) = tokens.get(&acc.id) {
+                    if tok.is_fresh(now) {
+                        return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
+                    }
+                }
+            }
+            tokens.get(&acc.id).map(|t| t.obtained_at)
+        };
+        Box::pin(self.refresh_access_token_controlled(
+            acc,
+            force_refresh,
+            prev_obtained_at,
+            abort_ctx,
+        ))
+        .await
+    }
+}

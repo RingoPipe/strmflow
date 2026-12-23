@@ -1,0 +1,162 @@
+use super::state::{token_ttl_from_response, CachedToken};
+use crate::gdrive::auth::GdriveAuthClient;
+use crate::gdrive::http::{read_bounded_bytes, BoundedBodyError, MAX_GDRIVE_JSON_RESPONSE_BYTES};
+use crate::gdrive::{AbortReason, ControlledTokenOutcome, RequestAbortCtx};
+use crate::models::GoogleAccount;
+use anyhow::{anyhow, bail, Result};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+enum TokenExchangeResponse {
+    Response(reqwest::Response),
+    Aborted(AbortReason),
+}
+
+impl GdriveAuthClient<'_> {
+    async fn send_token_exchange_request(
+        &self,
+        client: &reqwest::Client,
+        acc: &GoogleAccount,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<TokenExchangeResponse> {
+        if acc.is_service_account() {
+            let req_fut = self.exchange_sa_jwt_token(client, acc);
+            if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    reason = ctx.wait_aborted() => Ok(TokenExchangeResponse::Aborted(reason)),
+                    res = req_fut => Ok(TokenExchangeResponse::Response(res?)),
+                }
+            } else {
+                Ok(TokenExchangeResponse::Response(req_fut.await?))
+            }
+        } else {
+            let req_fut = self.refresh_oauth_token(client, acc);
+            if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    reason = ctx.wait_aborted() => Ok(TokenExchangeResponse::Aborted(reason)),
+                    res = req_fut => Ok(TokenExchangeResponse::Response(res?)),
+                }
+            } else {
+                Ok(TokenExchangeResponse::Response(req_fut.await?))
+            }
+        }
+    }
+
+    pub(super) async fn refresh_access_token_controlled(
+        &self,
+        acc: &GoogleAccount,
+        force_refresh: bool,
+        prev_obtained_at: Option<Instant>,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledTokenOutcome> {
+        let before_lock = Instant::now();
+        let lock = {
+            let mut locks = self.inner.token_locks.lock();
+            locks
+                .entry(acc.id.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+
+        let _refresh_guard = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+            tokio::select! {
+                biased;
+                reason = ctx.wait_aborted() => return Ok(ControlledTokenOutcome::Aborted(reason)),
+                guard = lock.lock() => guard,
+            }
+        } else {
+            lock.lock().await
+        };
+        if let Some(ctx) = abort_ctx {
+            if let Some(reason) = ctx.check_aborted() {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+        }
+        {
+            let tokens = self.inner.tokens.read();
+            if let Some(tok) = tokens.get(&acc.id) {
+                let fresh = tok.is_fresh(Instant::now());
+                let refreshed_by_peer = if force_refresh {
+                    tok.obtained_at > before_lock
+                        || prev_obtained_at.is_none_or(|prev| tok.obtained_at > prev)
+                } else {
+                    true
+                };
+                if fresh && refreshed_by_peer {
+                    return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
+                }
+            }
+        }
+
+        if let Some(reason) = self.check_auth_backoff_locked(&acc.id, abort_ctx).await? {
+            return Ok(ControlledTokenOutcome::Aborted(reason));
+        }
+
+        let client = self.inner.get_client();
+        let resp = match self
+            .send_token_exchange_request(&client, acc, abort_ctx)
+            .await?
+        {
+            TokenExchangeResponse::Response(resp) => resp,
+            TokenExchangeResponse::Aborted(reason) => {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+        };
+
+        let status = resp.status();
+        let retry_after = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            self.inner.parse_retry_after_headers(resp.headers())
+        } else {
+            None
+        };
+        let bytes = match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, abort_ctx).await
+        {
+            Ok(b) => b,
+            Err(BoundedBodyError::Aborted(reason)) => {
+                return Ok(ControlledTokenOutcome::Aborted(reason));
+            }
+            Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                bail!(
+                    "OAuth2 令牌响应异常: {}",
+                    BoundedBodyError::format_too_large(max_bytes, actual)
+                );
+            }
+            Err(BoundedBodyError::Transport(e)) => {
+                return Err(anyhow::Error::new(e).context("读取 OAuth2 令牌响应失败"));
+            }
+        };
+        let body = String::from_utf8_lossy(&bytes);
+        if !status.is_success() {
+            self.record_auth_failure_backoff(&acc.id, status, retry_after);
+            tracing::warn!(
+                account_id = %acc.id,
+                status = status.as_u16(),
+                retry_after_secs = retry_after.map(|d| d.as_secs()),
+                body_snippet = %crate::outbound::truncate_body_for_log(&body, 256),
+                "OAuth2 token refresh returned non-success status"
+            );
+            bail!("OAuth2 令牌刷新失败 (HTTP {})", status.as_u16());
+        }
+
+        let (token, ttl) = parse_token_response(&bytes)?;
+        self.clear_auth_backoff(&acc.id);
+        self.inner.tokens.write().insert(
+            acc.id.clone(),
+            CachedToken::new(token.clone(), Instant::now(), ttl),
+        );
+        Ok(ControlledTokenOutcome::Token(token))
+    }
+}
+
+fn parse_token_response(bytes: &[u8]) -> Result<(String, Duration)> {
+    let val: serde_json::Value = serde_json::from_slice(bytes)?;
+    let token = val
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("OAuth2 响应缺少 access_token"))?
+        .to_string();
+    let ttl = token_ttl_from_response(&val);
+    Ok((token, ttl))
+}
