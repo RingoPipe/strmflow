@@ -1,88 +1,13 @@
-use super::super::ProvisionJobCtx;
+use super::super::super::ProvisionJobCtx;
+use super::{DirectSaDriveProgress, DirectSaPermTarget, DriveDirectSaCounters};
 use crate::models::{
-    DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRunReport, SaProvisionRunReq,
-    SaProvisionStepLog,
+    DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRunReport, SaProvisionStepLog,
 };
-use crate::sa_provision::helpers::gentle_throttle_sleep;
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, bail, Result};
 use std::collections::HashMap;
 
-struct DirectSaDriveProgress {
-    total_ops: usize,
-    done_ops: usize,
-}
-
-struct DirectSaPermTarget<'a> {
-    drv: &'a DriveRecord,
-    email: &'a str,
-    norm_role: &'a str,
-    existing: Option<&'a DrivePermissionBrief>,
-}
-
-#[derive(Default)]
-struct DriveDirectSaCounters {
-    created: usize,
-    updated: usize,
-    skipped: usize,
-}
-
 impl SaProvisionService {
-    pub(super) async fn provision_phase_b_direct_sa(
-        &self,
-        req: &SaProvisionRunReq,
-        norm_role: &str,
-        target_drives: &[DriveRecord],
-        ctx: &ProvisionJobCtx<'_>,
-        report: &mut SaProvisionRunReport,
-    ) -> Result<bool> {
-        if target_drives.is_empty() {
-            bail!("管理员直加 SA 模式请至少勾选 1 个目标共享盘");
-        }
-        if report.target_sa_emails.is_empty() {
-            bail!("没有可供授权的 Service Account 邮箱");
-        }
-        let admin_acc = self
-            .db
-            .get_account(req.drive_admin_account_id.trim())
-            .await?
-            .ok_or_else(|| anyhow!("请选择共享盘管理员 OAuth 账号"))?;
-        if admin_acc.read_only_lock {
-            bail!(
-                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
-                admin_acc.name
-            );
-        }
-
-        let mut progress = DirectSaDriveProgress {
-            total_ops: target_drives.len() * report.target_sa_emails.len(),
-            done_ops: 0,
-        };
-        let mut granted_any = false;
-
-        for drv in target_drives {
-            if ctx.ctrl.wait_if_paused_or_cancelled().await {
-                report.cancelled = true;
-                break;
-            }
-            if self
-                .provision_direct_sa_on_drive(
-                    &admin_acc,
-                    drv,
-                    norm_role,
-                    &mut progress,
-                    ctx,
-                    report,
-                )
-                .await
-            {
-                granted_any = true;
-            }
-        }
-        Ok(granted_any)
-    }
-
-    async fn provision_direct_sa_on_drive(
+    pub(super) async fn provision_direct_sa_on_drive(
         &self,
         admin_acc: &GoogleAccount,
         drv: &DriveRecord,
@@ -222,75 +147,5 @@ impl SaProvisionService {
             ),
         });
         granted_any
-    }
-
-    async fn apply_direct_sa_permission(
-        &self,
-        admin_acc: &GoogleAccount,
-        target: DirectSaPermTarget<'_>,
-        control: Option<&crate::job_control::JobControl>,
-        counters: &mut DriveDirectSaCounters,
-        report: &mut SaProvisionRunReport,
-    ) -> bool {
-        let DirectSaPermTarget {
-            drv,
-            email,
-            norm_role,
-            existing,
-        } = target;
-        if let Some(ex) = existing {
-            if ex.role.eq_ignore_ascii_case(norm_role) {
-                counters.skipped += 1;
-                report.drive_perms_skipped += 1;
-                return false;
-            }
-            let ok = match self
-                .gdrive
-                .admin()
-                .update_drive_permission(admin_acc, &drv.drive_id, &ex.id, norm_role)
-                .await
-            {
-                Ok(()) => {
-                    counters.updated += 1;
-                    report.drive_perms_updated += 1;
-                    true
-                }
-                Err(e) => {
-                    report.errors.push(format!(
-                        "更新 {} 在「{}」的角色失败: {}",
-                        email, drv.drive_name, e
-                    ));
-                    false
-                }
-            };
-            if gentle_throttle_sleep(950, 250, control).await {
-                report.cancelled = true;
-            }
-            return ok;
-        }
-
-        let ok = match self
-            .gdrive
-            .admin()
-            .create_drive_permission(admin_acc, &drv.drive_id, "user", email, norm_role)
-            .await
-        {
-            Ok(()) => {
-                counters.created += 1;
-                report.drive_perms_created += 1;
-                true
-            }
-            Err(e) => {
-                report.errors.push(format!(
-                    "直加 {} 到「{}」失败: {}",
-                    email, drv.drive_name, e
-                ));
-                false
-            }
-        };
-        if gentle_throttle_sleep(1050, 300, control).await {
-            report.cancelled = true;
-        }
-        ok
     }
 }
