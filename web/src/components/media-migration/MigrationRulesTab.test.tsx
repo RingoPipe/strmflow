@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MigrationRulesTab } from './MigrationRulesTab';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
+import { resetMediaCatalogStore } from '../../stores/mediaCatalogStore';
 import type { MediaMigrationRule } from '../../types/mediaCatalog';
 
 vi.mock('../../stores/toastStore', () => ({
@@ -37,6 +38,7 @@ const RULE: MediaMigrationRule = {
 describe('MigrationRulesTab', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    resetMediaCatalogStore(true);
     vi.spyOn(mediaCatalogApi, 'listRules').mockResolvedValue([RULE]);
     vi.spyOn(mediaCatalogApi, 'createRule').mockResolvedValue({
       ...RULE,

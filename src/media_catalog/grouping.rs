@@ -7,11 +7,14 @@ use crate::engine::SyncCoordinator;
 use crate::integrations::media_meta::{
     fetch_episode_group_detail_cached, fetch_subject_and_episodes_cached, fetch_tv_details_cached,
     fetch_tv_episode_groups_cached, fetch_tv_season_cached, is_tmdb_series_ended,
-    search_anime_cached, search_tv_cached, TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail,
-    TmdbEpisodeInfo, TmdbTvSummary,
+    search_anime_cached, search_tv_cached, BangumiSubjectDetail, TmdbEpisodeGroupBrief,
+    TmdbEpisodeGroupDetail, TmdbEpisodeInfo, TmdbTvSummary,
 };
-use crate::models::{resolve_effective_tmdb_api_key, AppConfig, MediaSeriesOverrideRecord};
+use crate::models::{
+    resolve_effective_tmdb_api_key, AppConfig, MediaMetaCacheRecord, MediaSeriesOverrideRecord,
+};
 use chrono::Utc;
+use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -606,7 +609,7 @@ pub(super) async fn enrich_scanned_entry(
         ),
     };
 
-    let poster_url = if entry.has_local_poster || tmdb_id.is_some() {
+    let poster_url = if !entry.rel_path.is_empty() || tmdb_id.is_some() {
         let enc_task: String =
             url::form_urlencoded::byte_serialize(entry.task_id.as_bytes()).collect();
         let enc_rel: String =
@@ -713,4 +716,372 @@ pub(super) async fn enrich_scanned_entry(
         has_tmdb_key,
         bangumi_enabled,
     }
+}
+
+fn read_map_cached_json<T: DeserializeOwned>(
+    cache_map: &HashMap<String, MediaMetaCacheRecord>,
+    key: &str,
+) -> Option<T> {
+    let rec = cache_map.get(key)?;
+    serde_json::from_str::<T>(&rec.payload_json).ok()
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn build_card_from_cached_meta(
+    entry: &ScannedMediaEntry,
+    override_rec: Option<&MediaSeriesOverrideRecord>,
+    cache_map: &HashMap<String, MediaMetaCacheRecord>,
+    has_tmdb_key: bool,
+    bangumi_enabled: bool,
+    today: &str,
+) -> (MediaCatalogCard, bool) {
+    let mut tmdb_id = override_rec.and_then(|o| o.tmdb_id).or(entry.tmdb_id);
+    let mut needs_remote_enrich = false;
+
+    if tmdb_id.is_none() && has_tmdb_key && !entry.is_movie {
+        let clean = entry.title.trim().to_ascii_lowercase();
+        if !clean.is_empty() {
+            let search_key = format!(
+                "tmdb:search:tv:{}:{}",
+                clean,
+                entry.year.map(|y| y.to_string()).unwrap_or_default()
+            );
+            if let Some(found) = read_map_cached_json::<Option<i64>>(cache_map, &search_key) {
+                tmdb_id = found;
+            } else {
+                needs_remote_enrich = true;
+            }
+        }
+    }
+
+    let tv_summary = if let (Some(tid), true) = (tmdb_id, has_tmdb_key && !entry.is_movie) {
+        let key = format!("tmdb:tv:{}", tid);
+        let hit = read_map_cached_json::<TmdbTvSummary>(cache_map, &key);
+        if hit.is_none() {
+            needs_remote_enrich = true;
+        }
+        hit
+    } else {
+        None
+    };
+
+    let mut selected_group_detail: Option<TmdbEpisodeGroupDetail> = None;
+    let mut selected_grouping = if tv_summary.is_some() {
+        SelectedGrouping::TmdbDefault
+    } else {
+        SelectedGrouping::LocalOnly
+    };
+
+    let local_season_max: BTreeMap<u32, u32> = entry
+        .seasons
+        .iter()
+        .map(|(&sn, b)| {
+            let mx = b
+                .versions
+                .values()
+                .flat_map(|v| v.episodes.keys().copied())
+                .max()
+                .unwrap_or(0);
+            (sn, mx)
+        })
+        .collect();
+
+    let series_ended = tv_summary
+        .as_ref()
+        .map(|t| is_tmdb_series_ended(&t.status))
+        .unwrap_or_else(|| is_tmdb_series_ended(&entry.nfo_status));
+
+    let override_mode = override_rec
+        .map(|o| o.grouping_mode.as_str())
+        .unwrap_or("auto");
+
+    if let (Some(tid), Some(tv)) = (tmdb_id, tv_summary.as_ref()) {
+        if override_mode == "tmdb_episode_group" {
+            let gid = override_rec
+                .map(|o| o.episode_group_id.as_str())
+                .unwrap_or("");
+            if !gid.is_empty() {
+                if let Some(det) = read_map_cached_json::<TmdbEpisodeGroupDetail>(
+                    cache_map,
+                    &format!("tmdb:eg:{}", gid),
+                ) {
+                    selected_grouping = SelectedGrouping::TmdbEpisodeGroup {
+                        id: det.id.clone(),
+                        name: det.name.clone(),
+                    };
+                    selected_group_detail = Some(det);
+                } else {
+                    needs_remote_enrich = true;
+                }
+            }
+        } else if override_mode == "auto" {
+            let mismatch = !local_season_max.iter().all(|(&sn, &mx)| {
+                sn == 0
+                    || tv
+                        .seasons
+                        .iter()
+                        .find(|s| s.season_number == sn)
+                        .is_some_and(|s| s.episode_count > 0 && mx <= s.episode_count)
+            });
+            if mismatch {
+                let eg_list_key = format!("tmdb:tv:{}:eg_list", tid);
+                if let Some(groups) =
+                    read_map_cached_json::<Vec<TmdbEpisodeGroupBrief>>(cache_map, &eg_list_key)
+                {
+                    let mut details = Vec::new();
+                    for brief in groups.iter().take(4) {
+                        if let Some(det) = read_map_cached_json::<TmdbEpisodeGroupDetail>(
+                            cache_map,
+                            &format!("tmdb:eg:{}", brief.id),
+                        ) {
+                            details.push(det);
+                        }
+                    }
+                    if !details.is_empty() {
+                        selected_grouping =
+                            select_best_tmdb_grouping(&local_season_max, tv, &details);
+                        if let SelectedGrouping::TmdbEpisodeGroup { ref id, .. } = selected_grouping
+                        {
+                            selected_group_detail = details.into_iter().find(|d| &d.id == id);
+                        }
+                    } else if !groups.is_empty() {
+                        needs_remote_enrich = true;
+                    }
+                } else {
+                    needs_remote_enrich = true;
+                }
+            }
+        }
+    }
+
+    let mut bangumi_id = override_rec.and_then(|o| o.bangumi_id);
+    let mut bangumi_detail: Option<BangumiSubjectDetail> = None;
+    if bangumi_enabled && !entry.is_movie && override_mode == "bangumi" {
+        if bangumi_id.is_none() {
+            let clean = entry.title.trim().to_ascii_lowercase();
+            let key = format!(
+                "bgm:search:{}:{}",
+                clean,
+                entry.year.map(|y| y.to_string()).unwrap_or_default()
+            );
+            if let Some(found) = read_map_cached_json::<Option<i64>>(cache_map, &key) {
+                bangumi_id = found;
+            } else {
+                needs_remote_enrich = true;
+            }
+        }
+        if let Some(bid) = bangumi_id {
+            if let Some(bd) = read_map_cached_json::<BangumiSubjectDetail>(
+                cache_map,
+                &format!("bgm:subject:{}", bid),
+            ) {
+                selected_grouping = SelectedGrouping::Bangumi {
+                    id: bd.id,
+                    name: if bd.name_cn.is_empty() {
+                        bd.name.clone()
+                    } else {
+                        bd.name_cn.clone()
+                    },
+                };
+                bangumi_detail = Some(bd);
+            } else {
+                needs_remote_enrich = true;
+            }
+        }
+    }
+
+    let mut seasons = Vec::with_capacity(entry.seasons.len());
+    for (&sn, bucket) in &entry.seasons {
+        let (official_eps, fallback_cnt): (Option<Vec<TmdbEpisodeInfo>>, u32) =
+            match &selected_grouping {
+                SelectedGrouping::TmdbEpisodeGroup { .. } => {
+                    if let Some(ref gd) = selected_group_detail {
+                        let matched = gd.groups.iter().find(|g| g.order == sn);
+                        (
+                            matched.map(|g| g.episodes.clone()),
+                            matched.map(|g| g.episodes.len() as u32).unwrap_or(0),
+                        )
+                    } else {
+                        (None, 0)
+                    }
+                }
+                SelectedGrouping::Bangumi { .. } => {
+                    if let Some(ref bd) = bangumi_detail {
+                        let eps = bd
+                            .episodes
+                            .iter()
+                            .map(|e| TmdbEpisodeInfo {
+                                episode_number: e.ep,
+                                name: e.name.clone(),
+                                air_date: e.airdate.clone(),
+                            })
+                            .collect::<Vec<_>>();
+                        (Some(eps), bd.total_episodes)
+                    } else {
+                        (None, 0)
+                    }
+                }
+                SelectedGrouping::TmdbDefault => {
+                    let brief_cnt = tv_summary
+                        .as_ref()
+                        .and_then(|tv| tv.seasons.iter().find(|s| s.season_number == sn))
+                        .map(|s| s.episode_count)
+                        .unwrap_or(0);
+                    let cached_eps = tmdb_id.and_then(|tid| {
+                        read_map_cached_json::<Vec<TmdbEpisodeInfo>>(
+                            cache_map,
+                            &format!("tmdb:tv:{}:s:{}", tid, sn),
+                        )
+                    });
+                    (cached_eps, brief_cnt)
+                }
+                SelectedGrouping::LocalOnly => (None, 0),
+            };
+        seasons.push(build_season_detail(
+            bucket,
+            official_eps.as_deref(),
+            fallback_cnt,
+            series_ended,
+            today,
+        ));
+    }
+
+    let any_season_ended = seasons
+        .iter()
+        .any(|s| s.season_number > 0 && s.season_ended);
+    let non_special_seasons: Vec<&SeasonCatalogDetail> =
+        seasons.iter().filter(|s| s.season_number > 0).collect();
+    let active_seasons = if non_special_seasons.is_empty() {
+        seasons.iter().collect::<Vec<_>>()
+    } else {
+        non_special_seasons
+    };
+    let expected_episodes: u32 = active_seasons.iter().map(|s| s.expected_episodes).sum();
+    let aired_episodes: u32 = active_seasons.iter().map(|s| s.aired_episodes).sum();
+    let present_episodes: usize = active_seasons
+        .iter()
+        .map(|s| {
+            s.versions
+                .iter()
+                .map(|v| v.present_count)
+                .max()
+                .unwrap_or(0)
+        })
+        .sum();
+    let version_count = active_seasons
+        .iter()
+        .map(|s| s.versions.len())
+        .max()
+        .unwrap_or(0);
+    let ready_for_archive = if entry.is_movie {
+        true
+    } else {
+        active_seasons
+            .iter()
+            .any(|s| s.season_ended && s.versions.iter().any(|v| v.complete))
+    };
+
+    let (grouping_mode, grouping_label) = match &selected_grouping {
+        SelectedGrouping::LocalOnly => ("local".to_string(), "本地解析".to_string()),
+        SelectedGrouping::TmdbDefault => ("tmdb_default".to_string(), "TMDB 默认季".to_string()),
+        SelectedGrouping::TmdbEpisodeGroup { name, .. } => (
+            "tmdb_episode_group".to_string(),
+            format!("剧集组: {}", name),
+        ),
+        SelectedGrouping::Bangumi { .. } => ("bangumi".to_string(), "Bangumi 番剧".to_string()),
+    };
+
+    let poster_url = if !entry.rel_path.is_empty() || tmdb_id.is_some() {
+        let enc_task: String =
+            url::form_urlencoded::byte_serialize(entry.task_id.as_bytes()).collect();
+        let enc_rel: String =
+            url::form_urlencoded::byte_serialize(entry.rel_path.as_bytes()).collect();
+        let mut q = format!(
+            "/api/media-catalog/poster?task_id={}&rel_path={}&media_kind={}",
+            enc_task,
+            enc_rel,
+            if entry.is_movie { "movie" } else { "tv" }
+        );
+        if let Some(tid) = tmdb_id {
+            q.push_str(&format!("&tmdb_id={}", tid));
+        }
+        q
+    } else {
+        String::new()
+    };
+
+    let display_title = tv_summary
+        .as_ref()
+        .map(|t| t.name.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| entry.title.clone());
+    let original_title = tv_summary
+        .as_ref()
+        .map(|t| t.original_name.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| entry.original_title.clone());
+    let status = tv_summary
+        .as_ref()
+        .map(|t| t.status.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| entry.nfo_status.clone());
+
+    let seasons_brief = seasons
+        .iter()
+        .map(|s| SeasonBriefSummary {
+            season_number: s.season_number,
+            season_name: s.season_name.clone(),
+            folder_id: s.folder_id.clone(),
+            folder_name: s.folder_name.clone(),
+            present_episodes: s
+                .versions
+                .iter()
+                .map(|v| v.present_count)
+                .max()
+                .unwrap_or(0),
+            expected_episodes: s.expected_episodes,
+            aired_episodes: s.aired_episodes,
+            season_ended: s.season_ended,
+            version_count: s.versions.len(),
+        })
+        .collect();
+
+    let card = MediaCatalogCard {
+        series_key: entry.series_key.clone(),
+        task_id: entry.task_id.clone(),
+        drive_id: entry.drive_id.clone(),
+        folder_id: entry.folder_id.clone(),
+        folder_name: entry.folder_name.clone(),
+        rel_path: entry.rel_path.clone(),
+        cloud_path: entry.cloud_path.clone(),
+        title: display_title,
+        original_title,
+        year: entry.year,
+        media_kind: if entry.is_movie {
+            "movie".to_string()
+        } else {
+            "tv".to_string()
+        },
+        tmdb_id,
+        bangumi_id,
+        status,
+        series_ended,
+        any_season_ended,
+        grouping_mode,
+        grouping_label,
+        poster_url,
+        has_local_poster: entry.has_local_poster,
+        season_count: seasons.len(),
+        version_count,
+        present_episodes,
+        expected_episodes,
+        aired_episodes,
+        ready_for_archive,
+        latest_modified_at: entry.latest_modified_at,
+        total_video_files: entry.total_video_files,
+        seasons_brief,
+    };
+    (card, needs_remote_enrich)
 }

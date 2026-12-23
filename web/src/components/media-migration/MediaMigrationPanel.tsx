@@ -9,21 +9,29 @@ import {
   Square,
 } from 'lucide-react';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
-import { tasksApi } from '../../api/tasks';
+import {
+  ensureMediaMigrationTasks,
+  invalidateMediaTaskCache,
+  loadMediaCatalog,
+  type MediaMigrationStatusFilter,
+  selectMediaDstTask,
+  selectMediaSrcTask,
+  setMediaFilter,
+  setMediaSearch,
+  setMediaSubTab,
+  setPosterWallDensity,
+  useMediaCatalogStore,
+} from '../../stores/mediaCatalogStore';
 import { notify } from '../../stores/toastStore';
 import { PageHeader } from '../ui/PageHeader';
 import { UnderlineTabs } from '../ui/UnderlineTabs';
 import { MigrationRulesTab } from './MigrationRulesTab';
 import { PosterWallCard } from './PosterWallCard';
 import { SeriesDetailDrawer } from './SeriesDetailDrawer';
-import type { MediaCatalogCard, MediaCatalogListResp } from '../../types/mediaCatalog';
-import type { SyncTask } from '../../types/tasks';
+import type { MediaCatalogCard } from '../../types/mediaCatalog';
 import { cn } from './cn';
 
-type SubTabKey = 'wall' | 'rules';
-type StatusFilter = 'all' | 'ready' | 'season_ended' | 'series_ended' | 'airing';
-
-const FILTER_OPTIONS: { key: StatusFilter; label: string }[] = [
+const FILTER_OPTIONS: { key: MediaMigrationStatusFilter; label: string }[] = [
   { key: 'all', label: '全部条目' },
   { key: 'ready', label: '可归档完结' },
   { key: 'season_ended', label: '本季完结' },
@@ -32,62 +40,33 @@ const FILTER_OPTIONS: { key: StatusFilter; label: string }[] = [
 ];
 
 export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
-  const [subTab, setSubTab] = useState<SubTabKey>('wall');
-  const [tasks, setTasks] = useState<SyncTask[]>([]);
-  const [srcTaskId, setSrcTaskId] = useState('');
-  const [dstTaskId, setDstTaskId] = useState('');
-  const [catalog, setCatalog] = useState<MediaCatalogListResp | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [filter, setFilter] = useState<StatusFilter>('all');
-  const [search, setSearch] = useState('');
+  const store = useMediaCatalogStore();
+  const {
+    tasks,
+    subTab,
+    srcTaskId,
+    dstTaskId,
+    filter,
+    density,
+    search,
+    catalogByTaskId,
+    loadingTaskId,
+    posterBust,
+  } = store;
+
+  const catalog = srcTaskId ? (catalogByTaskId[srcTaskId] ?? null) : null;
+  const loading = Boolean(srcTaskId && loadingTaskId === srcTaskId);
+
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchMigrating, setBatchMigrating] = useState(false);
   const [detailCard, setDetailCard] = useState<MediaCatalogCard | null>(null);
-  const [posterBust, setPosterBust] = useState<number>(0);
 
   useEffect(() => {
-    let active = true;
-    void tasksApi
-      .listTasks()
-      .then((list) => {
-        if (!active) return;
-        setTasks(list);
-        if (list.length > 0) {
-          setSrcTaskId((prev) => prev || list[0].id);
-          if (list.length > 1) {
-            setDstTaskId((prev) => prev || list[1].id);
-          }
-        }
-      })
-      .catch((err) => {
-        if (active) notify('error', err instanceof Error ? err.message : '加载同步任务失败');
-      });
-    return () => {
-      active = false;
-    };
+    void ensureMediaMigrationTasks(false);
   }, []);
 
-  const loadCatalog = async (taskId: string, forceRefresh = false) => {
-    if (!taskId) return;
-    setLoading(true);
-    try {
-      const resp = await mediaCatalogApi.listEntries(taskId, forceRefresh);
-      setCatalog(resp);
-      setSelectedIds([]);
-      if (forceRefresh) {
-        setPosterBust(Date.now());
-      }
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : '扫描媒体条目失败');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    if (srcTaskId) {
-      void loadCatalog(srcTaskId, false);
-    }
+    setSelectedIds([]);
   }, [srcTaskId]);
 
   const filteredItems = useMemo(() => {
@@ -155,7 +134,10 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
           `批量迁移成功：${resp.migrated_items} 部条目，无损搬移 ${resp.moved_meta_files} 个元数据，重建 ${resp.regenerated_strms} 个 STRM`
         );
       }
-      await loadCatalog(srcTaskId, false);
+      setSelectedIds([]);
+      invalidateMediaTaskCache(srcTaskId);
+      invalidateMediaTaskCache(dstTaskId);
+      await loadMediaCatalog(srcTaskId, true);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : '批量迁移失败');
     } finally {
@@ -164,7 +146,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   };
 
   return (
-    <div className="space-y-5 min-w-0 w-full max-w-full pb-20">
+    <div className="space-y-4 min-w-0 w-full max-w-full pb-20">
       <PageHeader
         title="媒体迁移"
         description="基于本地多版本分桶与 TMDB 剧集组/Bangumi 官方基准的海报墙视图，支持整部、单季或单一版本无损归档与自动规则"
@@ -173,7 +155,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
       <UnderlineTabs
         ariaLabel="媒体迁移视图切换"
         active={subTab}
-        onChange={setSubTab}
+        onChange={setMediaSubTab}
         tabs={[
           { key: 'wall', label: '海报墙迁移' },
           { key: 'rules', label: '自动归档规则' },
@@ -182,14 +164,14 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
 
       {subTab === 'wall' ? (
         <div className="space-y-4">
-          <div className="rounded-2xl border border-border-default bg-surface-card p-3.5 space-y-3">
+          <div className="rounded-xl border border-border-default surface-card p-3 space-y-2.5">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="flex items-center gap-2 text-xs">
                 <span className="text-ink-muted shrink-0">源任务</span>
                 <select
                   aria-label="选择源同步任务"
                   value={srcTaskId}
-                  onChange={(e) => setSrcTaskId(e.target.value)}
+                  onChange={(e) => selectMediaSrcTask(e.target.value)}
                   className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink-primary"
                 >
                   {tasks.map((t) => (
@@ -205,7 +187,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                 <select
                   aria-label="选择目标同步任务"
                   value={dstTaskId}
-                  onChange={(e) => setDstTaskId(e.target.value)}
+                  onChange={(e) => selectMediaDstTask(e.target.value)}
                   className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink-primary"
                 >
                   <option value="">请选择目标任务...</option>
@@ -224,21 +206,54 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                 <input
                   type="search"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => setMediaSearch(e.target.value)}
                   placeholder="搜索剧名 / 原名 / 目录..."
                   className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle pl-8 pr-3 py-1.5 text-xs text-ink-primary"
                 />
               </div>
 
-              <button
-                type="button"
-                disabled={loading || !srcTaskId}
-                onClick={() => void loadCatalog(srcTaskId, true)}
-                className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-hover disabled:opacity-50"
-              >
-                <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
-                刷新数据
-              </button>
+              <div className="ml-auto flex items-center gap-2">
+                <div
+                  role="group"
+                  aria-label="海报墙密度"
+                  className="inline-flex rounded-lg border border-border-default bg-surface-subtle p-0.5 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPosterWallDensity('compact')}
+                    className={cn(
+                      'rounded-md px-2 py-1 font-medium transition-colors',
+                      density === 'compact'
+                        ? 'bg-surface-accent text-ink-accent'
+                        : 'text-ink-secondary hover:text-ink-primary'
+                    )}
+                  >
+                    紧凑
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPosterWallDensity('comfortable')}
+                    className={cn(
+                      'rounded-md px-2 py-1 font-medium transition-colors',
+                      density === 'comfortable'
+                        ? 'bg-surface-accent text-ink-accent'
+                        : 'text-ink-secondary hover:text-ink-primary'
+                    )}
+                  >
+                    标准
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!srcTaskId}
+                  onClick={() => void loadMediaCatalog(srcTaskId, true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50"
+                >
+                  <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
+                  刷新数据
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-subtle">
@@ -247,12 +262,12 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                   <button
                     key={opt.key}
                     type="button"
-                    onClick={() => setFilter(opt.key)}
+                    onClick={() => setMediaFilter(opt.key)}
                     className={cn(
-                      'rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                      'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
                       filter === opt.key
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-surface-subtle text-ink-secondary hover:bg-surface-hover'
+                        ? 'bg-surface-accent text-ink-accent'
+                        : 'bg-surface-subtle text-ink-secondary hover:text-ink-primary'
                     )}
                   >
                     {opt.label}
@@ -260,9 +275,16 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                 ))}
               </div>
 
-              <div className="flex items-center gap-2.5 text-[11px] text-ink-muted">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+                {catalog?.enriching && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-border-warning bg-surface-warning px-2 py-0.5 text-ink-warning tabular-nums">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    后台补全官方数据中
+                    {catalog.pending_enrich_count ? `（${catalog.pending_enrich_count} 项）` : ''}
+                  </span>
+                )}
                 {catalog && (
-                  <span className="rounded-full border border-border-subtle bg-surface-subtle px-2.5 py-0.5">
+                  <span className="rounded-md border border-border-badge bg-surface-badge px-2 py-0.5 text-ink-badge">
                     {catalog.has_tmdb_key
                       ? catalog.tmdb_source === 'telegram_fallback'
                         ? 'TMDB 已联动（复用 Telegram Key）'
@@ -277,7 +299,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                     className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary hover:text-ink-primary"
                   >
                     {selectedIds.length === filteredItems.length ? (
-                      <CheckSquare className="w-3.5 h-3.5 text-emerald-500" />
+                      <CheckSquare className="w-3.5 h-3.5 text-ink-success" />
                     ) : (
                       <Square className="w-3.5 h-3.5" />
                     )}
@@ -290,11 +312,11 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
 
           {loading && !catalog ? (
             <div className="flex items-center justify-center py-20 text-sm text-ink-muted gap-2.5">
-              <Loader2 className="w-5 h-5 animate-spin text-emerald-500" />
+              <Loader2 className="w-5 h-5 animate-spin text-ink-success" />
               正在扫描目录树并聚合多版本进度...
             </div>
           ) : filteredItems.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-border-default bg-surface-card p-12 text-center space-y-2">
+            <div className="rounded-xl border border-dashed border-border-default surface-card p-12 text-center space-y-2">
               <Clapperboard className="w-8 h-8 mx-auto text-ink-muted/70" />
               <div className="text-sm font-medium text-ink-primary">暂无匹配的媒体条目</div>
               <div className="text-xs text-ink-muted">
@@ -302,13 +324,21 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3.5">
-              {filteredItems.map((card) => (
+            <div
+              className={cn(
+                'grid',
+                density === 'compact'
+                  ? 'grid-cols-[repeat(auto-fill,minmax(136px,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(148px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(158px,1fr))] gap-2.5'
+                  : 'grid-cols-[repeat(auto-fill,minmax(168px,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(184px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(196px,1fr))] gap-3'
+              )}
+            >
+              {filteredItems.map((card, index) => (
                 <PosterWallCard
                   key={card.folder_id}
                   card={card}
                   selected={selectedIds.includes(card.folder_id)}
                   posterBust={posterBust}
+                  deferRender={index >= 18}
                   onToggleSelect={toggleSelect}
                   onOpenDetail={(c) => setDetailCard(c)}
                 />
@@ -317,7 +347,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
           )}
 
           {selectedIds.length > 0 && (
-            <div className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/40 bg-surface-card/95 px-4 py-2.5 shadow-xl backdrop-blur-md">
+            <div className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 flex flex-wrap items-center gap-3 rounded-xl border border-border-strong surface-elevated px-4 py-2.5 backdrop-blur-md">
               <span className="text-xs font-semibold text-ink-primary tabular-nums">
                 已选中 {selectedIds.length} 部条目
               </span>
@@ -332,7 +362,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                 type="button"
                 disabled={batchMigrating || !dstTaskId}
                 onClick={() => void handleBatchMigrate()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
               >
                 {batchMigrating ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -355,7 +385,11 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
         defaultDstTaskId={dstTaskId}
         posterBust={posterBust}
         onClose={() => setDetailCard(null)}
-        onMigrated={() => void loadCatalog(srcTaskId, false)}
+        onMigrated={() => {
+          invalidateMediaTaskCache(srcTaskId);
+          if (dstTaskId) invalidateMediaTaskCache(dstTaskId);
+          void loadMediaCatalog(srcTaskId, true);
+        }}
       />
     </div>
   );

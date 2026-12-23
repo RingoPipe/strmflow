@@ -2,11 +2,10 @@ use super::parser::{
     build_version_key, extract_folder_identity, extract_season_from_folder_name,
     parse_video_episode_and_version, ParsedEpisodeFile,
 };
-use super::poster::find_local_poster_in_dir;
 use crate::engine::SyncCoordinator;
 use crate::metadata::{parse_nfo_file, ParsedNfoMetadata};
 use crate::models::{AppConfig, CloudNode, DriveRecord, SyncTask};
-use crate::path_utils::norm_slash_path;
+use crate::path_utils::{norm_slash_path, to_windows_io_path};
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -66,18 +65,121 @@ fn is_video_name(name: &str, exts: &HashSet<String>) -> bool {
         .is_some_and(|ext| exts.contains(&ext))
 }
 
-fn detect_local_poster(dir: &Path) -> bool {
-    find_local_poster_in_dir(dir).is_some()
+fn is_poster_filename(lower: &str) -> bool {
+    let is_img = lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".png")
+        || lower.ends_with(".webp");
+    is_img
+        && (lower.starts_with("poster.")
+            || lower.starts_with("folder.")
+            || lower.starts_with("cover.")
+            || lower.starts_with("fanart.")
+            || lower.contains("poster"))
 }
 
-fn read_entry_nfo(dir: &Path) -> Option<ParsedNfoMetadata> {
-    for candidate in ["tvshow.nfo", "movie.nfo"] {
-        let p = dir.join(candidate);
-        if let Some(meta) = parse_nfo_file(&p) {
-            return Some(meta);
+fn scan_local_dir_fast(dir: &Path) -> (bool, Option<ParsedNfoMetadata>) {
+    let dir_io = to_windows_io_path(dir);
+    let Ok(rd) = std::fs::read_dir(dir_io.as_ref()) else {
+        return (false, None);
+    };
+    let mut has_poster = false;
+    let mut tvshow_nfo: Option<PathBuf> = None;
+    let mut movie_nfo: Option<PathBuf> = None;
+    for ent in rd.flatten() {
+        let Ok(ft) = ent.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let fname = ent.file_name();
+        let lower = fname.to_string_lossy().to_ascii_lowercase();
+        if !has_poster && is_poster_filename(&lower) {
+            has_poster = true;
+        }
+        if lower == "tvshow.nfo" {
+            tvshow_nfo = Some(dir.join(&fname));
+        } else if lower == "movie.nfo" {
+            movie_nfo = Some(dir.join(&fname));
         }
     }
-    None
+    let nfo = tvshow_nfo
+        .as_deref()
+        .and_then(parse_nfo_file)
+        .or_else(|| movie_nfo.as_deref().and_then(parse_nfo_file));
+    (has_poster, nfo)
+}
+
+pub(super) fn group_bulk_subtree_into_raw_entries(
+    root_id: &str,
+    all_nodes: Vec<(CloudNode, String)>,
+) -> Vec<RawScannedEntry> {
+    let mut parent_by_id: HashMap<String, String> = HashMap::with_capacity(all_nodes.len());
+    let mut top_shows: HashMap<String, CloudNode> = HashMap::new();
+    for (node, _) in &all_nodes {
+        parent_by_id.insert(node.id.clone(), node.parent_id.clone());
+        if node.parent_id == root_id && node.is_dir && !node.trashed {
+            top_shows.insert(node.id.clone(), node.clone());
+        }
+    }
+    if top_shows.is_empty() {
+        return Vec::new();
+    }
+
+    let mut direct_children_by_show: HashMap<String, Vec<CloudNode>> =
+        HashMap::with_capacity(top_shows.len());
+    let mut subtree_files_by_show: HashMap<String, Vec<(CloudNode, String)>> =
+        HashMap::with_capacity(top_shows.len());
+
+    let resolve_top_show = |start_parent: &str| -> Option<String> {
+        let mut cur = start_parent;
+        for _ in 0..32 {
+            if top_shows.contains_key(cur) {
+                return Some(cur.to_string());
+            }
+            if cur == root_id {
+                return None;
+            }
+            match parent_by_id.get(cur) {
+                Some(p) if p != cur => cur = p.as_str(),
+                _ => return None,
+            }
+        }
+        None
+    };
+
+    for (node, full_rel) in all_nodes {
+        if node.trashed || node.parent_id == root_id {
+            continue;
+        }
+        if top_shows.contains_key(&node.parent_id) {
+            direct_children_by_show
+                .entry(node.parent_id.clone())
+                .or_default()
+                .push(node.clone());
+        }
+        if !node.is_dir {
+            if let Some(show_id) = resolve_top_show(&node.parent_id) {
+                let rel_under_entry = full_rel
+                    .split_once('/')
+                    .map(|(_, rest)| rest.to_string())
+                    .unwrap_or_else(|| node.name.clone());
+                subtree_files_by_show
+                    .entry(show_id)
+                    .or_default()
+                    .push((node, rel_under_entry));
+            }
+        }
+    }
+
+    let mut entries = Vec::with_capacity(top_shows.len());
+    for (show_id, show_node) in top_shows {
+        let direct = direct_children_by_show.remove(&show_id).unwrap_or_default();
+        let files = subtree_files_by_show.remove(&show_id).unwrap_or_default();
+        entries.push((show_node, direct, files));
+    }
+    entries
 }
 
 fn resolve_task_root_cloud_and_local(
@@ -146,22 +248,19 @@ pub(super) async fn scan_task_media_entries(
                     None => return Ok(Vec::new()),
                 }
             };
-            let top_children = db.list_children(&drive_id, &root_id)?;
-            let mut entries = Vec::new();
-            for child in top_children {
-                if !child.is_dir || child.trashed {
-                    continue;
-                }
-                if let Some(ref want) = only_fid {
-                    if &child.id != want {
-                        continue;
-                    }
+            if let Some(ref want) = only_fid {
+                let Some(child) = db.get_node(want)? else {
+                    return Ok(Vec::new());
+                };
+                if !child.is_dir || child.trashed || child.drive_id != drive_id {
+                    return Ok(Vec::new());
                 }
                 let direct_children = db.list_children(&drive_id, &child.id)?;
                 let subtree_files = db.list_subtree_files_with_rel_path(&drive_id, &child.id)?;
-                entries.push((child, direct_children, subtree_files));
+                return Ok(vec![(child, direct_children, subtree_files)]);
             }
-            Ok(entries)
+            let all_nodes = db.list_subtree_files_with_rel_path(&drive_id, &root_id)?;
+            Ok(group_bulk_subtree_into_raw_entries(&root_id, all_nodes))
         })
         .await?;
 
@@ -265,8 +364,7 @@ pub(super) async fn scan_task_media_entries(
             }
 
             let local_dir = local_strm_root.join(&entry_node.name);
-            let has_local_poster = detect_local_poster(&local_dir);
-            let nfo = read_entry_nfo(&local_dir);
+            let (has_local_poster, nfo) = scan_local_dir_fast(&local_dir);
             let (folder_title, folder_year, folder_tmdb) =
                 extract_folder_identity(&entry_node.name);
 

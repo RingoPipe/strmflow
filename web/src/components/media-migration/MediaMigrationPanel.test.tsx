@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MediaMigrationPanel, PosterWallCard } from './index';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
 import { tasksApi } from '../../api/tasks';
+import { resetMediaCatalogStore } from '../../stores/mediaCatalogStore';
 import type { MediaCatalogCard, MediaCatalogEntryDetail } from '../../types/mediaCatalog';
 
 vi.mock('../../stores/toastStore', () => ({
@@ -141,6 +142,7 @@ const MOCK_DETAIL: MediaCatalogEntryDetail = {
 describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    resetMediaCatalogStore(true);
     vi.spyOn(tasksApi, 'listTasks').mockResolvedValue(MOCK_TASKS);
     vi.spyOn(mediaCatalogApi, 'listEntries').mockResolvedValue({
       task_id: 't-air',
@@ -149,6 +151,8 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
       has_tmdb_key: true,
       tmdb_source: 'global',
       bangumi_enabled: true,
+      enriching: true,
+      pending_enrich_count: 5,
       items: [MOCK_CARD],
     });
     vi.spyOn(mediaCatalogApi, 'getEntryDetail').mockResolvedValue(MOCK_DETAIL);
@@ -244,7 +248,17 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
 
     // Refresh bumps poster cache buster
     fireEvent.click(screen.getByText('刷新数据'));
-    await waitFor(() => expect(mediaCatalogApi.listEntries).toHaveBeenCalledWith('t-air', true));
+    await waitFor(() =>
+      expect(mediaCatalogApi.listEntries).toHaveBeenCalledWith(
+        't-air',
+        true,
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+    );
+
+    // Toggle density compact / comfortable
+    fireEvent.click(screen.getByText('标准'));
+    fireEvent.click(screen.getByText('紧凑'));
 
     // Open detail drawer and trigger in-place merge from cluster banner
     fireEvent.click(screen.getByText('详情与迁移'));

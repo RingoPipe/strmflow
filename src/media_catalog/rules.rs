@@ -13,8 +13,11 @@ use crate::models::{
 };
 use anyhow::{anyhow, Result};
 use chrono::Utc;
+use futures::stream::{self, StreamExt};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+const RULE_EVAL_CONCURRENCY: usize = 6;
 
 fn season_matches_version_policy(
     season: &SeasonCatalogDetail,
@@ -231,12 +234,20 @@ pub async fn run_media_migration_rule(
         .unwrap_or_default();
     let now_ts = Utc::now().timestamp();
 
-    let mut candidates = Vec::new();
-    for entry in &scanned {
-        let ov = overrides.get(&entry.series_key);
-        let detail = enrich_scanned_entry(coord, &cfg, entry, ov, true, false).await;
-        candidates.extend(evaluate_entry_against_rule(&detail, &rule, now_ts));
-    }
+    let overrides_ref = &overrides;
+    let cfg_ref = &cfg;
+    let rule_ref = &rule;
+    let per_entry_matches: Vec<Vec<RuleMatchCandidate>> = stream::iter(scanned)
+        .map(|entry| async move {
+            let ov = overrides_ref.get(&entry.series_key);
+            let detail = enrich_scanned_entry(coord, cfg_ref, &entry, ov, true, false).await;
+            evaluate_entry_against_rule(&detail, rule_ref, now_ts)
+        })
+        .buffer_unordered(RULE_EVAL_CONCURRENCY)
+        .collect()
+        .await;
+    let mut candidates: Vec<RuleMatchCandidate> = per_entry_matches.into_iter().flatten().collect();
+    candidates.sort_by(|a, b| a.item_key.cmp(&b.item_key));
 
     let mut report = RuleEvalReport {
         rule_id: rule.id.clone(),

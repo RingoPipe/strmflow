@@ -233,4 +233,46 @@ describe('EpisodeProgressMatrix', () => {
     fireEvent.click(screen.getByText('暂不处理'));
     expect(screen.queryByText(/检测到连接词不一致/)).not.toBeInTheDocument();
   });
+
+  it('renders 28-episode season with dense grid and non-wrapping sticky quick-migrate button', () => {
+    const cells = Array.from({ length: 28 }, (_, i) => ({
+      episode: i + 1,
+      state: (i < 24 ? 'present' : 'aired_missing') as 'present' | 'aired_missing',
+      file_id: i < 24 ? `f${i + 1}` : '',
+      file_name: i < 24 ? `E${i + 1}.mkv` : '',
+      file_size: 1024,
+      air_date: '',
+      ep_title: '',
+    }));
+    const longSeason: SeasonCatalogDetail = {
+      season_number: 1,
+      season_name: 'Season 1',
+      folder_id: 'sf1',
+      folder_name: 'Season 1',
+      expected_episodes: 28,
+      aired_episodes: 28,
+      season_ended: true,
+      latest_air_date: '',
+      versions: [
+        {
+          version_key: 'ADE · 1080p',
+          release_group: 'ADE',
+          quality: '1080p',
+          language: '',
+          present_count: 24,
+          expected_count: 28,
+          aired_count: 28,
+          complete: false,
+          latest_modified_at: 1700000000,
+          file_ids: ['f1'],
+          cells,
+        },
+      ],
+    };
+
+    render(<EpisodeProgressMatrix season={longSeason} onSelectVersionForMigrate={vi.fn()} />);
+    const btn = screen.getByRole('button', { name: '仅迁此版' });
+    expect(btn).toHaveClass('whitespace-nowrap');
+    expect(screen.getByText('28')).toBeInTheDocument();
+  });
 });

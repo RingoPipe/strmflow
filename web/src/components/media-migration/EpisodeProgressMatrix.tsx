@@ -53,7 +53,9 @@ export function EpisodeProgressMatrix({
     0
   );
   const epNumbers = Array.from({ length: epCount }, (_, idx) => idx + 1);
-  const compact = epCount > 16;
+  const cellMinPx = epCount <= 16 ? 20 : epCount <= 26 ? 14 : 12;
+  const denseGrid = epCount > 16;
+  const stickyAction = epCount > 26;
   const visibleClusters = (season.mergeable_clusters ?? []).filter(
     (c) => !dismissedClusters.includes(c.cluster_id)
   );
@@ -81,10 +83,14 @@ export function EpisodeProgressMatrix({
     }
   };
 
+  const rowGridCols = showQuickMigrate
+    ? 'grid-cols-[minmax(120px,156px)_1fr_54px_88px]'
+    : 'grid-cols-[minmax(130px,176px)_1fr_64px]';
+
   return (
     <div className="space-y-2.5">
-      <div className="rounded-xl border border-border-default bg-surface-card overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5 bg-surface-subtle/50">
+      <div className="rounded-xl border border-border-default surface-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2.5 bg-surface-subtle/60">
           <div className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
             <Layers className="w-3.5 h-3.5 text-ink-muted" />
             <span>多版本发布进度</span>
@@ -99,31 +105,32 @@ export function EpisodeProgressMatrix({
               已入库
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-4 rounded-full bg-border-strong/75 dark:bg-white/15" />
+              <span className="h-2 w-4 rounded-full bg-indicator-neutral/30 dark:bg-indicator-neutral/35" />
               已播缺集
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-4 rounded-full border border-dashed border-border-strong" />
+              <span className="h-2 w-4 rounded-full border border-dashed border-control-border" />
               未播出
             </span>
           </div>
         </div>
 
-        <div className="overflow-x-auto sf-no-scrollbar">
-          <div className={cn('min-w-[520px] px-4 py-3 space-y-2.5', compact && 'min-w-[680px]')}>
+        <div className="overflow-x-auto">
+          <div className={cn('min-w-full px-3.5 py-3 space-y-2', stickyAction && 'w-max')}>
             <div
               className={cn(
-                'grid items-center gap-3 text-[11px] text-ink-muted font-medium',
-                showQuickMigrate
-                  ? 'grid-cols-[minmax(140px,190px)_1fr_72px_72px]'
-                  : 'grid-cols-[minmax(140px,190px)_1fr_76px]'
+                'grid items-center gap-2.5 text-[11px] text-ink-muted font-medium',
+                rowGridCols
               )}
             >
               <span>制作组 / 规格</span>
               <div
-                className="grid gap-1 text-center tabular-nums"
+                className={cn(
+                  'grid text-center tabular-nums',
+                  denseGrid ? 'gap-0.5 text-[10px]' : 'gap-1'
+                )}
                 style={{
-                  gridTemplateColumns: `repeat(${Math.max(epNumbers.length, 1)}, minmax(${compact ? '18px' : '22px'}, 1fr))`,
+                  gridTemplateColumns: `repeat(${Math.max(epNumbers.length, 1)}, minmax(${cellMinPx}px, 1fr))`,
                 }}
               >
                 {epNumbers.map((ep) => (
@@ -132,8 +139,17 @@ export function EpisodeProgressMatrix({
                   </span>
                 ))}
               </div>
-              <span className="text-right">已入库</span>
-              {showQuickMigrate && <span className="text-right">单版迁移</span>}
+              <span className="text-right whitespace-nowrap">已入库</span>
+              {showQuickMigrate && (
+                <span
+                  className={cn(
+                    'text-right whitespace-nowrap',
+                    stickyAction && 'sticky right-0 bg-surface-card pl-1.5'
+                  )}
+                >
+                  单版迁移
+                </span>
+              )}
             </div>
 
             {season.versions.map((row) => {
@@ -142,17 +158,15 @@ export function EpisodeProgressMatrix({
                 <div
                   key={row.version_key}
                   className={cn(
-                    'grid items-center gap-3 rounded-lg px-1.5 py-1.5 transition-colors',
-                    showQuickMigrate
-                      ? 'grid-cols-[minmax(140px,190px)_1fr_72px_72px]'
-                      : 'grid-cols-[minmax(140px,190px)_1fr_76px]',
+                    'grid items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors',
+                    rowGridCols,
                     isSelected
-                      ? 'bg-emerald-500/10 ring-1 ring-emerald-500/35'
-                      : 'hover:bg-surface-hover/60'
+                      ? 'bg-surface-success/75 ring-1 ring-border-success'
+                      : 'hover:bg-surface-subtle/70'
                   )}
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1 min-w-0">
                       <span
                         className="truncate text-xs font-semibold text-ink-primary"
                         title={row.version_key}
@@ -161,19 +175,19 @@ export function EpisodeProgressMatrix({
                       </span>
                       {row.complete && (
                         <CheckCircle2
-                          className="w-3.5 h-3.5 shrink-0 text-emerald-500"
+                          className="w-3.5 h-3.5 shrink-0 text-ink-success"
                           aria-label="已齐集"
                         />
                       )}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-ink-muted">
                       {row.quality && (
-                        <span className="rounded px-1 py-0.2 bg-surface-subtle border border-border-subtle">
+                        <span className="rounded px-1 py-0.2 bg-surface-badge border border-border-badge text-ink-badge">
                           {row.quality}
                         </span>
                       )}
                       {row.language && (
-                        <span className="rounded px-1 py-0.2 bg-surface-subtle border border-border-subtle truncate max-w-[110px]">
+                        <span className="rounded px-1 py-0.2 bg-surface-badge border border-border-badge text-ink-badge truncate max-w-[96px]">
                           {row.language}
                         </span>
                       )}
@@ -181,9 +195,9 @@ export function EpisodeProgressMatrix({
                   </div>
 
                   <div
-                    className="grid gap-1 items-center"
+                    className={cn('grid items-center', denseGrid ? 'gap-0.5' : 'gap-1')}
                     style={{
-                      gridTemplateColumns: `repeat(${Math.max(epNumbers.length, 1)}, minmax(${compact ? '18px' : '22px'}, 1fr))`,
+                      gridTemplateColumns: `repeat(${Math.max(epNumbers.length, 1)}, minmax(${cellMinPx}px, 1fr))`,
                     }}
                   >
                     {row.cells.map((cell) => (
@@ -192,37 +206,43 @@ export function EpisodeProgressMatrix({
                         title={buildCellTooltip(cell)}
                         aria-label={`第 ${cell.episode} 集: ${cell.state}`}
                         className={cn(
-                          'h-2.5 rounded-full transition-transform duration-150 hover:scale-y-125',
-                          cell.state === 'present' &&
-                            'bg-indicator-good shadow-[0_1px_4px_rgba(16,185,129,0.28)]',
-                          cell.state === 'aired_missing' && 'bg-border-strong/70 dark:bg-white/15',
+                          'h-2.5 rounded-full transition-opacity duration-150 hover:opacity-80',
+                          cell.state === 'present' && 'bg-indicator-good',
+                          cell.state === 'aired_missing' &&
+                            'bg-indicator-neutral/30 dark:bg-indicator-neutral/35',
                           cell.state === 'unaired' &&
-                            'border border-dashed border-border-strong/70 bg-transparent'
+                            'border border-dashed border-control-border bg-transparent'
                         )}
                       />
                     ))}
                   </div>
 
-                  <div className="text-right tabular-nums text-xs font-semibold">
+                  <div className="text-right tabular-nums text-xs font-semibold whitespace-nowrap">
                     <span className={cn(row.complete ? 'text-ink-success' : 'text-ink-primary')}>
                       {row.present_count}
                     </span>
-                    <span className="text-ink-muted"> / {row.expected_count}</span>
+                    <span className="text-ink-muted">/{row.expected_count}</span>
                   </div>
 
                   {showQuickMigrate && (
-                    <div className="text-right">
+                    <div
+                      className={cn(
+                        'text-right',
+                        stickyAction &&
+                          'sticky right-0 pl-1.5 bg-surface-card group-hover:bg-surface-subtle'
+                      )}
+                    >
                       <button
                         type="button"
                         onClick={() => onSelectVersionForMigrate?.(row.version_key)}
                         className={cn(
-                          'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                          'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors',
                           isSelected
-                            ? 'border-emerald-500 bg-emerald-600 text-white'
-                            : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-hover'
+                            ? 'sf-btn-primary border-transparent'
+                            : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
                         )}
                       >
-                        <ArrowRightLeft className="w-2.5 h-2.5" />
+                        <ArrowRightLeft className="w-2.5 h-2.5 shrink-0" />
                         仅迁此版
                       </button>
                     </div>
@@ -242,18 +262,18 @@ export function EpisodeProgressMatrix({
         return (
           <div
             key={cluster.cluster_id}
-            className="rounded-xl border border-amber-500/35 bg-status-warn-bg/40 p-3 space-y-2 text-xs"
+            className="rounded-xl border border-border-warning bg-surface-warning/75 p-3 space-y-2 text-xs"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <GitMerge className="w-3.5 h-3.5 text-ink-warn shrink-0" />
+                <GitMerge className="w-3.5 h-3.5 text-ink-warning shrink-0" />
                 <span className="font-semibold text-ink-primary">
                   检测到连接词不一致的同源版本：
                 </span>
                 <span className="text-ink-secondary truncate">
                   {cluster.member_release_groups.join(' / ')}
                 </span>
-                <span className="rounded-md bg-status-success-bg px-1.5 py-0.5 text-[10px] font-semibold text-ink-success tabular-nums">
+                <span className="rounded-md border border-border-success bg-surface-success px-1.5 py-0.5 text-[10px] font-semibold text-ink-success tabular-nums whitespace-nowrap">
                   {cluster.is_complementary ? '集数互补 · ' : ''}合并后{' '}
                   {cluster.combined_episode_count} 集
                 </span>
@@ -261,7 +281,7 @@ export function EpisodeProgressMatrix({
               <button
                 type="button"
                 onClick={() => setDismissedClusters((prev) => [...prev, cluster.cluster_id])}
-                className="text-[11px] text-ink-muted hover:text-ink-primary"
+                className="text-[11px] text-ink-muted hover:text-ink-primary whitespace-nowrap"
               >
                 暂不处理
               </button>
@@ -307,7 +327,7 @@ export function EpisodeProgressMatrix({
                   type="button"
                   disabled={isMerging || !canSubmit}
                   onClick={() => void handleMergeClick(cluster)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className="sf-btn-primary inline-flex items-center gap-1 rounded-lg border px-3 py-1 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
                 >
                   {isMerging ? (
                     <Loader2 className="w-3 h-3 animate-spin" />

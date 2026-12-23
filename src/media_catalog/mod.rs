@@ -32,8 +32,62 @@ use crate::engine::SyncCoordinator;
 use crate::models::{resolve_effective_tmdb_api_key, MediaSeriesOverrideRecord};
 use anyhow::{anyhow, Result};
 use chrono::Utc;
-use grouping::enrich_scanned_entry;
-use scanner::scan_task_media_entries;
+use futures::stream::{self, StreamExt};
+use grouping::{build_card_from_cached_meta, enrich_scanned_entry, today_ymd};
+use parking_lot::Mutex;
+use scanner::{scan_task_media_entries, ScannedMediaEntry};
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
+const BG_ENRICH_CONCURRENCY: usize = 6;
+
+static IN_FLIGHT_ENRICH_TASKS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct TaskEnrichGuard {
+    task_id: String,
+}
+
+impl Drop for TaskEnrichGuard {
+    fn drop(&mut self) {
+        IN_FLIGHT_ENRICH_TASKS.lock().remove(&self.task_id);
+    }
+}
+
+fn spawn_background_catalog_enrichment(
+    coord: SyncCoordinator,
+    cfg: crate::models::AppConfig,
+    task_id: String,
+    entries: Vec<ScannedMediaEntry>,
+    overrides: HashMap<String, MediaSeriesOverrideRecord>,
+    force_refresh: bool,
+) -> bool {
+    if entries.is_empty() {
+        return IN_FLIGHT_ENRICH_TASKS.lock().contains(&task_id);
+    }
+    {
+        let mut guard = IN_FLIGHT_ENRICH_TASKS.lock();
+        if !guard.insert(task_id.clone()) {
+            return true;
+        }
+    }
+    tokio::spawn(async move {
+        let _release = TaskEnrichGuard {
+            task_id: task_id.clone(),
+        };
+        let coord_ref = &coord;
+        let cfg_ref = &cfg;
+        let overrides_ref = &overrides;
+        stream::iter(entries)
+            .for_each_concurrent(BG_ENRICH_CONCURRENCY, |entry| async move {
+                let ov = overrides_ref.get(&entry.series_key);
+                let _ = enrich_scanned_entry(coord_ref, cfg_ref, &entry, ov, false, force_refresh)
+                    .await;
+            })
+            .await;
+    });
+    true
+}
 
 pub async fn list_task_media_catalog(
     coord: &SyncCoordinator,
@@ -58,16 +112,46 @@ pub async fn list_task_media_catalog(
         .list_media_series_overrides()
         .await
         .unwrap_or_default();
-
-    let mut items = Vec::with_capacity(scanned.len());
-    for entry in &scanned {
-        let ov = overrides.get(&entry.series_key);
-        let detail = enrich_scanned_entry(coord, &cfg, entry, ov, false, force_refresh).await;
-        items.push(detail.card);
-    }
+    let cache_map = coord
+        .db
+        .list_fresh_media_meta_cache(Utc::now().timestamp())
+        .await
+        .unwrap_or_default();
 
     let global_key = !cfg.strm_defaults.tmdb_api_key.trim().is_empty();
     let effective_key = !resolve_effective_tmdb_api_key(&cfg).is_empty();
+    let bangumi_enabled = cfg.strm_defaults.enable_bangumi_fallback;
+    let today = today_ymd();
+
+    let mut items = Vec::with_capacity(scanned.len());
+    let mut to_enrich = Vec::new();
+    for entry in &scanned {
+        let ov = overrides.get(&entry.series_key);
+        let (card, needs_remote) = build_card_from_cached_meta(
+            entry,
+            ov,
+            &cache_map,
+            effective_key,
+            bangumi_enabled,
+            &today,
+        );
+        items.push(card);
+        if (force_refresh && !entry.is_movie && (effective_key || bangumi_enabled)) || needs_remote
+        {
+            to_enrich.push(entry.clone());
+        }
+    }
+
+    let pending_enrich_count = to_enrich.len();
+    let enriching = spawn_background_catalog_enrichment(
+        coord.clone(),
+        cfg.clone(),
+        task.id.clone(),
+        to_enrich,
+        overrides,
+        force_refresh,
+    );
+
     let tmdb_source = if global_key {
         "global".to_string()
     } else if effective_key {
@@ -82,7 +166,9 @@ pub async fn list_task_media_catalog(
         drive_id: drive.drive_id,
         has_tmdb_key: effective_key,
         tmdb_source,
-        bangumi_enabled: cfg.strm_defaults.enable_bangumi_fallback,
+        bangumi_enabled,
+        enriching,
+        pending_enrich_count,
         items,
     })
 }

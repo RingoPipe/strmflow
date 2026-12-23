@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
+import { cacheMediaEntryDetail, getMediaCatalogState } from '../../stores/mediaCatalogStore';
 import { notify } from '../../stores/toastStore';
 import { Modal } from '../ui/Modal';
 import { EpisodeProgressMatrix } from './EpisodeProgressMatrix';
@@ -66,13 +67,36 @@ export function SeriesDetailDrawer({
 
   const cardTaskId = card?.task_id ?? '';
   const cardFolderId = card?.folder_id ?? '';
+  const detailAbortRef = useRef<AbortController | null>(null);
 
   const loadDetail = useCallback(
     async (forceRefresh = false) => {
       if (!cardTaskId || !cardFolderId) return;
+      const cacheKey = `${cardTaskId}:${cardFolderId}`;
+      if (!forceRefresh) {
+        const cached = getMediaCatalogState().detailByKey[cacheKey];
+        if (cached) {
+          setDetail(cached);
+          const firstSeason =
+            cached.seasons.find((s) => s.season_number > 0)?.season_number ??
+            cached.seasons[0]?.season_number ??
+            1;
+          setActiveSeason((prev) =>
+            cached.seasons.some((s) => s.season_number === prev) ? prev : firstSeason
+          );
+          return;
+        }
+      }
+      detailAbortRef.current?.abort();
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
       setLoading(true);
       try {
-        const resp = await mediaCatalogApi.getEntryDetail(cardTaskId, cardFolderId, forceRefresh);
+        const resp = await mediaCatalogApi.getEntryDetail(cardTaskId, cardFolderId, forceRefresh, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        cacheMediaEntryDetail(cardTaskId, cardFolderId, resp);
         setDetail(resp);
         if (forceRefresh) {
           setDetailPosterBust(Date.now());
@@ -85,9 +109,12 @@ export function SeriesDetailDrawer({
           resp.seasons.some((s) => s.season_number === prev) ? prev : firstSeason
         );
       } catch (err) {
+        if (controller.signal.aborted) return;
         notify('error', err instanceof Error ? err.message : '加载条目详情失败');
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     },
     [cardTaskId, cardFolderId]
@@ -100,9 +127,13 @@ export function SeriesDetailDrawer({
       setSharedMetaMode('copy');
       setPostMergeChoice('none');
       setPostMergeCustomGroup('');
-      setDetail(null);
+      const cached = getMediaCatalogState().detailByKey[`${cardTaskId}:${cardFolderId}`] ?? null;
+      setDetail(cached);
       void loadDetail(false);
     }
+    return () => {
+      detailAbortRef.current?.abort();
+    };
   }, [open, cardTaskId, cardFolderId, loadDetail]);
 
   const currentSeason = detail?.seasons.find((s) => s.season_number === activeSeason) ?? null;
@@ -170,6 +201,7 @@ export function SeriesDetailDrawer({
         episode_group_id,
         episode_group_name,
       });
+      cacheMediaEntryDetail(card.task_id, card.folder_id, updated);
       setDetail(updated);
       notify('success', `已切换编集方式：${updated.card.grouping_label}`);
     } catch (err) {
@@ -319,7 +351,7 @@ export function SeriesDetailDrawer({
       open={open}
       title={detail?.card.title ?? card?.title ?? '媒体详情与无损迁移'}
       subtitle={detail?.card.original_title || card?.cloud_path}
-      headerIcon={<Clapperboard className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
+      headerIcon={<Clapperboard className="w-4 h-4 text-ink-success" />}
       widthCls="max-w-4xl"
       busy={migrating}
       onClose={onClose}
@@ -331,7 +363,7 @@ export function SeriesDetailDrawer({
               type="button"
               onClick={onClose}
               disabled={migrating}
-              className="rounded-lg border border-border-default bg-surface-card px-3.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-hover disabled:opacity-50"
+              className="rounded-lg border border-border-default bg-surface-card px-3.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50"
             >
               取消
             </button>
@@ -344,7 +376,7 @@ export function SeriesDetailDrawer({
                 (granularity === 'season' && !canMigrateSeason) ||
                 (granularity === 'version' && !selectedVersion)
               }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+              className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-4 py-1.5 text-xs font-semibold shadow-sm disabled:opacity-50"
             >
               {migrating ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -359,22 +391,23 @@ export function SeriesDetailDrawer({
     >
       {loading && !detail ? (
         <div className="flex flex-col items-center justify-center py-16 text-sm text-ink-muted gap-3">
-          <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
+          <Loader2 className="w-6 h-6 animate-spin text-ink-success" />
           <span>正在解析多版本分集进度与官方编集信息...</span>
         </div>
       ) : detail ? (
         <div className="space-y-5">
-          <div className="flex flex-col sm:flex-row gap-4 rounded-2xl border border-border-default bg-surface-subtle/40 p-3.5">
-            <div className="w-24 sm:w-28 shrink-0 aspect-[2/3] overflow-hidden rounded-xl bg-surface-subtle border border-border-subtle">
+          <div className="flex flex-col sm:flex-row gap-4 rounded-xl border border-border-default bg-surface-subtle/50 p-3.5">
+            <div className="w-24 sm:w-28 shrink-0 aspect-[2/3] overflow-hidden rounded-lg bg-surface-subtle border border-border-subtle">
               {detailPosterSrc && !posterFailed ? (
                 <img
                   src={detailPosterSrc}
                   alt={detail.card.title}
+                  decoding="async"
                   onError={() => setPosterFailed(true)}
                   className="h-full w-full object-cover"
                 />
               ) : (
-                <div className="flex h-full w-full items-center justify-center bg-slate-900 text-emerald-300">
+                <div className="flex h-full w-full items-center justify-center bg-surface-subtle text-ink-muted">
                   <Clapperboard className="w-6 h-6" />
                 </div>
               )}
@@ -384,16 +417,16 @@ export function SeriesDetailDrawer({
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-xs font-semibold',
+                    'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold',
                     detail.card.series_ended
-                      ? 'bg-status-success-bg text-ink-success'
-                      : 'bg-status-warn-bg text-ink-warn'
+                      ? 'border-border-success bg-surface-success text-ink-success'
+                      : 'border-border-warning bg-surface-warning text-ink-warning'
                   )}
                 >
                   {detail.card.series_ended ? '全剧已完结' : detail.card.status || '连载中'}
                 </span>
                 {detail.card.year && (
-                  <span className="rounded-full bg-surface-card border border-border-subtle px-2 py-0.5 text-xs text-ink-secondary tabular-nums">
+                  <span className="rounded-md bg-surface-badge border border-border-badge px-2 py-0.5 text-xs text-ink-badge tabular-nums">
                     {detail.card.year}
                   </span>
                 )}
@@ -402,7 +435,7 @@ export function SeriesDetailDrawer({
                     href={`https://www.themoviedb.org/${detail.card.media_kind === 'movie' ? 'movie' : 'tv'}/${detail.card.tmdb_id}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-full bg-surface-card border border-border-subtle px-2 py-0.5 text-xs text-ink-secondary hover:text-ink-primary"
+                    className="inline-flex items-center gap-1 rounded-md bg-surface-card border border-border-default px-2 py-0.5 text-xs text-ink-secondary hover:text-ink-primary"
                   >
                     TMDB #{detail.card.tmdb_id}
                     <ExternalLink className="w-3 h-3" />
@@ -413,7 +446,7 @@ export function SeriesDetailDrawer({
                     href={`https://bgm.tv/subject/${detail.card.bangumi_id}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-full bg-surface-card border border-border-subtle px-2 py-0.5 text-xs text-ink-secondary hover:text-ink-primary"
+                    className="inline-flex items-center gap-1 rounded-md bg-surface-card border border-border-default px-2 py-0.5 text-xs text-ink-secondary hover:text-ink-primary"
                   >
                     Bangumi #{detail.card.bangumi_id}
                     <ExternalLink className="w-3 h-3" />
@@ -423,7 +456,7 @@ export function SeriesDetailDrawer({
                   type="button"
                   onClick={() => void loadDetail(true)}
                   disabled={loading}
-                  className="ml-auto inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-hover"
+                  className="ml-auto inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
                 >
                   <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} />
                   刷新官方数据
@@ -458,7 +491,7 @@ export function SeriesDetailDrawer({
                   {detail.bangumi_enabled && <option value="bangumi">Bangumi 番剧</option>}
                 </select>
                 {savingGrouping && (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-ink-success" />
                 )}
               </div>
             </div>
@@ -475,12 +508,12 @@ export function SeriesDetailDrawer({
                     className={cn(
                       'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
                       activeSeason === s.season_number
-                        ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                        : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-hover'
+                        ? 'border-border-success bg-surface-success text-ink-success'
+                        : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
                     )}
                   >
                     <span>{s.season_name}</span>
-                    {s.season_ended && <CheckCircle2 className="w-3 h-3 text-emerald-500" />}
+                    {s.season_ended && <CheckCircle2 className="w-3 h-3 text-ink-success" />}
                   </button>
                 ))}
               </div>
@@ -498,7 +531,7 @@ export function SeriesDetailDrawer({
             </div>
           )}
 
-          <div className="rounded-2xl border border-border-default bg-surface-subtle/40 p-4 space-y-3">
+          <div className="rounded-xl border border-border-default bg-surface-subtle/50 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-ink-primary">无损迁移目标与粒度设置</span>
               <div className="inline-flex rounded-lg border border-border-default bg-surface-card p-0.5 text-xs">
@@ -508,7 +541,7 @@ export function SeriesDetailDrawer({
                   className={cn(
                     'rounded-md px-2.5 py-1 font-medium transition-colors',
                     granularity === 'series'
-                      ? 'bg-emerald-600 text-white'
+                      ? 'bg-surface-accent text-ink-accent'
                       : 'text-ink-secondary hover:text-ink-primary'
                   )}
                 >
@@ -521,7 +554,7 @@ export function SeriesDetailDrawer({
                   className={cn(
                     'rounded-md px-2.5 py-1 font-medium transition-colors disabled:opacity-40',
                     granularity === 'season'
-                      ? 'bg-emerald-600 text-white'
+                      ? 'bg-surface-accent text-ink-accent'
                       : 'text-ink-secondary hover:text-ink-primary'
                   )}
                 >
@@ -534,7 +567,7 @@ export function SeriesDetailDrawer({
                   className={cn(
                     'rounded-md px-2.5 py-1 font-medium transition-colors disabled:opacity-40',
                     granularity === 'version'
-                      ? 'bg-emerald-600 text-white'
+                      ? 'bg-surface-accent text-ink-accent'
                       : 'text-ink-secondary hover:text-ink-primary'
                   )}
                 >
@@ -544,7 +577,7 @@ export function SeriesDetailDrawer({
             </div>
 
             {granularity === 'version' && currentSeason && (
-              <div className="space-y-2.5 rounded-xl border border-border-subtle bg-surface-card/70 p-3">
+              <div className="space-y-2.5 rounded-xl border border-border-subtle bg-surface-card/80 p-3">
                 <label className="block space-y-1 text-xs">
                   <span className="text-ink-muted">选择要迁移的版本</span>
                   <select
@@ -562,7 +595,7 @@ export function SeriesDetailDrawer({
                 </label>
 
                 {activeCluster && (
-                  <div className="space-y-2 rounded-lg border border-amber-500/30 bg-status-warn-bg/30 p-2.5 text-xs">
+                  <div className="space-y-2 rounded-lg border border-border-warning bg-surface-warning/75 p-2.5 text-xs">
                     <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-ink-primary">
                       <input
                         type="checkbox"

@@ -48,6 +48,25 @@ impl BlockingReadDb {
         Ok(rec)
     }
 
+    pub fn list_fresh_media_meta_cache(
+        &self,
+        now_ts: i64,
+    ) -> Result<HashMap<String, MediaMetaCacheRecord>> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT cache_key, provider, payload_json, fetched_at, expires_at
+             FROM media_meta_cache
+             WHERE expires_at > ?1",
+        )?;
+        let rows = stmt.query_map(params![now_ts], map_meta_cache_row)?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let rec = row?;
+            out.insert(rec.cache_key.clone(), rec);
+        }
+        Ok(out)
+    }
+
     pub fn get_media_series_override(
         &self,
         series_key: &str,

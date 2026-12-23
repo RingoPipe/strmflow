@@ -246,6 +246,14 @@ impl Database {
             .await
     }
 
+    pub async fn list_fresh_media_meta_cache(
+        &self,
+        now_ts: i64,
+    ) -> Result<HashMap<String, crate::models::MediaMetaCacheRecord>> {
+        self.run_blocking(move |db| db.list_fresh_media_meta_cache(now_ts))
+            .await
+    }
+
     pub async fn get_media_series_override(
         &self,
         series_key: &str,

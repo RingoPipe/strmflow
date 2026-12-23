@@ -136,6 +136,10 @@ pub struct MediaCatalogListResp {
     pub has_tmdb_key: bool,
     pub tmdb_source: String,
     pub bangumi_enabled: bool,
+    #[serde(default)]
+    pub enriching: bool,
+    #[serde(default)]
+    pub pending_enrich_count: usize,
     pub items: Vec<MediaCatalogCard>,
 }
 

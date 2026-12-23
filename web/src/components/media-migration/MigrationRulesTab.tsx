@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Clock, FlaskConical, Loader2, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
+import {
+  loadMediaMigrationRules,
+  setMediaMigrationRules,
+  useMediaCatalogStore,
+} from '../../stores/mediaCatalogStore';
 import { notify } from '../../stores/toastStore';
 import { Modal } from '../ui/Modal';
 import type {
@@ -44,8 +49,8 @@ function emptyDraft(tasks: SyncTask[]): MediaMigrationRule {
 }
 
 export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
-  const [rules, setRules] = useState<MediaMigrationRule[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { rules: cachedRules, rulesLoading: loading } = useMediaCatalogStore();
+  const rules = cachedRules ?? [];
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<MediaMigrationRule>(() => emptyDraft(tasks));
   const [groupsText, setGroupsText] = useState('');
@@ -55,20 +60,8 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
 
   const taskNameById = new Map(tasks.map((t) => [t.id, t.name]));
 
-  const loadRules = async () => {
-    setLoading(true);
-    try {
-      const list = await mediaCatalogApi.listRules();
-      setRules(list);
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : '加载自动归档规则失败');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    void loadRules();
+    void loadMediaMigrationRules(false);
   }, []);
 
   const openCreate = () => {
@@ -102,7 +95,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
         notify('success', '已创建自动归档规则');
       }
       setEditorOpen(false);
-      await loadRules();
+      await loadMediaMigrationRules(true);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : '保存规则失败');
     } finally {
@@ -116,7 +109,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
         ...rule,
         enabled: !rule.enabled,
       });
-      setRules((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setMediaMigrationRules((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
     } catch (err) {
       notify('error', err instanceof Error ? err.message : '切换启用状态失败');
     }
@@ -125,7 +118,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
   const handleDelete = async (rule: MediaMigrationRule) => {
     try {
       await mediaCatalogApi.deleteRule(rule.id);
-      setRules((prev) => prev.filter((r) => r.id !== rule.id));
+      setMediaMigrationRules((prev) => prev.filter((r) => r.id !== rule.id));
       notify('success', `已删除规则「${rule.name}」`);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : '删除规则失败');
@@ -145,7 +138,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
             ? `命中 ${report.matched_count} 项，已生成待办审批`
             : `命中 ${report.matched_count} 项，已自动迁移 ${report.executed_count} 项`
         );
-        await loadRules();
+        await loadMediaMigrationRules(true);
       }
     } catch (err) {
       notify('error', err instanceof Error ? err.message : '执行规则失败');
@@ -165,20 +158,20 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+          className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold"
         >
           <Plus className="w-3.5 h-3.5" />
           新建自动归档规则
         </button>
       </div>
 
-      {loading ? (
+      {loading && cachedRules === null ? (
         <div className="flex items-center justify-center py-12 text-sm text-ink-muted gap-2">
           <Loader2 className="w-4 h-4 animate-spin" />
           加载自动归档规则...
         </div>
       ) : rules.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border-default bg-surface-card p-10 text-center space-y-2">
+        <div className="rounded-xl border border-dashed border-border-default surface-card p-10 text-center space-y-2">
           <div className="text-sm font-medium text-ink-primary">暂无自动归档规则</div>
           <div className="text-xs text-ink-muted">
             点击上方按钮创建规则，例如「追新动漫 → 完结动漫（单季完结且全版本齐集 →
@@ -192,7 +185,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
             return (
               <div
                 key={rule.id}
-                className="rounded-2xl border border-border-default bg-surface-card p-4 space-y-3"
+                className="rounded-xl border border-border-default surface-card p-4 space-y-3"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -202,10 +195,10 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
                       </span>
                       <span
                         className={cn(
-                          'rounded-md px-2 py-0.5 text-[10px] font-semibold',
+                          'rounded-md border px-2 py-0.5 text-[10px] font-semibold',
                           rule.execution_mode === 'auto'
-                            ? 'bg-status-success-bg text-ink-success'
-                            : 'bg-surface-subtle text-ink-secondary'
+                            ? 'border-border-success bg-surface-success text-ink-success'
+                            : 'border-border-badge bg-surface-badge text-ink-badge'
                         )}
                       >
                         {rule.execution_mode === 'auto' ? '直接自动迁移' : '生成待办审批'}
@@ -274,7 +267,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
                     type="button"
                     disabled={busy}
                     onClick={() => void handleRun(rule, true)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-hover disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50"
                   >
                     {busy ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -287,7 +280,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
                     type="button"
                     disabled={busy}
                     onClick={() => void handleRun(rule, false)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-border-success bg-surface-success px-2.5 py-1 text-xs font-medium text-ink-success hover:bg-surface-success-hover disabled:opacity-50"
                   >
                     <Play className="w-3 h-3" />
                     立即执行
@@ -295,7 +288,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
                   <button
                     type="button"
                     onClick={() => openEdit(rule)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-hover"
+                    className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
                   >
                     <Pencil className="w-3 h-3" />
                     编辑
@@ -303,7 +296,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
                   <button
                     type="button"
                     onClick={() => void handleDelete(rule)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-500/20"
+                    className="inline-flex items-center gap-1 rounded-lg border border-border-danger bg-surface-danger px-2.5 py-1 text-xs text-ink-danger hover:bg-surface-danger-hover"
                   >
                     <Trash2 className="w-3 h-3" />
                     删除
@@ -334,7 +327,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
               type="button"
               disabled={saving || !draft.name.trim() || !draft.src_task_id || !draft.dst_task_id}
               onClick={() => void handleSave()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
             >
               {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               保存规则
@@ -546,7 +539,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
           <button
             type="button"
             onClick={() => setPreviewReport(null)}
-            className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white"
+            className="sf-btn-primary rounded-lg border px-4 py-1.5 text-xs font-semibold"
           >
             关闭
           </button>

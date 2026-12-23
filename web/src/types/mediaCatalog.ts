@@ -119,6 +119,8 @@ export interface MediaCatalogListResp {
   has_tmdb_key: boolean;
   tmdb_source: 'global' | 'telegram_fallback' | 'none' | string;
   bangumi_enabled: boolean;
+  enriching?: boolean;
+  pending_enrich_count?: number;
   items: MediaCatalogCard[];
 }
 

@@ -1,4 +1,6 @@
-use super::grouping::{build_season_detail, select_best_tmdb_grouping, SelectedGrouping};
+use super::grouping::{
+    build_card_from_cached_meta, build_season_detail, select_best_tmdb_grouping, SelectedGrouping,
+};
 use super::migrate::{
     copy_season_shared_metadata_non_destructive, copy_show_root_metadata_non_destructive,
 };
@@ -8,7 +10,10 @@ use super::parser::{
 };
 use super::poster::read_confined_poster_under_roots;
 use super::rules::evaluate_entry_against_rule;
-use super::scanner::{ScannedSeasonBucket, ScannedVersionBucket};
+use super::scanner::{
+    group_bulk_subtree_into_raw_entries, ScannedMediaEntry, ScannedSeasonBucket,
+    ScannedVersionBucket,
+};
 use super::types::{
     EpisodeCellState, MediaCatalogCard, MediaCatalogEntryDetail, SeasonCatalogDetail,
     VersionEpisodeCell, VersionProgressRow,
@@ -513,4 +518,133 @@ fn test_connector_version_cluster_detection_and_safe_filename_rename() {
     entry_for_version.seasons[0].versions[0].complete = false;
     let matched_none = evaluate_entry_against_rule(&entry_for_version, &version_rule, 2_000_000);
     assert!(matched_none.is_empty());
+}
+
+#[tokio::test]
+async fn test_bulk_subtree_grouping_and_cache_only_fast_card_assembly() {
+    use crate::models::CloudNode;
+    use std::collections::HashMap;
+
+    let mk_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
+        id: id.to_string(),
+        drive_id: "drv1".to_string(),
+        parent_id: parent_id.to_string(),
+        name: name.to_string(),
+        mime_type: String::new(),
+        is_dir,
+        size: if is_dir { 0 } else { 1024 },
+        md5_checksum: String::new(),
+        modified_time: 1_700_000_000,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    let all_nodes = vec![
+        (
+            mk_node("show1", "root", "ShowA (2026)", true),
+            "ShowA (2026)".to_string(),
+        ),
+        (
+            mk_node("s1", "show1", "Season 1", true),
+            "ShowA (2026)/Season 1".to_string(),
+        ),
+        (
+            mk_node("f1", "s1", "ShowA S01E01.mkv", false),
+            "ShowA (2026)/Season 1/ShowA S01E01.mkv".to_string(),
+        ),
+        (
+            mk_node("show2", "root", "MovieB (2025)", true),
+            "MovieB (2025)".to_string(),
+        ),
+        (
+            mk_node("f2", "show2", "MovieB.mkv", false),
+            "MovieB (2025)/MovieB.mkv".to_string(),
+        ),
+    ];
+
+    let grouped = group_bulk_subtree_into_raw_entries("root", all_nodes);
+    assert_eq!(grouped.len(), 2);
+    let show1 = grouped.iter().find(|(n, _, _)| n.id == "show1").unwrap();
+    assert_eq!(show1.1.len(), 1);
+    assert_eq!(show1.1[0].name, "Season 1");
+    assert_eq!(show1.2.len(), 1);
+    assert_eq!(show1.2[0].1, "Season 1/ShowA S01E01.mkv");
+
+    // Verify bulk fresh cache listing excludes expired entries
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_bulk.db")).unwrap();
+    db.upsert_media_meta_cache(MediaMetaCacheRecord {
+        cache_key: "fresh-k".to_string(),
+        provider: "tmdb".to_string(),
+        payload_json: "{}".to_string(),
+        fetched_at: 100,
+        expires_at: 500,
+    })
+    .await
+    .unwrap();
+    db.upsert_media_meta_cache(MediaMetaCacheRecord {
+        cache_key: "expired-k".to_string(),
+        provider: "tmdb".to_string(),
+        payload_json: "{}".to_string(),
+        fetched_at: 100,
+        expires_at: 200,
+    })
+    .await
+    .unwrap();
+    let fresh_map = db.list_fresh_media_meta_cache(300).await.unwrap();
+    assert!(fresh_map.contains_key("fresh-k"));
+    assert!(!fresh_map.contains_key("expired-k"));
+
+    // Cache-only assembly with empty cache marks needs_remote_enrich=true without blocking
+    let scanned_entry = ScannedMediaEntry {
+        series_key: "drv1:show1".to_string(),
+        task_id: "t1".to_string(),
+        drive_id: "drv1".to_string(),
+        folder_id: "show1".to_string(),
+        folder_name: "ShowA (2026)".to_string(),
+        rel_path: "ShowA (2026)".to_string(),
+        cloud_path: "/Anime/ShowA (2026)".to_string(),
+        has_local_poster: false,
+        title: "ShowA".to_string(),
+        original_title: String::new(),
+        year: Some(2026),
+        tmdb_id: Some(999),
+        nfo_status: "Ended".to_string(),
+        nfo_plot: String::new(),
+        is_movie: false,
+        total_video_files: 1,
+        latest_modified_at: 1_700_000_000,
+        seasons: BTreeMap::new(),
+    };
+    let empty_cache: HashMap<String, MediaMetaCacheRecord> = HashMap::new();
+    let (card_miss, needs_miss) =
+        build_card_from_cached_meta(&scanned_entry, None, &empty_cache, true, true, "2026-04-01");
+    assert!(needs_miss);
+    assert!(card_miss.series_ended);
+    assert!(card_miss.poster_url.contains("tmdb_id=999"));
+
+    // Populating fresh cache eliminates remote enrich need
+    let summary = TmdbTvSummary {
+        id: 999,
+        name: "ShowA Official".to_string(),
+        status: "Ended".to_string(),
+        ..Default::default()
+    };
+    let mut populated = HashMap::new();
+    populated.insert(
+        "tmdb:tv:999".to_string(),
+        MediaMetaCacheRecord {
+            cache_key: "tmdb:tv:999".to_string(),
+            provider: "tmdb".to_string(),
+            payload_json: serde_json::to_string(&summary).unwrap(),
+            fetched_at: 100,
+            expires_at: 999_999_999,
+        },
+    );
+    let (card_hit, needs_hit) =
+        build_card_from_cached_meta(&scanned_entry, None, &populated, true, true, "2026-04-01");
+    assert!(!needs_hit);
+    assert_eq!(card_hit.title, "ShowA Official");
+    assert_eq!(card_hit.grouping_mode, "tmdb_default");
 }
