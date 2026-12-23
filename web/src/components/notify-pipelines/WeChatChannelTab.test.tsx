@@ -81,4 +81,39 @@ describe('WeChatChannelTab', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('updates message format, default cover/link URLs, and renders matching previews', async () => {
+    const user = userEvent.setup();
+    let latest: WeChatConfig = makeConfig().wechat;
+
+    function Harness() {
+      const [value, setValue] = useState<WeChatConfig>(latest);
+      latest = value;
+      return <WeChatChannelTab value={value} onChange={setValue} />;
+    }
+
+    render(<Harness />);
+
+    const formatSelect = screen.getByLabelText('企业微信消息格式');
+    await user.selectOptions(formatSelect, 'text');
+    expect(screen.getByText(/WEB-DL 1080p/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '同步播报' }));
+    expect(screen.getByText(/实时监听 · 耗时：12ms/)).toBeInTheDocument();
+
+    await user.selectOptions(formatSelect, 'news');
+    expect(screen.getByText('WeCom News Card')).toBeInTheDocument();
+    expect(screen.getByText(/全量同步/)).toBeInTheDocument();
+
+    await user.selectOptions(formatSelect, 'markdown');
+    await user.click(screen.getByRole('button', { name: 'Emby 入库' }));
+    expect(screen.getByText(/TMDB：209867/)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('默认卡片封面'), 'https://cdn.example.com/cover.jpg');
+    await user.type(screen.getByLabelText('默认跳转链接'), 'https://emby.local');
+
+    expect(latest.msg_type).toBe('markdown');
+    expect(latest.default_pic_url).toBe('https://cdn.example.com/cover.jpg');
+    expect(latest.default_link_url).toBe('https://emby.local');
+  });
 });
