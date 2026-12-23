@@ -187,4 +187,125 @@ describe('TasksPanel interactive flows', () => {
     });
     expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/tasks')).toHaveLength(2);
   });
+
+  it('renders nothing when app config is not yet loaded', () => {
+    setAppDomainsStateForTest({
+      tasks: [],
+      drives: [],
+      pools: [],
+      accounts: [],
+      config: null,
+    });
+
+    const { container } = render(
+      <ConfirmProvider>
+        <TasksPanel
+          presetDraft={null}
+          onClearPresetDraft={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('triggers sync-all-incremental and surfaces success and error toasts', async () => {
+    const user = userEvent.setup();
+    let shouldFail = false;
+
+    const calls = installFetchRouter({
+      'POST /api/actions/sync-all-incremental': () => {
+        if (shouldFail) {
+          throw new Error('批量增量同步失败');
+        }
+        return { triggered_drives: 2, message: '已触发 2 个网盘的增量同步' };
+      },
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
+    });
+
+    setAppDomainsStateForTest({
+      tasks: [],
+      drives: [makeDrive()],
+      pools: [],
+      accounts: [makeAccount()],
+      config: makeConfig(),
+    });
+
+    render(
+      <ConfirmProvider>
+        <TasksPanel
+          presetDraft={null}
+          onClearPresetDraft={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const syncAllButton = screen.getByRole('button', { name: /全盘增量同步/ });
+    await user.click(syncAllButton);
+
+    await waitFor(() => {
+      expect(
+        calls.some((c) => c.method === 'POST' && c.url === '/api/actions/sync-all-incremental')
+      ).toBe(true);
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已触发 2 个网盘的增量同步' })
+      );
+    });
+
+    shouldFail = true;
+    await user.click(syncAllButton);
+
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '批量增量同步失败' })
+      );
+    });
+  });
+
+  it('opens and closes directory picker modal while editing an existing task', async () => {
+    const user = userEvent.setup();
+    const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Main Media Drive' });
+    const task = makeTask({ id: 'task-edit-1', name: 'Existing Task', drive_id: 'drv-1' });
+
+    installFetchRouter({
+      'GET /api/drives/drv-1/tree/browse': () => ({
+        drive_id: 'drv-1',
+        parent_id: 'root',
+        path: '/',
+        items: [],
+      }),
+    });
+
+    setAppDomainsStateForTest({
+      tasks: [task],
+      drives: [drive],
+      pools: [],
+      accounts: [makeAccount()],
+      config: makeConfig(),
+    });
+
+    render(
+      <ConfirmProvider>
+        <TasksPanel
+          presetDraft={null}
+          onClearPresetDraft={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: '更多任务操作：Existing Task' }));
+    await user.click(await screen.findByRole('menuitem', { name: '编辑任务配置' }));
+
+    expect(await screen.findByDisplayValue('Existing Task')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /从网盘目录树勾选文件夹/ }));
+    expect(await screen.findByText('选择网盘监控文件夹 (支持多选)')).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    await user.keyboard('{Escape}');
+  });
 });
