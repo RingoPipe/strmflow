@@ -1,11 +1,11 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { ExternalLink } from 'lucide-react';
 import type { DuplicateSiblingGroup } from '../../types/drives';
 import { Panel } from '../ui/Layout';
 import { ScrollableTable } from '../ui/ScrollableTable';
 import { SkeletonTableRows } from '../ui/Status';
-import { tableTdCls, tableThCls } from '../ui/styles';
-import { formatBytes, formatEpoch } from './driveHelpers';
+import { tableThCls } from '../ui/styles';
+import { DuplicateGroupRow } from './duplicates-table/DuplicateGroupRow';
+import { DuplicatesPagination } from './duplicates-table/DuplicatesPagination';
 
 export const DuplicatesTable = memo(function DuplicatesTable({
   groups,
@@ -68,134 +68,26 @@ export const DuplicatesTable = memo(function DuplicatesTable({
               </td>
             </tr>
           ) : (
-            pageItems.map((g, i) => {
-              const badge =
-                g.conflict_kind === 'dir_duplicate'
-                  ? {
-                      label: '同名目录',
-                      cls: 'border border-border-default bg-surface-subtle text-ink-secondary',
-                    }
-                  : g.conflict_kind === 'file_size_mismatch'
-                    ? {
-                        label: '大小不同',
-                        cls: 'bg-surface-danger text-ink-danger',
-                      }
-                    : g.conflict_kind === 'file_has_zero_byte'
-                      ? {
-                          label: '含0B空文件',
-                          cls: 'bg-surface-warning text-ink-warning',
-                        }
-                      : {
-                          label: '内容一致',
-                          cls: 'bg-surface-success text-ink-success',
-                        };
-              const nodes =
-                g.nodes && g.nodes.length > 0
-                  ? g.nodes
-                  : g.node_ids.map((id) => ({
-                      id,
-                      size: 0,
-                      md5_checksum: '',
-                      modified_time: 0,
-                      mime_type: '',
-                      child_count: 0,
-                    }));
-              return (
-                <tr
-                  key={`${g.parent_id}-${g.name}-${startIdx + i}`}
-                  className="hover:bg-surface-subtle/60"
-                >
-                  <td className={`${tableTdCls} font-mono text-xs`}>{g.parent_path}</td>
-                  <td className={`${tableTdCls} font-medium text-xs`}>{g.name}</td>
-                  <td className={`${tableTdCls} whitespace-nowrap`}>
-                    <span
-                      className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium ${badge.cls}`}
-                    >
-                      {badge.label}
-                    </span>
-                  </td>
-                  <td className={`${tableTdCls} font-mono text-xs text-ink-warning font-semibold`}>
-                    {g.count}
-                  </td>
-                  <td className={`${tableTdCls} text-xs`}>
-                    <div className="flex flex-wrap gap-1.5">
-                      {nodes.map((nd) => {
-                        const href = g.is_dir
-                          ? `https://drive.google.com/drive/folders/${nd.id}`
-                          : `https://drive.google.com/file/d/${nd.id}/view`;
-                        return (
-                          <a
-                            key={nd.id}
-                            href={href}
-                            target="_blank"
-                            rel="noreferrer"
-                            title={`在 Google Drive 打开 (${nd.id})`}
-                            className="inline-flex items-center gap-1 rounded border border-border-default bg-surface-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary hover:border-border-strong hover:text-ink-primary"
-                          >
-                            <span className="font-semibold">
-                              {g.is_dir ? `${nd.child_count} 子项` : formatBytes(nd.size)}
-                            </span>
-                            <span className="text-ink-muted">{formatEpoch(nd.modified_time)}</span>
-                            <span className="font-mono text-ink-muted">{nd.id.slice(0, 8)}…</span>
-                            <ExternalLink className="h-2.5 w-2.5 text-ink-muted" />
-                          </a>
-                        );
-                      })}
-                    </div>
-                  </td>
-                </tr>
-              );
-            })
+            pageItems.map((group, i) => (
+              <DuplicateGroupRow
+                key={`${group.parent_id}-${group.name}-${startIdx + i}`}
+                group={group}
+              />
+            ))
           )}
         </tbody>
       </ScrollableTable>
       {groups.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-default px-4 py-2 text-xs text-ink-muted">
-          <div className="flex items-center gap-2">
-            <span>
-              显示第{' '}
-              <strong className="font-mono text-slate-700 dark:text-zinc-200">
-                {startIdx + 1}–{Math.min(startIdx + pageSize, groups.length)}
-              </strong>{' '}
-              组，共{' '}
-              <strong className="font-mono text-slate-700 dark:text-zinc-200">
-                {groups.length}
-              </strong>{' '}
-              组
-            </span>
-            <select
-              aria-label="每页显示组数"
-              value={pageSize}
-              onChange={(e) => setPageSize(Number(e.target.value) || 50)}
-              className="rounded border border-control-border hover:border-control-border-hover bg-surface-card px-1.5 py-0.5 text-xs text-ink-primary"
-            >
-              <option value={50}>50 组/页</option>
-              <option value={100}>100 组/页</option>
-              <option value={200}>200 组/页</option>
-            </select>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="rounded border border-border-default px-2 py-0.5 text-xs hover:bg-surface-subtle disabled:opacity-40"
-            >
-              上一页
-            </button>
-            <span className="font-mono px-1.5">
-              {safePage} / {totalPages}
-            </span>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="rounded border border-border-default px-2 py-0.5 text-xs hover:bg-surface-subtle disabled:opacity-40"
-            >
-              下一页
-            </button>
-          </div>
-        </div>
+        <DuplicatesPagination
+          totalCount={groups.length}
+          startIdx={startIdx}
+          pageSize={pageSize}
+          safePage={safePage}
+          totalPages={totalPages}
+          onPageSizeChange={setPageSize}
+          onPrevPage={() => setPage((p) => Math.max(1, p - 1))}
+          onNextPage={() => setPage((p) => Math.min(totalPages, p + 1))}
+        />
       )}
     </Panel>
   );
