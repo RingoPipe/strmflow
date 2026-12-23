@@ -32,6 +32,10 @@ export function EmbyMetaInspectBanner({
   if (!inspect) return null;
 
   const task = inspect.matched_task;
+  const missingSamples = Array.isArray(inspect.sample_missing_names)
+    ? inspect.sample_missing_names
+    : [];
+  const diffSamples = Array.isArray(inspect.sample_diff_names) ? inspect.sample_diff_names : [];
 
   return (
     <div className="rounded-md border border-border-default bg-surface-subtle/60 px-3 py-2 text-xs space-y-1.5">
@@ -81,23 +85,17 @@ export function EmbyMetaInspectBanner({
 
       {task && inspect.reason && <div className="text-[11px] text-ink-muted">{inspect.reason}</div>}
 
-      {!compact && inspect.sample_missing_names.length > 0 && (
-        <div
-          className="text-[11px] text-ink-muted truncate"
-          title={inspect.sample_missing_names.join('、')}
-        >
-          缺失样例：{inspect.sample_missing_names.join('、')}
-          {inspect.missing_local_count > inspect.sample_missing_names.length ? ' 等' : ''}
+      {!compact && missingSamples.length > 0 && (
+        <div className="text-[11px] text-ink-muted truncate" title={missingSamples.join('、')}>
+          缺失样例：{missingSamples.join('、')}
+          {inspect.missing_local_count > missingSamples.length ? ' 等' : ''}
         </div>
       )}
 
-      {!compact && inspect.sample_diff_names.length > 0 && (
-        <div
-          className="text-[11px] text-ink-muted truncate"
-          title={inspect.sample_diff_names.join('、')}
-        >
-          差异样例：{inspect.sample_diff_names.join('、')}
-          {inspect.diff_local_count > inspect.sample_diff_names.length ? ' 等' : ''}
+      {!compact && diffSamples.length > 0 && (
+        <div className="text-[11px] text-ink-muted truncate" title={diffSamples.join('、')}>
+          差异样例：{diffSamples.join('、')}
+          {inspect.diff_local_count > diffSamples.length ? ' 等' : ''}
         </div>
       )}
     </div>

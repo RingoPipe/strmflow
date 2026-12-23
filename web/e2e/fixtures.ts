@@ -351,6 +351,24 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}) {
       await fulfillJson(route, approvals);
       return;
     }
+    if (pathname === '/api/emby/force-refresh/inspect' && method === 'POST') {
+      const body = (req.postDataJSON() as { target_path?: string } | null) ?? {};
+      await fulfillJson(route, {
+        resolved_path: body.target_path || '',
+        rewritten_from: null,
+        matched_task: null,
+        cloud_meta_count: 0,
+        missing_local_count: 0,
+        diff_local_count: 0,
+        synced_identical_count: 0,
+        oversized_count: 0,
+        sample_missing_names: [],
+        sample_diff_names: [],
+        can_pull_cloud_meta: false,
+        reason: '未匹配到关联的网盘同步任务（仅可执行 Emby 刷新）',
+      });
+      return;
+    }
     if (pathname === '/api/fm/media') {
       await fulfillJson(route, []);
       return;
