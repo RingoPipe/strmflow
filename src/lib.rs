@@ -9,6 +9,7 @@ pub mod gdrive;
 pub mod integrations;
 pub mod job_control;
 pub mod logging;
+pub mod media_catalog;
 pub mod metadata;
 pub mod metadata_transfer;
 pub mod metrics;

@@ -81,7 +81,7 @@ impl SyncCoordinator {
         }
     }
 
-    pub(in crate::engine) fn join_rel(base: &Path, rel: &str) -> Result<PathBuf> {
+    pub(crate) fn join_rel(base: &Path, rel: &str) -> Result<PathBuf> {
         join_rel_path(base, rel)
     }
 

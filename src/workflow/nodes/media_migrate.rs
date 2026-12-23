@@ -1,6 +1,6 @@
 use super::NodeExecOutput;
-use crate::engine::media_catalog::run_media_migration_rule;
 use crate::engine::SyncCoordinator;
+use crate::media_catalog::run_media_migration_rule;
 use anyhow::{anyhow, Result};
 
 pub(super) async fn exec_media_migrate(

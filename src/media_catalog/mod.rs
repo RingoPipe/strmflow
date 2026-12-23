@@ -14,7 +14,10 @@ mod tests;
 
 pub use migrate::execute_catalog_migration;
 pub use poster::resolve_catalog_poster_bytes;
-pub use rules::{execute_pending_media_migration_items, run_media_migration_rule};
+pub use rules::{
+    approve_media_migration_batch, execute_pending_media_migration_items, run_media_migration_rule,
+    spawn_approve_media_migration_batch,
+};
 pub use types::{
     EpisodeCellState, MediaCatalogCard, MediaCatalogEntryDetail, MediaCatalogListResp,
     MediaCatalogMigrateItemReq, MediaCatalogMigrateReq, MediaCatalogMigrateResp,
