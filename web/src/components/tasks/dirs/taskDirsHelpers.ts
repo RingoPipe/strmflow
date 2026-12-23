@@ -1,0 +1,55 @@
+import type { SyncTask, TaskFolderMapping } from '../../../types/tasks';
+
+export function createEmptyFolderMapping(): TaskFolderMapping {
+  return {
+    cloud_path: '',
+    cloud_folder_id: '',
+    strm_sub_dir: '',
+    local_mount_path: '',
+  };
+}
+
+export function updateLocalMountRoot(editing: SyncTask, nextRoot: string): SyncTask {
+  const prevRoot = editing.local_mount_root.trim();
+  const existingMappings = editing.folder_mappings ?? [];
+  const hasMatchingOverride =
+    prevRoot.length > 0 && existingMappings.some((m) => m.local_mount_path.trim() === prevRoot);
+  if (!hasMatchingOverride) {
+    return { ...editing, local_mount_root: nextRoot };
+  }
+  const nextMappings = existingMappings.map((m) =>
+    m.local_mount_path.trim() === prevRoot ? { ...m, local_mount_path: '' } : m
+  );
+  return {
+    ...editing,
+    local_mount_root: nextRoot,
+    folder_mappings: nextMappings,
+  };
+}
+
+export function switchTaskDrive(editing: SyncTask, driveId: string): SyncTask {
+  return {
+    ...editing,
+    drive_id: driveId,
+    folder_mappings: [],
+    cloud_monitor_path: '/',
+    cloud_monitor_folder_id: '',
+  };
+}
+
+export function updateFolderMappingAt(
+  mappings: TaskFolderMapping[],
+  idx: number,
+  patch: Partial<TaskFolderMapping>
+): TaskFolderMapping[] {
+  const list = [...mappings];
+  list[idx] = { ...list[idx], ...patch };
+  return list;
+}
+
+export function removeFolderMappingAt(
+  mappings: TaskFolderMapping[],
+  idx: number
+): TaskFolderMapping[] {
+  return mappings.filter((_, i) => i !== idx);
+}
