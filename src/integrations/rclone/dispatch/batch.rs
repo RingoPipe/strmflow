@@ -1,125 +1,18 @@
-use super::super::http::{
-    circuit_breaker_target_key, clamp_timeout_secs, classify_reqwest_error, drain_and_discard,
-    join_url, read_bounded_text, send_measured_with_retry, validate_target_url, CancelSignal,
-    IntegrationOutcome, IntegrationTarget, ResiliencePolicy, RetrySendError,
-    MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
+use super::super::super::http::{
+    circuit_breaker_target_key, clamp_timeout_secs, validate_target_url, CancelSignal,
+    IntegrationTarget,
 };
-use super::super::mapping::compile_regex_rules;
-use super::super::{DispatchReport, IntegrationDispatcher};
-use super::plan::{plan_rclone_refreshes_with_compiled, RcloneRefreshHint};
-use super::response::inspect_rclone_json_body;
+use super::super::super::mapping::compile_regex_rules;
+use super::super::super::{DispatchReport, IntegrationDispatcher};
+use super::super::plan::{plan_rclone_refreshes_with_compiled, RcloneRefreshHint};
+use super::request::{build_rclone_refresh_url, refresh_single_rclone_dir, RcloneDirRequest};
+use super::response::DirRefreshOutcome;
+use super::MAX_CONCURRENT_RCLONE_TARGETS;
 use crate::job_control::JobControl;
 use crate::models::{RcloneTarget, RegexMappingRule};
 use futures::stream::{self, FuturesUnordered, StreamExt};
-use serde_json::json;
 
-pub const MAX_CONCURRENT_RCLONE_TARGETS: usize = 8;
-
-struct RcloneDirRequest<'a> {
-    dispatcher: &'a IntegrationDispatcher,
-    url: &'a str,
-    timeout: std::time::Duration,
-    target_name: &'a str,
-    username: &'a str,
-    password: &'a str,
-    sync_mode: bool,
-    ctrl: Option<&'a JobControl>,
-}
-
-enum DirRefreshOutcome {
-    Success(String),
-    Failure(String),
-    CircuitOpen,
-    Cancelled,
-}
-
-async fn refresh_single_rclone_dir(
-    ctx: &RcloneDirRequest<'_>,
-    dir: String,
-    recursive: bool,
-) -> DirRefreshOutcome {
-    let payload = json!({
-        "dir": dir,
-        "recursive": if recursive { "true" } else { "false" }
-    });
-    let mut cancel = CancelSignal::from_dispatcher(ctx.dispatcher, ctx.ctrl);
-    let send_res = send_measured_with_retry(
-        ctx.dispatcher,
-        IntegrationTarget::Rclone,
-        ctx.url,
-        ResiliencePolicy::rclone_default(),
-        &mut cancel,
-        || {
-            let mut req = ctx
-                .dispatcher
-                .lan_client
-                .post(ctx.url)
-                .timeout(ctx.timeout)
-                .json(&payload);
-            if !ctx.username.is_empty() {
-                req = req.basic_auth(ctx.username, Some(ctx.password));
-            }
-            req
-        },
-    )
-    .await;
-
-    match send_res {
-        Ok((r, mut pending_metric)) if r.status().is_success() => {
-            let status = r.status();
-            let body = match read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES).await {
-                Ok(text) => text,
-                Err(e) => {
-                    if let Some(m) = pending_metric.take() {
-                        m.record(classify_reqwest_error(&e));
-                    }
-                    return DirRefreshOutcome::Failure(format!(
-                        "Rclone [{}] 请求异常: {}",
-                        ctx.target_name, e
-                    ));
-                }
-            };
-            if let Err(detail) = inspect_rclone_json_body(&body, ctx.password) {
-                if let Some(m) = pending_metric.take() {
-                    m.record(IntegrationOutcome::AppError);
-                }
-                tracing::warn!(
-                    target_name = %ctx.target_name,
-                    status = status.as_u16(),
-                    dir = %dir,
-                    detail = %detail,
-                    "Rclone refresh returned application error on HTTP 2xx"
-                );
-                return DirRefreshOutcome::Failure(format!(
-                    "Rclone [{}] 刷新失败 dir='{}' (应用层错误)",
-                    ctx.target_name, dir
-                ));
-            }
-            if let Some(m) = pending_metric.take() {
-                m.record(IntegrationOutcome::Success);
-            }
-            DirRefreshOutcome::Success(format!(
-                "Rclone [{}] 刷新成功 dir='{}' (recursive={}, sync={})",
-                ctx.target_name, dir, recursive, ctx.sync_mode
-            ))
-        }
-        Ok((r, _)) => {
-            let status = r.status();
-            drain_and_discard(r, MAX_DRAIN_BYTES).await;
-            DirRefreshOutcome::Failure(format!(
-                "Rclone [{}] HTTP {} dir='{}'",
-                ctx.target_name, status, dir
-            ))
-        }
-        Err(RetrySendError::Transport(e)) => DirRefreshOutcome::Failure(format!(
-            "Rclone [{}] 请求异常: {}",
-            ctx.target_name,
-            e.without_url()
-        )),
-        Err(RetrySendError::CircuitOpen { .. }) => DirRefreshOutcome::CircuitOpen,
-        Err(RetrySendError::Cancelled) => DirRefreshOutcome::Cancelled,
-    }
-}
+const MAX_CONCURRENT_DIRS_PER_TARGET: usize = 4;
 
 async fn dispatch_rclone_target_batch(
     dispatcher: &IntegrationDispatcher,
@@ -140,19 +33,7 @@ async fn dispatch_rclone_target_batch(
     }
 
     let sync_mode = force_sync_wait || target.wait_sync;
-    let ep = if target.endpoint.trim().is_empty() {
-        "/vfs/refresh"
-    } else {
-        target.endpoint.trim()
-    };
-    let base_ep = join_url(&target.host, ep);
-    let url = if sync_mode || base_ep.contains("_async=") {
-        base_ep
-    } else if base_ep.contains('?') {
-        format!("{}&_async=true", base_ep)
-    } else {
-        format!("{}?_async=true", base_ep)
-    };
+    let url = build_rclone_refresh_url(&target.host, &target.endpoint, sync_mode);
     if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::Rclone, &url) {
         target_report.record_failure(format!("Rclone [{}] URL 校验失败: {}", target.name, e));
         return target_report;
@@ -191,7 +72,7 @@ async fn dispatch_rclone_target_batch(
     let mut circuit_open_skipped = 0usize;
 
     loop {
-        while in_flight.len() < 4 && !cancelled && !breaker_opened {
+        while in_flight.len() < MAX_CONCURRENT_DIRS_PER_TARGET && !cancelled && !breaker_opened {
             if cancel.is_cancelled() {
                 cancelled = true;
                 break;
@@ -254,7 +135,7 @@ async fn dispatch_rclone_target_batch(
     target_report
 }
 
-pub(in super::super) async fn notify_rclone_report_with_control(
+pub(in super::super::super) async fn notify_rclone_report_with_control(
     dispatcher: &IntegrationDispatcher,
     shared_regex: &[RegexMappingRule],
     targets: &[RcloneTarget],
@@ -309,7 +190,7 @@ pub(in super::super) async fn notify_rclone_report_with_control(
     report
 }
 
-pub(in super::super) async fn notify_rclone(
+pub(in super::super::super) async fn notify_rclone(
     dispatcher: &IntegrationDispatcher,
     shared_regex: &[RegexMappingRule],
     targets: &[RcloneTarget],
