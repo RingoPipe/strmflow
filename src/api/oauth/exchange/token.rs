@@ -1,0 +1,82 @@
+use super::account::apply_oauth_exchange_to_account;
+use crate::api::{bad_request_err, internal_err, ApiState};
+use crate::models::{GoogleAccount, OAuthAppDraft};
+use axum::{http::StatusCode, Json};
+
+pub(in super::super) enum OAuthExchangeError {
+    Client(anyhow::Error),
+    Internal(anyhow::Error),
+}
+
+impl OAuthExchangeError {
+    pub(in super::super) fn message(&self) -> String {
+        match self {
+            Self::Client(e) | Self::Internal(e) => e.to_string(),
+        }
+    }
+
+    pub(super) fn into_api_error(self) -> (StatusCode, Json<serde_json::Value>) {
+        match self {
+            Self::Client(e) => bad_request_err(e),
+            Self::Internal(e) => internal_err(e),
+        }
+    }
+}
+
+pub(in super::super) async fn finish_oauth_exchange(
+    st: &ApiState,
+    draft: &OAuthAppDraft,
+    code: &str,
+) -> Result<GoogleAccount, OAuthExchangeError> {
+    let (_access, refresh, granted_scope) = st
+        .coord
+        .gdrive
+        .auth()
+        .exchange_oauth_code(
+            &draft.client_id,
+            &draft.client_secret,
+            &draft.redirect_uri,
+            code,
+        )
+        .await
+        .map_err(OAuthExchangeError::Client)?;
+
+    let target_id = draft.target_account_id.trim();
+    let existing = if !target_id.is_empty() {
+        st.coord
+            .db
+            .get_account(target_id)
+            .await
+            .map_err(OAuthExchangeError::Internal)?
+            .filter(|a| !a.is_service_account())
+    } else {
+        None
+    };
+    let is_reauth = existing.is_some();
+
+    let mut acc = apply_oauth_exchange_to_account(existing, draft, refresh, granted_scope);
+    if let Ok(email) = st.coord.gdrive.auth().fetch_account_email(&acc).await {
+        if !email.trim().is_empty() {
+            acc.email = email;
+        }
+    }
+    st.coord
+        .db
+        .upsert_account(&acc)
+        .await
+        .map_err(OAuthExchangeError::Internal)?;
+    st.coord.gdrive.invalidate_account_cache(&acc.id);
+    st.coord.emit_log(
+        "SUCCESS",
+        "OAuth",
+        if is_reauth {
+            format!(
+                "在线重新授权完成，账号 '{}' ({}) 权限与令牌已原位更新",
+                acc.name, acc.email
+            )
+        } else {
+            format!("在线授权完成，账号 '{}' ({}) 已落库", acc.name, acc.email)
+        },
+    );
+    Ok(acc)
+}

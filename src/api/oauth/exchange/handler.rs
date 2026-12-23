@@ -1,0 +1,75 @@
+use super::parse::parse_manual_oauth_code_and_state;
+use super::token::{finish_oauth_exchange, OAuthExchangeError};
+use crate::api::config::{redact_account, resolve_oauth_draft_secrets};
+use crate::api::oauth::state::{prune_oauth_states, MAX_OAUTH_STATES};
+use crate::api::{err_resp, internal_err, ApiResult, ApiState};
+use crate::models::{GoogleAccount, OAuthAppDraft};
+use axum::{extract::State, http::StatusCode, Json};
+use chrono::Utc;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+pub(in super::super) struct ManualCodeExchangeReq {
+    pub code_or_url: String,
+    pub draft: Option<OAuthAppDraft>,
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+pub(in super::super) async fn exchange_oauth_code_manual(
+    State(st): State<ApiState>,
+    Json(req): Json<ManualCodeExchangeReq>,
+) -> ApiResult<GoogleAccount> {
+    let raw = req.code_or_url.trim();
+    let (extracted_code, extracted_state) = parse_manual_oauth_code_and_state(raw)?;
+    let effective_state = extracted_state.or_else(|| {
+        req.state
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
+
+    let pending_draft = effective_state.as_deref().and_then(|state_key| {
+        let now = Utc::now();
+        let mut states = st.oauth_states.lock();
+        prune_oauth_states(&mut states, now, MAX_OAUTH_STATES);
+        states.remove(state_key).map(|p| p.draft)
+    });
+
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let existing_draft = cfg.oauth_draft;
+    let mut draft = if let Some(mut pd) = pending_draft {
+        if let Some(req_remark) = req
+            .draft
+            .as_ref()
+            .map(|d| d.account_remark.trim())
+            .filter(|s| !s.is_empty())
+        {
+            pd.account_remark = req_remark.to_string();
+        }
+        pd
+    } else {
+        match req.draft {
+            Some(d) => resolve_oauth_draft_secrets(&st, d, &existing_draft).await,
+            None => existing_draft.clone(),
+        }
+    };
+    if draft.redirect_uri.trim().is_empty() {
+        if !cfg.server.oauth_redirect_uri.trim().is_empty() {
+            draft.redirect_uri = cfg.server.oauth_redirect_uri.trim().to_string();
+        } else if !existing_draft.redirect_uri.trim().is_empty() {
+            draft.redirect_uri = existing_draft.redirect_uri.trim().to_string();
+        }
+    }
+    if draft.client_id.trim().is_empty() || draft.client_secret.trim().is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "请先填写 Google OAuth Client ID 与 Client Secret（或选择复用已有 OAuth 账号凭证）",
+        ));
+    }
+    let acc = finish_oauth_exchange(&st, &draft, &extracted_code)
+        .await
+        .map_err(OAuthExchangeError::into_api_error)?;
+    Ok(Json(redact_account(acc)))
+}
