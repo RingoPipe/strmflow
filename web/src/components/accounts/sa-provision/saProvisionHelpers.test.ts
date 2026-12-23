@@ -5,6 +5,7 @@ import {
   clampSaCount,
   estimateProvisionSeconds,
   formatRunButtonLabel,
+  formatSaProvisionReceiptSummary,
   getProjectSaRiskLevel,
   getProjectedProjectSaCount,
   getSaProvisionFieldErrors,
@@ -349,6 +350,54 @@ describe('saProvisionHelpers', () => {
           selectedDriveCount: 3,
         })
       ).toBe('签发 10 个 SA + 管理员直加到 3 个共享盘');
+    });
+  });
+
+  describe('formatSaProvisionReceiptSummary', () => {
+    it('returns empty string for null report and formats completed or cancelled summaries', () => {
+      expect(formatSaProvisionReceiptSummary(null)).toBe('');
+
+      const minimal = formatSaProvisionReceiptSummary({
+        project_id: 'proj-1',
+        pool_id: 'pool-1',
+        auth_mode: 'generate_only',
+        created_sa_count: 0,
+        created_sa_emails: [],
+        target_sa_emails: ['sa-1@example.iam.gserviceaccount.com'],
+        group_email: '',
+        group_members_added: 0,
+        group_members_skipped: 0,
+        drive_perms_created: 0,
+        drive_perms_updated: 0,
+        drive_perms_skipped: 0,
+        cancelled: false,
+        duration_ms: 1500,
+        steps: [],
+        errors: [],
+      });
+      expect(minimal).toBe('执行回执已完成，耗时 1.5s，目标 SA 共 1 个');
+
+      const full = formatSaProvisionReceiptSummary({
+        project_id: 'proj-1',
+        pool_id: 'pool-1',
+        auth_mode: 'org_group',
+        created_sa_count: 4,
+        created_sa_emails: [],
+        target_sa_emails: ['a@sa', 'b@sa'],
+        group_email: 'g@example.com',
+        group_members_added: 2,
+        group_members_skipped: 1,
+        drive_perms_created: 1,
+        drive_perms_updated: 2,
+        drive_perms_skipped: 3,
+        cancelled: true,
+        duration_ms: 12550,
+        steps: [],
+        errors: [],
+      });
+      expect(full).toBe(
+        '执行回执：已手动停止，耗时 12.6s，新签发 SA 4 个，目标 SA 共 2 个，群组拉人新增 2、跳过 1，网盘权限新增 1、更新 2、跳过 3'
+      );
     });
   });
 });
