@@ -1,78 +1,22 @@
+use super::cleanup::stop_watch_channel_best_effort;
 use crate::api::{err_resp, internal_err, ApiResult, ApiState};
 use crate::db::WatchChannelCas;
-use crate::models::{DriveRecord, GoogleAccount};
+use crate::models::DriveRecord;
 use axum::{
     extract::{Path as AxumPath, State},
     http::StatusCode,
     Json,
 };
 
-async fn stop_watch_channel_best_effort(
-    coord: &crate::engine::SyncCoordinator,
-    acc: &GoogleAccount,
-    drive_id: &str,
-    channel_id: &str,
-    resource_id: &str,
-    warn_message: &'static str,
-) {
-    if channel_id.is_empty() || resource_id.is_empty() {
-        return;
-    }
-    if let Err(stop_err) = coord
-        .gdrive
-        .drive()
-        .stop_watch_channel_interactive(acc, channel_id, resource_id)
-        .await
-    {
-        tracing::warn!(
-            drive_id = %drive_id,
-            channel_id = %channel_id,
-            error = %stop_err,
-            "{warn_message}"
-        );
-    }
+fn build_watch_callback_url(public_url: &str, webhook_path: &str) -> String {
+    format!(
+        "{}/{}",
+        public_url.trim_end_matches('/'),
+        webhook_path.trim_start_matches('/')
+    )
 }
 
-pub(crate) async fn stop_cleared_watch_targets(
-    coord: &crate::engine::SyncCoordinator,
-    targets: &[crate::db::ClearedWatchTarget],
-) {
-    for target in targets {
-        crate::engine::clear_watch_renewal_throttle(coord, &target.drive_id);
-        if target.watch.channel_id.is_empty() || target.watch.resource_id.is_empty() {
-            continue;
-        }
-        let Some(acc) = target.account.as_ref() else {
-            tracing::warn!(
-                drive_id = %target.drive_id,
-                account_id = %target.watch.account_id,
-                channel_id = %target.watch.channel_id,
-                "Skipping remote watch channel teardown because owning account record was unavailable"
-            );
-            continue;
-        };
-        if let Err(err) = coord
-            .gdrive
-            .drive()
-            .stop_watch_channel_interactive(
-                acc,
-                &target.watch.channel_id,
-                &target.watch.resource_id,
-            )
-            .await
-        {
-            tracing::warn!(
-                drive_id = %target.drive_id,
-                account_id = %acc.id,
-                channel_id = %target.watch.channel_id,
-                error = %err,
-                "Best-effort remote watch channel teardown failed after local cleanup"
-            );
-        }
-    }
-}
-
-pub(super) async fn register_drive_watch(
+pub(in crate::api::drives) async fn register_drive_watch(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<DriveRecord> {
@@ -109,11 +53,7 @@ pub(super) async fn register_drive_watch(
     let old_channel_id = drive.watch_channel_id.clone();
     let old_resource_id = drive.watch_resource_id.clone();
     let expected_watch_account_id = drive.effective_watch_account_id().to_string();
-    let callback = format!(
-        "{}/{}",
-        cfg.server.public_url.trim_end_matches('/'),
-        cfg.server.gd_webhook_path.trim_start_matches('/')
-    );
+    let callback = build_watch_callback_url(&cfg.server.public_url, &cfg.server.gd_webhook_path);
     let reg = st
         .coord
         .gdrive
@@ -210,40 +150,23 @@ pub(super) async fn register_drive_watch(
     Ok(Json(drive))
 }
 
-pub(super) async fn stop_drive_watch(
-    State(st): State<ApiState>,
-    AxumPath(id): AxumPath<String>,
-) -> ApiResult<DriveRecord> {
-    let id_for_db = id.clone();
-    let cleared_opt = st
-        .coord
-        .db
-        .run_blocking_write(move |db| {
-            let Some(outcome) = db.clear_drive_watch_channel(&id_for_db)? else {
-                return Ok(None);
-            };
-            let acc = outcome
-                .cleared_watch
-                .as_ref()
-                .and_then(|c| db.get_account(&c.account_id).ok().flatten());
-            Ok(Some((outcome.drive, outcome.cleared_watch, acc)))
-        })
-        .await
-        .map_err(internal_err)?;
+#[cfg(test)]
+mod tests {
+    use super::build_watch_callback_url;
 
-    let (drive, cleared_watch, acc_opt) =
-        cleared_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
-    crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
-    if let (Some(cleared), Some(acc)) = (cleared_watch, acc_opt) {
-        stop_watch_channel_best_effort(
-            &st.coord,
-            &acc,
-            &drive.drive_id,
-            &cleared.channel_id,
-            &cleared.resource_id,
-            "Failed to stop Google Drive watch channel",
-        )
-        .await;
+    #[test]
+    fn build_watch_callback_url_normalizes_slashes() {
+        assert_eq!(
+            build_watch_callback_url("https://example.com/", "/api/gd-webhook"),
+            "https://example.com/api/gd-webhook"
+        );
+        assert_eq!(
+            build_watch_callback_url("https://example.com///", "///gd-webhook"),
+            "https://example.com/gd-webhook"
+        );
+        assert_eq!(
+            build_watch_callback_url("https://example.com", "gd-webhook"),
+            "https://example.com/gd-webhook"
+        );
     }
-    Ok(Json(drive))
 }
