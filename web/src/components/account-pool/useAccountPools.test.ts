@@ -668,4 +668,40 @@ describe('useAccountPools', () => {
     });
     expect(getToasts()).toHaveLength(1);
   });
+
+  it('notifies and clears busy flags when refreshAccountsDomain rejects after test or probe', async () => {
+    vi.spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockRejectedValueOnce(new Error('refresh after test failed'))
+      .mockRejectedValueOnce(new Error('refresh after probe failed'));
+    vi.spyOn(accountsApi, 'testPoolAccounts').mockResolvedValueOnce({
+      pool_id: 'pool-1',
+      total: 1,
+      ok_count: 1,
+      results: [],
+    });
+    vi.spyOn(accountsApi, 'probePoolRoles').mockResolvedValueOnce({
+      pool_id: 'pool-1',
+      drives_probed: 1,
+      roles: [],
+      summary_by_drive: [],
+    });
+
+    const { result } = renderHook(() => useAccountPools(makeParams()));
+
+    await act(async () => {
+      await result.current.handleTestPool('pool-1');
+    });
+    expect(result.current.testingPoolId).toBe('');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'refresh after test failed' })
+    );
+
+    await act(async () => {
+      await result.current.handleProbePoolRoles(pool1);
+    });
+    expect(result.current.probingRolesPoolId).toBe('');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'refresh after probe failed' })
+    );
+  });
 });
