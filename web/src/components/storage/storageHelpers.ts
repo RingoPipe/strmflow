@@ -1,4 +1,5 @@
 import type { AlistTarget, CloudStatusRule, RcloneTarget } from '../../types/config';
+import type { SyncTask } from '../../types/tasks';
 
 export type StorageTabKey = 'rclone' | 'shared_regex' | 'alist' | 'mount';
 export type StorageNotify = (type: 'success' | 'error' | 'info', msg: string) => void;
@@ -84,4 +85,12 @@ export function getAlistTokenTip(isEditing: boolean): string | undefined {
 
 export function getAlistTokenPlaceholder(isEditing: boolean): string {
   return isEditing ? '留空保持不变' : '';
+}
+
+export function getBoundMountTaskNames(tasks: SyncTask[], ruleId: string): string[] {
+  const trimmedId = ruleId.trim();
+  if (!trimmedId) return [];
+  return tasks
+    .filter((task) => (task.mount_check_group_id || '').trim() === trimmedId)
+    .map((task) => task.name.trim() || task.id);
 }
