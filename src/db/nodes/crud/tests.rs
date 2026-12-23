@@ -57,6 +57,7 @@ fn sample_approval(id: &str, task_id: &str) -> PendingApprovalBatch {
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     }
 }
 

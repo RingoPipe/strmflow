@@ -1,3 +1,4 @@
+import type { PendingMediaMigrationItem } from './mediaCatalog';
 import type {
   CloudLinkType,
   MetaConflictPolicy,
@@ -101,7 +102,7 @@ export interface SyncExecutionStats {
   errors: string[];
 }
 
-export type ApprovalBatchKind = 'delete_circuit_breaker' | 'oversized_meta';
+export type ApprovalBatchKind = 'delete_circuit_breaker' | 'oversized_meta' | 'media_migration';
 
 export interface PendingOversizedMetaItem {
   item_key: string;
@@ -139,6 +140,7 @@ export interface PendingApprovalBatch {
   delete_folder_paths: string[];
   delete_meta_paths?: string[];
   oversized_meta_items?: PendingOversizedMetaItem[];
+  media_migration_items?: PendingMediaMigrationItem[];
 }
 
 export interface TaskRunStartResponse {

@@ -78,6 +78,7 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -190,6 +191,7 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -262,6 +264,7 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -359,6 +362,7 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -516,6 +520,7 @@ async fn test_approve_pending_batch_confines_meta_paths_and_deserializes_legacy_
             outside_meta.to_string_lossy().to_string(),
         ],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 

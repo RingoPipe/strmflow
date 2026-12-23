@@ -6,9 +6,10 @@ use tokio::time::Instant;
 
 use super::in_flight::InFlightJobTracker;
 use super::maintenance::{
-    schedule_log_retention_cleanup, schedule_move_stash_sweep, schedule_sqlite_maintenance,
-    SqliteMaintenanceConfig, SqliteMaintenanceState, SELF_UPLOADS_PRUNE_INTERVAL,
-    WAL_MAINTENANCE_INTERVAL, WAL_MAINTENANCE_THRESHOLD_BYTES, WAL_MAINTENANCE_TIMEOUT,
+    schedule_log_retention_cleanup, schedule_media_migration_rules, schedule_move_stash_sweep,
+    schedule_sqlite_maintenance, SqliteMaintenanceConfig, SqliteMaintenanceState,
+    SELF_UPLOADS_PRUNE_INTERVAL, WAL_MAINTENANCE_INTERVAL, WAL_MAINTENANCE_THRESHOLD_BYTES,
+    WAL_MAINTENANCE_TIMEOUT,
 };
 use super::sync_jobs::{schedule_task_syncs, schedule_watch_drive_maintenance, SyncScheduleState};
 use super::update_check::schedule_update_check;
@@ -16,6 +17,7 @@ use super::update_check::schedule_update_check;
 pub(super) struct SchedulerRuntimeState {
     sync_state: SyncScheduleState,
     fired_cron_minutes: HashMap<String, String>,
+    fired_migration_rule_minutes: HashMap<String, String>,
     last_log_cleanup_minute: Option<String>,
     sqlite_maintenance: SqliteMaintenanceState,
     sqlite_maintenance_cfg: SqliteMaintenanceConfig,
@@ -30,6 +32,7 @@ impl SchedulerRuntimeState {
         Self {
             sync_state: SyncScheduleState::default(),
             fired_cron_minutes: HashMap::new(),
+            fired_migration_rule_minutes: HashMap::new(),
             last_log_cleanup_minute: None,
             sqlite_maintenance: SqliteMaintenanceState {
                 last_wal_checkpoint: Some(Instant::now()),
@@ -55,6 +58,7 @@ struct SchedulerSnapshot {
     workflows: Vec<WorkflowDefinition>,
     tasks: Vec<SyncTask>,
     drives: Vec<DriveRecord>,
+    migration_rules: Vec<strmflow::models::MediaMigrationRule>,
 }
 
 async fn load_scheduler_snapshot(coord: &SyncCoordinator) -> Option<SchedulerSnapshot> {
@@ -76,13 +80,14 @@ async fn load_scheduler_snapshot(coord: &SyncCoordinator) -> Option<SchedulerSna
             return None;
         }
     };
-    let (workflows, tasks, drives) = match coord
+    let (workflows, tasks, drives, migration_rules) = match coord
         .db
         .run_blocking(|db| {
             let workflows = db.list_workflows()?;
             let tasks = db.list_tasks()?;
             let drives = db.list_drives()?;
-            Ok((workflows, tasks, drives))
+            let migration_rules = db.list_media_migration_rules()?;
+            Ok((workflows, tasks, drives, migration_rules))
         })
         .await
     {
@@ -109,6 +114,7 @@ async fn load_scheduler_snapshot(coord: &SyncCoordinator) -> Option<SchedulerSna
         workflows,
         tasks,
         drives,
+        migration_rules,
     })
 }
 
@@ -154,6 +160,13 @@ pub(super) async fn run_scheduler_tick(
         &mut state.scheduled_tasks,
         now,
         &mut state.last_move_stash_sweep,
+    );
+    schedule_media_migration_rules(
+        coord,
+        &snapshot.migration_rules,
+        &state.in_flight,
+        &mut state.scheduled_tasks,
+        &mut state.fired_migration_rule_minutes,
     );
     schedule_update_check(
         coord,

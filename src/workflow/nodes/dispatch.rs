@@ -1,5 +1,5 @@
 use super::super::template::UpstreamContext;
-use super::{control, drive, integrations, triggers, NodeExecOutput};
+use super::{control, drive, integrations, media_migrate, triggers, NodeExecOutput};
 use crate::engine::{JobControl, SyncCoordinator};
 use crate::models::WorkflowNode;
 use anyhow::{anyhow, Result};
@@ -28,6 +28,7 @@ pub(super) async fn dispatch_node(
         "drive_incremental" => Box::pin(drive::exec_drive_incremental(coord, cfg, ctrl)).await,
         "drive_dedupe" => Box::pin(drive::exec_drive_dedupe(coord, cfg, ctrl)).await,
         "task_sync" => Box::pin(drive::exec_task_sync(coord, cfg, ctrl)).await,
+        "media_migrate" => Box::pin(media_migrate::exec_media_migrate(coord, cfg)).await,
         "rclone_refresh" => integrations::exec_rclone_refresh(coord, cfg).await,
         "emby_refresh" => integrations::exec_emby_refresh(coord, cfg).await,
         "notify_message" => {

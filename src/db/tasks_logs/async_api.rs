@@ -222,4 +222,82 @@ impl Database {
         self.run_blocking_write(move |db| db.prune_old_claimed_move_stashes(before_ts))
             .await
     }
+
+    pub async fn get_media_meta_cache(
+        &self,
+        cache_key: &str,
+        now_ts: i64,
+    ) -> Result<Option<crate::models::MediaMetaCacheRecord>> {
+        let cache_key = cache_key.to_string();
+        self.run_blocking(move |db| db.get_media_meta_cache(&cache_key, now_ts))
+            .await
+    }
+
+    pub async fn upsert_media_meta_cache(
+        &self,
+        rec: crate::models::MediaMetaCacheRecord,
+    ) -> Result<()> {
+        self.run_blocking_write(move |db| db.upsert_media_meta_cache(&rec))
+            .await
+    }
+
+    pub async fn prune_expired_media_meta_cache(&self, now_ts: i64) -> Result<usize> {
+        self.run_blocking_write(move |db| db.prune_expired_media_meta_cache(now_ts))
+            .await
+    }
+
+    pub async fn get_media_series_override(
+        &self,
+        series_key: &str,
+    ) -> Result<Option<crate::models::MediaSeriesOverrideRecord>> {
+        let series_key = series_key.to_string();
+        self.run_blocking(move |db| db.get_media_series_override(&series_key))
+            .await
+    }
+
+    pub async fn list_media_series_overrides(
+        &self,
+    ) -> Result<HashMap<String, crate::models::MediaSeriesOverrideRecord>> {
+        self.run_blocking(|db| db.list_media_series_overrides())
+            .await
+    }
+
+    pub async fn upsert_media_series_override(
+        &self,
+        rec: crate::models::MediaSeriesOverrideRecord,
+    ) -> Result<()> {
+        self.run_blocking_write(move |db| db.upsert_media_series_override(&rec))
+            .await
+    }
+
+    pub async fn list_media_migration_rules(
+        &self,
+    ) -> Result<Vec<crate::models::MediaMigrationRule>> {
+        self.run_blocking(|db| db.list_media_migration_rules())
+            .await
+    }
+
+    pub async fn get_media_migration_rule(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::models::MediaMigrationRule>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_media_migration_rule(&id))
+            .await
+    }
+
+    pub async fn upsert_media_migration_rule(
+        &self,
+        rule: &crate::models::MediaMigrationRule,
+    ) -> Result<()> {
+        let rule = rule.clone();
+        self.run_blocking_write(move |db| db.upsert_media_migration_rule(&rule))
+            .await
+    }
+
+    pub async fn delete_media_migration_rule(&self, id: &str) -> Result<bool> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.delete_media_migration_rule(&id))
+            .await
+    }
 }

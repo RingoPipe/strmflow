@@ -3,6 +3,7 @@
 mod approvals;
 mod async_api;
 mod logs;
+mod media_catalog;
 mod move_stash;
 mod tasks;
 

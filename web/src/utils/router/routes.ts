@@ -5,6 +5,7 @@ export const MODULE_TABS: readonly ModuleTabKey[] = [
   'accounts',
   'drives',
   'files',
+  'media-migrate',
   'tasks',
   'workflows',
   'records',

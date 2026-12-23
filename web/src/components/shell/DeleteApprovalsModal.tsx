@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { Modal } from '../ui/Modal';
 import { DeleteApprovalsFooter } from './delete-approvals/DeleteApprovalsFooter';
 import { DeleteCircuitBreakerBatchCard } from './delete-approvals/DeleteCircuitBreakerBatchCard';
+import { MediaMigrationBatchCard } from './delete-approvals/MediaMigrationBatchCard';
 import { OversizedMetaBatchCard } from './delete-approvals/OversizedMetaBatchCard';
 import { useDeleteApprovalsActions } from './delete-approvals/useDeleteApprovalsActions';
 
@@ -71,6 +72,23 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                   onApproveSelected={startApproveOversizedBatch}
                   onRejectAll={(target) => rejectOversizedBatch(target)}
                   onMute={(target) => rejectOversizedBatch(target, { mute: true })}
+                />
+              );
+            }
+
+            if (batch.kind === 'media_migration') {
+              return (
+                <MediaMigrationBatchCard
+                  key={batch.id}
+                  batch={batch}
+                  selectedMap={selectedByBatch[batch.id] ?? {}}
+                  isBusy={isBusy}
+                  batchRunning={batchRunning}
+                  batchLocked={batchLocked}
+                  onToggleItem={toggleItem}
+                  onSetBatchAll={setBatchAll}
+                  onApproveSelected={startApproveOversizedBatch}
+                  onReject={rejectDeleteBatch}
                 />
               );
             }

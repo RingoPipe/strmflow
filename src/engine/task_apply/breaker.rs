@@ -161,6 +161,7 @@ pub(super) async fn evaluate_planned_deletes_circuit_breaker(
                 .collect(),
             delete_meta_paths,
             oversized_meta_items: Vec::new(),
+            media_migration_items: Vec::new(),
         };
         plan.pending_strm_deletes.clear();
         plan.pending_folder_deletes.clear();

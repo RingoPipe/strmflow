@@ -35,7 +35,8 @@ pub(crate) fn resolve_node_timeout(node: &WorkflowNode) -> Option<Duration> {
         }
         // Long-running engine nodes manage their own locks and background workers;
         // timeouts are strictly opt-in unless `timeout_secs` is explicitly configured.
-        "drive_pull_tree" | "drive_incremental" | "drive_dedupe" | "task_sync" => None,
+        "drive_pull_tree" | "drive_incremental" | "drive_dedupe" | "task_sync"
+        | "media_migrate" => None,
         #[cfg(test)]
         "test_coop_engine" => None,
         _ => Some(Duration::from_secs(60)),

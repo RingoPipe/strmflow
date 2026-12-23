@@ -12,10 +12,9 @@ mod tests;
 pub use crate::models::EmbyLibraryBrief;
 pub use client::EmbyTestResult;
 pub(super) use client::{test_emby_server, EmbyClient, MAX_CONCURRENT_EMBY_SERVERS};
-#[cfg(test)]
-pub(super) use cover::fetch_tmdb_cover_bytes;
 pub(crate) use cover::select_emby_public_link_for_webhook;
 pub use cover::EmbyCoverFetchOptions;
+pub(crate) use cover::{fetch_tmdb_cover_bytes, read_local_cover_with_guard};
 pub(super) use enrich::{
     enrich_emby_media_card, enrich_emby_media_card_with_options, fetch_emby_batch_item_specs,
 };

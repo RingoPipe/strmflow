@@ -257,6 +257,7 @@ fn test_get_overview_counts_matches_full_list_queries_and_handles_edge_cases() {
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     })
     .unwrap();
 
@@ -507,6 +508,7 @@ fn test_count_pending_approvals_by_kind_and_legacy_rows() {
             file_size: 20 * 1024 * 1024,
             limit_mb: 10,
         }],
+        media_migration_items: Vec::new(),
     };
     bdb.save_pending_approval(&oversized).unwrap();
     assert_eq!(
@@ -527,6 +529,7 @@ fn test_count_pending_approvals_by_kind_and_legacy_rows() {
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     bdb.save_pending_approval(&del).unwrap();
     assert_eq!(
@@ -627,6 +630,7 @@ fn test_delete_task_atomically_removes_matching_pending_approvals_and_updates_co
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     })
     .unwrap();
     bdb.save_pending_approval(&PendingApprovalBatch {
@@ -652,6 +656,7 @@ fn test_delete_task_atomically_removes_matching_pending_approvals_and_updates_co
             file_size: 200 * 1024 * 1024,
             limit_mb: 100,
         }],
+        media_migration_items: Vec::new(),
     })
     .unwrap();
     bdb.save_pending_approval(&PendingApprovalBatch {
@@ -666,6 +671,7 @@ fn test_delete_task_atomically_removes_matching_pending_approvals_and_updates_co
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     })
     .unwrap();
 
@@ -712,6 +718,7 @@ fn test_save_or_merge_emby_pending_approval_reconciles_source_and_baseline() {
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     let saved_id = bdb
         .save_or_merge_emby_pending_approval(&first_ratio)
@@ -739,6 +746,7 @@ fn test_save_or_merge_emby_pending_approval_reconciles_source_and_baseline() {
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     let merged_id = bdb
         .save_or_merge_emby_pending_approval(&second_ratio)
@@ -777,6 +785,7 @@ fn test_save_or_merge_emby_pending_approval_reconciles_source_and_baseline() {
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     bdb.save_or_merge_emby_pending_approval(&wipeout_first)
         .unwrap();

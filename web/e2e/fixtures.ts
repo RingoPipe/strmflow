@@ -385,6 +385,22 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}) {
       });
       return;
     }
+    if (pathname === '/api/media-catalog/entries') {
+      await fulfillJson(route, {
+        task_id: url.searchParams.get('task_id') ?? '',
+        task_name: 'Mock Task',
+        drive_id: 'drv-1',
+        has_tmdb_key: false,
+        tmdb_source: 'none',
+        bangumi_enabled: true,
+        items: [],
+      });
+      return;
+    }
+    if (pathname === '/api/media-catalog/rules') {
+      await fulfillJson(route, []);
+      return;
+    }
     if (pathname === '/api/fm/media') {
       await fulfillJson(route, []);
       return;

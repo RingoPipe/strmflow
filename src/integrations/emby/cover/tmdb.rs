@@ -16,7 +16,7 @@ pub(in super::super) fn is_safe_tmdb_image_path(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
 }
 
-pub(in crate::integrations) async fn fetch_tmdb_cover_bytes(
+pub(crate) async fn fetch_tmdb_cover_bytes(
     dispatcher: &IntegrationDispatcher,
     http_client: &reqwest::Client,
     tmdb_api_key: &str,

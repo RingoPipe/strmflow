@@ -20,6 +20,7 @@ pub use download::{
     open_download_stream, prepare_archive_plan, stream_prepared_archive, FmArchiveFormat,
     PreparedArchivePlan,
 };
+pub(crate) use rename::parse_episode_parts;
 pub use rename::{
     classify_media_kind, compute_batch_rename_preview, execute_batch_rename, preview_batch_rename,
     recover_local_batch_rename_journals, rename_item, RenameJournalRecoveryReport,

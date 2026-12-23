@@ -793,6 +793,7 @@ async fn test_http_reject_approval_batch_conflict_while_claimed() {
             file_size: 3 * 1024 * 1024,
             limit_mb: 1,
         }],
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -1099,6 +1100,7 @@ async fn test_http_async_approval_start_duplicate_and_background_completion() {
             file_size: 256 * 1024 * 1024,
             limit_mb: 100,
         }],
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 

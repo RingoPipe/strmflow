@@ -19,6 +19,7 @@ const panelCalls = vi.hoisted(() => ({
   accounts: vi.fn(),
   drives: vi.fn(),
   files: vi.fn(),
+  mediaMigrate: vi.fn(),
   tasks: vi.fn(),
   workflows: vi.fn(),
   storage: vi.fn(),
@@ -51,6 +52,12 @@ vi.mock('../FileManagerPanel', () => ({
   FileManagerPanel: (props: Record<string, unknown>) => {
     panelCalls.files(props);
     return <div data-testid="panel-files">FileManagerPanel</div>;
+  },
+}));
+vi.mock('../media-migration', () => ({
+  MediaMigrationPanel: (props: Record<string, unknown>) => {
+    panelCalls.mediaMigrate(props);
+    return <div data-testid="panel-media-migrate">MediaMigrationPanel</div>;
   },
 }));
 vi.mock('../TasksPanel', () => ({
@@ -238,6 +245,14 @@ describe('WorkspacePanelRouter', () => {
         tab: 'files',
         testId: 'panel-files',
         spy: panelCalls.files,
+        expectedProps: {
+          onNavigate: baseProps.actions.onNavigate,
+        },
+      },
+      {
+        tab: 'media-migrate',
+        testId: 'panel-media-migrate',
+        spy: panelCalls.mediaMigrate,
         expectedProps: {},
       },
       {

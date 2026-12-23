@@ -31,6 +31,10 @@ export interface StrmDefaultsConfig {
   auto_migrate_cross_task_moves?: boolean;
   cross_task_move_conflict_policy?: string;
   cross_drive_stash_ttl_minutes?: number;
+  tmdb_api_key?: string;
+  clear_tmdb_api_key?: boolean;
+  tmdb_use_google_proxy?: boolean;
+  enable_bangumi_fallback?: boolean;
 }
 
 export interface FileManagerRoot {

@@ -158,6 +158,54 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
           className={`${inputCls} font-mono text-xs w-40`}
         />
       </FormRow>
+      <FormRow
+        label="全局 TMDB API Key"
+        tip="用于「媒体迁移」海报墙与 TMDB 默认季/剧集组完结判定（支持 v3 Key 或 v4 Bearer Token）；留空时自动复用 Telegram 通知中已配置的 TMDB Key"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <FieldInput
+            type="password"
+            value={defs.tmdb_api_key ?? ''}
+            onChange={(e) =>
+              onPatchDefs({
+                tmdb_api_key: e.target.value,
+                clear_tmdb_api_key: false,
+              })
+            }
+            placeholder="留空自动复用 Telegram 的 TMDB Key"
+            className={`${inputCls} font-mono text-xs flex-1 min-w-[200px]`}
+          />
+          <button
+            type="button"
+            onClick={() => onPatchDefs({ tmdb_api_key: '', clear_tmdb_api_key: true })}
+            className="rounded-lg border border-border-default bg-surface-card px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-surface-hover"
+          >
+            清空 Key
+          </button>
+        </div>
+      </FormRow>
+      <FormRow
+        label="TMDB / Bangumi 走代理"
+        tip="复用「Google 全局设置」中的代理地址拉取 TMDB 剧集组与 Bangumi 番剧元数据"
+      >
+        <div className="pt-1">
+          <Switch
+            checked={defs.tmdb_use_google_proxy ?? true}
+            onChange={(v) => onPatchDefs({ tmdb_use_google_proxy: v })}
+          />
+        </div>
+      </FormRow>
+      <FormRow
+        label="启用 Bangumi 番剧补全"
+        tip="免 Key 调用 Bangumi 开放 API 为动漫条目补全单季集数与放送日期，并允许在详情抽屉切换"
+      >
+        <div className="pt-1">
+          <Switch
+            checked={defs.enable_bangumi_fallback ?? true}
+            onChange={(v) => onPatchDefs({ enable_bangumi_fallback: v })}
+          />
+        </div>
+      </FormRow>
     </div>
   );
 }

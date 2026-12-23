@@ -151,6 +151,7 @@ async fn test_full_sync_unblocks_overlapping_approve_pending_batch_during_http_t
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 

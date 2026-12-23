@@ -6,7 +6,7 @@ mod transforms;
 #[cfg(test)]
 mod tests;
 
-pub(super) use episode::parse_episode_parts;
+pub(crate) use episode::parse_episode_parts;
 pub use media::classify_media_kind;
 pub(in crate::filemanager) use media::VIDEO_EXTS;
 pub use preview::compute_batch_rename_preview;

@@ -1,4 +1,4 @@
-import { Columns2, FolderPlus, PanelTop, RefreshCw } from 'lucide-react';
+import { Clapperboard, Columns2, FolderPlus, PanelTop, RefreshCw } from 'lucide-react';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { btnSecondaryCls } from '../../ui/styles';
 
@@ -9,6 +9,7 @@ export interface FileManagerHeaderActionsProps {
   onSelectDualPane: () => void;
   onOpenAddRoot: () => void;
   onRefreshMedia: () => void;
+  onOpenMediaMigrate?: () => void;
 }
 
 export function FileManagerHeaderActions({
@@ -18,6 +19,7 @@ export function FileManagerHeaderActions({
   onSelectDualPane,
   onOpenAddRoot,
   onRefreshMedia,
+  onOpenMediaMigrate,
 }: FileManagerHeaderActionsProps) {
   return (
     <>
@@ -50,6 +52,17 @@ export function FileManagerHeaderActions({
           双栏分屏
         </ToggleButton>
       </ToggleButtonGroup>
+
+      {onOpenMediaMigrate && (
+        <button
+          type="button"
+          onClick={onOpenMediaMigrate}
+          className={`${btnSecondaryCls} lg:h-8 text-xs`}
+        >
+          <Clapperboard className="h-3.5 w-3.5" aria-hidden="true" />
+          媒体迁移
+        </button>
+      )}
 
       <button type="button" onClick={onOpenAddRoot} className={`${btnSecondaryCls} lg:h-8 text-xs`}>
         <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />

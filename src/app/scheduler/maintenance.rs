@@ -130,8 +130,76 @@ pub(super) fn schedule_move_stash_sweep(
                 tracing::debug!(swept, "Swept expired cross-drive move stash directories");
             }
         }
+        let _ = coord_bg
+            .db
+            .prune_expired_media_meta_cache(chrono::Utc::now().timestamp())
+            .await;
     }) {
         *last_sweep = Some(now);
+    }
+}
+
+pub(super) fn schedule_media_migration_rules(
+    coord: &SyncCoordinator,
+    rules: &[strmflow::models::MediaMigrationRule],
+    in_flight: &InFlightJobTracker,
+    scheduled_tasks: &mut tokio::task::JoinSet<()>,
+    fired_rule_minutes: &mut std::collections::HashMap<String, String>,
+) {
+    let now_local = chrono::Local::now();
+    let minute_key = now_local.format("%Y-%m-%d %H:%M").to_string();
+    fired_rule_minutes.retain(|_, v| v == &minute_key);
+    for rule in rules {
+        if !rule.enabled || rule.cron_expr.trim().is_empty() {
+            continue;
+        }
+        if fired_rule_minutes.get(&rule.id).map(String::as_str) == Some(minute_key.as_str()) {
+            continue;
+        }
+        if !strmflow::cron_expr::cron_matches_local(rule.cron_expr.trim(), &now_local)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        fired_rule_minutes.insert(rule.id.clone(), minute_key.clone());
+        let coord_bg = coord.clone();
+        let rule_id = rule.id.clone();
+        let rule_name = rule.name.clone();
+        let key = format!("media_migration_rule:{}", rule_id);
+        in_flight.spawn_if_idle_on(&key, scheduled_tasks, async move {
+            match strmflow::engine::media_catalog::run_media_migration_rule(
+                &coord_bg, &rule_id, false,
+            )
+            .await
+            {
+                Ok(report) => {
+                    if report.matched_count > 0 {
+                        coord_bg.emit_log(
+                            "INFO",
+                            "MediaMigrate",
+                            format!(
+                                "定时归档规则「{}」执行完成：命中 {} 项，执行 {} 项{}",
+                                rule_name,
+                                report.matched_count,
+                                report.executed_count,
+                                if report.approval_batch_id.is_some() {
+                                    "（已生成待办审批）"
+                                } else {
+                                    ""
+                                }
+                            ),
+                        );
+                    }
+                }
+                Err(err) => {
+                    coord_bg.emit_log(
+                        "ERROR",
+                        "MediaMigrate",
+                        format!("定时归档规则「{}」执行失败: {}", rule_name, err),
+                    );
+                }
+            }
+        });
     }
 }
 

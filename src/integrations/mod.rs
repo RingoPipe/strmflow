@@ -5,6 +5,7 @@ mod emby_dashboard;
 mod events;
 mod http;
 mod mapping;
+pub mod media_meta;
 mod moviepilot;
 mod notifications;
 mod notify_queue;
@@ -23,7 +24,8 @@ mod tests;
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
 pub use dispatcher::IntegrationDispatcher;
 pub(crate) use emby::{
-    parse_emby_media_card_from_payload_with_mp, select_emby_public_link_for_webhook,
+    fetch_tmdb_cover_bytes, parse_emby_media_card_from_payload_with_mp,
+    read_local_cover_with_guard, select_emby_public_link_for_webhook,
 };
 pub use emby::{
     EmbyCoverFetchOptions, EmbyForceRefreshEntry, EmbyForceRefreshReport, EmbyLibraryBrief,
