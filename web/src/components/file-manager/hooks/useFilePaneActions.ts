@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
-import { fileManagerApi, type FmArchiveFormat } from '../../../api/filemanager';
+import { fileManagerApi } from '../../../api/filemanager';
 import { notify } from '../../../stores/toastStore';
 import { useConfirm } from '../../ui/confirmContext';
 import { getErrorMessage } from '../../../utils/error';
-import { copyToClipboard } from '../../../utils/clipboard';
+import { buildDeleteConfirmOptions, formatBatchOpFeedback } from './filePaneActionHelpers';
+import { useFilePaneDownloads } from './useFilePaneDownloads';
+import { useFilePaneTransfers } from './useFilePaneTransfers';
 
 export function useFilePaneActions({
   activeMedium,
@@ -42,14 +44,26 @@ export function useFilePaneActions({
   onMediaChanged: () => Promise<void>;
 }) {
   const confirmDialog = useConfirm();
-  const downloadTimersRef = useRef<number[]>([]);
 
-  useEffect(() => {
-    return () => {
-      downloadTimersRef.current.forEach((id) => window.clearTimeout(id));
-      downloadTimersRef.current = [];
-    };
-  }, []);
+  const { handleDownloadArchive, handleDownloadDirect } = useFilePaneDownloads({
+    activeMedium,
+    setBusyAction,
+  });
+
+  const {
+    executeTransfer,
+    handleTransferSelectedTo,
+    handleNotifyRefresh,
+    handleRemoveCustomRoot,
+    handleCopyPath,
+  } = useFilePaneTransfers({
+    activeMedium,
+    listing,
+    selectedItems,
+    setBusyAction,
+    onAnyPaneShouldReload,
+    onMediaChanged,
+  });
 
   const handleMkdir = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,19 +121,7 @@ export function useFilePaneActions({
     async (itemsToDelete: FmEntry[]) => {
       if (!activeMedium || itemsToDelete.length === 0) return;
       const gd = activeMedium.medium === 'gdrive';
-      const actionText = gd ? '移入 Google Drive 回收站' : '永久删除';
-      const names = itemsToDelete
-        .slice(0, 3)
-        .map((i) => i.name)
-        .join('、');
-      const extra = itemsToDelete.length > 3 ? ` 等共 ${itemsToDelete.length} 项` : '';
-      if (
-        !(await confirmDialog({
-          title: gd ? '移入回收站' : '永久删除确认',
-          message: `确定要将「${names}${extra}」${actionText}吗？`,
-          confirmLabel: gd ? '移入回收站' : '确认删除',
-        }))
-      ) {
+      if (!(await confirmDialog(buildDeleteConfirmOptions(activeMedium, itemsToDelete)))) {
         return;
       }
 
@@ -130,14 +132,8 @@ export function useFilePaneActions({
           drive_id: activeMedium.drive_id,
           item_ids: itemsToDelete.map((i) => i.id),
         });
-        if (res.failed > 0) {
-          notify(
-            'error',
-            `删除完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`
-          );
-        } else {
-          notify('success', `已${gd ? '移入回收站' : '删除'} ${res.succeeded} 个项目`);
-        }
+        const feedback = formatBatchOpFeedback('删除', gd ? '移入回收站' : '删除', res);
+        notify(feedback.type, feedback.text);
         onAnyPaneShouldReload();
       } catch (err: unknown) {
         notify('error', getErrorMessage(err, '删除失败'));
@@ -147,189 +143,6 @@ export function useFilePaneActions({
     },
     [activeMedium, confirmDialog, onAnyPaneShouldReload, setBusyAction]
   );
-
-  const executeTransfer = useCallback(
-    async (
-      action: 'copy' | 'move',
-      src: { medium: string; drive_id: string; item_ids: string[] },
-      target: { medium: string; drive_id: string; path: string; folder_id: string }
-    ) => {
-      if (src.item_ids.length === 0) return;
-      setBusyAction(true);
-      try {
-        const payload = {
-          src_medium: src.medium,
-          src_drive_id: src.drive_id,
-          item_ids: src.item_ids,
-          dst_medium: target.medium,
-          dst_drive_id: target.drive_id,
-          dst_path: target.path,
-          dst_folder_id: target.folder_id,
-        };
-        const res =
-          action === 'move'
-            ? await fileManagerApi.fmMove(payload)
-            : await fileManagerApi.fmCopy(payload);
-        if (res.failed > 0) {
-          notify(
-            'error',
-            `${action === 'move' ? '移动' : '复制'}完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`
-          );
-        } else {
-          notify('success', `已${action === 'move' ? '移动' : '复制'} ${res.succeeded} 个项目`);
-        }
-        onAnyPaneShouldReload();
-      } catch (err: unknown) {
-        notify('error', getErrorMessage(err, `${action === 'move' ? '移动' : '复制'}失败`));
-      } finally {
-        setBusyAction(false);
-      }
-    },
-    [onAnyPaneShouldReload, setBusyAction]
-  );
-
-  const handleTransferSelectedTo = async (
-    action: 'copy' | 'move',
-    target: { medium: string; drive_id: string; path: string; folder_id: string }
-  ) => {
-    if (!activeMedium || selectedItems.length === 0) return;
-    await executeTransfer(
-      action,
-      {
-        medium: activeMedium.medium,
-        drive_id: activeMedium.drive_id,
-        item_ids: selectedItems.map((i) => i.id),
-      },
-      target
-    );
-  };
-
-  const handleNotifyRefresh = async (
-    refreshRclone: boolean,
-    refreshEmby: boolean,
-    overridePaths?: string[]
-  ) => {
-    if (!activeMedium || !listing) return;
-    const paths =
-      overridePaths && overridePaths.length > 0
-        ? overridePaths
-        : selectedItems.length > 0
-          ? selectedItems.map((i) => i.path)
-          : [listing.current_path];
-    setBusyAction(true);
-    try {
-      const res = await fileManagerApi.fmNotifyRefresh({
-        medium: activeMedium.medium,
-        drive_id: activeMedium.drive_id,
-        paths,
-        refresh_rclone: refreshRclone,
-        refresh_emby: refreshEmby,
-      });
-      notify('success', res.messages[0] || '刷新通知已发送');
-    } catch (err: unknown) {
-      notify('error', getErrorMessage(err, '触发刷新失败'));
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleRemoveCustomRoot = async () => {
-    if (!activeMedium || !activeMedium.removable) return;
-    if (
-      !(await confirmDialog({
-        title: '移除快捷目录',
-        message: `确定从快捷目录移除「${activeMedium.label}」吗？（不会删除磁盘文件）`,
-        confirmLabel: '确认移除',
-      }))
-    ) {
-      return;
-    }
-    try {
-      await fileManagerApi.fmDeleteRoot(activeMedium.id);
-      notify('info', `已移除快捷目录「${activeMedium.label}」`);
-      await onMediaChanged();
-    } catch (err: unknown) {
-      notify('error', getErrorMessage(err, '移除失败'));
-    }
-  };
-
-  const triggerBrowserDownload = (url: string, filename?: string) => {
-    const a = document.createElement('a');
-    a.href = url;
-    if (filename) a.download = filename;
-    a.rel = 'noopener';
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    window.setTimeout(() => a.remove(), 1000);
-  };
-
-  const handleDownloadArchive = useCallback(
-    async (items: FmEntry[], format: FmArchiveFormat = 'zip_store') => {
-      if (!activeMedium || items.length === 0) return;
-      setBusyAction(true);
-      try {
-        const res = await fileManagerApi.fmPrepareArchive({
-          medium: activeMedium.medium,
-          drive_id: activeMedium.drive_id,
-          item_ids: items.map((i) => i.id),
-          format,
-        });
-        notify('success', `开始打包下载「${res.filename}」（共 ${res.file_count} 个文件）`);
-        triggerBrowserDownload(res.download_url, res.filename);
-      } catch (err: unknown) {
-        notify('error', getErrorMessage(err, '打包下载失败'));
-      } finally {
-        setBusyAction(false);
-      }
-    },
-    [activeMedium, setBusyAction]
-  );
-
-  const handleDownloadDirect = useCallback(
-    async (items: FmEntry[]) => {
-      if (!activeMedium || items.length === 0) return;
-      const hasDir = items.some((i) => i.is_dir);
-      if (hasDir || items.length > 5) {
-        await handleDownloadArchive(items, 'zip_store');
-        return;
-      }
-      if (items.length === 1) {
-        const item = items[0];
-        const url = fileManagerApi.fmDownloadUrl({
-          medium: activeMedium.medium,
-          drive_id: activeMedium.drive_id,
-          item_id: item.id,
-        });
-        triggerBrowserDownload(url, item.name);
-        notify('info', `开始下载「${item.name}」`);
-        return;
-      }
-      items.forEach((item, idx) => {
-        const url = fileManagerApi.fmDownloadUrl({
-          medium: activeMedium.medium,
-          drive_id: activeMedium.drive_id,
-          item_id: item.id,
-        });
-        const tid = window.setTimeout(() => {
-          downloadTimersRef.current = downloadTimersRef.current.filter((x) => x !== tid);
-          triggerBrowserDownload(url, item.name);
-        }, idx * 220);
-        downloadTimersRef.current.push(tid);
-      });
-      notify('info', `已发起 ${items.length} 个文件的直接下载`);
-    },
-    [activeMedium, handleDownloadArchive]
-  );
-
-  const handleCopyPath = async (text: string) => {
-    const ok = await copyToClipboard(text);
-    if (ok) {
-      notify('info', `已复制路径：${text}`);
-    } else {
-      notify('error', `复制路径失败：${text}`);
-    }
-  };
 
   return {
     handleMkdir,

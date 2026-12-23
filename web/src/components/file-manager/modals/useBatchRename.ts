@@ -11,9 +11,9 @@ import { notify } from '../../../stores/toastStore';
 import { getErrorMessage } from '../../../utils/error';
 import { DEFAULT_TEMPLATE_TOKENS } from './renameTemplateHelpers';
 
-type BatchRenameMode = 'template' | 'replace' | 'episode' | 'affix' | 'sequence';
+export type BatchRenameMode = 'template' | 'replace' | 'episode' | 'affix' | 'sequence';
 
-interface BatchRenameRuleState {
+export interface BatchRenameRuleState {
   mode: BatchRenameMode;
   find: string;
   replace: string;
@@ -36,6 +36,11 @@ interface BatchRenameRuleState {
   templateTokens: FmRenameTemplateToken[];
   fieldOverrides: Record<string, string>;
 }
+
+export type SetBatchRenameRuleField = <K extends keyof BatchRenameRuleState>(
+  field: K,
+  value: BatchRenameRuleState[K]
+) => void;
 
 interface BatchRenameState {
   rule: BatchRenameRuleState;
