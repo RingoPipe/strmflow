@@ -1,0 +1,200 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { THEME_SYNC_EVENT } from './dom';
+import type { ThemePreference } from './presets';
+import { buildFixedThemePreference, deriveThemeState } from './themeState';
+import { useTheme } from './useThemeHook';
+
+interface MockMediaQueryController {
+  dispatchChange: (matches: boolean) => void;
+}
+
+function installMatchMediaMock(initialMatches: boolean): MockMediaQueryController {
+  let matches = initialMatches;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      get matches() {
+        return matches;
+      },
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn((type: string, listener: EventListenerOrEventListenerObject) => {
+        if (type === 'change' && typeof listener === 'function') {
+          listeners.add(listener as (event: MediaQueryListEvent) => void);
+        }
+      }),
+      removeEventListener: vi.fn((type: string, listener: EventListenerOrEventListenerObject) => {
+        if (type === 'change' && typeof listener === 'function') {
+          listeners.delete(listener as (event: MediaQueryListEvent) => void);
+        }
+      }),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+
+  return {
+    dispatchChange(nextMatches: boolean) {
+      matches = nextMatches;
+      const event = {
+        matches: nextMatches,
+        media: '(prefers-color-scheme: dark)',
+      } as MediaQueryListEvent;
+      for (const listener of listeners) {
+        listener(event);
+      }
+    },
+  };
+}
+
+describe('themeState helpers', () => {
+  it('derives resolved theme, dark flag, and systemTheme in system and fixed modes', () => {
+    const systemPref: ThemePreference = {
+      mode: 'system',
+      fixedTheme: null,
+      lightTheme: 'mist-light',
+      darkTheme: 'carbon-dark',
+    };
+    expect(deriveThemeState(systemPref, false)).toEqual({
+      theme: 'mist-light',
+      dark: false,
+      systemTheme: 'mist-light',
+    });
+    expect(deriveThemeState(systemPref, true)).toEqual({
+      theme: 'carbon-dark',
+      dark: true,
+      systemTheme: 'carbon-dark',
+    });
+
+    const fixedPref: ThemePreference = {
+      mode: 'fixed',
+      fixedTheme: 'carbon-dark',
+      lightTheme: 'mist-light',
+      darkTheme: 'carbon-dark',
+    };
+    expect(deriveThemeState(fixedPref, false)).toEqual({
+      theme: 'carbon-dark',
+      dark: true,
+      systemTheme: 'mist-light',
+    });
+  });
+
+  it('builds fixed preferences while preserving the opposite polarity variant', () => {
+    const base: ThemePreference = {
+      mode: 'system',
+      fixedTheme: null,
+      lightTheme: 'fog-light',
+      darkTheme: 'soft-graphite',
+    };
+
+    expect(buildFixedThemePreference(base, 'mist-light')).toEqual({
+      mode: 'fixed',
+      fixedTheme: 'mist-light',
+      lightTheme: 'mist-light',
+      darkTheme: 'soft-graphite',
+    });
+
+    expect(buildFixedThemePreference(base, 'carbon-dark')).toEqual({
+      mode: 'fixed',
+      fixedTheme: 'carbon-dark',
+      lightTheme: 'fog-light',
+      darkTheme: 'carbon-dark',
+    });
+  });
+});
+
+describe('useThemeSync and useThemeActions edge cases', () => {
+  const originalMatchMedia = window.matchMedia;
+
+  beforeEach(() => {
+    installMatchMediaMock(false);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+    document.documentElement.classList.remove('dark');
+    document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-theme-mode');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: originalMatchMedia,
+    });
+  });
+
+  it('handles direct THEME_SYNC_EVENT payloads and ignores invalid details', () => {
+    const { result } = renderHook(() => useTheme());
+    expect(result.current.theme).toBe('fog-light');
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(THEME_SYNC_EVENT, { detail: 'invalid-theme' }));
+    });
+    expect(result.current.theme).toBe('fog-light');
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(THEME_SYNC_EVENT, { detail: 'carbon-dark' }));
+    });
+    expect(result.current.mode).toBe('fixed');
+    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.darkTheme).toBe('carbon-dark');
+    expect(result.current.lightTheme).toBe('fog-light');
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(THEME_SYNC_EVENT, { detail: 'mist-light' }));
+    });
+    expect(result.current.mode).toBe('fixed');
+    expect(result.current.theme).toBe('mist-light');
+    expect(result.current.lightTheme).toBe('mist-light');
+    expect(result.current.darkTheme).toBe('carbon-dark');
+  });
+
+  it('adopts externally persisted fixed theme when OS color-scheme changes in system mode', () => {
+    const media = installMatchMediaMock(false);
+    const { result } = renderHook(() => useTheme());
+    expect(result.current.mode).toBe('system');
+
+    localStorage.setItem('strmflow_theme', 'carbon-dark');
+    act(() => {
+      media.dispatchChange(true);
+    });
+
+    expect(result.current.mode).toBe('fixed');
+    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.systemDark).toBe(true);
+  });
+
+  it('keeps system mode clean when setMode("system") is called with no prior fixed theme', () => {
+    const { result } = renderHook(() => useTheme());
+    expect(result.current.mode).toBe('system');
+
+    act(() => {
+      result.current.setMode('system');
+    });
+
+    expect(result.current.mode).toBe('system');
+    expect(result.current.theme).toBe('fog-light');
+    expect(localStorage.getItem('strmflow_theme')).toBe('system');
+    expect(localStorage.getItem('strmflow_theme_last_light')).toBeNull();
+    expect(localStorage.getItem('strmflow_theme_last_dark')).toBeNull();
+  });
+
+  it('updates light variant without triggering active theme change when dark theme is active', () => {
+    installMatchMediaMock(true);
+    const { result } = renderHook(() => useTheme());
+    expect(result.current.theme).toBe('soft-graphite');
+
+    act(() => {
+      result.current.setLightTheme('mist-light');
+    });
+
+    expect(result.current.lightTheme).toBe('mist-light');
+    expect(result.current.theme).toBe('soft-graphite');
+    expect(localStorage.getItem('strmflow_theme_last_light')).toBe('mist-light');
+  });
+});
