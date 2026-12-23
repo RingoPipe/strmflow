@@ -1,28 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
+import type { FmEntry } from '../../../types/filemanager';
 import { notify } from '../../../stores/toastStore';
 import { resolveDropAction } from '../fileManagerTypes';
-import type { FmDragPayload } from '../fileManagerTypes';
+import {
+  buildAllowedDropHighlight,
+  buildDragPayload,
+  buildForbiddenDropHighlight,
+  buildTransferParticipants,
+  evaluateDropTarget,
+} from './drag-drop/dragDropHelpers';
+import type { DropHighlightState, UseDragDropControllerParams } from './drag-drop/types';
 
-export interface UseDragDropControllerParams {
-  paneId: string;
-  onActivatePane: () => void;
-  activeMedium: FmStorageMedium | null;
-  listing: FmListResp | null;
-  readOnly: boolean;
-  busyAction: boolean;
-  selectedIds: Set<string>;
-  setSelectedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
-  anchorIdxRef: React.MutableRefObject<number | null>;
-  selectedItems: FmEntry[];
-  dragPayload: FmDragPayload | null;
-  onDragPayloadChange: (p: FmDragPayload | null) => void;
-  executeTransfer: (
-    action: 'copy' | 'move',
-    src: { medium: string; drive_id: string; item_ids: string[] },
-    dst: { medium: string; drive_id: string; path: string; folder_id: string }
-  ) => Promise<void>;
-}
+export type { DropHighlightState, UseDragDropControllerParams } from './drag-drop/types';
 
 export function useDragDropController({
   paneId,
@@ -39,13 +28,7 @@ export function useDragDropController({
   onDragPayloadChange,
   executeTransfer,
 }: UseDragDropControllerParams) {
-  const [dropHighlight, setDropHighlight] = useState<{
-    targetKey: string;
-    label: string;
-    action: 'copy' | 'move';
-    sameStore: boolean;
-    forbidden?: boolean;
-  } | null>(null);
+  const [dropHighlight, setDropHighlight] = useState<DropHighlightState | null>(null);
 
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
@@ -64,7 +47,6 @@ export function useDragDropController({
     setDropHighlight((cur) => (cur?.targetKey === targetKey ? null : cur));
   }, []);
 
-  // Drag-and-drop handlers
   const handleRowDragStart = useCallback(
     (e: React.DragEvent, idx: number, entry: FmEntry) => {
       if (!activeMedium || !listing || busyAction) {
@@ -80,19 +62,13 @@ export function useDragDropController({
         anchorIdxRef.current = idx;
         dragItems = [entry];
       }
-      const payload: FmDragPayload = {
-        srcPaneId: paneId,
-        srcMedium: activeMedium.medium,
-        srcDriveId: activeMedium.drive_id,
-        srcPath: listing.current_path,
-        srcReadOnly: readOnly,
-        items: dragItems.map((it) => ({
-          id: it.id,
-          name: it.name,
-          path: it.path,
-          is_dir: it.is_dir,
-        })),
-      };
+      const payload = buildDragPayload(
+        paneId,
+        activeMedium,
+        listing.current_path,
+        readOnly,
+        dragItems
+      );
       onDragPayloadChange(payload);
       e.dataTransfer.effectAllowed = readOnly ? 'copy' : 'copyMove';
       e.dataTransfer.setData('text/plain', dragItems.map((i) => i.name).join(', '));
@@ -116,29 +92,14 @@ export function useDragDropController({
   }, [onDragPayloadChange]);
 
   const canDropOntoTarget = useCallback(
-    (targetPath: string, targetFolderId: string): { allowed: boolean; reason?: string } => {
-      const currentDrag = dragPayloadRef.current;
-      if (!currentDrag || !activeMedium) return { allowed: false };
-      if (readOnly) return { allowed: false, reason: '目标网盘为只读，无法投放' };
-      const sameStore =
-        currentDrag.srcMedium === activeMedium.medium &&
-        currentDrag.srcDriveId === activeMedium.drive_id;
-      if (sameStore) {
-        if (targetPath === currentDrag.srcPath) {
-          return { allowed: false };
-        }
-        // Cannot drop a folder into itself or inside one of the dragged folders
-        for (const it of currentDrag.items) {
-          if (it.id === targetFolderId || it.path === targetPath) {
-            return { allowed: false };
-          }
-          if (it.is_dir && targetPath.startsWith(`${it.path.replace(/\/$/, '')}/`)) {
-            return { allowed: false };
-          }
-        }
-      }
-      return { allowed: true };
-    },
+    (targetPath: string, targetFolderId: string) =>
+      evaluateDropTarget(
+        dragPayloadRef.current,
+        activeMedium,
+        readOnly,
+        targetPath,
+        targetFolderId
+      ),
     [activeMedium, readOnly]
   );
 
@@ -151,13 +112,7 @@ export function useDragDropController({
         if (check.reason) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'none';
-          setDropHighlight({
-            targetKey,
-            label: check.reason,
-            action: 'copy',
-            sameStore: false,
-            forbidden: true,
-          });
+          setDropHighlight(buildForbiddenDropHighlight(targetKey, check.reason));
         }
         return;
       }
@@ -170,19 +125,15 @@ export function useDragDropController({
         e
       );
       e.dataTransfer.dropEffect = action;
-      const hint = sameStore
-        ? action === 'move'
-          ? '按住 Ctrl 改为复制'
-          : '松手将复制'
-        : action === 'copy'
-          ? '按住 Shift 改为移动'
-          : '松手将移动';
-      setDropHighlight({
-        targetKey,
-        label: `${action === 'move' ? '移动' : '复制'} ${currentDrag.items.length} 项到 ${targetPath}（${hint}）`,
-        action,
-        sameStore,
-      });
+      setDropHighlight(
+        buildAllowedDropHighlight(
+          targetKey,
+          targetPath,
+          currentDrag.items.length,
+          action,
+          sameStore
+        )
+      );
     },
     [activeMedium, canDropOntoTarget]
   );
@@ -207,20 +158,13 @@ export function useDragDropController({
         activeMedium.drive_id,
         e
       );
-      void executeTransfer(
-        action,
-        {
-          medium: currentDrag.srcMedium,
-          drive_id: currentDrag.srcDriveId,
-          item_ids: currentDrag.items.map((i) => i.id),
-        },
-        {
-          medium: activeMedium.medium,
-          drive_id: activeMedium.drive_id,
-          path: targetPath,
-          folder_id: targetFolderId,
-        }
+      const { src, dst } = buildTransferParticipants(
+        currentDrag,
+        activeMedium,
+        targetPath,
+        targetFolderId
       );
+      void executeTransfer(action, src, dst);
     },
     [activeMedium, canDropOntoTarget, executeTransfer, onDragPayloadChange]
   );
