@@ -1,76 +1,24 @@
 use crate::integrations::http::{
-    classify_reqwest_error, is_retryable_reqwest_error, is_retryable_status, join_url,
-    read_bounded_text, resolve_retry_delay, validate_target_url, CancelSignal, IntegrationOutcome,
-    IntegrationTarget, RetryPolicy, MAX_CONTROL_RESPONSE_BYTES,
+    is_retryable_reqwest_error, is_retryable_status, resolve_retry_delay, CancelSignal,
+    IntegrationOutcome, RetryPolicy,
 };
 use crate::integrations::IntegrationDispatcher;
-use crate::models::WeChatChannelConfig;
 use crate::outbound::truncate_body_for_log;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use serde_json::Value;
 
-use super::super::body::{build_wechat_body_chunks, WeChatPayload};
-use super::super::token::{
+use super::super::super::token::{
     get_wechat_access_token, invalidate_wechat_token, is_wechat_rate_limit_errcode,
     is_wechat_token_expired_errcode,
 };
-use super::transport::{
-    drain_and_sleep_or_cancel, parse_wechat_errcode, send_wechat_request, sleep_backoff_or_cancel,
-    WECHAT_SEND_TIMEOUT,
+use super::super::transport::{
+    drain_and_sleep_or_cancel, send_wechat_request, sleep_backoff_or_cancel, WECHAT_SEND_TIMEOUT,
 };
+use super::payload::WeChatAppTarget;
+use super::response::read_app_response_errcode;
 
-struct WeChatAppTarget<'a> {
-    proxy: &'a str,
-    send_url: String,
-    corpid: &'a str,
-    appsecret: &'a str,
-}
-
-pub(super) async fn send_app_payload(
-    dispatcher: &IntegrationDispatcher,
-    wc: &WeChatChannelConfig,
-    proxy: &str,
-    payload: &WeChatPayload,
-    policy: RetryPolicy,
-    cancel: &mut CancelSignal<'_>,
-) -> Result<String> {
-    let corpid = wc.corpid.trim();
-    let appsecret = wc.appsecret.trim();
-    if corpid.is_empty() || appsecret.is_empty() {
-        bail!("未完整填写企业微信 CorpID 与 AppSecret");
-    }
-    let agent_id: i64 = wc.agentid.trim().parse().unwrap_or(1000002);
-    let touser = if wc.touser.trim().is_empty() {
-        "@all"
-    } else {
-        wc.touser.trim()
-    };
-    let send_url = join_url(proxy, "/cgi-bin/message/send");
-    if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::Wechat, &send_url) {
-        tracing::warn!(
-            mode = "app",
-            error = %e,
-            "WeChat app target URL validation failed"
-        );
-        return Err(e);
-    }
-
-    let target = WeChatAppTarget {
-        proxy,
-        send_url,
-        corpid,
-        appsecret,
-    };
-    let bodies = build_wechat_body_chunks(payload, false, touser, agent_id);
-    for body_json in bodies {
-        deliver_app_chunk(dispatcher, &target, &body_json, policy, cancel).await?;
-    }
-
-    Ok("企业微信应用消息推送成功".to_string())
-}
-
-async fn deliver_app_chunk(
+pub(super) async fn deliver_app_chunk(
     dispatcher: &IntegrationDispatcher,
     target: &WeChatAppTarget<'_>,
     body_json: &Value,
@@ -185,57 +133,4 @@ async fn deliver_app_chunk(
             errcode
         );
     }
-}
-
-async fn read_app_response_errcode(
-    send_resp: reqwest::Response,
-    pending_metric: &mut Option<crate::integrations::http::PendingMeasurement>,
-    transient_attempt: usize,
-) -> Result<(String, i64)> {
-    let send_status = send_resp.status();
-    let send_body = match read_bounded_text(send_resp, MAX_CONTROL_RESPONSE_BYTES).await {
-        Ok(text) => text,
-        Err(e) => {
-            if let Some(m) = pending_metric.take() {
-                m.record(classify_reqwest_error(&e));
-            }
-            let safe_err = e.without_url();
-            tracing::warn!(
-                mode = "app",
-                attempt = transient_attempt,
-                status = send_status.as_u16(),
-                error = %safe_err,
-                "Failed to read WeChat app message response body"
-            );
-            return Err(anyhow!("读取企微消息响应失败: {}", safe_err));
-        }
-    };
-    if !send_status.is_success() {
-        tracing::warn!(
-            mode = "app",
-            attempt = transient_attempt,
-            status = send_status.as_u16(),
-            body_snippet = %truncate_body_for_log(&send_body, 256),
-            "WeChat app message returned non-success status"
-        );
-        bail!("企微发送失败 (HTTP {})", send_status.as_u16());
-    }
-    let errcode = match parse_wechat_errcode(&send_body) {
-        Ok(code) => code,
-        Err(e) => {
-            if let Some(m) = pending_metric.take() {
-                m.record(IntegrationOutcome::AppError);
-            }
-            tracing::warn!(
-                mode = "app",
-                attempt = transient_attempt,
-                status = send_status.as_u16(),
-                error = %e,
-                body_snippet = %truncate_body_for_log(&send_body, 256),
-                "WeChat app message returned invalid JSON response"
-            );
-            bail!("企微发送失败 (HTTP {})", send_status.as_u16());
-        }
-    };
-    Ok((send_body, errcode))
 }
