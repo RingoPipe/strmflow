@@ -1,0 +1,71 @@
+use super::TelegramStudioSample;
+use crate::integrations::notifications::EmbyMediaNotifyCard;
+
+pub(super) fn build_emby_event_samples(now_str: &str) -> Vec<TelegramStudioSample> {
+    vec![
+        TelegramStudioSample {
+            scenario: "episode",
+            label: "剧集",
+            sync_stats: None,
+            sync_events: Vec::new(),
+            emby_card: Some(EmbyMediaNotifyCard {
+                media_kind: "episode".into(),
+                title: "葬送的芙莉莲".into(),
+                episode_label: "S01 E09-E12".into(),
+                year: Some(2023),
+                rating: Some(8.9),
+                library_name: "动漫番剧".into(),
+                tmdb_id: "209867".into(),
+                imdb_id: "tt22248376".into(),
+                overview: "打倒魔王之后，寿命漫长的精灵魔法使芙莉莲踏上追寻人类情感与记忆的旅途。".into(),
+                item_path: "/media/Anime/葬送的芙莉莲 (2023)/Season 1/[NC-Raws] 葬送的芙莉莲 - 09 [Baha][WEB-DL][1080p][HEVC 10bit][AAC].strm".into(),
+                public_link: "https://emby.example.com".into(),
+                timestamp: now_str.to_string(),
+                item_id: "102488".into(),
+                series_id: "102400".into(),
+                season_number: Some(1),
+                episode_numbers: vec![9, 10, 11, 12],
+                resolution: "1080p".into(),
+                media_source: "WEB-DL".into(),
+                video_codec: "HEVC".into(),
+                bit_depth: "10bit".into(),
+                audio_codec: "AAC".into(),
+                release_group: "NC-Raws".into(),
+                language: "简繁日内封".into(),
+                ..Default::default()
+            }),
+            generic_title: String::new(),
+            generic_content: String::new(),
+        },
+        TelegramStudioSample {
+            scenario: "movie",
+            label: "电影",
+            sync_stats: None,
+            sync_events: Vec::new(),
+            emby_card: Some(EmbyMediaNotifyCard {
+                media_kind: "movie".into(),
+                title: "铃芽之旅".into(),
+                episode_label: String::new(),
+                year: Some(2022),
+                rating: Some(8.1),
+                library_name: "4K 动画电影".into(),
+                tmdb_id: "916224".into(),
+                imdb_id: "tt16428256".into(),
+                overview: "住在九州静谧小镇的少女铃芽，与寻找神秘之门的青年草太相遇，踏上关闭灾厄之门的日本环岛之旅。".into(),
+                item_path: "/media/Movies/铃芽之旅 (2022)/Suzume.2022.2160p.UHD.BluRay.REMUX.HEVC.DoVi.TrueHD.Atmos-WiKi.strm".into(),
+                public_link: "https://emby.example.com".into(),
+                timestamp: now_str.to_string(),
+                item_id: "204899".into(),
+                resolution: "2160p".into(),
+                media_source: "REMUX".into(),
+                video_codec: "HEVC".into(),
+                hdr_range: "DoVi".into(),
+                audio_codec: "TrueHD Atmos".into(),
+                release_group: "WiKi".into(),
+                ..Default::default()
+            }),
+            generic_title: String::new(),
+            generic_content: String::new(),
+        },
+    ]
+}
