@@ -1,21 +1,9 @@
 use super::super::super::http::{
     join_url, send_measured_with_retry, CancelSignal, IntegrationTarget, ResiliencePolicy,
 };
-use super::super::super::IntegrationDispatcher;
 use super::response::{handle_dir_refresh_result, DirRefreshOutcome};
-use crate::job_control::JobControl;
+use super::RcloneDirRequest;
 use serde_json::json;
-
-pub(super) struct RcloneDirRequest<'a> {
-    pub(super) dispatcher: &'a IntegrationDispatcher,
-    pub(super) url: &'a str,
-    pub(super) timeout: std::time::Duration,
-    pub(super) target_name: &'a str,
-    pub(super) username: &'a str,
-    pub(super) password: &'a str,
-    pub(super) sync_mode: bool,
-    pub(super) ctrl: Option<&'a JobControl>,
-}
 
 pub(super) fn build_rclone_refresh_url(host: &str, endpoint: &str, sync_mode: bool) -> String {
     let ep = if endpoint.trim().is_empty() {

@@ -3,7 +3,7 @@ use super::super::super::http::{
     PendingMeasurement, RetrySendError, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
 };
 use super::super::response::inspect_rclone_json_body;
-use super::request::RcloneDirRequest;
+use super::RcloneDirRequest;
 
 pub(super) enum DirRefreshOutcome {
     Success(String),

@@ -5,9 +5,9 @@ use super::super::super::http::{
 use super::super::super::mapping::compile_regex_rules;
 use super::super::super::{DispatchReport, IntegrationDispatcher};
 use super::super::plan::{plan_rclone_refreshes_with_compiled, RcloneRefreshHint};
-use super::request::{build_rclone_refresh_url, refresh_single_rclone_dir, RcloneDirRequest};
+use super::request::{build_rclone_refresh_url, refresh_single_rclone_dir};
 use super::response::DirRefreshOutcome;
-use super::MAX_CONCURRENT_RCLONE_TARGETS;
+use super::{RcloneDirRequest, MAX_CONCURRENT_RCLONE_TARGETS};
 use crate::job_control::JobControl;
 use crate::models::{RcloneTarget, RegexMappingRule};
 use futures::stream::{self, FuturesUnordered, StreamExt};
