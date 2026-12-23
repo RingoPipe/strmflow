@@ -77,3 +77,19 @@ pub struct FmOpResult {
     pub messages: Vec<String>,
     pub errors: Vec<String>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmMoveApiReq {
+    #[serde(flatten)]
+    pub transfer: FmTransferReq,
+    #[serde(default)]
+    pub migration: Option<crate::engine::media_migrate::FmMoveMigrationOpts>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmMoveApiResp {
+    #[serde(flatten)]
+    pub op: FmOpResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration_summary: Option<crate::engine::media_migrate::FmMoveMigrationSummary>,
+}

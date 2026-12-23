@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(in super::super) async fn read_local_cover_with_guard(
+pub(crate) async fn read_local_cover_with_guard(
     item_path: String,
     local_roots: Vec<String>,
     prefer_backdrop: bool,

@@ -408,6 +408,7 @@ async fn test_reject_pending_batch_returns_conflict_while_claimed() {
             file_size: 2 * 1024 * 1024,
             limit_mb: 1,
         }],
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&oversized_batch).await.unwrap();
 
@@ -423,6 +424,7 @@ async fn test_reject_pending_batch_returns_conflict_while_claimed() {
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&delete_batch).await.unwrap();
 

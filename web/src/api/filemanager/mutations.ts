@@ -3,6 +3,9 @@ import type {
   FmBatchRenamePreviewRow,
   FmBatchRenameRule,
   FmEntry,
+  FmMoveInspectReq,
+  FmMoveInspectResp,
+  FmMoveMigrationOpts,
   FmOpResult,
 } from '../../types/filemanager';
 import { type ApiRequestOptions, req } from '../client';
@@ -65,6 +68,12 @@ export const fileManagerMutationsApi = {
       method: 'POST',
       body: JSON.stringify({ ...payload, delete_source: false }),
     }),
+  fmInspectMove: (payload: FmMoveInspectReq, opts?: ApiRequestOptions) =>
+    req<FmMoveInspectResp>('/api/fm/move/inspect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal: opts?.signal,
+    }),
   fmMove: (payload: {
     src_medium: string;
     src_drive_id?: string;
@@ -73,6 +82,7 @@ export const fileManagerMutationsApi = {
     dst_drive_id?: string;
     dst_path?: string;
     dst_folder_id?: string;
+    migration?: FmMoveMigrationOpts;
   }) =>
     req<FmOpResult>('/api/fm/move', {
       method: 'POST',

@@ -56,6 +56,7 @@ pub(crate) fn save_pending_approval_on_tx(
                             }
                             duplicate_ids.push(row_id);
                         }
+                        ApprovalBatchKind::MediaMigration => {}
                     }
                 }
             }

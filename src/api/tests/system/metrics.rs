@@ -387,6 +387,7 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     state.coord.db.save_pending_approval(&batch).await.unwrap();
     let oversized_batch = PendingApprovalBatch {
@@ -412,6 +413,7 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
             file_size: 20 * 1024 * 1024,
             limit_mb: 10,
         }],
+        media_migration_items: Vec::new(),
     };
     state
         .coord

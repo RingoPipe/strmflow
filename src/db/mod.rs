@@ -23,8 +23,8 @@ pub use nodes::{
 };
 #[cfg(test)]
 pub use query_stats::DatabaseQueryStats;
-pub use tasks_logs::OverviewCounts;
 pub(crate) use tasks_logs::EMBY_DELETE_APPROVAL_REASON_PREFIX;
+pub use tasks_logs::{CrossDriveMoveStashRecord, OverviewCounts};
 pub use wal::{BULK_WAL_CHECKPOINT_TIMEOUT, SQLITE_JOURNAL_SIZE_LIMIT_BYTES};
 pub use workflows::WorkflowRecoveryReport;
 

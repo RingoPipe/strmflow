@@ -81,6 +81,7 @@ fn test_transactional_writes_save_pending_approval_delete_account_delete_pool() 
                 delete_folder_paths: vec![],
                 delete_meta_paths: vec![],
                 oversized_meta_items: Vec::new(),
+                media_migration_items: Vec::new(),
             };
             bar.wait();
             db_c.save_pending_approval(&batch).unwrap();

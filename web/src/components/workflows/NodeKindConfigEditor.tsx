@@ -4,6 +4,7 @@ import type { SyncTask } from '../../types/tasks';
 import type { WorkflowNode } from '../../types/workflows';
 import { ControlConfigEditor } from './inspector/ControlConfigEditor';
 import { IntegrationConfigEditor } from './inspector/IntegrationConfigEditor';
+import { MediaMigrateConfigEditor } from './inspector/MediaMigrateConfigEditor';
 import { SyncConfigEditor } from './inspector/SyncConfigEditor';
 import { TriggerConfigEditor } from './inspector/TriggerConfigEditor';
 
@@ -63,6 +64,11 @@ export function NodeKindConfigEditor({
           tasks={tasks}
           onUpdateConfig={onUpdateConfig}
         />
+      );
+
+    case 'media_migrate':
+      return (
+        <MediaMigrateConfigEditor selectedNode={selectedNode} onUpdateConfig={onUpdateConfig} />
       );
 
     case 'rclone_refresh':

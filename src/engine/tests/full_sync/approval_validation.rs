@@ -39,6 +39,7 @@ async fn test_approve_pending_batch_fails_closed_when_task_missing_or_roots_empt
         delete_folder_paths: vec![show_dir.to_string_lossy().to_string()],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&missing_task_batch).await.unwrap();
 
@@ -87,6 +88,7 @@ async fn test_approve_pending_batch_fails_closed_when_task_missing_or_roots_empt
         delete_folder_paths: vec![show_dir.to_string_lossy().to_string()],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&empty_roots_batch).await.unwrap();
 
@@ -156,6 +158,7 @@ async fn test_approve_pending_batch_fails_closed_on_unhealthy_mount_check() {
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -317,6 +320,7 @@ async fn test_approve_pending_batch_skips_restored_items_from_cloud_index() {
         ],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -416,6 +420,7 @@ async fn test_approve_pending_batch_skips_restored_items_from_local_mount() {
         ],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -489,6 +494,7 @@ async fn test_approve_pending_batch_confines_strm_paths_to_effective_roots() {
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -558,6 +564,7 @@ async fn test_approve_pending_batch_uses_direct_folder_delete_fastpath_flag() {
         delete_folder_paths: vec![folder_no_fastpath.to_string_lossy().to_string()],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_slow).await.unwrap();
 
@@ -584,6 +591,7 @@ async fn test_approve_pending_batch_uses_direct_folder_delete_fastpath_flag() {
         delete_folder_paths: vec![folder_with_fastpath.to_string_lossy().to_string()],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_fast).await.unwrap();
 

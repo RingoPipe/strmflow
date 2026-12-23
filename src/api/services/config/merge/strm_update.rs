@@ -7,6 +7,7 @@ pub(super) fn merge_strm_defaults_and_update_diff(
     prep_strm_defaults: StrmDefaultsConfig,
     prep_update: UpdateConfig,
     existing: &AppConfig,
+    raw_strm_defaults: &StrmDefaultsConfig,
     raw_update: &UpdateConfig,
 ) {
     merge_field(
@@ -76,6 +77,39 @@ pub(super) fn merge_strm_defaults_and_update_diff(
         prep_strm_defaults.default_circuit_breaker_enabled,
         &existing.strm_defaults.default_circuit_breaker_enabled,
     );
+    merge_field(
+        &mut live.strm_defaults.auto_migrate_cross_task_moves,
+        prep_strm_defaults.auto_migrate_cross_task_moves,
+        &existing.strm_defaults.auto_migrate_cross_task_moves,
+    );
+    merge_field(
+        &mut live.strm_defaults.cross_task_move_conflict_policy,
+        prep_strm_defaults.cross_task_move_conflict_policy,
+        &existing.strm_defaults.cross_task_move_conflict_policy,
+    );
+    merge_field(
+        &mut live.strm_defaults.cross_drive_stash_ttl_minutes,
+        prep_strm_defaults.cross_drive_stash_ttl_minutes,
+        &existing.strm_defaults.cross_drive_stash_ttl_minutes,
+    );
+    merge_field(
+        &mut live.strm_defaults.tmdb_use_google_proxy,
+        prep_strm_defaults.tmdb_use_google_proxy,
+        &existing.strm_defaults.tmdb_use_google_proxy,
+    );
+    merge_field(
+        &mut live.strm_defaults.enable_bangumi_fallback,
+        prep_strm_defaults.enable_bangumi_fallback,
+        &existing.strm_defaults.enable_bangumi_fallback,
+    );
+    if raw_strm_defaults.clear_tmdb_api_key {
+        live.strm_defaults.tmdb_api_key.clear();
+    } else if !raw_strm_defaults.tmdb_api_key.trim().is_empty()
+        && prep_strm_defaults.tmdb_api_key != existing.strm_defaults.tmdb_api_key
+    {
+        live.strm_defaults.tmdb_api_key = raw_strm_defaults.tmdb_api_key.clone();
+    }
+    live.strm_defaults.clear_tmdb_api_key = false;
 
     let prev_live_wt_url = live.update.watchtower_url.clone();
     let wt_url_changed = prep_update.watchtower_url != existing.update.watchtower_url;

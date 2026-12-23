@@ -1324,6 +1324,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_folder_paths: vec!["/strm/dir2".to_string(), "/strm/dir1".to_string()],
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_1)
         .await
@@ -1343,6 +1344,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_folder_paths: vec!["/strm/dir1".to_string(), "/strm/dir2".to_string()],
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_1_dup)
         .await
@@ -1371,6 +1373,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_folder_paths: vec!["/strm/dir1".to_string(), "/strm/dir2".to_string()],
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     let batch_diff_paths = PendingApprovalBatch {
         id: "appr_diff_paths".to_string(),
@@ -1384,6 +1387,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_other_task).await.unwrap();
     db.save_pending_approval(&batch_diff_paths).await.unwrap();
@@ -1410,6 +1414,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_folder_paths: vec!["/strm/dir1".to_string(), "/strm/dir2".to_string()],
         delete_meta_paths: vec!["/strm/b.nfo".to_string(), "/strm/a.nfo".to_string()],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_with_meta_a).await.unwrap();
     assert!(
@@ -1432,6 +1437,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_folder_paths: vec!["/strm/dir2".to_string(), "/strm/dir1".to_string()],
         delete_meta_paths: vec!["/strm/a.nfo".to_string(), "/strm/b.nfo".to_string()],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_with_meta_a_dup)
         .await

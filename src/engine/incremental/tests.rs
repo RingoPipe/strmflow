@@ -521,6 +521,7 @@ mod ancestor_pruning_bench {
             delete_folder_paths: Vec::new(),
             delete_meta_paths: Vec::new(),
             oversized_meta_items: Vec::new(),
+            media_migration_items: Vec::new(),
         };
         let del_ev = crate::db::IncrementalDeleteEvent {
             task_id: "task-defer".into(),

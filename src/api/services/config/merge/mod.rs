@@ -68,6 +68,7 @@ pub(super) fn merge_config_diff(
         std::mem::take(&mut prepared.strm_defaults),
         std::mem::take(&mut prepared.update),
         existing,
+        &raw_incoming.strm_defaults,
         &raw_incoming.update,
     );
     auth_changed

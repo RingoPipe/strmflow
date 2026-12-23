@@ -42,6 +42,7 @@ pub(in super::super::super) async fn build_oversized_meta_approval_batch(
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: filtered,
+        media_migration_items: Vec::new(),
     })
 }
 

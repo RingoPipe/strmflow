@@ -18,7 +18,9 @@ pub use auth::{
 };
 pub use google::{GoogleGlobalConfig, OAuthAppDraft};
 pub use server::{normalize_brand_icon, ServerConfig, DEFAULT_BRAND_ICON};
-pub use storage::{CloudStatusRule, FileManagerRoot, StrmDefaultsConfig};
+pub use storage::{
+    resolve_effective_tmdb_api_key, CloudStatusRule, FileManagerRoot, StrmDefaultsConfig,
+};
 pub use system::{LoggingConfig, UpdateConfig};
 
 #[cfg(test)]

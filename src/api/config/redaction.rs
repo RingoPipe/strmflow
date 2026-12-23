@@ -103,6 +103,8 @@ pub(in crate::api) fn redact_config(mut cfg: AppConfig) -> AppConfig {
     cfg.telegram.bot_token.clear();
     cfg.telegram.tmdb_api_key.clear();
     cfg.telegram.clear_tmdb_api_key = false;
+    cfg.strm_defaults.tmdb_api_key.clear();
+    cfg.strm_defaults.clear_tmdb_api_key = false;
     cfg.wechat.appsecret.clear();
     cfg.wechat.bot_webhook_key.clear();
     redact_sensitive_headers(&mut cfg.custom_notify.headers);

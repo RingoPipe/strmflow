@@ -418,6 +418,7 @@ async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     state
         .coord

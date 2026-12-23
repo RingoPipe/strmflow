@@ -1,4 +1,8 @@
-import type { FmListResp, FmStorageMedium } from '../../../../types/filemanager';
+import type {
+  FmListResp,
+  FmMoveMigrationOpts,
+  FmStorageMedium,
+} from '../../../../types/filemanager';
 
 export type TargetDirPickerAction = 'copy' | 'move';
 
@@ -7,12 +11,16 @@ export interface TargetDirSelection {
   drive_id: string;
   path: string;
   folder_id: string;
+  migration?: FmMoveMigrationOpts;
 }
 
 export interface TargetDirPickerModalProps {
   open?: boolean;
   action: TargetDirPickerAction;
   itemCount: number;
+  srcMedium?: string;
+  srcDriveId?: string;
+  itemIds?: string[];
   media: FmStorageMedium[];
   initialMediumId?: string;
   onClose: () => void;

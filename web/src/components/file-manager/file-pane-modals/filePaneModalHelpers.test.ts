@@ -77,6 +77,7 @@ describe('filePaneModalHelpers', () => {
       action: 'move',
       medium: gdriveMedium,
       itemCount: 1,
+      itemIds: ['item-1'],
     });
 
     expect(resolveTransferModalLabel('move')).toBe('移动项目到目标位置');

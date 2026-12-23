@@ -1,6 +1,7 @@
 mod folder_delete;
 mod gc;
 mod matcher;
+mod nfo;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,7 @@ pub(crate) use matcher::{
     test_count_surviving_calls_for_dir, test_read_dir_calls_for_dir,
     test_reset_count_surviving_calls_for_dir, test_reset_read_dir_calls_for_dir,
 };
+pub use nfo::{parse_nfo_file, parse_nfo_str, ParsedNfoMetadata};
 pub use sync::{
     compute_file_md5, compute_file_md5_async, evaluate_alive_metadata,
     evaluate_cloud_alive_metadata, AliveMetaDecision, AliveMetaInput, CloudAliveMetaInput,

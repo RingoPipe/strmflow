@@ -3,6 +3,7 @@ mod dispatch;
 mod drive;
 mod exec;
 mod integrations;
+mod media_migrate;
 mod policy;
 mod triggers;
 mod types;

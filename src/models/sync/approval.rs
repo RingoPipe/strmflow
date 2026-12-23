@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalBatchKind {
     OversizedMeta,
+    MediaMigration,
     #[default]
     DeleteCircuitBreaker,
 }
@@ -85,4 +86,6 @@ pub struct PendingApprovalBatch {
     pub delete_meta_paths: Vec<String>,
     #[serde(default)]
     pub oversized_meta_items: Vec<PendingOversizedMetaItem>,
+    #[serde(default)]
+    pub media_migration_items: Vec<super::PendingMediaMigrationItem>,
 }

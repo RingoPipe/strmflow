@@ -114,6 +114,7 @@ impl SyncCoordinator {
             delete_folder_paths: Vec::new(),
             delete_meta_paths: Vec::new(),
             oversized_meta_items: Vec::new(),
+            media_migration_items: Vec::new(),
         };
         let batch_id = self.db.save_or_merge_emby_pending_approval(&batch).await?;
         crate::metrics::record_circuit_breaker_trigger("emby_webhook", trigger.reason.as_str());

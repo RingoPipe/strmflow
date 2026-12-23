@@ -71,6 +71,7 @@ async fn test_spawn_approve_oversized_meta_background_and_graceful_shutdown() {
                 limit_mb: 100,
             },
         ],
+        media_migration_items: Vec::new(),
     };
 
     // Hold strm_dir_locks so the background job parks right before moving staged files,
@@ -211,6 +212,7 @@ async fn test_oversized_meta_empty_selected_keys_rejected_and_partial_failure_pr
             make_item("missing.mka", 180 * 1024 * 1024),
             make_item("ignored.mka", 220 * 1024 * 1024),
         ],
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -370,6 +372,7 @@ async fn test_approve_oversized_meta_cloud_drive_api_and_token_exchange() {
             make_cloud_item("selected.mka", "f_cloud_sel", 180 * 1024 * 1024),
             make_cloud_item("unselected.mka", "f_cloud_ign", 240 * 1024 * 1024),
         ],
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -523,6 +526,7 @@ async fn test_approve_oversized_meta_confinement_rejection_and_partial_failure_r
                 210 * 1024 * 1024,
             ),
         ],
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
