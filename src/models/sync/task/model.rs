@@ -1,79 +1,13 @@
+use super::defaults::{default_max_delete_count, default_max_delete_ratio, default_threads};
+use super::enums::{
+    CloudLinkType, MetaConflictPolicy, MetaDownloadSource, MetaLocalOnlyPolicy, StrmMode,
+};
 use crate::models::{
     default_max_meta_size_mb, default_meta_exts, default_strm_exts, default_true,
     default_upload_whitelist,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StrmMode {
-    Local,
-    #[default]
-    Cloud,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CloudLinkType {
-    Alist,
-    FastembyRedia,
-    Custom,
-    #[default]
-    Cd2,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MetaDownloadSource {
-    LocalMount,
-    #[default]
-    DriveApi,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MetaConflictPolicy {
-    CloudOverwrite,
-    LocalUpload,
-    NewerWins,
-    #[default]
-    KeepLocal,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MetaLocalOnlyPolicy {
-    DeleteLocal,
-    KeepUnlessCloudDeleted,
-    UploadToCloud,
-    #[default]
-    KeepLocal,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SyncTriggerMode {
-    FullTree,
-    FullLocal,
-    IncrementalApi,
-    RealtimeWebhook,
-}
-
-pub const DEFAULT_MAX_DELETE_COUNT: usize = 200;
-pub const DEFAULT_MAX_DELETE_RATIO: f64 = 0.15;
-
-fn default_max_delete_count() -> usize {
-    DEFAULT_MAX_DELETE_COUNT
-}
-
-fn default_max_delete_ratio() -> f64 {
-    DEFAULT_MAX_DELETE_RATIO
-}
-
-fn default_threads() -> usize {
-    0
-}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
