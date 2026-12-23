@@ -428,6 +428,65 @@ describe('SaAuthSections', () => {
 
       expect(screen.getByText(/未选共享盘管理员时跳过自动授权/)).toBeInTheDocument();
     });
+
+    it('handles pool_modal admin select, drive toggle, and wizard checkingDrives loading state', async () => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      const onToggleDrive = vi.fn();
+
+      const { rerender } = render(
+        <TooltipProvider>
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'pool_modal',
+              value: {
+                authMode: 'direct_sa',
+                driveAdminAccountId: '',
+                driveRole: 'reader',
+                selectedDriveIds: ['drv-1'],
+              },
+              onChange,
+              state: {
+                toggleDrive: onToggleDrive,
+              },
+            })}
+          >
+            <DriveAuthorizationSection />
+          </SaAuthProvider>
+        </TooltipProvider>
+      );
+
+      const selects = screen.getAllByRole('combobox');
+      await user.selectOptions(selects[0], 'acc-drive');
+      expect(onChange).toHaveBeenCalledWith({ driveAdminAccountId: 'acc-drive' });
+
+      await user.click(screen.getByLabelText('TV Series'));
+      expect(onToggleDrive).toHaveBeenCalledWith('drv-2');
+
+      rerender(
+        <TooltipProvider>
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'wizard',
+              value: {
+                authMode: 'direct_sa',
+                driveAdminAccountId: 'acc-drive',
+                driveRole: 'reader',
+                selectedDriveIds: ['drv-1'],
+              },
+              onChange,
+              state: {
+                checkingDrives: true,
+              },
+            })}
+          >
+            <DriveAuthorizationSection />
+          </SaAuthProvider>
+        </TooltipProvider>
+      );
+
+      expect(screen.getByRole('button', { name: '预检共享盘成员水位' })).toBeDisabled();
+    });
   });
 
   it('throws when useSaAuthContext is called outside SaAuthProvider', () => {

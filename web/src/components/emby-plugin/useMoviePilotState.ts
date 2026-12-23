@@ -1,0 +1,122 @@
+import { useMemo, useState } from 'react';
+import type { AppConfig, MoviePilotConfig, MpTemplateParseResult } from '../../types/config';
+import { integrationsApi } from '../../api/integrations';
+import { useAbortableRequest } from '../../hooks/useAbortableRequest';
+import { useConfigDraft } from '../../hooks/useConfigDraft';
+import { notify } from '../../stores/toastStore';
+import { getErrorMessage } from '../../utils/error';
+
+const DEFAULT_MOVIEPILOT_CONFIG: MoviePilotConfig = {
+  enabled: false,
+  host: '',
+  api_key: '',
+  movie_rename_format: '',
+  tv_rename_format: '',
+  enable_recognize_fallback: false,
+  timeout_seconds: 3,
+};
+
+interface UseMoviePilotStateParams {
+  config: AppConfig;
+  onSaveConfig: (next: AppConfig) => Promise<void>;
+}
+
+export function useMoviePilotState({ config, onSaveConfig }: UseMoviePilotStateParams) {
+  const normalizedMp = useMemo<MoviePilotConfig>(
+    () => ({ ...DEFAULT_MOVIEPILOT_CONFIG, ...(config.moviepilot ?? {}) }),
+    [config.moviepilot]
+  );
+  const {
+    draft: mpCfg,
+    setDraft: setMpCfg,
+    isDirty: isMpDirty,
+    reset: resetMpDraft,
+    runSave: runSaveMp,
+  } = useConfigDraft(normalizedMp);
+  const [savingMp, setSavingMp] = useState(false);
+  const { loading: testingMp, run: runTestMpConnection } = useAbortableRequest();
+  const { loading: syncingMp, run: runSyncMpTemplates } = useAbortableRequest();
+  const { loading: testingParse, run: runTestMpParse } = useAbortableRequest();
+  const [parseResult, setParseResult] = useState<MpTemplateParseResult | null>(null);
+
+  const saveMpConfig = async () => {
+    setSavingMp(true);
+    try {
+      await runSaveMp(() => onSaveConfig({ ...config, moviepilot: mpCfg }));
+      notify('success', '识别模板与 MoviePilot 配置已保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSavingMp(false);
+    }
+  };
+
+  const testMpConnection = async () => {
+    const snapshot = mpCfg;
+    await runTestMpConnection((signal) => integrationsApi.testMoviePilot(snapshot, { signal }), {
+      onSuccess: (res) => {
+        notify('success', res.message);
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e));
+      },
+    });
+  };
+
+  const syncMpTemplates = async () => {
+    const snapshot = mpCfg;
+    await runSyncMpTemplates(
+      (signal) => integrationsApi.syncMoviePilotTemplates(snapshot, { signal }),
+      {
+        onSuccess: (res) => {
+          if (res.movie_rename_format || res.tv_rename_format) {
+            setMpCfg((prev) => ({
+              ...prev,
+              movie_rename_format: res.movie_rename_format || prev.movie_rename_format,
+              tv_rename_format: res.tv_rename_format || prev.tv_rename_format,
+            }));
+          }
+          notify('success', `${res.message}（请点击保存使其生效）`);
+        },
+        onError: (e) => {
+          notify('error', getErrorMessage(e));
+        },
+      }
+    );
+  };
+
+  const testMpParse = async (sample: string, mediaKind: string) => {
+    const payload = {
+      sample,
+      media_kind: mediaKind,
+      movie_rename_format: mpCfg.movie_rename_format,
+      tv_rename_format: mpCfg.tv_rename_format,
+    };
+    await runTestMpParse((signal) => integrationsApi.testMoviePilotParse(payload, { signal }), {
+      onSuccess: (res) => {
+        setParseResult(res);
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e));
+      },
+    });
+  };
+
+  return {
+    mpCfg,
+    setMpCfg,
+    isMpDirty,
+    savingMp,
+    setSavingMp,
+    resetMpDraft,
+    runSaveMp,
+    saveMpConfig,
+    testingMp,
+    syncingMp,
+    testingParse,
+    parseResult,
+    testMpConnection,
+    syncMpTemplates,
+    testMpParse,
+  };
+}
