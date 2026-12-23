@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -11,13 +10,11 @@ import {
 import type { WorkflowEdge, WorkflowNode } from '../../../types/workflows';
 import { handleCanvasKeyDownEvent } from './canvasKeyboardNavigation';
 import type { WiringState } from './canvasViewportGeometry';
-import { isTriggerNode } from './nodeCatalog';
+import { useCanvasConnections, type PendingConnection } from './interactions/useCanvasConnections';
+import { useCanvasDeletionHandlers } from './interactions/useCanvasDeletionHandlers';
 import type { WorkflowCanvasContextValue } from './workflowCanvasContext';
 
-export interface PendingConnection {
-  sourceId: string;
-  sourcePort: string;
-}
+export type { PendingConnection };
 
 interface UseWorkflowCanvasInteractionsOptions {
   nodes: WorkflowNode[];
@@ -43,12 +40,6 @@ interface UseWorkflowCanvasInteractionsOptions {
   fitView: () => void;
   scheduleFitViewAfterLayout: () => void;
   announce: (msg: string) => void;
-}
-
-function formatPortLabel(port: string): string {
-  if (port === 'true') return 'True 分支';
-  if (port === 'false') return 'False 分支';
-  return '输出端口';
 }
 
 export function useWorkflowCanvasInteractions({
@@ -78,9 +69,7 @@ export function useWorkflowCanvasInteractions({
 }: UseWorkflowCanvasInteractionsOptions) {
   const nodeRefs = useRef<Record<string, HTMLElement | null>>({});
   const edgeRefs = useRef<Record<string, SVGGElement | null>>({});
-
   const [focusedEdgeId, setFocusedEdgeId] = useState<string | null>(null);
-  const [pendingConnection, setPendingConnection] = useState<PendingConnection | null>(null);
 
   const displayNodeById = useMemo(() => {
     const m: Record<string, WorkflowNode> = {};
@@ -95,118 +84,38 @@ export function useWorkflowCanvasInteractions({
     nodeRefs.current[id] = el;
   }, []);
 
-  const clearWiring = useCallback(() => {
-    setWiring(null);
-  }, [setWiring]);
+  const {
+    pendingConnection,
+    pendingSourceNode,
+    activeWire,
+    clearWiring,
+    clearPendingConnection,
+    cancelPendingConnection,
+    togglePendingConnection,
+    completeConnection,
+  } = useCanvasConnections({
+    edges,
+    displayNodeById,
+    displayNodeByIdRef,
+    wiring,
+    setWiring,
+    onConnect,
+    announce,
+  });
 
-  const activeWireSourceId = wiring?.hasDragged ? wiring.sourceId : null;
-  const activeWireSourcePort = wiring?.hasDragged ? wiring.sourcePort : null;
-  const activeWire = useMemo(
-    () =>
-      activeWireSourceId && activeWireSourcePort
-        ? { sourceId: activeWireSourceId, sourcePort: activeWireSourcePort }
-        : null,
-    [activeWireSourceId, activeWireSourcePort]
-  );
-
-  useEffect(() => {
-    if (pendingConnection && !displayNodeById[pendingConnection.sourceId]) {
-      setPendingConnection(null);
-    }
-  }, [pendingConnection, displayNodeById]);
-
-  const cancelPendingConnection = useCallback(() => {
-    setPendingConnection(null);
-    announce('已取消连线');
-  }, [announce]);
-
-  const togglePendingConnection = useCallback(
-    (sourceNode: WorkflowNode, sourcePort: string) => {
-      if (
-        pendingConnection &&
-        pendingConnection.sourceId === sourceNode.id &&
-        pendingConnection.sourcePort === sourcePort
-      ) {
-        setPendingConnection(null);
-        announce(`已取消从「${sourceNode.label}」连线`);
-        return;
-      }
-      setPendingConnection({ sourceId: sourceNode.id, sourcePort });
-      announce(
-        `正在从「${sourceNode.label}」${formatPortLabel(sourcePort)}连线，请选择目标节点左侧输入端口或按 Esc 取消`
-      );
-    },
-    [pendingConnection, announce]
-  );
-
-  const completeConnection = useCallback(
-    (sourceId: string, sourcePort: string, targetNode: WorkflowNode) => {
-      if (sourceId === targetNode.id) {
-        announce('不能将节点连接到自身');
-        return false;
-      }
-      if (isTriggerNode(targetNode.kind)) {
-        announce('不能将连线指向触发器节点');
-        return false;
-      }
-      const exists = edges.some(
-        (e) => e.source === sourceId && e.source_port === sourcePort && e.target === targetNode.id
-      );
-      if (exists) {
-        announce('该连线已存在');
-        return false;
-      }
-      const srcLabel = displayNodeByIdRef.current[sourceId]?.label || sourceId;
-      onConnect(sourceId, sourcePort, targetNode.id);
-      setPendingConnection(null);
-      announce(`已连接「${srcLabel}」到「${targetNode.label}」`);
-      return true;
-    },
-    [edges, onConnect, announce]
-  );
-
-  const handleDeleteNode = useCallback(
-    (id: string) => {
-      const idx = nodes.findIndex((n) => n.id === id);
-      const label = displayNodeByIdRef.current[id]?.label || id;
-      const nextFocusNode = nodes[idx + 1] || nodes[idx - 1] || null;
-      if (pendingConnection?.sourceId === id) {
-        setPendingConnection(null);
-      }
-      onDeleteNode(id);
-      announce(`已删除节点「${label}」`);
-      requestAnimationFrame(() => {
-        if (nextFocusNode && nodeRefs.current[nextFocusNode.id]) {
-          nodeRefs.current[nextFocusNode.id]?.focus();
-        } else {
-          containerRef.current?.focus();
-        }
-      });
-    },
-    [nodes, pendingConnection, onDeleteNode, announce, containerRef]
-  );
-
-  const handleDeleteEdge = useCallback(
-    (id: string) => {
-      const idx = edges.findIndex((e) => e.id === id);
-      const edge = edges[idx];
-      const nextFocusEdge = edges[idx + 1] || edges[idx - 1] || null;
-      const srcLabel = edge ? displayNodeByIdRef.current[edge.source]?.label || edge.source : '';
-      const dstLabel = edge ? displayNodeByIdRef.current[edge.target]?.label || edge.target : '';
-      onDeleteEdge(id);
-      announce(
-        srcLabel && dstLabel ? `已删除「${srcLabel}」到「${dstLabel}」的连线` : '已删除连线'
-      );
-      requestAnimationFrame(() => {
-        if (nextFocusEdge && edgeRefs.current[nextFocusEdge.id]) {
-          edgeRefs.current[nextFocusEdge.id]?.focus();
-        } else {
-          containerRef.current?.focus();
-        }
-      });
-    },
-    [edges, onDeleteEdge, announce, containerRef]
-  );
+  const { handleDeleteNode, handleDeleteEdge } = useCanvasDeletionHandlers({
+    nodes,
+    edges,
+    displayNodeByIdRef,
+    nodeRefs,
+    edgeRefs,
+    containerRef,
+    pendingConnectionSourceId: pendingConnection?.sourceId ?? null,
+    clearPendingConnection,
+    onDeleteNode,
+    onDeleteEdge,
+    announce,
+  });
 
   const handleAutoLayout = useCallback(() => {
     onAutoLayout();
@@ -236,8 +145,6 @@ export function useWorkflowCanvasInteractions({
     },
     [onSelectNode, onSelectEdge, startPan]
   );
-
-  const pendingSourceNode = pendingConnection ? displayNodeById[pendingConnection.sourceId] : null;
 
   const canvasContextValue = useMemo<WorkflowCanvasContextValue>(
     () => ({
