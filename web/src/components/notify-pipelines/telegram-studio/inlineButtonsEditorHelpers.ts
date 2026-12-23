@@ -1,12 +1,4 @@
-import type { TelegramInlineButtonTemplate } from '../../../types/config';
 import type { TelegramTemplateEventKey } from '../telegramTemplateHelpers';
-
-export {
-  appendButtonInRow,
-  appendButtonRow,
-  deleteButtonAt,
-  patchButtonField,
-} from './draft-helpers/buttonHelpers';
 
 export const MAX_INLINE_BUTTON_ROWS = 8;
 export const MAX_INLINE_BUTTONS_PER_ROW = 4;
@@ -44,11 +36,4 @@ export function canAddButtonInRow(rowLength: number): boolean {
 
 export function getQuickUrlChips(event: TelegramTemplateEventKey): readonly QuickUrlChip[] {
   return event === 'emby_event' ? EMBY_URL_QUICK_CHIPS : [];
-}
-
-export function removeButtonRowAt(
-  rows: TelegramInlineButtonTemplate[][],
-  rowIdx: number
-): TelegramInlineButtonTemplate[][] {
-  return rows.filter((_, index) => index !== rowIdx);
 }

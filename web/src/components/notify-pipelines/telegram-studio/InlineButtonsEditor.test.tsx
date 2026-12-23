@@ -1,7 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { TelegramInlineButtonTemplate } from '../../../types/config';
 import { InlineButtonsEditor } from './InlineButtonsEditor';
 import {
   MAX_INLINE_BUTTONS_PER_ROW,
@@ -9,7 +8,6 @@ import {
   canAddButtonInRow,
   canAddButtonRow,
   getQuickUrlChips,
-  removeButtonRowAt,
 } from './inlineButtonsEditorHelpers';
 
 describe('inlineButtonsEditorHelpers', () => {
@@ -28,15 +26,6 @@ describe('inlineButtonsEditorHelpers', () => {
       '{{imdb_url}}',
     ]);
     expect(getQuickUrlChips('realtime_strm')).toEqual([]);
-  });
-
-  it('removes a button row immutably by index', () => {
-    const rows: TelegramInlineButtonTemplate[][] = [
-      [{ text: 'A', url: 'https://a.test', style: '' }],
-      [{ text: 'B', url: 'https://b.test', style: 'primary' }],
-    ];
-    expect(removeButtonRowAt(rows, 0)).toEqual([rows[1]]);
-    expect(rows).toHaveLength(2);
   });
 });
 
@@ -110,5 +99,32 @@ describe('InlineButtonsEditor', () => {
 
     await user.click(screen.getByRole('button', { name: '删行' }));
     expect(onRemoveRow).toHaveBeenCalledWith(0);
+  });
+
+  it('hides add-in-row button at 4 buttons and omits Emby quick chips for non-emby events', () => {
+    render(
+      <InlineButtonsEditor
+        event="realtime_strm"
+        viewMode="split"
+        buttonsDraft={[
+          [
+            { text: '按钮1', url: 'https://one.test', style: '' },
+            { text: '按钮2', url: 'https://two.test', style: 'primary' },
+            { text: '按钮3', url: 'https://three.test', style: 'success' },
+            { text: '按钮4', url: 'https://four.test', style: 'danger' },
+          ],
+        ]}
+        inlineButtonsDisabled={false}
+        onAddRow={vi.fn()}
+        onAddButtonInRow={vi.fn()}
+        onUpdateField={vi.fn()}
+        onRemoveButton={vi.fn()}
+        onRemoveRow={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('第 1 行（4 / 4）')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '同行加按钮' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /填入/ })).not.toBeInTheDocument();
   });
 });
