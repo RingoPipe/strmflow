@@ -1,6 +1,7 @@
 import type React from 'react';
 import {
   Bell,
+  Clapperboard,
   FolderOpen,
   FolderSync,
   HardDrive,
@@ -20,6 +21,7 @@ export const MODULE_TAB_LABELS: Record<ModuleTabKey, string> = {
   accounts: '账号授权',
   drives: '网盘与目录树',
   files: '文件管理',
+  'media-migrate': '媒体迁移',
   tasks: '同步任务',
   workflows: '工作流编排',
   records: '执行记录',
@@ -67,6 +69,7 @@ export function buildNavGroups(counts: NavCounts): NavGroup[] {
       group: 'STRM 同步',
       items: [
         { key: 'tasks', label: '同步任务', icon: FolderSync, badge: counts.tasks },
+        { key: 'media-migrate', label: '媒体迁移', icon: Clapperboard },
         { key: 'workflows', label: '工作流编排', icon: Workflow },
         {
           key: 'records',
@@ -99,6 +102,7 @@ const TAB_TO_GROUP: Record<ModuleTabKey, string> = {
   accounts: '网盘管理',
   drives: '网盘管理',
   files: '网盘管理',
+  'media-migrate': 'STRM 同步',
   tasks: 'STRM 同步',
   workflows: 'STRM 同步',
   records: 'STRM 同步',

@@ -6,12 +6,12 @@ use crate::models::MoviePilotConfig;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(super) use local::read_local_cover_with_guard;
+pub(crate) use local::read_local_cover_with_guard;
 #[cfg(test)]
 pub(super) use local::try_read_local_cover_bytes;
 pub(super) use target::resolve_emby_enrichment_target;
 pub(crate) use target::select_emby_public_link_for_webhook;
-pub(in crate::integrations) use tmdb::fetch_tmdb_cover_bytes;
+pub(crate) use tmdb::fetch_tmdb_cover_bytes;
 pub(super) use tmdb::is_safe_tmdb_image_path;
 
 pub(super) const DEFAULT_LOCAL_COVER_TIMEOUT: Duration = Duration::from_secs(2);

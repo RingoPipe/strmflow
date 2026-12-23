@@ -44,6 +44,19 @@ pub async fn transfer_items(
     req: &FmTransferReq,
     is_move: bool,
 ) -> Result<FmOpResult> {
+    let (op, _) = transfer_items_with_migration(coord, req, is_move, None).await?;
+    Ok(op)
+}
+
+pub async fn transfer_items_with_migration(
+    coord: &SyncCoordinator,
+    req: &FmTransferReq,
+    is_move: bool,
+    migration: Option<&crate::engine::media_migrate::FmMoveMigrationOpts>,
+) -> Result<(
+    FmOpResult,
+    Option<crate::engine::media_migrate::FmMoveMigrationSummary>,
+)> {
     let out = FmOpResult {
         succeeded: 0,
         failed: 0,
@@ -51,10 +64,21 @@ pub async fn transfer_items(
         errors: Vec::new(),
     };
     match (req.src_medium.as_str(), req.dst_medium.as_str()) {
-        ("local", "local") => local::transfer_local_to_local(coord, req, is_move, out).await,
-        ("gdrive", "gdrive") => cloud::transfer_cloud_to_cloud(coord, req, is_move, out).await,
-        ("gdrive", "local") => bridge::transfer_cloud_to_local(coord, req, out).await,
-        ("local", "gdrive") => bridge::transfer_local_to_cloud(coord, req, is_move, out).await,
+        ("local", "local") => Ok((
+            local::transfer_local_to_local(coord, req, is_move, out).await?,
+            None,
+        )),
+        ("gdrive", "gdrive") => {
+            cloud::transfer_cloud_to_cloud_with_migration(coord, req, is_move, migration, out).await
+        }
+        ("gdrive", "local") => Ok((
+            bridge::transfer_cloud_to_local(coord, req, out).await?,
+            None,
+        )),
+        ("local", "gdrive") => Ok((
+            bridge::transfer_local_to_cloud(coord, req, is_move, out).await?,
+            None,
+        )),
         _ => bail!("不支持的跨介质传输组合"),
     }
 }

@@ -1,4 +1,9 @@
-import type { FmEntry, FmOpResult, FmStorageMedium } from '../../../types/filemanager';
+import type {
+  FmEntry,
+  FmMoveMigrationOpts,
+  FmOpResult,
+  FmStorageMedium,
+} from '../../../types/filemanager';
 
 export type TransferAction = 'copy' | 'move';
 
@@ -13,6 +18,7 @@ export interface TransferTarget {
   drive_id: string;
   path: string;
   folder_id: string;
+  migration?: FmMoveMigrationOpts;
 }
 
 export function buildDeleteConfirmOptions(
@@ -36,12 +42,20 @@ export function buildDeleteConfirmOptions(
 export function formatBatchOpFeedback(
   actionLabel: string,
   successLabel: string,
-  res: Pick<FmOpResult, 'succeeded' | 'failed' | 'errors'>
+  res: Pick<FmOpResult, 'succeeded' | 'failed' | 'errors' | 'migration_summary'>
 ): { type: 'success' | 'error'; text: string } {
   if (res.failed > 0) {
     return {
       type: 'error',
       text: `${actionLabel}完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`,
+    };
+  }
+  const mig = res.migration_summary;
+  if (mig?.enabled) {
+    const strmCount = mig.regenerated_strms + mig.rewritten_strms;
+    return {
+      type: 'success',
+      text: `已${successLabel} ${res.succeeded} 个项目（联动搬移元数据 ${mig.moved_meta_files} 个，更新 STRM ${strmCount} 个）`,
     };
   }
   return {

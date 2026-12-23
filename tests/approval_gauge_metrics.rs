@@ -38,6 +38,7 @@ async fn test_pending_approval_gauges_split_by_kind_and_legacy_rows() {
                 file_size: 12 * 1024 * 1024,
                 limit_mb: 10,
             }],
+            media_migration_items: Vec::new(),
         };
         db.save_pending_approval(&oversized_batch).await.unwrap();
 
@@ -58,6 +59,7 @@ async fn test_pending_approval_gauges_split_by_kind_and_legacy_rows() {
             delete_folder_paths: Vec::new(),
             delete_meta_paths: Vec::new(),
             oversized_meta_items: Vec::new(),
+            media_migration_items: Vec::new(),
         };
         db.save_pending_approval(&delete_batch).await.unwrap();
 

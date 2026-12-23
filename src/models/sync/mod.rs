@@ -4,6 +4,7 @@ mod approval;
 mod dedupe;
 mod drive;
 mod execution;
+mod media_migration;
 mod task;
 
 #[cfg(test)]
@@ -23,6 +24,11 @@ pub use execution::{
     ActiveJob, DownstreamChangeEvent, DuplicateStrmConflict, DuplicateStrmPolicy,
     OversizedMetaSummary, RealtimeLogEvent, SyncExecutionStats, TaskRunJobOutcome,
     TaskRunStartResponse,
+};
+pub use media_migration::{
+    MediaMetaCacheRecord, MediaMigrationCompletionScope, MediaMigrationExecutionMode,
+    MediaMigrationGranularity, MediaMigrationRule, MediaMigrationVersionPolicy,
+    MediaSeriesOverrideRecord, PendingMediaMigrationItem,
 };
 pub use task::{
     CloudLinkType, MetaConflictPolicy, MetaDownloadSource, MetaLocalOnlyPolicy, StrmMode, SyncTask,

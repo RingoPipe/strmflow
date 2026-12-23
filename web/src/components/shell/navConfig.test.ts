@@ -7,6 +7,7 @@ const ALL_TABS: ModuleTabKey[] = [
   'accounts',
   'drives',
   'files',
+  'media-migrate',
   'tasks',
   'workflows',
   'records',

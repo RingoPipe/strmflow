@@ -53,6 +53,7 @@ pub(super) async fn evaluate_orphan_delete_guard(
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     state.stats.circuit_breaker_triggered = true;
     state.stats.pending_approval_id = Some(batch.id.clone());

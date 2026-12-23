@@ -13,6 +13,9 @@ export const drivesPanelLoader = createRetryableLazy(() =>
 export const fileManagerPanelLoader = createRetryableLazy(() =>
   import('../../FileManagerPanel').then((m) => ({ default: m.FileManagerPanel }))
 );
+export const mediaMigrationPanelLoader = createRetryableLazy(() =>
+  import('../../media-migration').then((m) => ({ default: m.MediaMigrationPanel }))
+);
 export const tasksPanelLoader = createRetryableLazy(() =>
   import('../../TasksPanel').then((m) => ({ default: m.TasksPanel }))
 );
@@ -45,6 +48,7 @@ const PANEL_LOADERS_BY_TAB: Record<ModuleTabKey, { reset: () => void }> = {
   accounts: oauthStudioPanelLoader,
   drives: drivesPanelLoader,
   files: fileManagerPanelLoader,
+  'media-migrate': mediaMigrationPanelLoader,
   tasks: tasksPanelLoader,
   workflows: workflowsPanelLoader,
   records: executionRecordsViewLoader,

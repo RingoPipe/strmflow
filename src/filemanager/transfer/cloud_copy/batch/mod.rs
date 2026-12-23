@@ -6,6 +6,9 @@ use self::dirs::copy_top_level_dirs;
 use self::files::copy_top_level_files_pooled;
 use self::trash::{trash_copied_sources_pooled, SourceTrashOutcome, TrashCandidate};
 use super::reconcile::{reconcile_copy_batch_drives, CopyBatchMutations};
+use crate::engine::media_migrate::{
+    execute_fm_move_migration, CloudMovedItem, FmMoveMigrationOpts, FmMoveMigrationSummary,
+};
 use crate::engine::SyncCoordinator;
 use crate::filemanager::transfer::cloud::CloudTransferContext;
 use crate::filemanager::types::FmOpResult;
@@ -69,7 +72,8 @@ fn partition_batch_jobs(
     (dir_jobs, file_jobs)
 }
 
-pub(in super::super) async fn copy_cloud_items_batch(
+#[cfg(test)]
+pub(super) async fn copy_cloud_items_batch(
     coord: &SyncCoordinator,
     ctx: &CloudTransferContext,
     item_ids: &[String],
@@ -77,6 +81,23 @@ pub(in super::super) async fn copy_cloud_items_batch(
     hints: &mut Vec<RcloneRefreshHint>,
     out: &mut FmOpResult,
 ) {
+    let _ = copy_cloud_items_batch_with_migration(
+        coord, ctx, "", item_ids, nodes_map, None, hints, out,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in super::super) async fn copy_cloud_items_batch_with_migration(
+    coord: &SyncCoordinator,
+    ctx: &CloudTransferContext,
+    src_drive_id: &str,
+    item_ids: &[String],
+    nodes_map: &HashMap<String, (CloudNode, Option<String>)>,
+    migration: Option<&FmMoveMigrationOpts>,
+    hints: &mut Vec<RcloneRefreshHint>,
+    out: &mut FmOpResult,
+) -> Option<FmMoveMigrationSummary> {
     let (dir_jobs, file_jobs) = partition_batch_jobs(item_ids, nodes_map, out);
     let mut state = BatchDestinationState::default();
     let has_trash_pool = ctx.src_trash_pool.is_some();
@@ -103,6 +124,16 @@ pub(in super::super) async fn copy_cloud_items_batch(
     out.failed += trash_outcome.errors.len();
     out.errors.extend(trash_outcome.errors);
 
+    let migration_summary = run_cross_drive_local_migration(
+        coord,
+        ctx,
+        src_drive_id,
+        migration,
+        &trash_outcome.trashed_items,
+        out,
+    )
+    .await;
+
     reconcile_copy_batch_drives(
         coord,
         ctx,
@@ -119,6 +150,67 @@ pub(in super::super) async fn copy_cloud_items_batch(
         out,
     )
     .await;
+
+    migration_summary
+}
+
+async fn run_cross_drive_local_migration(
+    coord: &SyncCoordinator,
+    ctx: &CloudTransferContext,
+    src_drive_id: &str,
+    migration: Option<&FmMoveMigrationOpts>,
+    trashed_items: &[(CloudNode, Option<String>)],
+    out: &mut FmOpResult,
+) -> Option<FmMoveMigrationSummary> {
+    let opts = migration.filter(|m| m.enabled)?;
+    if trashed_items.is_empty() || src_drive_id.trim().is_empty() {
+        return None;
+    }
+    let dst_fid = ctx.dst_fid.clone();
+    let dst_fallback = format!("/{}", ctx.dst_drive.drive_name.trim_matches('/'));
+    let dst_dir_path = coord
+        .db
+        .run_blocking(move |db| db.resolve_node_path(&dst_fid))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(dst_fallback);
+    let moved_items: Vec<CloudMovedItem> = trashed_items
+        .iter()
+        .filter_map(|(node, old_p)| {
+            let src_cloud = old_p.as_ref()?.clone();
+            let dst_cloud = format!("{}/{}", dst_dir_path.trim_end_matches('/'), node.name);
+            Some(CloudMovedItem {
+                file_id: node.id.clone(),
+                item_name: node.name.clone(),
+                is_dir: node.is_dir,
+                src_cloud_path: src_cloud,
+                dst_cloud_path: dst_cloud,
+            })
+        })
+        .collect();
+    if moved_items.is_empty() {
+        return None;
+    }
+    match execute_fm_move_migration(
+        coord,
+        src_drive_id.trim(),
+        &ctx.dst_drive.drive_id,
+        opts,
+        &moved_items,
+    )
+    .await
+    {
+        Ok(summary) => {
+            out.messages.extend(summary.messages.clone());
+            Some(summary)
+        }
+        Err(err) => {
+            out.errors
+                .push(format!("跨盘本地元数据联动迁移失败: {}", err));
+            None
+        }
+    }
 }
 
 #[cfg(test)]

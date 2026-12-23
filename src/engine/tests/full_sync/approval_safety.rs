@@ -90,6 +90,7 @@ async fn test_approve_pending_batch_emby_delete_bypasses_live_snapshot_but_keeps
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -151,6 +152,7 @@ async fn test_approve_pending_batch_fails_closed_on_cloud_and_local_snapshot_gap
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_empty_tree).await.unwrap();
     assert!(coord
@@ -182,6 +184,7 @@ async fn test_approve_pending_batch_fails_closed_on_cloud_and_local_snapshot_gap
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_missing_root).await.unwrap();
     assert!(coord
@@ -207,6 +210,7 @@ async fn test_approve_pending_batch_fails_closed_on_cloud_and_local_snapshot_gap
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_empty_mount).await.unwrap();
     assert!(coord
@@ -252,6 +256,7 @@ async fn test_approve_pending_batch_fails_closed_when_task_roots_change_during_l
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -330,6 +335,7 @@ async fn test_approve_pending_batch_blocks_strm_root_alias_folder_delete_and_obs
         delete_folder_paths: vec![root_alias.to_string_lossy().to_string()],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_alias).await.unwrap();
 
@@ -360,6 +366,7 @@ async fn test_approve_pending_batch_blocks_strm_root_alias_folder_delete_and_obs
         delete_folder_paths: vec![],
         delete_meta_paths: vec![obstructed_meta.to_string_lossy().to_string()],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch_obstructed).await.unwrap();
     assert!(
@@ -415,6 +422,7 @@ async fn test_reject_pending_batch_preserves_batch_when_ignored_meta_write_fails
             file_size: 200 * 1024 * 1024,
             limit_mb: 100,
         }],
+        media_migration_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 

@@ -22,6 +22,7 @@ pub(crate) fn count_pending_approvals_by_kind_on_conn(
             match parsed.kind {
                 ApprovalBatchKind::DeleteCircuitBreaker => delete_batches += 1,
                 ApprovalBatchKind::OversizedMeta => oversized_meta_batches += 1,
+                ApprovalBatchKind::MediaMigration => {}
             }
         }
     }

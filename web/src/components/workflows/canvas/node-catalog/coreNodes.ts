@@ -1,4 +1,4 @@
-import { FolderSync, FolderTree, Layers, RefreshCw } from 'lucide-react';
+import { ArrowRightLeft, FolderSync, FolderTree, Layers, RefreshCw } from 'lucide-react';
 import type { NodeMeta } from './types';
 
 export const CORE_NODES: NodeMeta[] = [
@@ -50,5 +50,15 @@ export const CORE_NODES: NodeMeta[] = [
     badgeCls: 'bg-surface-subtle text-ink-secondary',
     icon: FolderSync,
     defaultConfig: { task_id: '', mode: 'full_tree', dry_run: false },
+  },
+  {
+    kind: 'media_migrate',
+    label: '媒体自动归档',
+    category: 'core',
+    categoryLabel: '核心同步',
+    accent: 'bg-emerald-600',
+    badgeCls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+    icon: ArrowRightLeft,
+    defaultConfig: { rule_id: '', dry_run: false },
   },
 ];

@@ -1,4 +1,5 @@
 import { memo, useId } from 'react';
+import type { ModuleTabKey } from '../types/common';
 import { LazyModalPresence } from './ui/LazyModalPresence';
 import { LazyModalSlot } from './ui/LazyModalSlot';
 import { PageHeader } from './ui/PageHeader';
@@ -13,7 +14,13 @@ const addCustomRootModalLoader = createRetryableLazy(() =>
   }))
 );
 
-export const FileManagerPanel = memo(function FileManagerPanel() {
+interface FileManagerPanelProps {
+  onNavigate?: (tab: ModuleTabKey) => void;
+}
+
+export const FileManagerPanel = memo(function FileManagerPanel({
+  onNavigate,
+}: FileManagerPanelProps) {
   const workspaceHeadingId = useId();
   const state = useFileManagerPanelState();
 
@@ -30,6 +37,7 @@ export const FileManagerPanel = memo(function FileManagerPanel() {
             onSelectDualPane={state.handleSelectDualPane}
             onOpenAddRoot={state.handleOpenAddRoot}
             onRefreshMedia={state.handleRefreshMedia}
+            onOpenMediaMigrate={onNavigate ? () => onNavigate('media-migrate') : undefined}
           />
         }
       />

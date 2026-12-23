@@ -1,15 +1,21 @@
+import { useMemo } from 'react';
 import { Loader2 } from 'lucide-react';
 import { FieldSelect, FormField } from '../../ui/FormControls';
 import { Modal } from '../../ui/Modal';
 import { btnPrimaryCls, btnSecondaryCls, selectCls } from '../../ui/styles';
+import { MoveMigrationOptionsCard } from './target-dir-picker/MoveMigrationOptionsCard';
 import { TargetDirBrowserView } from './target-dir-picker/TargetDirBrowserView';
 import type { TargetDirPickerModalProps } from './target-dir-picker/targetDirPickerTypes';
+import { useMoveMigrationInspect } from './target-dir-picker/useMoveMigrationInspect';
 import { useTargetDirPicker } from './target-dir-picker/useTargetDirPicker';
 
 export function TargetDirPickerModal({
   open = true,
   action,
   itemCount,
+  srcMedium,
+  srcDriveId,
+  itemIds,
   media,
   initialMediumId,
   onClose,
@@ -31,6 +37,18 @@ export function TargetDirPickerModal({
     handleNavigate,
     handleConfirm,
   } = useTargetDirPicker({ media, initialMediumId, onClose, onConfirm });
+
+  const migration = useMoveMigrationInspect({
+    action,
+    srcMedium,
+    srcDriveId,
+    itemIds,
+    activeMedium,
+    listing,
+    listingMatchesMedium,
+  });
+
+  const localMedia = useMemo(() => media.filter((m) => m.medium === 'local'), [media]);
 
   return (
     <Modal
@@ -55,7 +73,7 @@ export function TargetDirPickerModal({
             <button
               type="button"
               disabled={submitting || loading || !listingMatchesMedium || activeMedium?.read_only}
-              onClick={() => void handleConfirm()}
+              onClick={() => void handleConfirm(migration.buildMigrationOpts())}
               className={btnPrimaryCls}
             >
               {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -91,6 +109,8 @@ export function TargetDirPickerModal({
           onSearchChange={setSearchQuery}
           onNavigate={handleNavigate}
         />
+
+        <MoveMigrationOptionsCard state={migration} localMedia={localMedia} />
       </div>
     </Modal>
   );

@@ -53,6 +53,11 @@ describe('SyncDefaultsSection', () => {
     expect(latest.default_min_video_size_mb).toBe(0);
     await user.type(minSizeInput, '25');
 
+    await user.selectOptions(screen.getByLabelText('自动迁移同名元数据策略'), 'keep_newer');
+    const ttlInput = screen.getByLabelText('跨盘暂存保留时长 (分钟)');
+    await user.clear(ttlInput);
+    await user.type(ttlInput, '30');
+
     expect(latest).toMatchObject({
       default_strm_output_root: '/media/strm',
       default_strm_mode: 'local',
@@ -62,6 +67,8 @@ describe('SyncDefaultsSection', () => {
       default_meta_exts: '.nfo;.srt',
       default_exclude_keywords: 'sample;demo',
       default_min_video_size_mb: 25,
+      cross_task_move_conflict_policy: 'keep_newer',
+      cross_drive_stash_ttl_minutes: 30,
     });
 
     const axeResults = await axe.run(container, {

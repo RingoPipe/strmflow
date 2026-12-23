@@ -96,6 +96,9 @@ export function FilePaneItemActionModals() {
                 open={open}
                 action={active.action}
                 itemCount={active.itemCount}
+                srcMedium={active.medium.medium}
+                srcDriveId={active.medium.drive_id}
+                itemIds={active.itemIds}
                 media={media}
                 initialMediumId={resolveTransferInitialMediumId(peerLocation, active.medium)}
                 onClose={() => setTransferAction(null)}

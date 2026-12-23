@@ -688,6 +688,7 @@ fn test_delete_drive_cleans_dependent_tasks_approvals_and_returns_watch_target()
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
     };
 
     db.upsert_task(&make_task("task_del_1", "drv_del")).unwrap();

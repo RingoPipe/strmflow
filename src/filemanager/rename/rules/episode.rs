@@ -27,9 +27,7 @@ fn episode_generic_regex() -> &'static Regex {
     })
 }
 
-pub(in crate::filemanager::rename) fn parse_episode_parts(
-    stem: &str,
-) -> (String, Option<u32>, Option<i32>, String) {
+pub(crate) fn parse_episode_parts(stem: &str) -> (String, Option<u32>, Option<i32>, String) {
     // Standard S01E05 or S1E05
     if let Some(c) = episode_sxe_regex().captures(stem) {
         let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();

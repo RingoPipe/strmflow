@@ -20,6 +20,7 @@ pub use download::{
     open_download_stream, prepare_archive_plan, stream_prepared_archive, FmArchiveFormat,
     PreparedArchivePlan,
 };
+pub(crate) use rename::parse_episode_parts;
 pub use rename::{
     classify_media_kind, compute_batch_rename_preview, execute_batch_rename, preview_batch_rename,
     recover_local_batch_rename_journals, rename_item, RenameJournalRecoveryReport,
@@ -38,7 +39,7 @@ pub use security::{
 pub use sync::{
     compare_cloud_vs_local_strm, notify_refresh_paths, organize_local_dir, sync_selected_from_cloud,
 };
-pub use transfer::{delete_items, mkdir, transfer_items};
+pub use transfer::{delete_items, mkdir, transfer_items, transfer_items_with_migration};
 pub use types::*;
 
 use crate::engine::SyncCoordinator;
