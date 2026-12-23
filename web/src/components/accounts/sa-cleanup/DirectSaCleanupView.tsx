@@ -1,8 +1,10 @@
-import { CheckCircle2, ExternalLink, Loader2, ShieldAlert } from 'lucide-react';
-import { CleanupStageList, CleanupStepRows } from '../../CleanupStageList';
-import { CopyButton } from '../../ui/CopyButton';
-import { ProgressBar } from '../../ui/ProgressBar';
-import { compactTargetCls, inputCls, selectCls } from '../../ui/styles';
+import { CleanupStageList } from '../../CleanupStageList';
+import { selectCls } from '../../ui/styles';
+import { DirectDriveRevokeStage } from './DirectDriveRevokeStage';
+import { DirectGroupCleanupStage } from './DirectGroupCleanupStage';
+import { DirectSaCleanupReport } from './DirectSaCleanupReport';
+import { DirectSaExecutionProgress } from './DirectSaExecutionProgress';
+import { DirectSaTargetSummary } from './DirectSaTargetSummary';
 import type { SaCleanupController } from './useSaCleanupState';
 
 export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
@@ -39,31 +41,15 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
     saEmailsText,
   } = ctrl;
 
+  const resetReport = () => setReport(null);
+
   return (
     <div className="space-y-3 text-xs">
-      <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="font-semibold text-slate-800 dark:text-zinc-100">
-            待清理目标：{selectedSas.length} 个 Service Account
-            {affectedPools.length > 0 && (
-              <span className="ml-2 font-normal text-ink-muted">
-                （将同步从号池「{affectedPools.map((p) => p.name).join('、')}」自动移出）
-              </span>
-            )}
-          </div>
-          {saEmailsText && <CopyButton text={saEmailsText} label="复制邮箱清单" />}
-        </div>
-        <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
-          {selectedSas.map((sa) => (
-            <span
-              key={sa.id}
-              className="rounded border border-border-default bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary"
-            >
-              {sa.name}
-            </span>
-          ))}
-        </div>
-      </div>
+      <DirectSaTargetSummary
+        selectedSas={selectedSas}
+        affectedPools={affectedPools}
+        saEmailsText={saEmailsText}
+      />
 
       <CleanupStageList
         stages={[
@@ -74,52 +60,18 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             checked: revokeDrive,
             onToggle: (checked) => {
               setRevokeDrive(checked);
-              setReport(null);
+              resetReport();
             },
             children: revokeDrive ? (
-              <div className="space-y-2">
-                <select
-                  aria-label="共享盘管理员"
-                  value={driveAdminId}
-                  onChange={(e) => {
-                    setDriveAdminId(e.target.value);
-                    setReport(null);
-                  }}
-                  className={`${selectCls} lg:h-8 text-xs`}
-                >
-                  <option value="">-- 选择共享盘管理员 --</option>
-                  {oauthAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.email}){a.read_only_lock ? ' [只读锁]' : ''}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex flex-wrap gap-1.5">
-                  {sharedDrives.map((d) => {
-                    const checked = selectedDriveIds.includes(d.drive_id);
-                    return (
-                      <label
-                        key={d.drive_id}
-                        className="inline-flex items-center gap-1 rounded border border-border-default px-2 py-0.5 text-[11px] cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            setSelectedDriveIds(
-                              e.target.checked
-                                ? [...selectedDriveIds, d.drive_id]
-                                : selectedDriveIds.filter((x) => x !== d.drive_id)
-                            );
-                            setReport(null);
-                          }}
-                        />
-                        {d.drive_name}
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
+              <DirectDriveRevokeStage
+                oauthAccounts={oauthAccounts}
+                sharedDrives={sharedDrives}
+                driveAdminId={driveAdminId}
+                selectedDriveIds={selectedDriveIds}
+                onDriveAdminChange={setDriveAdminId}
+                onSelectedDriveIdsChange={setSelectedDriveIds}
+                onResetReport={resetReport}
+              />
             ) : undefined,
           },
           {
@@ -130,61 +82,20 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             checked: removeOrgMembers,
             onToggle: (checked) => {
               setRemoveOrgMembers(checked);
-              setReport(null);
+              resetReport();
             },
             children: removeOrgMembers ? (
-              <div className="space-y-2">
-                <input
-                  aria-label="目标群组邮箱"
-                  value={groupEmail}
-                  onChange={(e) => {
-                    setGroupEmail(e.target.value);
-                    setReport(null);
-                  }}
-                  placeholder="目标群组邮箱（域名群或 xxx@googlegroups.com）"
-                  className={`${inputCls} lg:h-8 text-xs font-mono`}
-                />
-                {freeGroupsError && (
-                  <div role="alert" className="text-[11px] text-amber-700 dark:text-amber-300">
-                    免费群组列表加载失败：{freeGroupsError}（仍可手动填写群组邮箱）
-                  </div>
-                )}
-                {freeGroups.length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {freeGroups.map((g) => (
-                      <button
-                        key={g.email}
-                        type="button"
-                        onClick={() => {
-                          setGroupEmail(g.email);
-                          setReport(null);
-                        }}
-                        className={`${compactTargetCls} justify-center rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-border-strong hover:text-ink-primary`}
-                      >
-                        {g.email}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {groupEmail && !isFreeGroupEmailInput && (
-                  <select
-                    aria-label="域名群组管理员"
-                    value={orgGroupAdminId}
-                    onChange={(e) => {
-                      setOrgGroupAdminId(e.target.value);
-                      setReport(null);
-                    }}
-                    className={`${selectCls} lg:h-8 text-xs`}
-                  >
-                    <option value="">-- 选择域名群组管理员 --</option>
-                    {oauthAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({a.email})
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
+              <DirectGroupCleanupStage
+                oauthAccounts={oauthAccounts}
+                groupEmail={groupEmail}
+                orgGroupAdminId={orgGroupAdminId}
+                freeGroups={freeGroups}
+                freeGroupsError={freeGroupsError}
+                isFreeGroupEmailInput={isFreeGroupEmailInput}
+                onGroupEmailChange={setGroupEmail}
+                onOrgGroupAdminChange={setOrgGroupAdminId}
+                onResetReport={resetReport}
+              />
             ) : undefined,
           },
           {
@@ -194,7 +105,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             checked: deleteGcpSas,
             onToggle: (checked) => {
               setDeleteGcpSas(checked);
-              setReport(null);
+              resetReport();
             },
             children: deleteGcpSas ? (
               <select
@@ -202,7 +113,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 value={gcpAccountId}
                 onChange={(e) => {
                   setGcpAccountId(e.target.value);
-                  setReport(null);
+                  resetReport();
                 }}
                 className={`${selectCls} lg:h-8 text-xs`}
               >
@@ -222,117 +133,15 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             checked: deleteLocalSas,
             onToggle: (checked) => {
               setDeleteLocalSas(checked);
-              setReport(null);
+              resetReport();
             },
           },
         ]}
       />
 
-      {busy === 'execute' && (
-        <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-1.5">
-          <div className="flex items-center justify-between text-slate-800 dark:text-zinc-100">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" />
-              {activeJob?.phase || '正在执行 SA 联动清理流...'}
-            </span>
-            {activeJob && activeJob.total && activeJob.total > 0 && (
-              <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-zinc-300">
-                {activeJob.processed} / {activeJob.total}
-              </span>
-            )}
-          </div>
-          <ProgressBar
-            label={activeJob?.phase || 'SA 联动清理进度'}
-            value={
-              activeJob && activeJob.total && activeJob.total > 0
-                ? Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100))
-                : null
-            }
-            valueText={
-              activeJob && activeJob.total && activeJob.total > 0
-                ? `${activeJob.processed} / ${activeJob.total}`
-                : activeJob?.phase || '正在执行 SA 联动清理流'
-            }
-            tone="good"
-            trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle"
-            indeterminateClassName="h-full w-[45%] rounded-full bg-indicator-good animate-pulse"
-          />
-        </div>
-      )}
+      {busy === 'execute' && <DirectSaExecutionProgress activeJob={activeJob} />}
 
-      {report && (
-        <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-zinc-100">
-            <span className="inline-flex items-center gap-1.5">
-              {report.dry_run ? (
-                <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              ) : (
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              )}
-              {report.dry_run
-                ? '演练预览 (Dry-Run) 结果（尚未改动任何云端或本地数据）'
-                : '联动清理已执行完成'}
-            </span>
-            <span className="font-mono text-[11px] text-ink-muted">
-              耗时 {report.duration_ms} ms
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-            <div className="rounded bg-surface-card px-2.5 py-1.5 border border-border-subtle">
-              共享盘直加：
-              <b>
-                {report.dry_run
-                  ? report.drive_matched
-                  : `${report.drive_revoked}/${report.drive_matched}`}
-              </b>
-            </div>
-            <div className="rounded bg-surface-card px-2.5 py-1.5 border border-border-subtle">
-              域名群成员：
-              <b>
-                {report.dry_run
-                  ? report.org_group_members_matched
-                  : `${report.org_group_members_removed}/${report.org_group_members_matched}`}
-              </b>
-            </div>
-            <div className="rounded bg-surface-card px-2.5 py-1.5 border border-border-subtle">
-              GCP 云端 SA：
-              <b>
-                {report.dry_run
-                  ? report.gcp_sas_matched
-                  : `${report.gcp_sas_deleted}/${report.gcp_sas_matched}`}
-              </b>
-            </div>
-            <div className="rounded bg-surface-card px-2.5 py-1.5 border border-border-subtle">
-              本地 SA + 号池移出：
-              <b>
-                {report.dry_run
-                  ? report.local_sas_matched
-                  : `${report.local_sas_deleted}/${report.local_sas_matched}`}
-              </b>
-            </div>
-          </div>
-
-          {report.is_free_google_group && report.free_group_manage_url && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-default bg-surface-card px-2.5 py-2 text-[11px] text-slate-700 dark:text-zinc-300">
-              <span>
-                免费群组 <b>{report.org_group_email}</b> 需在 Google Groups 网页手动移出所选
-                SA（已自动保留群组本身不动）：
-              </span>
-              <a
-                href={report.free_group_manage_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded bg-surface-accent px-2 py-1 text-ink-accent hover:opacity-90"
-              >
-                <ExternalLink className="h-3.5 w-3.5" /> 打开该群成员页
-              </a>
-            </div>
-          )}
-
-          <CleanupStepRows steps={report.steps} errors={report.errors} />
-        </div>
-      )}
+      {report && <DirectSaCleanupReport report={report} />}
     </div>
   );
 }
