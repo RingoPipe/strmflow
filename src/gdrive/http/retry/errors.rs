@@ -2,6 +2,7 @@ use super::super::{
     format_google_api_hard_error, read_bounded_error_text, MAX_GDRIVE_ERROR_BODY_BYTES,
 };
 use super::spec::{AttemptCtx, RetryStep};
+use crate::gdrive::transport::redact_url_for_display;
 use crate::gdrive::{ControlledJsonOutcome, ControlledTokenOutcome, HubInner};
 use crate::models::GoogleAccount;
 use anyhow::{bail, Result};
@@ -93,8 +94,9 @@ impl HubInner {
         }
 
         // Hard permission / 404 Drive Not Found errors must fail loudly (circuit breaker safe).
+        let safe_url = redact_url_for_display(ctx.url);
         tracing::warn!(
-            url = %ctx.url,
+            url = %safe_url,
             status = status.as_u16(),
             body_snippet = %crate::outbound::truncate_body_for_log(&err_text, 512),
             "Google API returned hard error response"
@@ -121,17 +123,18 @@ impl HubInner {
                 Ok(RetryStep::Complete(ControlledJsonOutcome::Aborted(reason)))
             }
             Err(refresh_err) => {
+                let safe_url = redact_url_for_display(ctx.url);
                 tracing::warn!(
                     account_id = %acc.id,
                     method = ctx.method_label,
-                    url = %ctx.url,
+                    url = %safe_url,
                     error = %refresh_err,
                     "Token refresh failed after HTTP 401 during {}",
                     ctx.exhaust_label
                 );
                 Err(refresh_err.context(format!(
                     "{} 刷新 OAuth 令牌失败（{}）",
-                    ctx.exhaust_label, ctx.url
+                    ctx.exhaust_label, safe_url
                 )))
             }
         }
@@ -143,7 +146,7 @@ impl HubInner {
         ctx: &AttemptCtx<'_>,
     ) -> Result<RetryStep> {
         if !ctx.retry_transient || !ctx.has_more_attempts() {
-            return Err(err.into());
+            return Err(err.without_url().into());
         }
         crate::metrics::record_gdrive_retry(ctx.method_label, "network");
         let dur = self.linear_retry_backoff(ctx.attempt, ctx.max_retry_delay);

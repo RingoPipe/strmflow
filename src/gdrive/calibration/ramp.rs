@@ -14,7 +14,7 @@ impl RampUpCalibrator {
         } else if current < 64 {
             current * 2
         } else {
-            current + (current / 2).max(16)
+            current.saturating_add((current / 2).max(16))
         };
         next.min(max_avail.max(1))
     }
@@ -29,7 +29,8 @@ impl RampUpCalibrator {
         if self.locked || !window_secs.is_finite() || window_secs <= 0.1 {
             return RampDecision::KeepMeasuring;
         }
-        self.windows_seen += 1;
+        let cap = self.max_avail.max(1);
+        self.windows_seen = self.windows_seen.saturating_add(1);
         let nps = delta_nodes as f64 / window_secs;
         let avg_per_page = if delta_pages > 0 {
             delta_nodes as f64 / delta_pages as f64
@@ -48,8 +49,8 @@ impl RampUpCalibrator {
             let safe_w = self
                 .prev_workers
                 .max(2)
-                .min(self.current_workers)
-                .min(self.max_avail)
+                .min(self.current_workers.max(1))
+                .min(cap)
                 .max(1);
             self.best_workers = safe_w;
             self.current_workers = safe_w;
@@ -59,10 +60,10 @@ impl RampUpCalibrator {
         // First sampling window establishes baseline throughput, then scales up one step.
         if self.windows_seen == 1 {
             self.best_nps = nps;
-            self.best_workers = self.current_workers;
-            if self.current_workers < self.max_avail {
-                self.prev_workers = self.current_workers;
-                self.current_workers = Self::next_ramp_step(self.current_workers, self.max_avail);
+            self.best_workers = self.current_workers.clamp(1, cap);
+            if self.current_workers < cap {
+                self.prev_workers = self.current_workers.clamp(1, cap);
+                self.current_workers = Self::next_ramp_step(self.current_workers, cap);
                 return RampDecision::ScaleUp(self.current_workers);
             }
             self.locked = true;
@@ -72,11 +73,11 @@ impl RampUpCalibrator {
         // Meaningful throughput gain (>= +8%) with healthy page density (>= 200 nodes/page).
         if nps >= self.best_nps * 1.08 && avg_per_page >= 200.0 {
             self.best_nps = nps;
-            self.best_workers = self.current_workers;
+            self.best_workers = self.current_workers.clamp(1, cap);
             self.stalled_windows = 0;
-            if self.current_workers < self.max_avail {
-                self.prev_workers = self.current_workers;
-                self.current_workers = Self::next_ramp_step(self.current_workers, self.max_avail);
+            if self.current_workers < cap {
+                self.prev_workers = self.current_workers.clamp(1, cap);
+                self.current_workers = Self::next_ramp_step(self.current_workers, cap);
                 return RampDecision::ScaleUp(self.current_workers);
             }
             self.locked = true;
@@ -84,9 +85,10 @@ impl RampUpCalibrator {
         }
 
         // Flat/degraded throughput or fragmented empty shards: confirm over 2 consecutive windows.
-        self.stalled_windows += 1;
+        self.stalled_windows = self.stalled_windows.saturating_add(1);
         if self.stalled_windows >= 2 {
             self.locked = true;
+            self.best_workers = self.best_workers.clamp(1, cap);
             self.current_workers = self.best_workers;
             return RampDecision::PlateauLock(self.best_workers);
         }

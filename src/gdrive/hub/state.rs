@@ -62,6 +62,7 @@ pub(in crate::gdrive) struct HubInner {
     pub(in crate::gdrive) reconfigure_lock: Mutex<()>,
     // Auth subsystem
     pub(in crate::gdrive) tokens: RwLock<HashMap<String, CachedToken>>,
+    pub(in crate::gdrive) token_generation: AtomicU64,
     pub(in crate::gdrive) auth_backoffs: RwLock<HashMap<String, AuthBackoffState>>,
     pub(in crate::gdrive) sa_signing_keys: RwLock<HashMap<String, CachedSigningKey>>,
     pub(in crate::gdrive) token_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,

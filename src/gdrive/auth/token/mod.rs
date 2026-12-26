@@ -12,6 +12,7 @@ use super::super::{ControlledTokenOutcome, RequestAbortCtx};
 use super::GdriveAuthClient;
 use crate::models::GoogleAccount;
 use anyhow::{bail, Result};
+use state::credential_fingerprint;
 use std::time::{Duration, Instant};
 
 impl GdriveAuthClient<'_> {
@@ -54,21 +55,26 @@ impl GdriveAuthClient<'_> {
             }
         }
         let now = Instant::now();
-        let prev_obtained_at = {
+        let fingerprint = credential_fingerprint(acc);
+        let prev_generation = {
             let tokens = self.inner.tokens.read();
             if !force_refresh {
                 if let Some(tok) = tokens.get(&acc.id) {
-                    if tok.is_fresh(now) {
+                    if tok.is_fresh(now) && tok.matches_fingerprint(fingerprint) {
                         return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
                     }
                 }
             }
-            tokens.get(&acc.id).map(|t| t.obtained_at)
+            tokens
+                .get(&acc.id)
+                .filter(|t| t.matches_fingerprint(fingerprint))
+                .map(|t| t.generation)
         };
         Box::pin(self.refresh_access_token_controlled(
             acc,
             force_refresh,
-            prev_obtained_at,
+            fingerprint,
+            prev_generation,
             abort_ctx,
         ))
         .await

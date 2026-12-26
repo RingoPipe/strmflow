@@ -38,7 +38,10 @@ pub fn recommended_tree_stream_cap(n_accounts: usize, n_projects: usize) -> usiz
     if n <= 1 {
         16
     } else {
-        (n * 8).max(16).min(p * 200).min(512)
+        n.saturating_mul(8)
+            .max(16)
+            .min(p.saturating_mul(200))
+            .min(512)
     }
 }
 
@@ -59,7 +62,10 @@ pub fn recommended_meta_download_stream_cap(n_accounts: usize, n_projects: usize
     if n <= 1 {
         24
     } else {
-        (n * 8).max(24).min(p * 128).min(256)
+        n.saturating_mul(8)
+            .max(24)
+            .min(p.saturating_mul(128))
+            .min(256)
     }
 }
 
@@ -86,8 +92,8 @@ pub fn auto_meta_download_streams(
     };
     let base = match n_accounts {
         0 | 1 => 16,
-        2..=10 => (n_accounts * 6).min(48),
-        _ => (n_accounts * 4).min(96),
+        2..=10 => n_accounts.saturating_mul(6).min(48),
+        _ => n_accounts.saturating_mul(4).min(96),
     };
     base.clamp(1, cap.max(1))
 }
@@ -98,7 +104,7 @@ pub fn recommended_cloud_write_stream_cap(n_writable: usize) -> usize {
     if n_writable <= 1 {
         6
     } else {
-        (4 + n_writable * 2).min(12)
+        4usize.saturating_add(n_writable.saturating_mul(2)).min(12)
     }
 }
 

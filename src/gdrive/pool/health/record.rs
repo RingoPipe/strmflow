@@ -42,7 +42,7 @@ impl GdrivePoolClient<'_> {
                     }
                 }
                 PoolErrorKind::DownloadQuota => {
-                    let dur = Duration::from_secs(base.saturating_mul(2));
+                    let dur = Duration::from_secs(base.saturating_mul(2).min(300));
                     if let Some(deadline) = now.checked_add(dur) {
                         extend_cooldown_until(st, deadline);
                     }
@@ -80,6 +80,8 @@ impl GdrivePoolClient<'_> {
         }
         if kind == PoolErrorKind::AuthDead {
             self.inner.tokens.write().remove(account_id);
+            self.inner.sa_signing_keys.write().remove(account_id);
+            self.inner.auth_backoffs.write().remove(account_id);
         }
         if matches!(kind, PoolErrorKind::AuthDead | PoolErrorKind::DailyQuota) {
             let hook = self.inner.pool_error_hook.read().clone();

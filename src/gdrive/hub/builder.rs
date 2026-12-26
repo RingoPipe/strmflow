@@ -6,7 +6,9 @@ use super::{
 };
 use crate::gdrive::http;
 use crate::gdrive::pool::{self, DEFAULT_DRIVE_DENIAL_TTL};
-use crate::gdrive::transport::{build_http_client, build_transfer_http_client, TransportState};
+use crate::gdrive::transport::{
+    build_http_client, build_transfer_http_client, sanitize_qps_limit, TransportState,
+};
 use crate::outbound::OutboundPolicy;
 use anyhow::Result;
 use parking_lot::{Mutex, RwLock};
@@ -91,7 +93,7 @@ impl GoogleDriveHub {
                     client,
                     transfer_client,
                 }),
-                qps_limit: AtomicU64::new(qps_limit.max(0.5).to_bits()),
+                qps_limit: AtomicU64::new(sanitize_qps_limit(qps_limit).to_bits()),
                 list_delay_ms: AtomicU64::new(0),
                 calibration_interval: RwLock::new(DEFAULT_CALIBRATION_INTERVAL),
                 drive_denial_ttl: RwLock::new(DEFAULT_DRIVE_DENIAL_TTL),
@@ -100,6 +102,7 @@ impl GoogleDriveHub {
                 max_pool_cooldown_wait: RwLock::new(pool::DEFAULT_MAX_POOL_COOLDOWN_WAIT),
                 reconfigure_lock: Mutex::new(()),
                 tokens: RwLock::new(HashMap::new()),
+                token_generation: AtomicU64::new(0),
                 auth_backoffs: RwLock::new(HashMap::new()),
                 sa_signing_keys: RwLock::new(HashMap::new()),
                 token_locks: Mutex::new(HashMap::new()),

@@ -3,13 +3,18 @@ use crate::gdrive::HubInner;
 use rand::Rng;
 use std::time::Duration;
 
+const MAX_LINEAR_RETRY_BACKOFF_MS: u64 = 30_000;
+
 impl HubInner {
     pub(super) fn linear_retry_backoff(
         &self,
         attempt: u32,
         max_delay: Option<Duration>,
     ) -> Duration {
-        let mut dur = self.compute_backoff_duration(1000 * (attempt as u64 + 1));
+        let base_ms = 1000u64
+            .saturating_mul((attempt as u64).saturating_add(1))
+            .min(MAX_LINEAR_RETRY_BACKOFF_MS);
+        let mut dur = self.compute_backoff_duration(base_ms);
         if let Some(cap) = max_delay {
             dur = dur.min(cap);
         }
@@ -24,7 +29,8 @@ impl HubInner {
         let jitter = rand::thread_rng().gen_range(200..850);
         let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
         let local_dur = self.compute_backoff_duration(backoff_ms);
-        compute_rate_limit_delay(local_dur, retry_after)
+        let capped_retry_after = retry_after.map(|ra| ra.min(self.retry_after_cap()));
+        compute_rate_limit_delay(local_dur, capped_retry_after)
     }
 
     pub(super) fn server_error_retry_backoff(
@@ -107,6 +113,20 @@ mod tests {
         assert_eq!(
             hub.inner.server_error_retry_backoff(2, None),
             Duration::from_millis(25)
+        );
+
+        // Overflow-safe linear backoff caps at 30s and rate-limit backoff enforces retry_after_cap.
+        let hub_caps = GoogleDriveHub::new("", 50.0).unwrap();
+        assert_eq!(
+            hub_caps.inner.linear_retry_backoff(u32::MAX, None),
+            Duration::from_secs(30)
+        );
+        hub_caps.set_retry_after_cap(Duration::from_secs(12));
+        assert_eq!(
+            hub_caps
+                .inner
+                .rate_limit_retry_backoff(0, Some(Duration::from_secs(9_999))),
+            Duration::from_secs(12)
         );
     }
 }

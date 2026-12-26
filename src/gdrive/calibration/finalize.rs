@@ -25,7 +25,8 @@ impl RampUpCalibrator {
         if elapsed_secs <= 8.5 {
             // Fast/short drive: already finishes in a few seconds; lock cleanly without chasing diminishing returns.
             let settled = if self.windows_seen == 0 {
-                super::super::recommended_workers_for_nodes(total_nodes_pulled as i64)
+                let nodes_i64 = i64::try_from(total_nodes_pulled).unwrap_or(i64::MAX);
+                super::super::recommended_workers_for_nodes(nodes_i64)
                     .unwrap_or(reached)
                     .min(reached)
                     .clamp(1, cap)

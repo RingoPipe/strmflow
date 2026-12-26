@@ -2,7 +2,7 @@ use super::state::AuthBackoffState;
 use crate::gdrive::auth::GdriveAuthClient;
 use crate::gdrive::{AbortReason, RequestAbortCtx};
 use anyhow::{bail, Result};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const DEFAULT_AUTH_429_BACKOFF_MS: u64 = 5_000;
 const DEFAULT_AUTH_5XX_BACKOFF_MS: u64 = 200;
@@ -15,7 +15,7 @@ impl GdriveAuthClient<'_> {
     ) -> Result<Option<AbortReason>> {
         let active = {
             let mut backoffs = self.inner.auth_backoffs.write();
-            let now = Instant::now();
+            let now = self.inner.now();
             match backoffs.get(account_id).copied() {
                 Some(entry) if entry.until > now => Some((entry, entry.until - now)),
                 Some(_) => {
@@ -35,7 +35,7 @@ impl GdriveAuthClient<'_> {
             let mut backoffs = self.inner.auth_backoffs.write();
             if backoffs
                 .get(account_id)
-                .is_some_and(|cur| cur.until <= Instant::now())
+                .is_some_and(|cur| cur.until <= self.inner.now())
             {
                 backoffs.remove(account_id);
             }
@@ -49,14 +49,19 @@ impl GdriveAuthClient<'_> {
         status: reqwest::StatusCode,
         retry_after: Option<Duration>,
     ) {
+        let now = self.inner.now();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let backoff = retry_after.filter(|d| !d.is_zero()).unwrap_or_else(|| {
-                self.inner
-                    .compute_backoff_duration(DEFAULT_AUTH_429_BACKOFF_MS)
-            });
+            let cap = self.inner.retry_after_cap();
+            let backoff = retry_after
+                .filter(|d| !d.is_zero())
+                .map(|d| d.min(cap))
+                .unwrap_or_else(|| {
+                    self.inner
+                        .compute_backoff_duration(DEFAULT_AUTH_429_BACKOFF_MS)
+                });
             if !backoff.is_zero() {
                 self.inner.apply_retry_after_cooldown(account_id, backoff);
-                if let Some(until) = Instant::now().checked_add(backoff) {
+                if let Some(until) = now.checked_add(backoff) {
                     self.inner.auth_backoffs.write().insert(
                         account_id.to_string(),
                         AuthBackoffState {
@@ -71,7 +76,7 @@ impl GdriveAuthClient<'_> {
                 .inner
                 .compute_backoff_duration(DEFAULT_AUTH_5XX_BACKOFF_MS);
             if !backoff.is_zero() {
-                if let Some(until) = Instant::now().checked_add(backoff) {
+                if let Some(until) = now.checked_add(backoff) {
                     self.inner.auth_backoffs.write().insert(
                         account_id.to_string(),
                         AuthBackoffState {
@@ -94,6 +99,7 @@ mod tests {
     use super::*;
     use crate::gdrive::GoogleDriveHub;
     use reqwest::StatusCode;
+    use std::time::Instant;
 
     #[tokio::test]
     async fn test_auth_failure_backoff_429_5xx_400_and_clear() {

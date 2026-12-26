@@ -11,6 +11,9 @@ pub(super) enum WaitDecision {
 }
 
 async fn sleep_cancellable(duration: Duration, control: Option<&JobControl>) -> Result<()> {
+    if control.is_some_and(JobControl::is_cancelled) {
+        return Err(anyhow!("任务已取消"));
+    }
     if duration.is_zero() {
         return Ok(());
     }

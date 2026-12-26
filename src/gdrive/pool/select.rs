@@ -89,13 +89,13 @@ fn select_candidate_index_locked(
         PoolScheduleStrategy::RoundRobin => {
             let cursor = pool.rr_cursors.entry(req.pool_key.to_string()).or_insert(0);
             let pos = *cursor % healthy.len();
-            *cursor = (*cursor + 1) % healthy.len();
+            *cursor = (pos + 1) % healthy.len();
             healthy[pos]
         }
         PoolScheduleStrategy::LeastInflight => {
             let cursor = pool.rr_cursors.entry(req.pool_key.to_string()).or_insert(0);
             let start_off = *cursor % healthy.len();
-            *cursor = (*cursor + 1) % healthy.len();
+            *cursor = (start_off + 1) % healthy.len();
             let mut best_idx = healthy[start_off];
             let mut best_score = (usize::MAX, u64::MAX);
             for i in 0..healthy.len() {
@@ -179,7 +179,7 @@ impl GdrivePoolClient<'_> {
             match select_candidate_index_locked(&mut pool, &req, now) {
                 PoolSelectionOutcome::Ready(idx) => {
                     let st = pool.health.entry(candidates[idx].id.clone()).or_default();
-                    st.inflight += 1;
+                    st.inflight = st.inflight.saturating_add(1);
                     idx
                 }
                 PoolSelectionOutcome::AllCooling { earliest_until } => {

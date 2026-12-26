@@ -18,6 +18,7 @@ impl GdriveAuthClient<'_> {
                 let email = val
                     .pointer("/user/emailAddress")
                     .and_then(|v| v.as_str())
+                    .map(str::trim)
                     .unwrap_or_default()
                     .to_string();
                 if !email.is_empty() {
@@ -25,9 +26,11 @@ impl GdriveAuthClient<'_> {
                 }
             }
             Err(e) => {
-                if crate::gdrive::classify_error(&e.to_string())
-                    == crate::gdrive::PoolErrorKind::RateLimited
-                {
+                if matches!(
+                    crate::gdrive::classify_error(&e.to_string()),
+                    crate::gdrive::PoolErrorKind::RateLimited
+                        | crate::gdrive::PoolErrorKind::AuthDead
+                ) {
                     return Err(e);
                 }
             }
@@ -41,6 +44,7 @@ impl GdriveAuthClient<'_> {
         Ok(val
             .get("email")
             .and_then(|v| v.as_str())
+            .map(str::trim)
             .unwrap_or_default()
             .to_string())
     }
