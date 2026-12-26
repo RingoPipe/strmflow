@@ -69,15 +69,110 @@ describe('PathRulesEditor', () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
 
-    render(<PathRulesEditor rules={[]} onChange={onChange} />);
+    const { container, rerender } = render(<PathRulesEditor rules={[]} onChange={onChange} />);
 
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /添加前缀映射/ }));
     expect(onChange).toHaveBeenCalledWith([{ from_prefix: '', to_prefix: '' }]);
+
+    const threeRules: PathRule[] = [
+      { from_prefix: '/a', to_prefix: '/x' },
+      { from_prefix: '/b', to_prefix: '/y' },
+      { from_prefix: '/c', to_prefix: '/z' },
+    ];
+    rerender(<PathRulesEditor rules={threeRules} onChange={onChange} />);
+
+    expect(screen.getByLabelText('源路径前缀 1')).toHaveAttribute('placeholder', '源路径前缀');
+    expect(screen.getByLabelText('目标路径前缀 1')).toHaveAttribute('placeholder', '目标路径前缀');
+    container.querySelectorAll('svg').forEach((svg) => {
+      expect(svg).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    // Deleting middle item preserves surrounding items in order without mutating input array
+    await user.click(screen.getByRole('button', { name: '删除第 2 条前缀映射' }));
+    expect(onChange).toHaveBeenLastCalledWith([
+      { from_prefix: '/a', to_prefix: '/x' },
+      { from_prefix: '/c', to_prefix: '/z' },
+    ]);
+    expect(threeRules).toHaveLength(3);
+
+    // Deleting last remaining rule yields an empty list
+    rerender(
+      <PathRulesEditor rules={[{ from_prefix: '/only', to_prefix: '/one' }]} onChange={onChange} />
+    );
+    const deleteBtn = screen.getByRole('button', { name: '删除第 1 条前缀映射' });
+    deleteBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(onChange).toHaveBeenLastCalledWith([]);
   });
 });
 
 describe('RegexRulesEditor', () => {
+  it('renders tester by default with empty sharedRules and ignores stale out-of-order preview responses', async () => {
+    const user = userEvent.setup();
+    let resolveFirst!: (val: Response) => void;
+    let resolveSecond!: (val: Response) => void;
+    let callCount = 0;
+
+    const calls = installFetchRouter({
+      'POST /api/test/regex-preview': () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        if (callCount === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveSecond = resolve;
+          });
+        }
+        return jsonResponse({ output_path: '/ok.mkv', matched: true });
+      },
+    });
+
+    const { container } = render(
+      <RegexRulesEditor rules={[{ regex: '^/a/(.*)$', replacement: '/b/$1' }]} onChange={vi.fn()} />
+    );
+
+    container.querySelectorAll('svg').forEach((svg) => {
+      expect(svg).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    const testBtn = screen.getByRole('button', { name: /测试匹配/ });
+    await user.click(testBtn);
+    await user.click(testBtn);
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0].body).toEqual({
+      sample_path: '/my-drive/动漫/S01E01.mkv',
+      shared_rules: [],
+      rules: [{ regex: '^/a/(.*)$', replacement: '/b/$1' }],
+    });
+
+    // Second request finishes first, then stale first request resolves with error and must be ignored
+    resolveSecond(jsonResponse({ output_path: '/newer/result.mkv', matched: true }));
+    expect(await screen.findByText('/newer/result.mkv')).toBeInTheDocument();
+
+    resolveFirst(jsonResponse({ error: '陈旧错误' }, 400));
+    await waitFor(() => {
+      expect(screen.getByText('/newer/result.mkv')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // Out-of-order stale success must also be ignored when a newer request succeeds
+    callCount = 0;
+    await user.click(testBtn);
+    await user.click(testBtn);
+    resolveSecond(jsonResponse({ output_path: '/latest.mkv', matched: false }));
+    expect(await screen.findByText('/latest.mkv')).toBeInTheDocument();
+    resolveFirst(jsonResponse({ output_path: '/stale.mkv', matched: true }));
+    await waitFor(() => {
+      expect(screen.getByText('/latest.mkv')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('/stale.mkv')).not.toBeInTheDocument();
+  });
+
   it('supports adding, editing, and removing regex rules and hides tester when showTester is false', async () => {
     const user = userEvent.setup();
 
@@ -235,5 +330,28 @@ describe('HeadersEditor', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(axeResults.violations).toEqual([]);
+  });
+
+  it('handles empty and nullish headers defensively and marks decorative icons aria-hidden', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+
+    const { container, rerender } = render(<HeadersEditor headers={{}} onChange={onChange} />);
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    container.querySelectorAll('svg').forEach((svg) => {
+      expect(svg).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    const addBtn = screen.getByRole('button', { name: /添加请求头/ });
+    addBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(onChange).toHaveBeenCalledWith({ 'X-Header-1': '' });
+
+    rerender(
+      <HeadersEditor headers={undefined as unknown as Record<string, string>} onChange={onChange} />
+    );
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /添加请求头/ }));
+    expect(onChange).toHaveBeenLastCalledWith({ 'X-Header-1': '' });
   });
 });

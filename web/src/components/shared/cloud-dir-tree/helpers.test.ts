@@ -18,10 +18,20 @@ describe('cloud-dir-tree helpers', () => {
     expect(onNavigate).toHaveBeenCalledWith(crumbs[1]);
   });
 
+  it('returns an empty list when breadcrumbs is empty', () => {
+    const onNavigate = vi.fn();
+    expect(mapBreadcrumbsToNavItems([], onNavigate)).toEqual([]);
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   it('formats accessible action labels for directory rows', () => {
     expect(formatDirectoryActionLabels('Anime', '进入下级')).toEqual({
       selectAriaLabel: '选择 Anime',
       enterAriaLabel: '进入下级 Anime',
+    });
+    expect(formatDirectoryActionLabels('[4K] 动漫/剧集', '打开')).toEqual({
+      selectAriaLabel: '选择 [4K] 动漫/剧集',
+      enterAriaLabel: '打开 [4K] 动漫/剧集',
     });
   });
 });

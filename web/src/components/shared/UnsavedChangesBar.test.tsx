@@ -180,4 +180,67 @@ describe('UnsavedChangesBar', () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it('supports keyboard activation via Tab, Enter, and Space, and recovers after saving finishes', async () => {
+    const user = userEvent.setup();
+    const onDiscard = vi.fn();
+    const onSave = vi.fn();
+
+    const { rerender } = render(
+      <UnsavedChangesBar dirty={false} onDiscard={onDiscard} onSave={onSave} />
+    );
+    expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
+
+    rerender(<UnsavedChangesBar dirty onDiscard={onDiscard} onSave={onSave} />);
+    const region = screen.getByRole('region', { name: '未保存修改操作栏' });
+    expect(region).toHaveAttribute('data-state', 'open');
+    expect(region).not.toHaveAttribute('aria-hidden');
+
+    await user.tab();
+    expect(screen.getByRole('button', { name: '放弃修改' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+
+    await user.tab();
+    expect(screen.getByRole('button', { name: '保存当前设置' })).toHaveFocus();
+    await user.keyboard(' ');
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    // Simulate failed save: saving toggles true -> false while still dirty
+    rerender(<UnsavedChangesBar dirty saving onDiscard={onDiscard} onSave={onSave} />);
+    expect(screen.getByRole('button', { name: '保存中...' })).toBeDisabled();
+
+    rerender(<UnsavedChangesBar dirty saving={false} onDiscard={onDiscard} onSave={onSave} />);
+    const saveBtn = screen.getByRole('button', { name: '保存当前设置' });
+    expect(saveBtn).toBeEnabled();
+    expect(screen.getByRole('status')).not.toHaveTextContent('正在保存中');
+    await user.click(saveBtn);
+    expect(onSave).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels exit animation and re-enables actions when dirty becomes true again while closing', () => {
+    vi.useFakeTimers();
+    const onDiscard = vi.fn();
+    const onSave = vi.fn();
+
+    const { container, rerender } = render(
+      <UnsavedChangesBar dirty onDiscard={onDiscard} onSave={onSave} />
+    );
+
+    rerender(<UnsavedChangesBar dirty={false} onDiscard={onDiscard} onSave={onSave} />);
+    expect(container.querySelector('[data-state="closed"]')).toHaveAttribute('aria-hidden', 'true');
+
+    // Re-dirty before the exit animation completes
+    rerender(<UnsavedChangesBar dirty onDiscard={onDiscard} onSave={onSave} />);
+    const reopened = screen.getByRole('region', { name: '未保存修改操作栏' });
+    expect(reopened).toHaveAttribute('data-state', 'open');
+    expect(reopened).not.toHaveAttribute('aria-hidden');
+    expect(screen.getByRole('button', { name: '放弃修改' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '保存当前设置' })).toBeEnabled();
+
+    act(() => {
+      vi.advanceTimersByTime(MODAL_EXIT_DURATION_MS * 2);
+    });
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+  });
 });
