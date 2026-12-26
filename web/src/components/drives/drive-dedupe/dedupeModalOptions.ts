@@ -80,8 +80,10 @@ export function findActiveDedupeJob(
 }
 
 export function computeDedupeJobPercent(job: ActiveJob | undefined): number | null {
-  if (!job || typeof job.total !== 'number' || job.total <= 0) {
+  if (!job || typeof job.total !== 'number' || !Number.isFinite(job.total) || job.total <= 0) {
     return null;
   }
-  return Math.min(99, Math.round((job.processed / job.total) * 100));
+  const processed =
+    typeof job.processed === 'number' && Number.isFinite(job.processed) ? job.processed : 0;
+  return Math.max(0, Math.min(99, Math.round((processed / job.total) * 100)));
 }

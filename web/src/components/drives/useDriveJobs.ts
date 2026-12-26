@@ -27,8 +27,10 @@ export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
 
   const driveActiveJobs = useMemo(
     () =>
-      activeJobs.filter(
-        (j) => j.kind === 'tree_pull' || j.kind === 'drive_inc' || j.kind === 'drive_dedupe'
+      (Array.isArray(activeJobs) ? activeJobs : []).filter(
+        (j) =>
+          Boolean(j) &&
+          (j.kind === 'tree_pull' || j.kind === 'drive_inc' || j.kind === 'drive_dedupe')
       ),
     [activeJobs]
   );
@@ -54,7 +56,12 @@ export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
       let changed = false;
       const next = { ...prev };
       for (const did of keys) {
-        if (driveJobById.has(did) || now - prev[did].startedAt >= PENDING_JOB_TTL_MS) {
+        const startedAt = prev[did].startedAt;
+        if (
+          driveJobById.has(did) ||
+          !Number.isFinite(startedAt) ||
+          now - startedAt >= PENDING_JOB_TTL_MS
+        ) {
           delete next[did];
           changed = true;
         }
@@ -70,38 +77,39 @@ export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
     const now = Date.now();
     let minDelay = Number.POSITIVE_INFINITY;
     for (const [, info] of entries) {
-      const remaining = PENDING_JOB_TTL_MS - (now - info.startedAt);
+      const remaining = Number.isFinite(info.startedAt)
+        ? PENDING_JOB_TTL_MS - (now - info.startedAt)
+        : 0;
       if (remaining < minDelay) {
         minDelay = remaining;
       }
     }
 
-    const timer = setTimeout(
-      () => {
-        setPendingJobs((prev) => {
-          const keys = Object.keys(prev);
-          if (keys.length === 0) return prev;
-          const cutoff = Date.now();
-          let changed = false;
-          const next = { ...prev };
-          for (const did of keys) {
-            if (cutoff - prev[did].startedAt >= PENDING_JOB_TTL_MS) {
-              delete next[did];
-              changed = true;
-            }
+    const delay = Number.isFinite(minDelay) ? Math.max(0, minDelay) : 0;
+    const timer = setTimeout(() => {
+      setPendingJobs((prev) => {
+        const keys = Object.keys(prev);
+        if (keys.length === 0) return prev;
+        const cutoff = Date.now();
+        let changed = false;
+        const next = { ...prev };
+        for (const did of keys) {
+          const startedAt = prev[did].startedAt;
+          if (!Number.isFinite(startedAt) || cutoff - startedAt >= PENDING_JOB_TTL_MS) {
+            delete next[did];
+            changed = true;
           }
-          return changed ? next : prev;
-        });
-      },
-      Math.max(0, minDelay)
-    );
+        }
+        return changed ? next : prev;
+      });
+    }, delay);
 
     return () => clearTimeout(timer);
   }, [pendingJobs]);
 
   const controlDriveJob = useCallback(
     async (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => {
-      if (inFlightControlRef.current.has(job.id)) return;
+      if (!job?.id || inFlightControlRef.current.has(job.id)) return;
       inFlightControlRef.current.add(job.id);
       try {
         if (action === 'cancel') {
@@ -116,15 +124,23 @@ export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
         }
         if (action === 'pause') {
           await authApi.pauseJob(job.id);
-          notify('info', `已暂停「${job.target_name}」`);
+          if (isMountedRef.current) {
+            notify('info', `已暂停「${job.target_name}」`);
+          }
         } else if (action === 'resume') {
           await authApi.resumeJob(job.id);
-          notify('info', `已继续「${job.target_name}」`);
+          if (isMountedRef.current) {
+            notify('info', `已继续「${job.target_name}」`);
+          }
         } else {
           await authApi.cancelJob(job.id);
-          notify('info', `正在安全停止「${job.target_name}」...`);
+          if (isMountedRef.current) {
+            notify('info', `正在安全停止「${job.target_name}」...`);
+          }
         }
-        triggerJobPoll();
+        if (isMountedRef.current) {
+          triggerJobPoll();
+        }
       } catch (e: unknown) {
         if (isMountedRef.current) {
           notify('error', getErrorMessage(e));

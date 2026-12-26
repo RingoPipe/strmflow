@@ -153,4 +153,19 @@ describe('DriveTreeTab', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('renders disabled drive select with fallback option when drives list is empty', () => {
+    const ctrl = makeCtrl({
+      drives: [],
+      browserDriveId: '',
+      breadcrumbs: [],
+      treeItems: [],
+    });
+
+    render(<DriveTreeTab ctrl={ctrl} />);
+
+    const driveSelect = screen.getByRole('combobox', { name: '选择浏览网盘' });
+    expect(driveSelect).toBeDisabled();
+    expect(driveSelect).toHaveTextContent('暂无可用网盘');
+  });
 });

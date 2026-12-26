@@ -287,4 +287,37 @@ describe('useDriveRowActions', () => {
 
     expect(ctrl.setPendingJobs).toHaveBeenCalledTimes(pendingCallsBeforeUnmount);
   });
+
+  it('preserves newer pending job entries on cleanup and handles non-array incremental payloads', async () => {
+    const drive = makeDrive({ drive_id: 'drv-token' });
+    let resolveInc!: (value: Response) => void;
+
+    installFetchRouter({
+      'POST /api/drives/drv-token/incremental': () =>
+        new Promise<Response>((resolve) => {
+          resolveInc = resolve;
+        }),
+    });
+
+    const { ctrl, getPendingState } = makeCtrl();
+    const { result } = renderHook(() => useDriveRowActions(ctrl), { wrapper });
+
+    let incPromise!: Promise<void>;
+    act(() => {
+      incPromise = result.current.onIncrementalSync(drive);
+    });
+
+    const newerEntry = { label: '全量拉取目录树', startedAt: Date.now() + 5000 };
+    act(() => {
+      ctrl.setPendingJobs((prev) => ({ ...prev, [drive.drive_id]: newerEntry }));
+    });
+
+    resolveInc(jsonResponse({ unexpected: true }));
+    await act(async () => {
+      await incPromise;
+    });
+
+    expect(ctrl.notify).toHaveBeenCalledWith('success', '增量完成，触发 0 个任务');
+    expect(getPendingState()[drive.drive_id]).toEqual(newerEntry);
+  });
 });

@@ -35,10 +35,11 @@ export function getConflictBadge(
 }
 
 export function resolveGroupNodes(group: DuplicateSiblingGroup): DuplicateNodeItem[] {
-  if (group.nodes && group.nodes.length > 0) {
+  if (Array.isArray(group.nodes) && group.nodes.length > 0) {
     return group.nodes;
   }
-  return group.node_ids.map((id) => ({
+  const ids = Array.isArray(group.node_ids) ? group.node_ids : [];
+  return ids.map((id) => ({
     id,
     size: 0,
     md5_checksum: '',
@@ -49,7 +50,8 @@ export function resolveGroupNodes(group: DuplicateSiblingGroup): DuplicateNodeIt
 }
 
 export function getDriveNodeUrl(nodeId: string, isDir: boolean): string {
+  const encodedId = encodeURIComponent(nodeId || '');
   return isDir
-    ? `https://drive.google.com/drive/folders/${nodeId}`
-    : `https://drive.google.com/file/d/${nodeId}/view`;
+    ? `https://drive.google.com/drive/folders/${encodedId}`
+    : `https://drive.google.com/file/d/${encodedId}/view`;
 }

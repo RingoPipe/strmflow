@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CloudNode, DriveRecord } from '../../../types/drives';
 import type { TaskFolderMapping } from '../../../types/tasks';
 import { notify } from '../../../stores/toastStore';
 import { useCloudTreeBrowser } from '../../shared/useCloudTreeBrowser';
+import { buildChildCloudPath } from '../driveHelpers';
 
 export function useDriveFolderBrowser({
   initialDriveId,
@@ -25,10 +26,13 @@ export function useDriveFolderBrowser({
   });
   const [selectedMap, setSelectedMap] = useState<Record<string, TaskFolderMapping>>({});
   const onSwitchToTreeTabRef = useRef(onSwitchToTreeTab);
-  onSwitchToTreeTabRef.current = onSwitchToTreeTab;
+  useEffect(() => {
+    onSwitchToTreeTabRef.current = onSwitchToTreeTab;
+  }, [onSwitchToTreeTab]);
 
   const browseDrive = useCallback(
     async (drive: DriveRecord, folderId = '', folderLabel = '') => {
+      if (!drive?.drive_id) return;
       onSwitchToTreeTabRef.current();
       await browseCloudTree(drive.drive_id, drive.drive_name, folderId, folderLabel);
     },
@@ -37,7 +41,8 @@ export function useDriveFolderBrowser({
 
   const toggleSelectFolder = useCallback(
     (item: CloudNode) => {
-      const fullPath = currentPath === '/' ? `/${item.name}` : `${currentPath}/${item.name}`;
+      if (!item?.id) return;
+      const fullPath = buildChildCloudPath(currentPath, item.name);
       setSelectedMap((prev) => {
         const next = { ...prev };
         if (next[item.id]) {

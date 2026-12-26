@@ -156,6 +156,7 @@ describe('DriveDuplicatesTab', () => {
     render(<DriveDuplicatesTab ctrl={ctrl} />);
 
     expect(screen.getByRole('button', { name: /重新扫描/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /重新扫描/ })).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByRole('button', { name: /同名但大小不同/ })).toHaveAttribute(
       'aria-pressed',
       'true'
@@ -164,5 +165,21 @@ describe('DriveDuplicatesTab', () => {
       'aria-pressed',
       'false'
     );
+  });
+
+  it('renders disabled drive select with accessible fallback option when drives list is empty', () => {
+    const ctrl = makeCtrl({
+      drives: [],
+      dupDriveId: '',
+      dupSummary: null,
+      duplicates: [],
+      filteredDuplicates: [],
+    });
+
+    render(<DriveDuplicatesTab ctrl={ctrl} />);
+
+    const driveSelect = screen.getByRole('combobox', { name: '选择重名检测网盘' });
+    expect(driveSelect).toBeDisabled();
+    expect(driveSelect).toHaveTextContent('暂无可用网盘');
   });
 });

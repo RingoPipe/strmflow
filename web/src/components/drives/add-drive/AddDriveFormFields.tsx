@@ -72,10 +72,16 @@ export function AddDriveFormFields({
               className={inputCls}
             />
           </FormRow>
-          <FormRow label="自定义 Drive ID" tip="可选，留空时由系统自动生成唯一 ID">
+          <FormRow
+            label="自定义 Drive ID"
+            error={fieldErrors.drive_id}
+            tip="可选，留空时由系统自动生成唯一 ID"
+          >
             <FieldInput
               value={newDrive.drive_id}
-              onChange={(e) => onChange({ ...newDrive, drive_id: e.target.value })}
+              onChange={(e) =>
+                onValidatedFieldChange('drive_id', { ...newDrive, drive_id: e.target.value })
+              }
               placeholder="留空自动生成"
               className={`${inputCls} font-mono text-xs`}
             />

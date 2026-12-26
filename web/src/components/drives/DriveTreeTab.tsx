@@ -12,7 +12,7 @@ import {
   tableThCls,
 } from '../ui/styles';
 import { CloudDirTree, CloudTreeBreadcrumbs } from '../shared/CloudDirTree';
-import { formatBytes } from './driveHelpers';
+import { buildChildCloudPath, formatBytes, toSafeNonNegativeInt } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
 
 export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
@@ -40,17 +40,19 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <select
               aria-label="选择浏览网盘"
-              value={browserDriveId}
+              value={currentDrive ? browserDriveId : ''}
+              disabled={drives.length === 0}
               onChange={(e) => {
                 const drv = drives.find((x) => x.drive_id === e.target.value);
                 setSelectedMap({});
-                if (drv) browseDrive(drv);
+                if (drv) void browseDrive(drv);
               }}
               className={`${selectInlineCls} w-full sm:w-52`}
             >
+              {drives.length === 0 && <option value="">暂无可用网盘</option>}
               {drives.map((d) => (
                 <option key={d.drive_id} value={d.drive_id}>
-                  {d.drive_name} ({d.total_nodes.toLocaleString()})
+                  {d.drive_name} ({toSafeNonNegativeInt(d.total_nodes).toLocaleString()})
                 </option>
               ))}
             </select>
@@ -65,8 +67,8 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
         right={
           <button
             type="button"
-            disabled={selectedList.length === 0}
-            onClick={() => onCreateTaskFromFolders(browserDriveId, selectedList)}
+            disabled={selectedList.length === 0 || !browserDriveId}
+            onClick={() => browserDriveId && onCreateTaskFromFolders(browserDriveId, selectedList)}
             className={btnPrimaryCls}
           >
             <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -108,7 +110,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
           }
           renderRow={(item) => {
             const checked = Boolean(selectedMap[item.id]);
-            const fullPath = currentPath === '/' ? `/${item.name}` : `${currentPath}/${item.name}`;
+            const fullPath = buildChildCloudPath(currentPath, item.name);
             return (
               <tr key={item.id} className="group/row hover:bg-surface-subtle/60">
                 <td className={`${tableTdCls} !px-1 lg:!px-4 !py-0 lg:!py-3`}>
@@ -151,8 +153,10 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                   {item.is_dir && (
                     <button
                       type="button"
+                      disabled={!browserDriveId}
                       title={`为文件夹 ${item.name} 创建任务`}
                       onClick={() =>
+                        browserDriveId &&
                         onCreateTaskFromFolders(browserDriveId, [
                           {
                             cloud_path: fullPath,

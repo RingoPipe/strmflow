@@ -68,11 +68,18 @@ export function DrivesPanel({
         active={ctrl.subTab}
         onChange={(k) => {
           ctrl.setSubTab(k);
-          if (k === 'tree' && ctrl.treeItems.length === 0 && drives[0]) {
-            ctrl.browseDrive(drives[0]);
+          if (k === 'tree' && ctrl.treeItems.length === 0 && !ctrl.loadingTree) {
+            const targetDrive = drives.find((d) => d.drive_id === ctrl.browserDriveId) ?? drives[0];
+            if (targetDrive) {
+              void ctrl.browseDrive(targetDrive);
+            }
           }
-          if (k === 'duplicates' && !ctrl.dupSummary && drives[0]) {
-            ctrl.loadDuplicates(drives[0].drive_id);
+          if (k === 'duplicates' && !ctrl.dupSummary && !ctrl.loadingDup) {
+            const targetDriveId =
+              drives.find((d) => d.drive_id === ctrl.dupDriveId)?.drive_id ?? drives[0]?.drive_id;
+            if (targetDriveId) {
+              void ctrl.loadDuplicates(targetDriveId);
+            }
           }
         }}
       />

@@ -448,4 +448,30 @@ describe('EditDriveModal', () => {
       expect(pullSpy).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('validates edit form before triggering calibration pull', async () => {
+    const user = userEvent.setup();
+    const drive = makeDrive({
+      drive_id: 'drv-cal-invalid',
+      drive_name: 'Valid Name',
+      is_team_drive: true,
+      pull_concurrency_mode: 'auto',
+      pull_concurrency: 4,
+      pull_calibrated_at: null,
+    });
+    const updateSpy = vi.spyOn(drivesApi, 'updateDrive');
+    const pullSpy = vi.spyOn(drivesApi, 'pullTree');
+
+    render(<EditDriveHarness initialDrive={drive} />);
+
+    const dialog = screen.getByRole('dialog', { name: '编辑网盘 - Valid Name' });
+    const nameInput = within(dialog).getByRole('textbox', { name: /网盘名称/ });
+    await user.clear(nameInput);
+    await user.click(within(dialog).getByRole('button', { name: '继续探顶' }));
+
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(pullSpy).not.toHaveBeenCalled();
+    expect(nameInput).toHaveFocus();
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('请填写网盘名称');
+  });
 });

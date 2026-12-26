@@ -638,4 +638,45 @@ describe('DrivesPanel', () => {
     });
     expect(onClearPresetDupDriveId).toHaveBeenCalledTimes(1);
   });
+
+  it('preserves currently selected drive when switching tabs back to duplicates', async () => {
+    const user = userEvent.setup();
+    const calls = installFetchRouter({
+      'GET /api/drives/drv-1/duplicates': () => makeDuplicateSummary(),
+      'GET /api/drives/drv-2/duplicates': () =>
+        makeDuplicateSummary({ total_duplicate_groups: 1, duplicate_dir_groups: 5 }),
+    });
+
+    renderPanel({
+      drives: [
+        makeDrive({ drive_id: 'drv-1', drive_name: 'Drive One' }),
+        makeDrive({ drive_id: 'drv-2', drive_name: 'Drive Two' }),
+      ],
+    });
+
+    await user.click(screen.getByRole('tab', { name: /重名检测与整合/ }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === '/api/drives/drv-1/duplicates')).toBe(true);
+    });
+
+    const driveSelect = await screen.findByRole('combobox', { name: '选择重名检测网盘' });
+    await user.selectOptions(driveSelect, 'drv-2');
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === '/api/drives/drv-2/duplicates')).toBe(true);
+      expect(screen.getByRole('option', { name: '仅看同名目录 (5)' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /重新扫描/ })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /重新扫描/ })).not.toHaveAttribute('aria-busy');
+    });
+    const drv1CallsBeforeSwitch = calls.filter(
+      (c) => c.url === '/api/drives/drv-1/duplicates'
+    ).length;
+
+    // Switching back to list and then duplicates should keep drv-2 selected without reloading drv-1
+    await user.click(screen.getByRole('tab', { name: /网盘列表/ }));
+    await user.click(screen.getByRole('tab', { name: /重名检测与整合/ }));
+    expect(await screen.findByRole('combobox', { name: '选择重名检测网盘' })).toHaveValue('drv-2');
+    expect(calls.filter((c) => c.url === '/api/drives/drv-1/duplicates')).toHaveLength(
+      drv1CallsBeforeSwitch
+    );
+  });
 });

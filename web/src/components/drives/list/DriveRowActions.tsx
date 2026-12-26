@@ -85,6 +85,11 @@ export function DriveRowActionButtons({
           {activeJob.can_pause && activeJob.state !== 'cancelling' && (
             <button
               type="button"
+              aria-label={
+                activeJob.state === 'paused'
+                  ? `继续 ${drive.drive_name}`
+                  : `暂停 ${drive.drive_name}`
+              }
               onClick={() =>
                 void actions.onControlJob(
                   activeJob,
@@ -108,6 +113,7 @@ export function DriveRowActionButtons({
             <button
               type="button"
               disabled={activeJob.state === 'cancelling'}
+              aria-label={`${activeJob.state === 'cancelling' ? '停止中' : '停止'} ${drive.drive_name}`}
               onClick={() => void actions.onControlJob(activeJob, 'cancel')}
               className={btnDangerCls}
             >
