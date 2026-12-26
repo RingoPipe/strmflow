@@ -28,7 +28,7 @@ let toastsSnapshot: ToastMsg[] = [];
 const listeners = new Set<() => void>();
 
 function emit(): void {
-  for (const listener of listeners) {
+  for (const listener of Array.from(listeners)) {
     listener();
   }
 }
@@ -42,6 +42,7 @@ export function dismissToast(id: number): void {
   }
 
   if (prefersReducedMotion()) {
+    clearToastTimers(id);
     toastsSnapshot = toastsSnapshot.filter((toast) => toast.id !== id);
     emit();
     return;

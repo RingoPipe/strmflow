@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/client';
 import { mediaCatalogApi } from '../api/mediaCatalog';
 import { tasksApi } from '../api/tasks';
 import { notify } from './toastStore';
@@ -334,5 +335,30 @@ describe('mediaCatalogStore', () => {
 
     expect(getMediaCatalogState().rules?.[0]?.id).toBe('r-local');
     expect(getMediaCatalogState().rulesLoading).toBe(false);
+  });
+
+  it('suppresses 401 unauthorized error toasts and bounds detailByKey cache size', async () => {
+    const notifyMock = vi.mocked(notify);
+    notifyMock.mockClear();
+
+    const unauthErr = new ApiError('Unauthorized', 401);
+    vi.spyOn(tasksApi, 'listTasks').mockRejectedValueOnce(unauthErr);
+    await ensureMediaMigrationTasks(true);
+
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockRejectedValueOnce(unauthErr);
+    await loadMediaCatalog('t1', true);
+
+    vi.spyOn(mediaCatalogApi, 'listRules').mockRejectedValueOnce(unauthErr);
+    await loadMediaMigrationRules(true);
+
+    expect(notifyMock).not.toHaveBeenCalled();
+
+    for (let i = 1; i <= 210; i += 1) {
+      cacheMediaEntryDetail('t1', `folder-${i}`, { card: { folder_id: `folder-${i}` } } as never);
+    }
+    const keys = Object.keys(getMediaCatalogState().detailByKey);
+    expect(keys).toHaveLength(200);
+    expect(getMediaCatalogState().detailByKey['t1:folder-1']).toBeUndefined();
+    expect(getMediaCatalogState().detailByKey['t1:folder-210']).toBeDefined();
   });
 });

@@ -832,4 +832,102 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
       syncSseConnection(false);
     });
   });
+
+  it('bounds pendingLogs under paused rAF while preserving monotonic arrivalCount and ignores non-object JSON payloads', () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    const { result } = renderHook(() => ({
+      logs: useSseLogs(),
+      arrivalCount: useSseLogArrivalCount(),
+    }));
+    const initialArrivals = result.current.arrivalCount;
+
+    act(() => {
+      syncSseConnection(true);
+    });
+    const es = MockEventSource.instances[MockEventSource.instances.length - 1];
+
+    // Valid JSON primitives/objects missing required log fields must be ignored
+    act(() => {
+      es.onmessage?.(new MessageEvent('message', { data: '"heartbeat"' }));
+      es.onmessage?.(new MessageEvent('message', { data: 'null' }));
+      es.onmessage?.(new MessageEvent('message', { data: '{}' }));
+    });
+    expect(rafCallbacks).toHaveLength(0);
+
+    // Emit 1250 messages while rAF is paused (simulating background tab)
+    act(() => {
+      for (let i = 1; i <= 1250; i += 1) {
+        es.emitMessage({
+          id: i,
+          timestamp: '2026-01-01T12:00:00Z',
+          level: 'INFO',
+          scope: 'bg_sync',
+          message: `bg-event-${i}`,
+        });
+      }
+    });
+    expect(rafCallbacks).toHaveLength(1);
+
+    act(() => {
+      rafCallbacks.shift()?.(16);
+    });
+
+    expect(result.current.logs).toHaveLength(500);
+    expect(result.current.logs[0].message).toBe('bg-event-751');
+    expect(result.current.logs[499].message).toBe('bg-event-1250');
+    expect(result.current.arrivalCount - initialArrivals).toBe(1250);
+
+    act(() => {
+      syncSseConnection(false);
+      clearSseLogs();
+    });
+  });
+
+  it('recovers cleanly via scheduled reconnect when EventSource constructor throws', () => {
+    vi.useFakeTimers();
+    const OriginalEventSource = globalThis.EventSource;
+    let shouldThrow = true;
+
+    class FlakyEventSource extends MockEventSource {
+      constructor(url: string) {
+        if (shouldThrow) {
+          shouldThrow = false;
+          throw new Error('EventSource init failed');
+        }
+        super(url);
+      }
+    }
+
+    globalThis.EventSource = FlakyEventSource as unknown as typeof EventSource;
+    try {
+      const { result } = renderHook(() => useSseStatus());
+
+      act(() => {
+        syncSseConnection(true);
+      });
+      expect(result.current).toBe('disconnected');
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(result.current).toBe('reconnecting');
+      expect(MockEventSource.instances).toHaveLength(1);
+
+      act(() => {
+        MockEventSource.instances[0].emitOpen();
+      });
+      expect(result.current).toBe('connected');
+    } finally {
+      act(() => {
+        syncSseConnection(false);
+      });
+      globalThis.EventSource = OriginalEventSource;
+    }
+  });
 });

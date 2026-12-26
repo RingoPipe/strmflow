@@ -4,7 +4,11 @@ function getMatches(query: string): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return false;
   }
-  return Boolean(window.matchMedia(query)?.matches);
+  try {
+    return Boolean(window.matchMedia(query)?.matches);
+  } catch {
+    return false;
+  }
 }
 
 export function useMediaQuery(query: string): boolean {
@@ -12,19 +16,34 @@ export function useMediaQuery(query: string): boolean {
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      setMatches(false);
       return;
     }
-    const mql = window.matchMedia(query);
-    if (!mql) return;
-    const update = () => setMatches(Boolean(mql.matches));
-    update();
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', update);
-      return () => mql.removeEventListener('change', update);
+    let mql: MediaQueryList | null = null;
+    try {
+      mql = window.matchMedia(query);
+    } catch {
+      setMatches(false);
+      return;
     }
-    if (typeof mql.addListener === 'function') {
-      mql.addListener(update);
-      return () => mql.removeListener(update);
+    if (!mql) {
+      setMatches(false);
+      return;
+    }
+    const activeMql = mql;
+    const update = () => setMatches(Boolean(activeMql.matches));
+    update();
+    if (typeof activeMql.addEventListener === 'function') {
+      activeMql.addEventListener('change', update);
+      return () => activeMql.removeEventListener('change', update);
+    }
+    if (typeof activeMql.addListener === 'function') {
+      activeMql.addListener(update);
+      return () => {
+        if (typeof activeMql.removeListener === 'function') {
+          activeMql.removeListener(update);
+        }
+      };
     }
     return undefined;
   }, [query]);

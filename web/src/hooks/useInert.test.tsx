@@ -99,4 +99,27 @@ describe('useInert', () => {
     expect(regionB.inert).toBe(true);
     expect(regionB.hasAttribute('inert')).toBe(true);
   });
+
+  it('clears inert attribute on unmount even when the ref callback was attached manually', () => {
+    const manualNode = document.createElement('div');
+    document.body.appendChild(manualNode);
+
+    function ManualHarness({ inert }: { inert: boolean }) {
+      const ref = useInert(inert);
+      ref(manualNode);
+      return null;
+    }
+
+    try {
+      const { unmount } = render(<ManualHarness inert={true} />);
+      expect(manualNode.inert).toBe(true);
+      expect(manualNode.hasAttribute('inert')).toBe(true);
+
+      unmount();
+      expect(manualNode.inert).toBe(false);
+      expect(manualNode.hasAttribute('inert')).toBe(false);
+    } finally {
+      manualNode.remove();
+    }
+  });
 });

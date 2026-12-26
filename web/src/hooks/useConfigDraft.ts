@@ -99,7 +99,8 @@ export function useConfigDraft<TSource, TDraft = TSource>(
 
   const mountedRef = useRef<boolean>(true);
   const activeSavesRef = useRef<number>(0);
-  const syncedDuringSaveRef = useRef<boolean>(false);
+  const saveSeqRef = useRef<number>(0);
+  const syncEpochRef = useRef<number>(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -118,7 +119,7 @@ export function useConfigDraft<TSource, TDraft = TSource>(
 
     if (!wasDirty || activeSavesRef.current > 0) {
       if (activeSavesRef.current > 0) {
-        syncedDuringSaveRef.current = true;
+        syncEpochRef.current += 1;
       }
       const nextDraft = structuredClone(latestSourceRef.current);
       setDraft(nextDraft);
@@ -127,20 +128,28 @@ export function useConfigDraft<TSource, TDraft = TSource>(
   }, [sourceKey]);
 
   const reset = useCallback(() => {
+    if (!mountedRef.current) {
+      return;
+    }
     const fresh = structuredClone(latestSourceRef.current);
     setDraft(fresh);
     onSyncRef.current?.(fresh);
   }, []);
 
   const runSave = useCallback(async <T>(saveFn: () => Promise<T>): Promise<T> => {
+    const saveSeq = ++saveSeqRef.current;
+    const startSyncEpoch = syncEpochRef.current;
     activeSavesRef.current += 1;
-    syncedDuringSaveRef.current = false;
     try {
       const result = await saveFn();
       // If source didn't change during saveFn (e.g. server masked secrets back to empty string
       // or parent setConfig is batched to the next render), reset draft to latest source now so
       // isDirty clears immediately and any batched source update will sync cleanly.
-      if (mountedRef.current && !syncedDuringSaveRef.current) {
+      if (
+        mountedRef.current &&
+        saveSeq === saveSeqRef.current &&
+        syncEpochRef.current === startSyncEpoch
+      ) {
         const fresh = structuredClone(latestSourceRef.current);
         setDraft(fresh);
         onSyncRef.current?.(fresh);
@@ -148,9 +157,6 @@ export function useConfigDraft<TSource, TDraft = TSource>(
       return result;
     } finally {
       activeSavesRef.current = Math.max(0, activeSavesRef.current - 1);
-      if (activeSavesRef.current === 0) {
-        syncedDuringSaveRef.current = false;
-      }
     }
   }, []);
 

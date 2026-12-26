@@ -8,7 +8,9 @@ let activeSubTitle: string | null = null;
 let activeOwner: symbol | null = null;
 
 function emit(): void {
-  listeners.forEach((fn) => fn());
+  for (const fn of Array.from(listeners)) {
+    fn();
+  }
 }
 
 export function getPageSubTitle(): string | null {

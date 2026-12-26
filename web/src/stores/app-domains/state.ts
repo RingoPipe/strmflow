@@ -48,7 +48,7 @@ let domainCountsSnapshot: AppDomainCounts = {
 const listeners = new Set<() => void>();
 
 function emit(): void {
-  for (const listener of listeners) {
+  for (const listener of Array.from(listeners)) {
     listener();
   }
 }

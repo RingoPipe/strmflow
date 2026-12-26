@@ -32,7 +32,7 @@ export function useAnimatedPresence(
       return;
     }
 
-    if (prefersReducedMotion() || exitDurationMs <= 0) {
+    if (prefersReducedMotion() || !Number.isFinite(exitDurationMs) || exitDurationMs <= 0) {
       setShouldRender(false);
       return;
     }

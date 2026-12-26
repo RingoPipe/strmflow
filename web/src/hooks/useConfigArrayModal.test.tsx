@@ -284,4 +284,58 @@ describe('useConfigArrayModal', () => {
     });
     expect(result.current.editing).toBeNull();
   });
+
+  it('skips post-unmount callbacks when save or removeAt settles after unmount', async () => {
+    let resolveSave!: () => void;
+    let rejectRemove!: (err: Error) => void;
+    const onSaveList = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSave = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectRemove = reject;
+          })
+      );
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+
+    const { result, unmount } = renderHook(() =>
+      useConfigArrayModal<SampleItem>({
+        items: [{ id: '1', name: 'Alpha' }],
+        onSaveList,
+        onSuccess,
+        onError,
+        successMessage: '已保存',
+      })
+    );
+
+    act(() => {
+      result.current.openCreate({ id: '2', name: 'Beta' });
+    });
+
+    let savePromise!: Promise<boolean>;
+    let removePromise!: Promise<boolean>;
+    act(() => {
+      savePromise = result.current.save();
+      removePromise = result.current.removeAt(0);
+    });
+
+    unmount();
+
+    await act(async () => {
+      resolveSave();
+      rejectRemove(new Error('late remove error'));
+      expect(await savePromise).toBe(true);
+      expect(await removePromise).toBe(false);
+    });
+
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
 });

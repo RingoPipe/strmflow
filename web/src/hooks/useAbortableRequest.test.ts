@@ -258,4 +258,17 @@ describe('useAbortableRequest', () => {
     expect(onFinally2).toHaveBeenCalledTimes(1);
     expect(result.current.loading).toBe(false);
   });
+
+  it('ignores run() invocations after unmount without starting requestFn', async () => {
+    const requestFn = vi.fn(async () => 'never');
+    const onSuccess = vi.fn();
+    const { result, unmount } = renderHook(() => useAbortableRequest());
+
+    unmount();
+
+    const value = await result.current.run(requestFn, { onSuccess });
+    expect(value).toBeUndefined();
+    expect(requestFn).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
 });

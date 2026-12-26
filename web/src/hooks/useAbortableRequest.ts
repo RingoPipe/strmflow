@@ -56,6 +56,9 @@ export function useAbortableRequest(
       requestFn: (signal: AbortSignal) => Promise<T>,
       handlers?: UseAbortableRequestHandlers<T>
     ): Promise<T | undefined> => {
+      if (!mountedRef.current) {
+        return undefined;
+      }
       const seq = ++seqRef.current;
       if (controllerRef.current) {
         controllerRef.current.abort();

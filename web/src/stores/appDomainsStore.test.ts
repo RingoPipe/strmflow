@@ -340,5 +340,119 @@ describe('appDomainsStore', () => {
       expect(result.current?.server.debounce_seconds).toBe(42);
       unmount();
     });
+
+    it('discards saveAppConfig post-save state updates if resetAppDomainsStore runs while PUT is in flight', async () => {
+      const savedConfig = makeConfig({
+        server: { ...makeConfig().server, debounce_seconds: 99 },
+      });
+
+      let resolvePut!: (resp: Response) => void;
+      const overviewSpy = vi.fn(() => jsonResponse(makeOverview()));
+      fetchMock.mockImplementation((input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'PUT' && url === '/api/config') {
+          return new Promise<Response>((resolve) => {
+            resolvePut = resolve;
+          });
+        }
+        if (method === 'GET' && url === '/api/overview') {
+          return Promise.resolve(overviewSpy());
+        }
+        return Promise.resolve(jsonResponse({}));
+      });
+
+      const { result, unmount } = renderHook(() => useAppConfig());
+      const savePromise = saveAppConfig(savedConfig);
+
+      act(() => {
+        resetAppDomainsStore();
+      });
+
+      await act(async () => {
+        resolvePut(jsonResponse(savedConfig));
+        await savePromise;
+      });
+
+      expect(result.current).toBeNull();
+      expect(overviewSpy).not.toHaveBeenCalled();
+      unmount();
+    });
+
+    it('pre-aborted bootstrapAll does not abort an in-flight bootstrap or wedge bootstrapping state', async () => {
+      const config = makeConfig({
+        server: { ...makeConfig().server, debounce_seconds: 77 },
+      });
+
+      let resolveConfig!: (resp: Response) => void;
+      let inFlightConfigSignal: AbortSignal | undefined;
+      fetchMock.mockImplementation((input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/config') {
+          inFlightConfigSignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => {
+            resolveConfig = resolve;
+          });
+        }
+        if (url === '/api/overview') {
+          return Promise.resolve(jsonResponse(makeOverview()));
+        }
+        if (url === '/api/accounts') {
+          return Promise.resolve(jsonResponse([]));
+        }
+        if (url === '/api/accounts/pools') {
+          return Promise.resolve(jsonResponse({ pools: [], health: [], drive_roles: [] }));
+        }
+        if (url === '/api/drives') {
+          return Promise.resolve(jsonResponse([]));
+        }
+        if (url === '/api/tasks') {
+          return Promise.resolve(jsonResponse([]));
+        }
+        if (url === '/api/approvals') {
+          return Promise.resolve(jsonResponse([]));
+        }
+        if (url === '/api/logs') {
+          return Promise.resolve(jsonResponse([]));
+        }
+        return Promise.resolve(jsonResponse({}));
+      });
+
+      const { result: bootstrapState, unmount } = renderHook(() => useBootstrapState());
+
+      let inFlightPromise!: Promise<Awaited<ReturnType<typeof bootstrapAll>>>;
+      act(() => {
+        inFlightPromise = bootstrapAll();
+      });
+
+      expect(bootstrapState.current.loading).toBe(true);
+      const callsAfterFirstStart = fetchMock.mock.calls.length;
+      expect(callsAfterFirstStart).toBeGreaterThan(0);
+
+      const preAbortedCtrl = new AbortController();
+      preAbortedCtrl.abort();
+      const preAbortedRes = await bootstrapAll(preAbortedCtrl.signal);
+
+      expect(preAbortedRes).toEqual({
+        ok: false,
+        error: null,
+        unauthorized: false,
+        aborted: true,
+      });
+      expect(fetchMock.mock.calls.length).toBe(callsAfterFirstStart);
+      expect(inFlightConfigSignal?.aborted).toBe(false);
+      expect(bootstrapState.current.loading).toBe(true);
+
+      let firstRes!: Awaited<ReturnType<typeof bootstrapAll>>;
+      await act(async () => {
+        resolveConfig(jsonResponse(config));
+        firstRes = await inFlightPromise;
+      });
+
+      expect(firstRes).toEqual({ ok: true, error: null, unauthorized: false, aborted: false });
+      expect(bootstrapState.current.loading).toBe(false);
+      expect(bootstrapState.current.config?.server.debounce_seconds).toBe(77);
+      unmount();
+    });
   });
 });

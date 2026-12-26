@@ -118,6 +118,13 @@ describe('config-array-modal helpers', () => {
     const removed = removeListItemAt(items, 0);
     expect(removed).toEqual([{ id: '2', name: 'Beta', url: 'https://b.test' }]);
     expect(items).toHaveLength(2);
+
+    const outOfBounds = applyModalSaveToList(items, {
+      idx: 5,
+      item: { id: '4', name: 'Delta', url: 'https://d.test' },
+    });
+    expect(outOfBounds).toHaveLength(3);
+    expect(outOfBounds[2].name).toBe('Delta');
   });
 
   it('handles abort, unauthorized, callback-reported, and rethrown save errors', () => {

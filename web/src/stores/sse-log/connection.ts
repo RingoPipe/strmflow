@@ -76,15 +76,37 @@ function closeEventSource(es: EventSource) {
   es.close();
 }
 
+function isRealtimeLogEvent(value: unknown): value is RealtimeLogEvent {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return typeof record.timestamp === 'string' && typeof record.message === 'string';
+}
+
 function openEventSource() {
   if (activeEventSource) {
     closeEventSource(activeEventSource);
     activeEventSource = null;
   }
 
+  if (typeof EventSource === 'undefined') {
+    activeUrl = null;
+    setStatus('disconnected');
+    return;
+  }
+
   activeUrl = SSE_EVENTS_URL;
   setStatus('reconnecting');
-  const es = new EventSource(SSE_EVENTS_URL);
+  let es: EventSource;
+  try {
+    es = new EventSource(SSE_EVENTS_URL);
+  } catch {
+    activeUrl = null;
+    setStatus('disconnected');
+    scheduleReconnect();
+    return;
+  }
   activeEventSource = es;
 
   es.onopen = () => {
@@ -115,7 +137,10 @@ function openEventSource() {
   es.onmessage = (ev) => {
     if (activeEventSource !== es) return;
     try {
-      const parsed = JSON.parse(ev.data) as RealtimeLogEvent;
+      const parsed: unknown = JSON.parse(ev.data);
+      if (!isRealtimeLogEvent(parsed)) {
+        return;
+      }
       appendLog(parsed);
     } catch {
       // heartbeat

@@ -107,4 +107,19 @@ describe('useAnimatedPresence', () => {
     expect(screen.getByTestId('surface')).toBeInTheDocument();
     expect(screen.getByTestId('surface')).toHaveAttribute('data-state', 'open');
   });
+
+  it('unmounts immediately without scheduling a timer when exitDurationMs is 0 or NaN', () => {
+    vi.useFakeTimers();
+
+    const { rerender } = render(<PresenceHarness open={true} exitDurationMs={0} />);
+    rerender(<PresenceHarness open={false} exitDurationMs={0} />);
+    expect(screen.queryByTestId('surface')).not.toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(0);
+
+    rerender(<PresenceHarness open={true} exitDurationMs={Number.NaN} />);
+    expect(screen.getByTestId('surface')).toBeInTheDocument();
+    rerender(<PresenceHarness open={false} exitDurationMs={Number.NaN} />);
+    expect(screen.queryByTestId('surface')).not.toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
