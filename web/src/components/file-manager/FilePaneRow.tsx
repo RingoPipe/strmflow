@@ -71,7 +71,10 @@ export const FilePaneRow = memo(function FilePaneRow({
         }
       }}
       onDragLeave={(e) => {
-        if (entry.is_dir && !e.currentTarget.contains(e.relatedTarget as Node)) {
+        if (
+          entry.is_dir &&
+          !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
+        ) {
           onClearDropHighlight(rowKey);
         }
       }}

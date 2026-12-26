@@ -17,7 +17,10 @@ export function TemplateInsertToolbar({
   useEffect(() => {
     if (!menuOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
-      if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
+      if (
+        menuContainerRef.current &&
+        !(event.target instanceof Node && menuContainerRef.current.contains(event.target))
+      ) {
         setMenuOpen(false);
       }
     };

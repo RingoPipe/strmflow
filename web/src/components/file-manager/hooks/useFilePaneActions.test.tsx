@@ -623,4 +623,106 @@ describe('useFilePaneActions', () => {
     });
     expect(document.body.querySelectorAll('a')).toHaveLength(0);
   });
+
+  it('handles delete/remove/refresh API errors, empty transfer guard, and move migration payload', async () => {
+    const user = userEvent.setup();
+    const moveSpy = vi.spyOn(fileManagerApi, 'fmMove').mockResolvedValue({
+      succeeded: 1,
+      failed: 0,
+      errors: [],
+      messages: [],
+    });
+    vi.spyOn(fileManagerApi, 'fmDelete').mockRejectedValueOnce(new Error('权限不足'));
+    vi.spyOn(fileManagerApi, 'fmNotifyRefresh').mockResolvedValueOnce({
+      succeeded: 1,
+      failed: 0,
+      errors: [],
+      messages: [],
+    });
+    const deleteRootSpy = vi
+      .spyOn(fileManagerApi, 'fmDeleteRoot')
+      .mockRejectedValueOnce(new Error('移除接口异常'));
+
+    const removableLocal = makeMedium({
+      id: 'local:/custom/动漫',
+      medium: 'local',
+      drive_id: '',
+      label: '动漫库',
+      root_path: '/custom/动漫',
+      removable: true,
+    });
+    const { result, onAnyPaneShouldReload, onMediaChanged } = setupActions({
+      activeMedium: removableLocal,
+      selectedItems: [item1],
+    });
+
+    // Empty item_ids guard returns early without issuing transfer requests
+    await act(async () => {
+      await result.current.executeTransfer(
+        'move',
+        { medium: 'local', drive_id: '', item_ids: [] },
+        { medium: 'local', drive_id: '', path: '/dst', folder_id: '' }
+      );
+    });
+    expect(moveSpy).not.toHaveBeenCalled();
+
+    // Move with migration options forwards migration payload
+    const migration = {
+      enabled: true,
+      conflict_policy: 'skip_existing' as const,
+      strm_mode: 'regenerate_by_task' as const,
+      refresh_emby: true,
+      refresh_rclone: true,
+    };
+    await act(async () => {
+      await result.current.executeTransfer(
+        'move',
+        { medium: 'gdrive', drive_id: 'drv-1', item_ids: ['f-1'] },
+        { medium: 'gdrive', drive_id: 'drv-1', path: '/剧集', folder_id: 'fld-1', migration }
+      );
+    });
+    expect(moveSpy).toHaveBeenCalledWith(expect.objectContaining({ migration }));
+    expect(onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
+
+    // Notify refresh falls back to default toast when server returns empty messages array
+    await act(async () => {
+      await result.current.handleNotifyRefresh(false, true);
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '刷新通知已发送' })
+    );
+
+    // Delete API failure surfaces error toast
+    let delPromise!: Promise<void>;
+    act(() => {
+      delPromise = result.current.handleDelete([item1]);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await delPromise;
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '权限不足' })
+    );
+
+    // Remove custom root cancelled by user does not invoke API
+    let cancelRemove!: Promise<void>;
+    act(() => {
+      cancelRemove = result.current.handleRemoveCustomRoot();
+    });
+    await user.click(await screen.findByRole('button', { name: '取消' }));
+    await cancelRemove;
+    expect(deleteRootSpy).not.toHaveBeenCalled();
+
+    // Remove custom root API error surfaces toast without reloading media
+    let failRemove!: Promise<void>;
+    act(() => {
+      failRemove = result.current.handleRemoveCustomRoot();
+    });
+    await user.click(await screen.findByRole('button', { name: '确认移除' }));
+    await failRemove;
+    expect(deleteRootSpy).toHaveBeenCalledWith('local:/custom/动漫');
+    expect(onMediaChanged).not.toHaveBeenCalled();
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '移除接口异常' })
+    );
+  });
 });

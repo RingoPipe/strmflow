@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { MkdirModal } from './MkdirModal';
@@ -123,5 +124,46 @@ describe('MkdirModal', () => {
     expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '放弃修改' }));
     expect(onCloseDirty).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears inline validation error on CJK input and passes axe-core', async () => {
+    const user = userEvent.setup();
+    const onNameChange = vi.fn();
+    const onSubmit = vi.fn((e: React.FormEvent) => e.preventDefault());
+
+    const { rerender } = render(
+      <MkdirModal
+        name=""
+        busy={false}
+        onNameChange={onNameChange}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog');
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    const input = screen.getByPlaceholderText('输入名称');
+    await user.click(screen.getByRole('button', { name: '创建' }));
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+
+    await user.type(input, '第01季（中文）');
+    expect(input).not.toHaveAttribute('aria-invalid', 'true');
+
+    rerender(
+      <MkdirModal
+        name="第01季（中文）"
+        busy={false}
+        onNameChange={onNameChange}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />
+    );
+    await user.click(screen.getByRole('button', { name: '创建' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 });

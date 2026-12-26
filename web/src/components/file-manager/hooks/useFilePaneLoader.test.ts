@@ -3,6 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
+import {
+  buildFmListRequest,
+  buildFmSearchRequest,
+  isMissingLocalRoot,
+} from './file-pane-loader/helpers';
 import { useFilePaneLoader } from './useFilePaneLoader';
 import { getToasts } from '../../../stores/toastStore';
 
@@ -550,5 +555,72 @@ describe('useFilePaneLoader', () => {
     });
     expect(result.current.globalResults).toBeNull();
     expect(getToasts()).toHaveLength(0);
+  });
+
+  it('builds list/search requests and detects missing local roots in loader helpers', () => {
+    expect(isMissingLocalRoot(null)).toBe(false);
+    expect(isMissingLocalRoot(localMedium)).toBe(false);
+    expect(isMissingLocalRoot(missingLocalMedium)).toBe(true);
+    expect(isMissingLocalRoot(gdriveMedium)).toBe(false);
+
+    expect(buildFmListRequest(localMedium, undefined, true)).toEqual({
+      medium: 'local',
+      drive_id: '',
+      path: '/data/strm',
+      folder_id: '',
+      live: false,
+    });
+    expect(buildFmListRequest(localMedium, { path: '/data/strm/剧集' }, true)).toEqual({
+      medium: 'local',
+      drive_id: '',
+      path: '/data/strm/剧集',
+      folder_id: '',
+      live: false,
+    });
+    expect(buildFmListRequest(gdriveMedium, undefined, true)).toEqual({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      path: '',
+      folder_id: '',
+      live: true,
+    });
+    expect(buildFmListRequest(gdriveMedium, { folderId: 'fld-9', live: false }, true)).toEqual({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      path: '',
+      folder_id: 'fld-9',
+      live: false,
+    });
+
+    expect(
+      buildFmSearchRequest({
+        medium: localMedium,
+        currentPath: undefined,
+        query: '进击的巨人',
+        kindFilter: 'video',
+      })
+    ).toEqual({
+      medium: 'local',
+      drive_id: '',
+      root_path: '/data/strm',
+      q: '进击的巨人',
+      kind: 'video',
+      limit: 200,
+    });
+    expect(
+      buildFmSearchRequest({
+        medium: localMedium,
+        currentPath: '/data/strm/动漫',
+        query: '剧集',
+        kindFilter: 'all',
+      })
+    ).toEqual({
+      medium: 'local',
+      drive_id: '',
+      root_path: '/data/strm/动漫',
+      q: '剧集',
+      kind: 'all',
+      limit: 200,
+    });
   });
 });

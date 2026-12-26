@@ -56,15 +56,67 @@ describe('edgeDiff helpers', () => {
       expect(segmentGraphemes('カ\u3099フェ')).toEqual(['カ\u3099', 'フ', 'ェ']);
       expect(segmentGraphemes('👨‍👩‍👧!')).toEqual(['👨‍👩‍👧', '!']);
     });
+
+    it('falls back to Array.from when Intl.Segmenter is unavailable', () => {
+      const intlObj = Intl as unknown as { Segmenter?: unknown };
+      const originalDescriptor = Object.getOwnPropertyDescriptor(intlObj, 'Segmenter');
+      Object.defineProperty(intlObj, 'Segmenter', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+
+      try {
+        expect(segmentGraphemes('🎬剧集')).toEqual(['🎬', '剧', '集']);
+      } finally {
+        if (originalDescriptor) {
+          Object.defineProperty(intlObj, 'Segmenter', originalDescriptor);
+        }
+      }
+    });
   });
 
   describe('computeEdgeDiff', () => {
+    it('returns unchanged prefix when old and new names are identical', () => {
+      expect(computeEdgeDiff('千与千寻 (2001).mkv', '千与千寻 (2001).mkv')).toEqual({
+        prefix: '千与千寻 (2001).mkv',
+        oldMid: '',
+        newMid: '',
+        suffix: '',
+      });
+    });
+
     it('does not treat mismatched extensions as shared suffix', () => {
       expect(computeEdgeDiff('Movie.mkv', 'Movie.mp4')).toEqual({
         prefix: 'Movie.m',
         oldMid: 'kv',
         newMid: 'p4',
         suffix: '',
+      });
+    });
+
+    it('aligns CJK full-width bracket and ideographic space delimiters on insertions and deletions', () => {
+      expect(
+        computeEdgeDiff('进击的巨人【1080p】.mkv', '进击的巨人【字幕组】【1080p】.mkv')
+      ).toEqual({
+        prefix: '进击的巨人',
+        oldMid: '',
+        newMid: '【字幕组】',
+        suffix: '【1080p】.mkv',
+      });
+
+      expect(computeEdgeDiff('番剧\u3000第一季\u300001.mkv', '番剧\u300001.mkv')).toEqual({
+        prefix: '番剧',
+        oldMid: '\u3000第一季',
+        newMid: '',
+        suffix: '\u300001.mkv',
+      });
+
+      expect(computeEdgeDiff('🎬剧集 01.mkv', '🎬剧集 S01E01.mkv')).toEqual({
+        prefix: '🎬剧集 ',
+        oldMid: '',
+        newMid: 'S01E',
+        suffix: '01.mkv',
       });
     });
   });
