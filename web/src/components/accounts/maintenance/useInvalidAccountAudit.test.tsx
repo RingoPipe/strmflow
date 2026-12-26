@@ -462,4 +462,108 @@ describe('useInvalidAccountAudit', () => {
     });
     expect(getToasts()).toHaveLength(toastsBefore);
   });
+
+  it('does not let a stale pool-A cleanup settlement clear pool-B pending lock', async () => {
+    const cleanupA = createDeferred<CleanupInvalidAccountsResp>();
+    const cleanupB = createDeferred<CleanupInvalidAccountsResp>();
+
+    vi.spyOn(accountsApi, 'auditAccounts')
+      .mockResolvedValueOnce(
+        makeAuditResp({
+          pool_id: 'pool-a',
+          pool_name: 'Pool A',
+          total: 0,
+          dangling_account_ids: ['dangling-a'],
+        })
+      )
+      .mockResolvedValueOnce(
+        makeAuditResp({
+          pool_id: 'pool-b',
+          pool_name: 'Pool B',
+          total: 0,
+          dangling_account_ids: ['dangling-b'],
+        })
+      )
+      .mockResolvedValueOnce(
+        makeAuditResp({
+          pool_id: 'pool-b',
+          pool_name: 'Pool B',
+          total: 0,
+        })
+      );
+
+    const cleanupSpy = vi
+      .spyOn(accountsApi, 'cleanupInvalidAccounts')
+      .mockReturnValueOnce(cleanupA.promise)
+      .mockReturnValueOnce(cleanupB.promise);
+
+    const { result, rerender } = renderHook(
+      ({ poolId, poolName }: { poolId: string; poolName: string }) =>
+        useInvalidAccountAudit({
+          poolId,
+          poolName,
+          onCleaned: vi.fn().mockResolvedValue(undefined),
+        }),
+      { initialProps: { poolId: 'pool-a', poolName: 'Pool A' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    // Start pool-A cleanup
+    let cleanupAPromise!: Promise<void>;
+    act(() => {
+      cleanupAPromise = result.current.handleExecuteCleanup();
+    });
+    expect(cleanupSpy).toHaveBeenCalledTimes(1);
+
+    // Switch to pool-B and wait for its audit to complete
+    rerender({ poolId: 'pool-b', poolName: 'Pool B' });
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+      expect(result.current.audit?.pool_id).toBe('pool-b');
+    });
+
+    // Start pool-B cleanup
+    let cleanupBPromise!: Promise<void>;
+    act(() => {
+      cleanupBPromise = result.current.handleExecuteCleanup();
+    });
+    expect(cleanupSpy).toHaveBeenCalledTimes(2);
+
+    // Settle stale pool-A cleanup while pool-B cleanup is still in flight
+    await act(async () => {
+      cleanupA.resolve({
+        ok: true,
+        mode: 'remove_from_pool',
+        deleted_count: 0,
+        removed_from_pool: 0,
+        dangling_pruned: 1,
+        skipped_bound: [],
+      });
+      await cleanupAPromise;
+    });
+
+    // Pool-B lock must still be active; re-invoking handleExecuteCleanup must be ignored
+    await act(async () => {
+      await result.current.handleExecuteCleanup();
+    });
+    expect(cleanupSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.cleaning).toBe(true);
+
+    // Finish pool-B cleanup cleanly
+    await act(async () => {
+      cleanupB.resolve({
+        ok: true,
+        mode: 'remove_from_pool',
+        deleted_count: 0,
+        removed_from_pool: 0,
+        dangling_pruned: 1,
+        skipped_bound: [],
+      });
+      await cleanupBPromise;
+    });
+    expect(result.current.cleaning).toBe(false);
+  });
 });

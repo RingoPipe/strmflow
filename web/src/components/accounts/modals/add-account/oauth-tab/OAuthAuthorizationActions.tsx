@@ -1,11 +1,13 @@
 import { ExternalLink } from 'lucide-react';
 import { FieldInput, FormRow } from '../../../../ui/FormControls';
 import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../../../../ui/styles';
+import type { AddAccountBusyState } from '../types';
 
 interface OAuthAuthorizationActionsProps {
   callbackUrlInput: string;
   onCallbackUrlChange: (value: string) => void;
   callbackUrlError?: string;
+  busy: AddAccountBusyState;
   isBusy: boolean;
   onOpenOAuth: () => void;
   onExchangeCode: () => void;
@@ -15,6 +17,7 @@ export function OAuthAuthorizationActions({
   callbackUrlInput,
   onCallbackUrlChange,
   callbackUrlError,
+  busy,
   isBusy,
   onOpenOAuth,
   onExchangeCode,
@@ -25,7 +28,7 @@ export function OAuthAuthorizationActions({
         <button
           type="button"
           disabled={isBusy}
-          aria-busy={isBusy || undefined}
+          aria-busy={busy === 'oauth' || undefined}
           onClick={onOpenOAuth}
           className={btnPrimaryCls}
         >
@@ -47,7 +50,7 @@ export function OAuthAuthorizationActions({
           <button
             type="button"
             disabled={isBusy}
-            aria-busy={isBusy || undefined}
+            aria-busy={busy === 'exchange' || undefined}
             onClick={onExchangeCode}
             className={btnSecondaryCls}
           >

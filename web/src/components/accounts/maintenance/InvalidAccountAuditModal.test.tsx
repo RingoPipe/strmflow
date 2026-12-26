@@ -394,9 +394,11 @@ describe('InvalidAccountAuditModal', () => {
       </ConfirmProvider>
     );
 
-    expect(
-      await screen.findByText(/正在并发实测每个账号的 Google 令牌签发状态/)
-    ).toBeInTheDocument();
+    const loadingStatus = await screen.findByText(/正在并发实测每个账号的 Google 令牌签发状态/);
+    expect(loadingStatus).toHaveAttribute('role', 'status');
+    expect(loadingStatus).toHaveAttribute('aria-live', 'polite');
+    expect(loadingStatus.querySelector('table')).toBeNull();
+    expect(loadingStatus.querySelector('[role="status"]')).toBeNull();
     const kpiStatuses = screen.getAllByText('正在加载巡检汇总...');
     expect(kpiStatuses).toHaveLength(5);
     expect(screen.getByText('正在并发实测账号凭证...')).toBeInTheDocument();

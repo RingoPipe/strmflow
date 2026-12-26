@@ -61,8 +61,8 @@ export function InvalidAccountAuditModal({
     >
       <div className="space-y-3 text-xs">
         {loading && !audit ? (
-          <div className="space-y-3" role="status" aria-live="polite">
-            <div className="text-ink-muted">
+          <div className="space-y-3">
+            <div className="text-ink-muted" role="status" aria-live="polite">
               正在并发实测每个账号的 Google 令牌签发状态（12 并发，通常 2–4 秒完成）...
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">

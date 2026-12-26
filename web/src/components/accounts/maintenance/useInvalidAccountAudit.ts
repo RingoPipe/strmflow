@@ -103,6 +103,7 @@ export function useInvalidAccountAudit({
   const handleExecuteCleanup = async () => {
     if (!canExecute || cleanupPendingRef.current) return;
     cleanupPendingRef.current = true;
+    const cleanupSeq = ++cleanupSeqRef.current;
     const targetPoolId = poolId;
     const targetSelectedIds = selectedIds;
     const targetCleanupMode = cleanupMode;
@@ -122,10 +123,13 @@ export function useInvalidAccountAudit({
       ) {
         return;
       }
-      if (!mountedRef.current || currentPoolIdRef.current !== targetPoolId) {
+      if (
+        !mountedRef.current ||
+        currentPoolIdRef.current !== targetPoolId ||
+        cleanupSeqRef.current !== cleanupSeq
+      ) {
         return;
       }
-      const cleanupSeq = ++cleanupSeqRef.current;
       setCleaning(true);
       try {
         const res = await accountsApi.cleanupInvalidAccounts({
@@ -168,7 +172,9 @@ export function useInvalidAccountAudit({
         }
       }
     } finally {
-      cleanupPendingRef.current = false;
+      if (cleanupSeqRef.current === cleanupSeq) {
+        cleanupPendingRef.current = false;
+      }
     }
   };
 
