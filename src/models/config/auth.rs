@@ -28,18 +28,20 @@ pub fn mask_email(email: &str) -> String {
     };
     let chars: Vec<char> = local.chars().collect();
     if chars.is_empty() {
-        return format!("***@{}", domain);
+        return format!("***@{domain}");
     }
     let masked_local = if chars.len() <= 2 {
         format!("{}***", chars[0])
     } else if chars.len() <= 5 {
         format!("{}***{}", chars[0], chars[chars.len() - 1])
     } else {
-        let head: String = chars[..3].iter().collect();
-        let tail: String = chars[chars.len() - 2..].iter().collect();
-        format!("{}***{}", head, tail)
+        let mut buf = String::with_capacity(local.len() + 3);
+        buf.extend(&chars[..3]);
+        buf.push_str("***");
+        buf.extend(&chars[chars.len() - 2..]);
+        buf
     };
-    format!("{}@{}", masked_local, domain)
+    format!("{masked_local}@{domain}")
 }
 
 pub fn generate_random_password() -> String {
@@ -166,21 +168,25 @@ impl AuthConfig {
     /// Uses `STRMFLOW_ADMIN_PASSWORD` when set and non-empty; otherwise generates a
     /// cryptographically random initial password and returns it for one-time startup logging.
     pub fn new_initial_from_env() -> (Self, Option<String>) {
-        let env_password = std::env::var("STRMFLOW_ADMIN_PASSWORD")
-            .ok()
-            .filter(|v| !v.trim().is_empty());
-        let (raw_password, generated_password) = match env_password {
-            Some(pwd) => (pwd, None),
+        Self::new_initial_from_password(std::env::var("STRMFLOW_ADMIN_PASSWORD").ok())
+    }
+
+    pub(super) fn new_initial_from_password(
+        env_password: Option<String>,
+    ) -> (Self, Option<String>) {
+        let env_password = env_password.filter(|v| !v.trim().is_empty());
+        let (hashed_password, generated_password) = match env_password {
+            Some(pwd) => (hash_password(&pwd), None),
             None => {
                 let pwd = generate_random_password();
-                (pwd.clone(), Some(pwd))
+                (hash_password(&pwd), Some(pwd))
             }
         };
         (
             Self {
                 enabled: true,
-                username: "admin".to_string(),
-                password: hash_password(&raw_password),
+                username: default_auth_username(),
+                password: hashed_password,
                 api_token: Uuid::new_v4().to_string(),
             },
             generated_password,
@@ -193,7 +199,7 @@ impl Default for AuthConfig {
         let initial_password = generate_random_password();
         Self {
             enabled: true,
-            username: "admin".to_string(),
+            username: default_auth_username(),
             password: hash_password(&initial_password),
             api_token: Uuid::new_v4().to_string(),
         }

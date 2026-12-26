@@ -26,9 +26,9 @@ impl Default for GoogleGlobalConfig {
     fn default() -> Self {
         Self {
             proxy_url: String::new(),
-            qps_limit: 4.0,
-            list_delay_ms: 250,
-            personal_drive_alias: "我的云端硬盘".to_string(),
+            qps_limit: default_qps(),
+            list_delay_ms: default_list_delay_ms(),
+            personal_drive_alias: default_personal_name(),
         }
     }
 }
@@ -71,7 +71,7 @@ impl Default for OAuthAppDraft {
             client_id: String::new(),
             client_secret: String::new(),
             redirect_uri: default_redirect_uri(),
-            scope_mode: "readonly".to_string(),
+            scope_mode: default_scope_mode(),
             custom_scopes: Vec::new(),
             login_hint: String::new(),
         }
