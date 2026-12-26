@@ -13,17 +13,17 @@ export default defineConfig({
             {
               name: 'vendor-react',
               priority: 30,
-              test: /node_modules\/.*\/(react-dom|react|scheduler)\//,
+              test: /[\\/]node_modules[\\/](?:.*[\\/])?(react-dom|react|scheduler)[\\/]/,
             },
             {
               name: 'vendor-icons',
               priority: 20,
-              test: /node_modules\/.*\/lucide-react\//,
+              test: /[\\/]node_modules[\\/](?:.*[\\/])?lucide-react[\\/]/,
             },
             {
               name: 'vendor-radix',
               priority: 10,
-              test: /node_modules\/.*\/(@radix-ui\/react-dialog|@radix-ui\/react-tooltip|@floating-ui)\//,
+              test: /[\\/]node_modules[\\/](?:.*[\\/])?(@radix-ui[\\/]react-dialog|@radix-ui[\\/]react-tooltip|@floating-ui)[\\/]/,
             },
           ],
         },

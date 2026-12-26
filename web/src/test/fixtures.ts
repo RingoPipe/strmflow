@@ -7,7 +7,12 @@ import type { PendingApprovalBatch, SyncTask } from '../types/tasks';
 import type { WorkflowDefinition } from '../types/workflows';
 import { fetchMock } from './setup';
 
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
 export function jsonResponse(body: unknown, status = 200): Response {
+  if (NULL_BODY_STATUSES.has(status)) {
+    return new Response(null, { status });
+  }
   const text = body === undefined ? '' : JSON.stringify(body);
   return new Response(text, {
     status,
@@ -27,27 +32,32 @@ export type MockRouteHandler = (
   req: RecordedRequest
 ) => Response | Promise<Response> | unknown | Promise<unknown>;
 
+function extractHeaders(source: HeadersInit | undefined): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (!source) return headers;
+  if (typeof (source as Headers).forEach === 'function' && !Array.isArray(source)) {
+    (source as Headers).forEach((v, k) => {
+      headers[k] = v;
+    });
+  } else if (Array.isArray(source)) {
+    for (const [k, v] of source) headers[k] = v;
+  } else {
+    Object.assign(headers, source);
+  }
+  return headers;
+}
+
 export function installFetchRouter(
   routes: Record<string, MockRouteHandler>,
   fallback?: MockRouteHandler
 ): RecordedRequest[] {
   const calls: RecordedRequest[] = [];
   fetchMock.mockImplementation(async (input, init) => {
+    const isRequest = typeof Request !== 'undefined' && input instanceof Request;
     const rawUrl =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    const method = (init?.method || 'GET').toUpperCase();
-    const headers: Record<string, string> = {};
-    if (init?.headers) {
-      if (init.headers instanceof Headers) {
-        init.headers.forEach((v, k) => {
-          headers[k] = v;
-        });
-      } else if (Array.isArray(init.headers)) {
-        for (const [k, v] of init.headers) headers[k] = v;
-      } else {
-        Object.assign(headers, init.headers);
-      }
-    }
+    const method = (init?.method || (isRequest ? input.method : 'GET')).toUpperCase();
+    const headers = extractHeaders(init?.headers ?? (isRequest ? input.headers : undefined));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed JSON request payload for test assertions
     let body: any = undefined;
     if (typeof init?.body === 'string' && init.body.length > 0) {
@@ -56,17 +66,29 @@ export function installFetchRouter(
       } catch {
         body = init.body;
       }
+    } else if (init?.body !== undefined && init.body !== null && typeof init.body !== 'string') {
+      body = init.body;
     }
     const recorded: RecordedRequest = { url: rawUrl, method, headers, body };
     calls.push(recorded);
 
-    const pathOnly = rawUrl.split('?')[0];
+    const pathOnly = rawUrl.split(/[?#]/)[0];
+    let pathnameOnly: string | null = null;
+    if (/^https?:\/\//i.test(rawUrl)) {
+      try {
+        pathnameOnly = new URL(rawUrl).pathname;
+      } catch {
+        pathnameOnly = null;
+      }
+    }
     const keyWithMethod = `${method} ${pathOnly}`;
     const handler =
       routes[`${method} ${rawUrl}`] ||
       routes[keyWithMethod] ||
+      (pathnameOnly ? routes[`${method} ${pathnameOnly}`] : undefined) ||
       routes[rawUrl] ||
       routes[pathOnly] ||
+      (pathnameOnly ? routes[pathnameOnly] : undefined) ||
       fallback;
     if (!handler) {
       throw new Error(`No mock route for ${method} ${rawUrl}`);

@@ -13,10 +13,30 @@ type RgbTuple = [number, number, number];
 type ThemeName = 'fog-light' | 'mist-light' | 'carbon-dark' | 'soft-graphite';
 
 const fsModuleName = 'node:fs';
-const { readFileSync } = (await import(/* @vite-ignore */ fsModuleName)) as {
+const pathModuleName = 'node:path';
+const { existsSync, readFileSync } = (await import(/* @vite-ignore */ fsModuleName)) as {
+  existsSync: (path: string) => boolean;
   readFileSync: (path: string, encoding: 'utf8') => string;
 };
+const { resolve } = (await import(/* @vite-ignore */ pathModuleName)) as {
+  resolve: (...segments: string[]) => string;
+};
 const INDEX_CSS = readFileSync('src/index.css', 'utf8');
+const FONTS_CSS = readFileSync('src/styles/fonts.css', 'utf8');
+
+function parseHexColor(value: string, tokenName: string, theme: ThemeName): RgbTuple {
+  const normalized = value.trim();
+  const match = normalized.match(/^#([0-9a-f]{6})$/i);
+  if (!match) {
+    throw new Error(`Expected 6-digit hex color for ${tokenName} in ${theme}, got "${value}"`);
+  }
+  const hex = match[1];
+  return [
+    Number.parseInt(hex.slice(0, 2), 16),
+    Number.parseInt(hex.slice(2, 4), 16),
+    Number.parseInt(hex.slice(4, 6), 16),
+  ];
+}
 
 function extractThemeBlock(css: string, selectorPattern: RegExp): Record<string, string> {
   const match = css.match(selectorPattern);
@@ -224,5 +244,108 @@ describe('Four-theme WCAG 2.2 SC 1.4.11 non-text contrast tokens', () => {
     expect(btnDangerSolidCls).toContain('bg-surface-danger-solid');
     expect(btnDangerSolidCls).toContain('hover:bg-surface-danger-solid-hover');
     expect(btnDangerSolidCls).not.toMatch(/\bshadow-/);
+  });
+
+  it.each(themeNames)(
+    'meets WCAG 2.2 AA (>= 4.5:1) text contrast for semantic ink tokens and primary buttons in %s',
+    (theme) => {
+      const tokens = themes[theme];
+      const surfaceCanvas = parseRgbTriplet(tokens['--surface-canvas'], '--surface-canvas', theme);
+      const surfaceCard = parseRgbTriplet(tokens['--surface-card'], '--surface-card', theme);
+      const surfaceSidebar = parseRgbTriplet(
+        tokens['--surface-sidebar'],
+        '--surface-sidebar',
+        theme
+      );
+      const surfaceSubtle = parseRgbTriplet(tokens['--surface-subtle'], '--surface-subtle', theme);
+      const surfaceElevated = parseRgbTriplet(
+        tokens['--surface-elevated'],
+        '--surface-elevated',
+        theme
+      );
+
+      for (const inkToken of ['--ink-primary', '--ink-secondary', '--ink-muted', '--ink-subtle']) {
+        const ink = parseRgbTriplet(tokens[inkToken], inkToken, theme);
+        for (const bg of [
+          surfaceCanvas,
+          surfaceCard,
+          surfaceSidebar,
+          surfaceSubtle,
+          surfaceElevated,
+        ]) {
+          expect(contrastRatio(ink, bg)).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      const statusPairs: Array<[string, string]> = [
+        ['--ink-badge', '--surface-badge'],
+        ['--ink-danger', '--surface-danger'],
+        ['--ink-warning', '--surface-warning'],
+        ['--ink-success', '--surface-success'],
+        ['--ink-info', '--surface-info'],
+        ['--ink-accent', '--surface-accent'],
+      ];
+      for (const [fgToken, bgToken] of statusPairs) {
+        const fg = parseRgbTriplet(tokens[fgToken], fgToken, theme);
+        const bg = parseRgbTriplet(tokens[bgToken], bgToken, theme);
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(4.5);
+      }
+
+      const btnFg = parseHexColor(tokens['--btn-primary-fg'], '--btn-primary-fg', theme);
+      const btnBg = parseHexColor(tokens['--btn-primary-bg'], '--btn-primary-bg', theme);
+      const btnHover = parseHexColor(tokens['--btn-primary-hover'], '--btn-primary-hover', theme);
+      expect(contrastRatio(btnFg, btnBg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(btnFg, btnHover)).toBeGreaterThanOrEqual(4.5);
+    }
+  );
+});
+
+describe('Global accessibility & offline webfont stylesheet invariants', () => {
+  it('defines :focus-visible, forced-colors, and prefers-reduced-motion rules in src/index.css', () => {
+    expect(INDEX_CSS).toContain(':focus-visible');
+    expect(INDEX_CSS).toContain('outline: 2px solid var(--focus-ring-color)');
+    expect(INDEX_CSS).toContain('@media (forced-colors: active)');
+    expect(INDEX_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(INDEX_CSS).toContain('animation-duration: 0.01ms !important');
+    expect(INDEX_CSS).toContain('transition-duration: 0.01ms !important');
+  });
+
+  it('keeps src/styles/fonts.css 100% offline with existing assets and disjoint Noto Sans SC unicode-range slices', () => {
+    expect(FONTS_CSS).not.toMatch(/https?:\/\//i);
+
+    const fontUrls = Array.from(FONTS_CSS.matchAll(/url\('([^']+)'\)/g), (m) => m[1]);
+    expect(fontUrls.length).toBeGreaterThanOrEqual(8);
+    for (const relUrl of fontUrls) {
+      const assetPath = resolve('src/styles', relUrl);
+      expect(existsSync(assetPath)).toBe(true);
+    }
+
+    const faceBlocks = Array.from(FONTS_CSS.matchAll(/@font-face\s*\{([^}]*)\}/g), (m) => m[1]);
+    const seenCjkCodepoints = new Set<number>();
+    let cjkSliceCount = 0;
+
+    for (const block of faceBlocks) {
+      if (!block.includes("font-family: 'Noto Sans SC Variable'")) continue;
+      cjkSliceCount += 1;
+      const rangeMatch = block.match(/unicode-range:\s*([^;]+);/s);
+      expect(rangeMatch?.[1]).toBeTruthy();
+      const parts = rangeMatch![1]
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      for (const part of parts) {
+        const range = part.match(/^U\+([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]+))?$/);
+        expect(range).not.toBeNull();
+        const start = Number.parseInt(range![1], 16);
+        const end = range![2] ? Number.parseInt(range![2], 16) : start;
+        for (let cp = start; cp <= end; cp += 1) {
+          expect(seenCjkCodepoints.has(cp)).toBe(false);
+          seenCjkCodepoints.add(cp);
+        }
+      }
+    }
+
+    expect(cjkSliceCount).toBe(6);
+    expect(seenCjkCodepoints.size).toBeGreaterThan(3000);
   });
 });

@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 """Automated WCAG 2.2 SC 1.4.3 color-contrast audit across all 12 StrmFlow tabs
-in light, default dark (soft-graphite), and carbon-dark themes using Playwright + axe-core.
+in all four themes (fog-light, mist-light, soft-graphite, carbon-dark) using Playwright + axe-core.
 """
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
-from playwright.sync_api import sync_playwright
 
 WEB_DIR = Path(__file__).resolve().parent.parent
+DIST_DIR = WEB_DIR / "dist"
 AXE_JS_PATH = WEB_DIR / "node_modules" / "axe-core" / "axe.min.js"
-PORT = 4179
-BASE_URL = f"http://127.0.0.1:{PORT}"
 
-THEMES = ("light", "dark", "carbon-dark")
+THEMES = ("fog-light", "mist-light", "soft-graphite", "carbon-dark")
 
 TABS = [
     ("dashboard", "仪表盘"),
@@ -372,9 +372,31 @@ MOCK_DASHBOARD_MEDIA = {
 }
 
 
-def wait_for_server(url: str, timeout: float = 15.0) -> None:
+def pick_free_port(env_port: str = "") -> int:
+    if env_port:
+        port = int(env_port)
+        if not (1 <= port <= 65535):
+            raise ValueError(f"AUDIT_PORT must be between 1 and 65535, got {port}")
+        return port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def wait_for_server(url: str, proc: subprocess.Popen | None = None, timeout: float = 15.0) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
+        if proc is not None and proc.poll() is not None:
+            stderr_output = ""
+            if proc.stderr is not None:
+                try:
+                    stderr_output = proc.stderr.read().decode("utf-8", errors="replace").strip()
+                except Exception:
+                    stderr_output = ""
+            detail = f": {stderr_output}" if stderr_output else ""
+            raise RuntimeError(
+                f"Preview server exited early with code {proc.returncode} before {url} became ready{detail}"
+            )
         try:
             with urllib.request.urlopen(url, timeout=1) as resp:
                 if resp.status == 200:
@@ -386,7 +408,7 @@ def wait_for_server(url: str, timeout: float = 15.0) -> None:
 
 def mock_api_route(route):
     url = route.request.url
-    path = url.split("?")[0]
+    path = urllib.parse.urlsplit(url).path
     method = route.request.method
     if path.endswith("/api/overview"):
         payload = MOCK_OVERVIEW
@@ -461,9 +483,25 @@ def mock_api_route(route):
 
 
 def run_axe_contrast(page, axe_source: str) -> list[dict]:
-    page.add_script_tag(content=axe_source)
+    has_axe = page.evaluate("() => typeof window.axe !== 'undefined'")
+    if not has_axe:
+        page.add_script_tag(content=axe_source)
     result = page.evaluate(
         """async () => {
+            if (typeof document.getAnimations === 'function') {
+                const finiteAnims = document.getAnimations().filter((anim) => {
+                    const timing = anim.effect && typeof anim.effect.getTiming === 'function'
+                        ? anim.effect.getTiming()
+                        : null;
+                    return timing && timing.iterations !== Infinity;
+                });
+                if (finiteAnims.length > 0) {
+                    await Promise.race([
+                        Promise.allSettled(finiteAnims.map((a) => a.finished)),
+                        new Promise((r) => setTimeout(r, 600)),
+                    ]);
+                }
+            }
             const res = await axe.run(document, {
                 runOnly: { type: 'rule', values: ['color-contrast'] }
             });
@@ -587,21 +625,41 @@ def main() -> int:
     if not AXE_JS_PATH.exists():
         print(f"ERROR: axe-core not found at {AXE_JS_PATH}", file=sys.stderr)
         return 2
+    if not (DIST_DIR / "index.html").exists():
+        print(
+            f"ERROR: built frontend not found at {DIST_DIR}. Run 'pnpm run build' first.",
+            file=sys.stderr,
+        )
+        return 2
+
+    from playwright.sync_api import sync_playwright
 
     axe_source = AXE_JS_PATH.read_text(encoding="utf-8")
     screenshot_dir = os.environ.get("AUDIT_SCREENSHOT_DIR", "")
     if screenshot_dir:
         Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
 
+    port = pick_free_port(os.environ.get("AUDIT_PORT", ""))
+    base_url = f"http://127.0.0.1:{port}"
+
     proc = subprocess.Popen(
-        ["node", "node_modules/vite/bin/vite.js", "preview", "--port", str(PORT), "--host", "127.0.0.1"],
+        [
+            "node",
+            "node_modules/vite/bin/vite.js",
+            "preview",
+            "--port",
+            str(port),
+            "--strictPort",
+            "--host",
+            "127.0.0.1",
+        ],
         cwd=str(WEB_DIR),
-        stdout=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
 
     try:
-        wait_for_server(BASE_URL)
+        wait_for_server(base_url, proc=proc)
         total_violations = 0
         report = {theme: {} for theme in THEMES}
 
@@ -612,7 +670,7 @@ def main() -> int:
             page.route("**/api/**", mock_api_route)
 
             for theme in THEMES:
-                page.goto(BASE_URL, wait_until="networkidle")
+                page.goto(base_url, wait_until="networkidle")
                 page.evaluate("(t) => localStorage.setItem('strmflow_theme', t)", theme)
                 page.reload(wait_until="networkidle")
                 page.wait_for_selector("nav[aria-label='主导航']", timeout=10000)
@@ -631,13 +689,15 @@ def main() -> int:
                     report[theme][tab_key] = nodes
                     total_violations += len(nodes)
                     status = "PASS" if len(nodes) == 0 else f"FAIL ({len(nodes)})"
-                    print(f"[{theme:11s}] {tab_key:10s} ({tab_label}): {status}")
+                    print(f"[{theme:13s}] {tab_key:10s} ({tab_label}): {status}")
 
             browser.close()
 
         out_json = os.environ.get("AUDIT_OUTPUT_JSON", "")
         if out_json:
-            Path(out_json).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+            out_json_path = Path(out_json)
+            out_json_path.parent.mkdir(parents=True, exist_ok=True)
+            out_json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
         print(f"\nTotal color-contrast violations: {total_violations}")
         if total_violations > 0:
