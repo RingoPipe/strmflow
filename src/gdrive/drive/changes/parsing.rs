@@ -40,3 +40,67 @@ pub(crate) fn should_include_change_for_drive(
         file_drive_id.is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_check_incomplete_search_accepts_false_or_missing_and_rejects_true() {
+        assert!(check_incomplete_search(&json!({}), "ctx", 1).is_ok());
+        assert!(check_incomplete_search(&json!({ "incompleteSearch": false }), "ctx", 2).is_ok());
+        let err = check_incomplete_search(&json!({ "incompleteSearch": true }), "全量拉树", 3)
+            .expect_err("incompleteSearch=true must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("全量拉树"));
+        assert!(msg.contains("第 3 页"));
+        assert!(msg.contains("incompleteSearch=true"));
+    }
+
+    #[test]
+    fn test_should_include_change_for_drive_filters_shared_and_my_drive() {
+        // Removed changes without file payload are always passed through.
+        assert!(should_include_change_for_drive("drv-1", true, None));
+        assert!(should_include_change_for_drive("root", false, None));
+
+        // Shared Drive accepts matching or empty driveId, rejects mismatched driveId.
+        assert!(should_include_change_for_drive(
+            "drv-1",
+            true,
+            Some(&json!({ "driveId": "drv-1" }))
+        ));
+        assert!(should_include_change_for_drive(
+            "drv-1",
+            true,
+            Some(&json!({ "driveId": "  " }))
+        ));
+        assert!(should_include_change_for_drive(
+            "drv-1",
+            true,
+            Some(&json!({}))
+        ));
+        assert!(!should_include_change_for_drive(
+            "drv-1",
+            true,
+            Some(&json!({ "driveId": "drv-other" }))
+        ));
+
+        // My Drive ("root" or is_team_drive=false) excludes any item with a driveId.
+        assert!(should_include_change_for_drive(
+            "root",
+            false,
+            Some(&json!({}))
+        ));
+        assert!(!should_include_change_for_drive(
+            "root",
+            false,
+            Some(&json!({ "driveId": "drv-1" }))
+        ));
+        assert!(!should_include_change_for_drive(
+            "root",
+            true,
+            Some(&json!({ "driveId": "drv-1" }))
+        ));
+    }
+}

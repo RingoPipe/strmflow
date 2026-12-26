@@ -171,3 +171,25 @@ impl GdriveTreeClient<'_> {
         runtime.finalize_pull_result(start_token, &calibrator_state, calibrate, pull_started)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::recommended_workers_for_nodes;
+
+    #[test]
+    fn test_recommended_workers_for_nodes_boundaries() {
+        assert_eq!(recommended_workers_for_nodes(-10), None);
+        assert_eq!(recommended_workers_for_nodes(0), None);
+        assert_eq!(recommended_workers_for_nodes(1), Some(8));
+        assert_eq!(recommended_workers_for_nodes(19_999), Some(8));
+        assert_eq!(recommended_workers_for_nodes(20_000), Some(12));
+        assert_eq!(recommended_workers_for_nodes(99_999), Some(32));
+        assert_eq!(recommended_workers_for_nodes(100_000), Some(32));
+        assert_eq!(recommended_workers_for_nodes(299_999), Some(60));
+        assert_eq!(recommended_workers_for_nodes(300_000), Some(120));
+        assert_eq!(recommended_workers_for_nodes(599_999), Some(120));
+        assert_eq!(recommended_workers_for_nodes(600_000), Some(160));
+        assert_eq!(recommended_workers_for_nodes(1_199_999), Some(160));
+        assert_eq!(recommended_workers_for_nodes(1_200_000), Some(200));
+    }
+}

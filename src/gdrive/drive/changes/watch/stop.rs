@@ -15,6 +15,8 @@ impl GdriveDriveClient<'_> {
         retry_transient: bool,
         max_retry_delay: Option<Duration>,
     ) -> Result<()> {
+        let channel_id = channel_id.trim();
+        let resource_id = resource_id.trim();
         if channel_id.is_empty() || resource_id.is_empty() {
             return Ok(());
         }

@@ -47,3 +47,21 @@ impl GdriveDriveClient<'_> {
         Ok(send_res)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::format_chunk_content_range;
+
+    #[test]
+    fn test_format_chunk_content_range_boundaries() {
+        assert_eq!(format_chunk_content_range(0, 1, 1), "bytes 0-0/1");
+        assert_eq!(
+            format_chunk_content_range(0, 8 * 1024 * 1024, 20 * 1024 * 1024),
+            "bytes 0-8388607/20971520"
+        );
+        assert_eq!(
+            format_chunk_content_range(8 * 1024 * 1024, 512, 8 * 1024 * 1024 + 512),
+            "bytes 8388608-8389119/8389120"
+        );
+    }
+}

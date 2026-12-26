@@ -40,14 +40,14 @@ impl GdriveDriveClient<'_> {
                     }
                 }
             }
-            page_token = val
+            let next_token = val
                 .get("nextPageToken")
                 .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            if page_token.is_empty() {
+                .unwrap_or_default();
+            if next_token.is_empty() || next_token == page_token {
                 break;
             }
+            page_token = next_token.to_string();
             self.inner.sleep_list_delay(None).await;
         }
         Ok(out)

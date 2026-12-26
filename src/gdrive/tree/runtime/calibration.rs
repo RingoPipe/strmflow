@@ -29,12 +29,7 @@ impl ShardedPullRuntime {
                 if rt.done_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                if rt
-                    .control
-                    .as_deref()
-                    .map(|c| c.is_paused())
-                    .unwrap_or(false)
-                {
+                if rt.control.as_deref().is_some_and(|c| c.is_paused()) {
                     last_tick = Instant::now();
                     prev_nodes = rt.nodes_counter.load(Ordering::Relaxed);
                     prev_pages = rt.pages_counter.load(Ordering::Relaxed);

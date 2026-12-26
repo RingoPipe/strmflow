@@ -19,8 +19,7 @@ impl GdriveAdminClient<'_> {
         Ok(val
             .get("state")
             .and_then(|v| v.as_str())
-            .map(|s| s.eq_ignore_ascii_case("ENABLED"))
-            .unwrap_or(false))
+            .is_some_and(|s| s.eq_ignore_ascii_case("ENABLED")))
     }
 
     pub async fn enable_gcp_service(
@@ -38,6 +37,9 @@ impl GdriveAdminClient<'_> {
             .post_json_with_retry(acc, &url, &[], &json!({}))
             .await?;
         if op.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if let Some(err) = op.get("error") {
+                bail!("启用 {} 失败: {}", service_name, err);
+            }
             return Ok(());
         }
         if let Some(op_name) = op.get("name").and_then(|v| v.as_str()) {

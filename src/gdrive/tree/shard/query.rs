@@ -1,13 +1,15 @@
 use super::types::TimeShard;
 use crate::models::CloudNode;
+use std::fmt::Write as _;
 
 pub(super) fn build_shard_query_expr(shard: &TimeShard) -> String {
-    let mut q_expr = "trashed = false".to_string();
+    let mut q_expr = String::with_capacity(96);
+    q_expr.push_str("trashed = false");
     if let Some(ref s) = shard.start_iso {
-        q_expr.push_str(&format!(" and modifiedTime >= '{}'", s));
+        let _ = write!(&mut q_expr, " and modifiedTime >= '{}'", s);
     }
     if let Some(ref e) = shard.end_iso {
-        q_expr.push_str(&format!(" and modifiedTime < '{}'", e));
+        let _ = write!(&mut q_expr, " and modifiedTime < '{}'", e);
     }
     q_expr
 }

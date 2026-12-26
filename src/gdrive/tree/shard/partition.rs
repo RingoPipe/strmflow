@@ -3,13 +3,13 @@ use std::sync::atomic::Ordering;
 
 pub fn build_time_shards(min_ts: i64, max_ts: i64, shard_count: usize) -> Vec<TimeShard> {
     let k = shard_count.clamp(1, 512);
-    if k <= 1 || max_ts <= min_ts + 60 {
+    if k <= 1 || max_ts <= min_ts.saturating_add(60) {
         return vec![TimeShard::new(None, None, 0)];
     }
-    let span = max_ts - min_ts;
+    let span = i128::from(max_ts) - i128::from(min_ts);
     let mut boundaries: Vec<i64> = Vec::new();
     for i in 1..k {
-        let t = min_ts + (span * i as i64) / (k as i64);
+        let t = (i128::from(min_ts) + (span * i128::from(i as u64)) / i128::from(k as u64)) as i64;
         if boundaries.last().copied() != Some(t) && t > min_ts && t < max_ts {
             boundaries.push(t);
         }
@@ -50,10 +50,11 @@ pub fn split_time_shard_remaining(
         return None;
     }
     let k = pieces.clamp(2, 8);
-    let span = ceil_ts - floor_ts;
+    let span = i128::from(ceil_ts) - i128::from(floor_ts);
     let mut boundaries: Vec<i64> = Vec::new();
     for i in 1..k {
-        let t = floor_ts + (span * i as i64) / (k as i64);
+        let t =
+            (i128::from(floor_ts) + (span * i128::from(i as u64)) / i128::from(k as u64)) as i64;
         if boundaries.last().copied() != Some(t) && t > floor_ts && t < ceil_ts {
             boundaries.push(t);
         }

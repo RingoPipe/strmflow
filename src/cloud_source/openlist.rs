@@ -47,12 +47,11 @@ pub fn openlist_node_id(drive_id: &str, remote_path: &str) -> String {
 
 fn join_openlist_url(host: &str, api_path: &str) -> String {
     let base = host.trim().trim_end_matches('/');
-    let suffix = if api_path.starts_with('/') {
-        api_path.to_string()
+    if api_path.starts_with('/') {
+        format!("{}{}", base, api_path)
     } else {
-        format!("/{}", api_path)
-    };
-    format!("{}{}", base, suffix)
+        format!("{}/{}", base, api_path)
+    }
 }
 
 fn join_remote_child_path(parent_path: &str, name: &str) -> String {
@@ -410,7 +409,11 @@ impl OpenListProvider {
 
             let status = resp.status();
             let retry_after = parse_retry_after_header(resp.headers());
-            let body_bytes = read_bounded_bytes(resp, MAX_JSON_BYTES).await?;
+            let Some(body_bytes) =
+                read_bounded_bytes_cancellable(resp, MAX_JSON_BYTES, control).await?
+            else {
+                return Ok(None);
+            };
 
             if status.as_u16() == 429 {
                 if attempt >= MAX_RATE_LIMIT_RETRIES {
@@ -705,12 +708,23 @@ impl CloudSourceProvider for OpenListProvider {
             if !cfg.token.is_empty() {
                 req = req.header("Authorization", &cfg.token);
             }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| anyhow!("OpenList 获取下载链接失败: {}", e.without_url()))?;
+            let resp = if let Some(ctrl) = ctrl_ref {
+                tokio::select! {
+                    biased;
+                    _ = ctrl.cancelled() => bail!("任务已取消"),
+                    res = req.send() => res.map_err(|e| anyhow!("OpenList 获取下载链接失败: {}", e.without_url()))?,
+                }
+            } else {
+                req.send()
+                    .await
+                    .map_err(|e| anyhow!("OpenList 获取下载链接失败: {}", e.without_url()))?
+            };
             let status = resp.status();
-            let bytes = read_bounded_bytes(resp, MAX_JSON_BYTES).await?;
+            let Some(bytes) =
+                read_bounded_bytes_cancellable(resp, MAX_JSON_BYTES, ctrl_ref).await?
+            else {
+                bail!("任务已取消");
+            };
             if !status.is_success() {
                 bail!("OpenList /api/fs/get 返回 HTTP {}", status.as_u16());
             }
@@ -754,12 +768,26 @@ impl CloudSourceProvider for OpenListProvider {
             {
                 dl_req = dl_req.header("Authorization", &cfg.token);
             }
-            let dl_resp = dl_req
-                .send()
-                .await
-                .map_err(|e| anyhow!("OpenList 下载文件失败: {}", e.without_url()))?;
+            let dl_resp = if let Some(ctrl) = ctrl_ref {
+                tokio::select! {
+                    biased;
+                    _ = ctrl.cancelled() => bail!("任务已取消"),
+                    res = dl_req.send() => res.map_err(|e| anyhow!("OpenList 下载文件失败: {}", e.without_url()))?,
+                }
+            } else {
+                dl_req
+                    .send()
+                    .await
+                    .map_err(|e| anyhow!("OpenList 下载文件失败: {}", e.without_url()))?
+            };
             if !dl_resp.status().is_success() {
                 bail!("OpenList 下载文件返回 HTTP {}", dl_resp.status().as_u16());
+            }
+            if dl_resp
+                .content_length()
+                .is_some_and(|len| len > MAX_META_DOWNLOAD_BYTES)
+            {
+                bail!("OpenList 元数据文件超过最大允许体积 (64 MiB)");
             }
 
             if let Some(parent) = dst.parent() {
@@ -769,40 +797,94 @@ impl CloudSourceProvider for OpenListProvider {
             let mut stream = dl_resp.bytes_stream();
             let mut written: u64 = 0;
 
-            while let Some(chunk_res) = stream.next().await {
-                if let Some(ctrl) = ctrl_ref {
-                    if ctrl.is_cancelled() {
-                        drop(file);
-                        let _ = tokio::fs::remove_file(dst).await;
-                        bail!("任务已取消");
+            let write_res: Result<u64> = async {
+                loop {
+                    let next_chunk = if let Some(ctrl) = ctrl_ref {
+                        if ctrl.is_cancelled() {
+                            bail!("任务已取消");
+                        }
+                        tokio::select! {
+                            biased;
+                            _ = ctrl.cancelled() => bail!("任务已取消"),
+                            chunk = stream.next() => chunk,
+                        }
+                    } else {
+                        stream.next().await
+                    };
+                    let Some(chunk_res) = next_chunk else {
+                        break;
+                    };
+                    let chunk = chunk_res
+                        .map_err(|e| anyhow!("OpenList 流式读取失败: {}", e.without_url()))?;
+                    written = written.saturating_add(chunk.len() as u64);
+                    if written > MAX_META_DOWNLOAD_BYTES {
+                        bail!("OpenList 元数据文件超过最大允许体积 (64 MiB)");
                     }
+                    file.write_all(&chunk).await?;
                 }
-                let chunk = chunk_res.map_err(|e| anyhow!("OpenList 流式读取失败: {}", e))?;
-                written = written.saturating_add(chunk.len() as u64);
-                if written > MAX_META_DOWNLOAD_BYTES {
+                file.flush().await?;
+                Ok(written)
+            }
+            .await;
+
+            match write_res {
+                Ok(total) => Ok(total),
+                Err(err) => {
                     drop(file);
                     let _ = tokio::fs::remove_file(dst).await;
-                    bail!("OpenList 元数据文件超过最大允许体积 (64 MiB)");
+                    Err(err)
                 }
-                file.write_all(&chunk).await?;
             }
-            file.flush().await?;
-            Ok(written)
         })
     }
 }
 
 async fn read_bounded_bytes(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+    read_bounded_bytes_cancellable(resp, max_bytes, None)
+        .await?
+        .ok_or_else(|| anyhow!("任务已取消"))
+}
+
+async fn read_bounded_bytes_cancellable(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    control: Option<&JobControl>,
+) -> Result<Option<Vec<u8>>> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        bail!("响应体超过最大允许大小 ({} bytes)", max_bytes);
+    }
+    let initial_cap = resp
+        .content_length()
+        .map(|len| (len as usize).min(max_bytes).min(64 * 1024))
+        .unwrap_or(0);
     let mut stream = resp.bytes_stream();
-    let mut buf = Vec::new();
-    while let Some(chunk) = stream.next().await {
+    let mut buf = Vec::with_capacity(initial_cap);
+    loop {
+        let next_chunk = if let Some(ctrl) = control {
+            if ctrl.is_cancelled() {
+                return Ok(None);
+            }
+            tokio::select! {
+                biased;
+                _ = ctrl.cancelled() => return Ok(None),
+                chunk = stream.next() => chunk,
+            }
+        } else {
+            stream.next().await
+        };
+        let Some(chunk) = next_chunk else {
+            break;
+        };
         let chunk = chunk.map_err(|e| anyhow!("读取响应体失败: {}", e.without_url()))?;
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             bail!("响应体超过最大允许大小 ({} bytes)", max_bytes);
         }
         buf.extend_from_slice(&chunk);
     }
-    Ok(buf)
+    Ok(Some(buf))
 }
 
 #[cfg(test)]
@@ -2093,6 +2175,194 @@ mod tests {
             .unwrap();
         let err = read_bounded_bytes(err_resp, 8).await.unwrap_err();
         assert!(err.to_string().contains("超过最大允许大小"));
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_read_bounded_bytes_cancellable_aborts_stalled_stream() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_srv = Arc::clone(&started);
+        let (host, srv) = spawn_mock_server(Router::new().route(
+            "/stalled",
+            get(move || {
+                let started_srv = Arc::clone(&started_srv);
+                async move {
+                    let stream = futures::stream::unfold(
+                        (0u8, started_srv),
+                        |(step, started_srv)| async move {
+                            match step {
+                                0 => {
+                                    started_srv.notify_one();
+                                    Some((
+                                        Ok::<axum::body::Bytes, std::io::Error>(
+                                            axum::body::Bytes::from_static(b"partial"),
+                                        ),
+                                        (1, started_srv),
+                                    ))
+                                }
+                                _ => {
+                                    std::future::pending::<()>().await;
+                                    None
+                                }
+                            }
+                        },
+                    );
+                    axum::body::Body::from_stream(stream)
+                }
+            }),
+        ))
+        .await;
+
+        let ctrl = Arc::new(JobControl::new());
+        let client = reqwest::Client::new();
+        let resp = client
+            .get(format!("{}/stalled", host))
+            .send()
+            .await
+            .unwrap();
+        let ctrl_bg = Arc::clone(&ctrl);
+        let handle = tokio::spawn(async move {
+            read_bounded_bytes_cancellable(resp, 1024, Some(&ctrl_bg)).await
+        });
+
+        started.notified().await;
+        ctrl.cancel();
+
+        let res = tokio::time::timeout(Duration::from_millis(600), handle)
+            .await
+            .expect("cancel must abort stalled body read promptly")
+            .expect("task join")
+            .expect("cancelled returns Ok(None)");
+        assert!(res.is_none());
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_download_file_to_path_rejects_oversize_content_length_without_creating_file() {
+        let (host, srv) = spawn_mock_server(
+            Router::new()
+                .route(
+                    "/api/fs/get",
+                    post(|| async {
+                        Json(json!({
+                            "code": 200,
+                            "message": "success",
+                            "data": { "raw_url": "/huge.bin" }
+                        }))
+                    }),
+                )
+                .route(
+                    "/huge.bin",
+                    get(|| async {
+                        (
+                            [(
+                                reqwest::header::CONTENT_LENGTH,
+                                (MAX_META_DOWNLOAD_BYTES + 1).to_string(),
+                            )],
+                            axum::body::Body::from_stream(futures::stream::pending::<
+                                std::result::Result<axum::body::Bytes, std::io::Error>,
+                            >()),
+                        )
+                    }),
+                ),
+        )
+        .await;
+
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+        let drive = sample_openlist_drive(&host, "/");
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("huge.bin");
+
+        let err = provider
+            .download_file_to_path(&drive, "/huge.bin", &dst, None)
+            .await
+            .expect_err("oversize Content-Length must fail fast");
+        assert!(err.to_string().contains("超过最大允许体积"));
+        assert!(!dst.exists(), "destination file must not be created");
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_download_file_to_path_cleans_up_partial_file_on_stalled_cancel() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_srv = Arc::clone(&started);
+        let (host, srv) = spawn_mock_server(
+            Router::new()
+                .route(
+                    "/api/fs/get",
+                    post(|| async {
+                        Json(json!({
+                            "code": 200,
+                            "message": "success",
+                            "data": { "raw_url": "/slow.nfo" }
+                        }))
+                    }),
+                )
+                .route(
+                    "/slow.nfo",
+                    get(move || {
+                        let started_srv = Arc::clone(&started_srv);
+                        async move {
+                            let stream = futures::stream::unfold(
+                                (0u8, started_srv),
+                                |(step, started_srv)| async move {
+                                    match step {
+                                        0 => {
+                                            started_srv.notify_one();
+                                            Some((
+                                                Ok::<axum::body::Bytes, std::io::Error>(
+                                                    axum::body::Bytes::from_static(b"<movie>"),
+                                                ),
+                                                (1, started_srv),
+                                            ))
+                                        }
+                                        _ => {
+                                            std::future::pending::<()>().await;
+                                            None
+                                        }
+                                    }
+                                },
+                            );
+                            axum::body::Body::from_stream(stream)
+                        }
+                    }),
+                ),
+        )
+        .await;
+
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+        let drive = sample_openlist_drive(&host, "/");
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("slow.nfo");
+        let ctrl = Arc::new(JobControl::new());
+
+        let dst_bg = dst.clone();
+        let ctrl_bg = Arc::clone(&ctrl);
+        let handle = tokio::spawn(async move {
+            provider
+                .download_file_to_path(&drive, "/slow.nfo", &dst_bg, Some(ctrl_bg))
+                .await
+        });
+
+        started.notified().await;
+        ctrl.cancel();
+
+        let err = tokio::time::timeout(Duration::from_millis(600), handle)
+            .await
+            .expect("cancel must abort stalled download promptly")
+            .expect("task join")
+            .expect_err("cancelled download must return error");
+        assert!(err.to_string().contains("取消"));
+        assert!(!dst.exists(), "partial file must be removed on cancel");
 
         srv.abort();
     }

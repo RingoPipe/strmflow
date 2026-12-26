@@ -1,5 +1,7 @@
 use super::ResumableUploadRequest;
-use crate::gdrive::drive::{is_retryable_transfer_status, GdriveDriveClient, TRANSFER_MAX_RETRIES};
+use crate::gdrive::drive::{
+    is_retryable_transfer_status, transfer_retry_reason, GdriveDriveClient, TRANSFER_MAX_RETRIES,
+};
 use crate::gdrive::http::{
     compute_rate_limit_delay, read_bounded_error_text, MAX_GDRIVE_ERROR_BODY_BYTES,
 };
@@ -159,14 +161,10 @@ impl GdriveDriveClient<'_> {
                         }
                     }
                     if is_retryable && attempt + 1 < TRANSFER_MAX_RETRIES {
-                        let reason = if init_status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                            "429"
-                        } else if init_status == reqwest::StatusCode::FORBIDDEN {
-                            "403_rate_limit"
-                        } else {
-                            "5xx"
-                        };
-                        crate::metrics::record_gdrive_retry(init_method_label, reason);
+                        crate::metrics::record_gdrive_retry(
+                            init_method_label,
+                            transfer_retry_reason(init_status),
+                        );
                         let local_dur = self.transfer_backoff_duration(attempt);
                         let dur = compute_rate_limit_delay(local_dur, retry_after);
                         if self
