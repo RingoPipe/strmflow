@@ -200,4 +200,40 @@ describe('RenameDiffPreview', () => {
     expect(insertedSpan.className).toContain('bg-emerald-500/15');
     expect(screen.getAllByText('.mkv')).toHaveLength(2);
   });
+
+  it('exposes full CJK/Unicode filenames to screen readers and keeps conflict-only rows when filtering', async () => {
+    const user = userEvent.setup();
+    const rows: FmBatchRenamePreviewRow[] = [
+      {
+        id: '1',
+        old_name: '进击的巨人【字幕组】S01E01.mkv',
+        new_name: '进击的巨人 S01E01.mkv',
+        changed: true,
+        conflict: null,
+      },
+      {
+        id: '2',
+        old_name: '冲突文件.mkv',
+        new_name: '冲突文件.mkv',
+        changed: false,
+        conflict: '目标文件与已有条目冲突',
+      },
+      {
+        id: '3',
+        old_name: '未改动.mkv',
+        new_name: '未改动.mkv',
+        changed: false,
+        conflict: null,
+      },
+    ];
+
+    render(<RenameDiffPreview rows={rows} loading={false} />);
+
+    expect(screen.getByText('进击的巨人【字幕组】S01E01.mkv')).toHaveClass('sr-only');
+    expect(screen.getByText('进击的巨人 S01E01.mkv')).toHaveClass('sr-only');
+
+    await user.click(screen.getByRole('checkbox', { name: /仅看变更 \(2\)/ }));
+    expect(screen.getByText('目标文件与已有条目冲突')).toBeInTheDocument();
+    expect(screen.queryByText('未改动.mkv')).not.toBeInTheDocument();
+  });
 });

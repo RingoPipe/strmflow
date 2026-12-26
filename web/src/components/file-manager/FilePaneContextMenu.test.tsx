@@ -316,6 +316,96 @@ describe('FilePaneContextMenu', () => {
       FM_ARCHIVE_FORMATS[0].value
     );
   });
+
+  it('wires remaining item and blank menu actions including rename, transfer, download, refresh, and CJK entries', async () => {
+    const user = userEvent.setup();
+    const cjkEntry = makeFmEntry({
+      id: 'cjk-1',
+      name: '进击的巨人 最终季.mkv',
+      path: '/媒体库/动漫/进击的巨人 最终季.mkv',
+      is_dir: false,
+    });
+
+    const localCtrl = createController({
+      ctxMenu: { x: 100, y: 120, kind: 'item', targetEntry: cjkEntry },
+      selectedItems: [cjkEntry],
+      selectedIds: new Set([cjkEntry.id]),
+      isGdrive: false,
+      readOnly: false,
+      canTransferToPeer: true,
+    });
+
+    const { rerender } = render(
+      <FilePaneProvider ctrl={localCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
+
+    let menu = await screen.findByRole('menu', { name: '文件操作菜单' });
+    await user.click(within(menu).getByRole('menuitem', { name: /预览 \/ 编辑/ }));
+    expect(localCtrl.handleOpenEntry).toHaveBeenCalledWith(cjkEntry);
+
+    await user.click(within(menu).getByRole('menuitem', { name: /下载文件/ }));
+    expect(localCtrl.handleDownloadDirect).toHaveBeenCalledWith([cjkEntry]);
+
+    await user.click(within(menu).getByRole('menuitem', { name: /复制到\.\.\./ }));
+    expect(localCtrl.setTransferAction).toHaveBeenCalledWith('copy');
+
+    await user.click(within(menu).getByRole('menuitem', { name: /移动到\.\.\./ }));
+    expect(localCtrl.setTransferAction).toHaveBeenCalledWith('move');
+
+    await user.click(within(menu).getByRole('menuitem', { name: /移动到对侧栏/ }));
+    expect(localCtrl.handleTransferSelectedTo).toHaveBeenCalledWith('move', {
+      medium: peerLocation.medium,
+      drive_id: peerLocation.driveId,
+      path: peerLocation.path,
+      folder_id: peerLocation.folderId,
+    });
+
+    await user.click(within(menu).getByRole('menuitem', { name: /^重命名/ }));
+    expect(localCtrl.handleStartRename).toHaveBeenCalledWith(cjkEntry);
+
+    await user.click(within(menu).getByRole('menuitem', { name: /批量重命名/ }));
+    expect(localCtrl.setShowBatchRename).toHaveBeenCalledWith(true);
+
+    await user.click(within(menu).getByRole('menuitem', { name: /刷 Emby 媒体库/ }));
+    expect(localCtrl.handleNotifyRefresh).toHaveBeenCalledWith(false, true, [cjkEntry.path]);
+
+    const gdCtrl = createController({
+      ctxMenu: { x: 100, y: 120, kind: 'item', targetEntry: cjkEntry },
+      selectedItems: [cjkEntry],
+      selectedIds: new Set([cjkEntry.id]),
+      isGdrive: true,
+      readOnly: false,
+      canTransferToPeer: false,
+    });
+    rerender(
+      <FilePaneProvider ctrl={gdCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
+    menu = await screen.findByRole('menu', { name: '文件操作菜单' });
+    await user.click(within(menu).getByRole('menuitem', { name: /刷 Rclone 缓存/ }));
+    expect(gdCtrl.handleNotifyRefresh).toHaveBeenCalledWith(true, false, [cjkEntry.path]);
+
+    const blankCtrl = createController({
+      ctxMenu: { x: 20, y: 30, kind: 'blank' },
+      isGdrive: false,
+      readOnly: false,
+      selectedIds: new Set(),
+    });
+    rerender(
+      <FilePaneProvider ctrl={blankCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
+    menu = await screen.findByRole('menu', { name: '目录操作菜单' });
+    await user.click(within(menu).getByRole('menuitem', { name: /刷新列表/ }));
+    expect(blankCtrl.refreshCurrent).toHaveBeenCalledWith(false);
+
+    await user.click(within(menu).getByRole('menuitem', { name: /全选当前列表/ }));
+    expect(blankCtrl.toggleSelectAll).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => {

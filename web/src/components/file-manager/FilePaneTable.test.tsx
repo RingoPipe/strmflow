@@ -483,6 +483,64 @@ describe('FilePaneTable', () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it('renders mobile rows with CJK filenames and wires mobile header sorting and select-all controls', async () => {
+    const user = userEvent.setup();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const toggleSort = vi.fn();
+      const toggleSelectAll = vi.fn();
+      const entries = Array.from({ length: 40 }, (_, i) =>
+        makeFmEntry({
+          id: `m-${i}`,
+          name: `进击的巨人 第${String(i + 1).padStart(2, '0')}集.mkv`,
+          path: `/媒体库/进击的巨人 第${String(i + 1).padStart(2, '0')}集.mkv`,
+          size: (i + 1) * 1024,
+        })
+      );
+
+      render(
+        <FilePaneProvider
+          ctrl={makeController({
+            displayedEntries: entries,
+            selectedIds: new Set(['m-0']),
+            sortKey: 'name',
+            sortAsc: true,
+            toggleSort,
+            toggleSelectAll,
+          })}
+        >
+          <FilePaneTable />
+        </FilePaneProvider>
+      );
+
+      expect(screen.getByText('进击的巨人 第01集.mkv')).toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: '选择 进击的巨人 第01集.mkv' })).toBeChecked();
+
+      await user.click(screen.getByRole('checkbox', { name: '全选当前目录' }));
+      expect(toggleSelectAll).toHaveBeenCalledTimes(1);
+
+      await user.click(screen.getByRole('button', { name: '名称' }));
+      await user.click(screen.getByRole('button', { name: '大小' }));
+      await user.click(screen.getByRole('button', { name: '修改时间' }));
+      expect(toggleSort).toHaveBeenNthCalledWith(1, 'name');
+      expect(toggleSort).toHaveBeenNthCalledWith(2, 'size');
+      expect(toggleSort).toHaveBeenNthCalledWith(3, 'modified_time');
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });
 
 describe('FilePaneTable virtualization and memoized counts', () => {
