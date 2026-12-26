@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -17,7 +17,7 @@ import {
 import { TasksListTable } from '../TasksListTable';
 import * as tasksListHelpers from './tasksListHelpers';
 import { TasksListProvider } from './TasksListProvider';
-import type { TasksListContextValue } from './tasksListContext';
+import { type TasksListContextValue, useTasksListContext } from './tasksListContext';
 
 function renderTable(overrides: Partial<TasksListContextValue> = {}) {
   const defaultTask = makeTask();
@@ -478,12 +478,16 @@ describe('TasksListTable', () => {
       expect(document.activeElement).toBe(searchInput);
 
       rerenderWith({ filtered: [t1], kw: 'Movies' });
-      await vi.advanceTimersByTimeAsync(250);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
       expect(liveRegion).toHaveTextContent('当前显示 1 个同步任务');
       expect(document.activeElement).toBe(searchInput);
 
       rerenderWith({ filtered: [], kw: 'Missing' });
-      await vi.advanceTimersByTimeAsync(250);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
       expect(liveRegion).toHaveTextContent('暂无匹配的同步任务');
       expect(document.activeElement).toBe(searchInput);
 
@@ -495,5 +499,271 @@ describe('TasksListTable', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('throws a descriptive error when useTasksListContext is called outside TasksListProvider', () => {
+    function OrphanConsumer() {
+      useTasksListContext();
+      return null;
+    }
+
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => render(<OrphanConsumer />)).toThrow(
+        'useTasksListContext must be used within TasksListProvider'
+      );
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('renders mobile empty state and TaskMobileCard variants including switch toggle', async () => {
+    const user = userEvent.setup();
+    const originalMatchMedia = window.matchMedia;
+    let toggledEnabled: boolean | null = null;
+    installFetchRouter({
+      'PUT /api/tasks/t-mob-1': ({ body }) => {
+        toggledEnabled = (body as { enabled: boolean }).enabled;
+        return { ...(body as object) };
+      },
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
+    });
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: query.includes('max-width'),
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+
+    try {
+      const pool = makePool({ id: 'pool-mob', name: 'Mobile Pool', account_ids: ['a1', 'a2'] });
+      const drive = makeDrive({
+        drive_id: 'drv-mob',
+        drive_name: 'Mobile Drive',
+        pool_id: 'pool-mob',
+      });
+      const accounts = [
+        makeAccount({ id: 'a1', auth_type: 'service_account' }),
+        makeAccount({ id: 'a2', auth_type: 'service_account' }),
+      ];
+
+      const busyTask = makeTask({
+        id: 't-mob-1',
+        name: 'Mobile Pool Task',
+        enabled: true,
+        drive_id: 'drv-mob',
+        download_missing_meta: true,
+        num_threads: 0,
+        strm_output_dir: '/strm/mobile',
+        folder_mappings: [
+          {
+            cloud_path: '/Movies',
+            cloud_folder_id: 'f1',
+            strm_sub_dir: 'mov',
+            local_mount_path: '',
+          },
+          { cloud_path: '', cloud_folder_id: 'f2', strm_sub_dir: '', local_mount_path: '' },
+          {
+            cloud_path: '/Anime',
+            cloud_folder_id: 'f3',
+            strm_sub_dir: 'ani',
+            local_mount_path: '',
+          },
+        ],
+      });
+      const manualDisabledTask = makeTask({
+        id: 't-mob-2',
+        name: 'Mobile Manual Task',
+        enabled: false,
+        drive_id: 'drv-single',
+        download_missing_meta: true,
+        num_threads: 4,
+        strm_output_dir: '',
+        folder_mappings: [],
+        cloud_monitor_path: '',
+      });
+      const strmOnlyTask = makeTask({
+        id: 't-mob-3',
+        name: 'Mobile STRM Only',
+        enabled: true,
+        drive_id: 'drv-single',
+        download_missing_meta: false,
+        strm_output_dir: '/strm/only',
+      });
+      const localOnlyTask = makeTask({
+        id: 't-mob-4',
+        name: 'Mobile Local Only',
+        enabled: true,
+        drive_id: '',
+        local_mount_root: '/mnt/local',
+      });
+
+      const { rerenderWith } = renderTable({
+        tasks: [busyTask, manualDisabledTask, strmOnlyTask, localOnlyTask],
+        filtered: [],
+        drives: [
+          drive,
+          makeDrive({ drive_id: 'drv-single', drive_name: 'Single Drive', pool_id: '' }),
+        ],
+        pools: [pool],
+        accounts,
+      });
+
+      expect(screen.getByText('暂无匹配的同步任务')).toBeInTheDocument();
+
+      rerenderWith({
+        filtered: [busyTask, manualDisabledTask, strmOnlyTask, localOnlyTask],
+        runningTaskId: 't-mob-1',
+        runningLabel: '按目录树同步',
+      });
+
+      const busyCard = screen.getByTestId('task-mobile-card-t-mob-1');
+      expect(busyCard).toHaveClass('sf-row-selected');
+      expect(within(busyCard).getByText('Mobile Pool (2)')).toBeInTheDocument();
+      expect(within(busyCard).getByText(/自动 \d+ 流/)).toBeInTheDocument();
+      expect(within(busyCard).getByText('另有 1 组目录映射')).toBeInTheDocument();
+      expect(within(busyCard).getByText('→ /strm/mobile')).toBeInTheDocument();
+
+      const manualCard = screen.getByTestId('task-mobile-card-t-mob-2');
+      expect(within(manualCard).getByText('单主账号')).toBeInTheDocument();
+      expect(within(manualCard).getByText('手动 4 流')).toBeInTheDocument();
+
+      const strmOnlyCard = screen.getByTestId('task-mobile-card-t-mob-3');
+      expect(within(strmOnlyCard).getByText('仅 STRM')).toBeInTheDocument();
+
+      const localCard = screen.getByTestId('task-mobile-card-t-mob-4');
+      expect(within(localCard).getByText('纯本地挂载目录')).toBeInTheDocument();
+
+      await user.click(within(busyCard).getByRole('switch', { name: '启用任务 Mobile Pool Task' }));
+      await waitFor(() => {
+        expect(toggledEnabled).toBe(false);
+      });
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it('handles cancelled confirmations, cancelJob errors, cancelling state, manual concurrency, and no-target tasks', async () => {
+    const user = userEvent.setup();
+    let deleteCalled = false;
+    let cancelAttempts = 0;
+
+    installFetchRouter({
+      'DELETE /api/tasks/t-edge-1': () => {
+        deleteCalled = true;
+        return { deleted: true };
+      },
+      'POST /api/jobs/job-fail-cancel/cancel': () => {
+        cancelAttempts += 1;
+        return jsonResponse({ error: '取消任务失败' }, 500);
+      },
+    });
+
+    const manualTask = makeTask({
+      id: 't-edge-1',
+      name: 'Manual Conc Task',
+      drive_id: 'drv-1',
+      download_missing_meta: true,
+      num_threads: 4,
+      folder_mappings: [
+        { cloud_path: '', cloud_folder_id: '', strm_sub_dir: '', local_mount_path: '' },
+      ],
+    });
+    const cancellingTask = makeTask({
+      id: 't-edge-2',
+      name: 'Cancelling Task',
+      drive_id: 'drv-1',
+    });
+    const noTargetTask = makeTask({
+      id: 't-edge-3',
+      name: 'No Target Task',
+      drive_id: '',
+      local_mount_root: '',
+      folder_mappings: [
+        { cloud_path: '/Empty', cloud_folder_id: '', strm_sub_dir: '', local_mount_path: '' },
+      ],
+    });
+
+    const activeJobs: ActiveJob[] = [
+      {
+        id: 'job-fail-cancel',
+        kind: 'task_sync',
+        target_id: 't-edge-1',
+        target_name: 'Manual Conc Task',
+        action_label: '树同步',
+        phase: '扫描中',
+        processed: 10,
+        started_at: '2026-12-22T09:00:00Z',
+        can_cancel: true,
+        state: 'running',
+      },
+      {
+        id: 'job-cancelling',
+        kind: 'task_sync',
+        target_id: 't-edge-2',
+        target_name: 'Cancelling Task',
+        action_label: '树同步',
+        phase: '收尾中',
+        processed: 10,
+        started_at: '2026-12-22T09:00:00Z',
+        can_cancel: true,
+        state: 'cancelling',
+      },
+    ];
+
+    renderTable({
+      tasks: [manualTask, cancellingTask, noTargetTask],
+      filtered: [manualTask, cancellingTask, noTargetTask],
+      activeJobs,
+    });
+
+    expect(screen.getByText('手动 4 流')).toBeInTheDocument();
+    expect(screen.getByText('停止中')).toBeInTheDocument();
+
+    // No-target task has neither 树同步 nor 扫本地 primary button.
+    const noTargetRow = screen.getByText('No Target Task').closest('tr');
+    expect(noTargetRow).not.toBeNull();
+    expect(
+      within(noTargetRow as HTMLElement).queryByRole('button', { name: '树同步' })
+    ).not.toBeInTheDocument();
+    expect(
+      within(noTargetRow as HTMLElement).queryByRole('button', { name: '扫本地' })
+    ).not.toBeInTheDocument();
+
+    // Cancelling delete confirmation dialog aborts without calling DELETE.
+    await user.click(screen.getByRole('button', { name: '更多任务操作：Manual Conc Task' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除任务' }));
+    await user.click(await screen.findByRole('button', { name: '取消' }));
+    expect(deleteCalled).toBe(false);
+
+    // Cancelling stop-job confirmation aborts without calling cancel API.
+    const stopBtn = screen.getByRole('button', { name: /停止/ });
+    await user.click(stopBtn);
+    await user.click(await screen.findByRole('button', { name: '取消' }));
+    expect(cancelAttempts).toBe(0);
+
+    // Confirming stop-job when API rejects reports an error toast.
+    await user.click(stopBtn);
+    await user.click(await screen.findByRole('button', { name: '确认停止' }));
+    await waitFor(() => {
+      expect(cancelAttempts).toBe(1);
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '取消任务失败' })
+      );
+    });
   });
 });

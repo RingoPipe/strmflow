@@ -57,6 +57,11 @@ describe('taskDirsHelpers', () => {
     const next = updateLocalMountRoot(task, '/mnt/rclone');
     expect(next.local_mount_root).toBe('/mnt/rclone');
     expect(next.folder_mappings).toBe(mappings);
+
+    const taskWithoutMappings = makeTask({ local_mount_root: '/mnt/old' });
+    delete (taskWithoutMappings as { folder_mappings?: unknown }).folder_mappings;
+    const nextUndefined = updateLocalMountRoot(taskWithoutMappings, '/mnt/new');
+    expect(nextUndefined.local_mount_root).toBe('/mnt/new');
   });
 
   it('resets folder_mappings and cloud monitor root when switching drive', () => {

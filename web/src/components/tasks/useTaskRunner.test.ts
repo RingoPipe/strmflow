@@ -5,7 +5,32 @@ import { registerJobPollTrigger } from '../../stores/appDomainsStore';
 import { getToasts } from '../../stores/toastStore';
 import { installFetchRouter, makeTask } from '../../test/fixtures';
 import type { ActiveJob } from '../../types/common';
+import type { SyncExecutionStats } from '../../types/tasks';
 import { useTaskRunner } from './useTaskRunner';
+
+function makeSyncExecutionStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {
+  return {
+    task_id: 'task-1',
+    task_name: 'Movies Sync',
+    mode: 'full_tree',
+    dry_run: false,
+    strm_created: 0,
+    strm_updated: 0,
+    strm_deleted: 0,
+    folders_fast_deleted: 0,
+    meta_downloaded: 0,
+    meta_uploaded: 0,
+    meta_deleted_or_gc: 0,
+    duplicate_siblings_spared: 0,
+    wash_upgrades_refreshed: 0,
+    circuit_breaker_triggered: false,
+    pending_approval_id: null,
+    duration_ms: 100,
+    sample_actions: [],
+    errors: [],
+    ...overrides,
+  };
+}
 
 describe('useTaskRunner', () => {
   afterEach(() => {
@@ -116,5 +141,156 @@ describe('useTaskRunner', () => {
     });
     expect(result.current.runningLabel).toBe('');
     expect(onTriggerJobPoll).toHaveBeenCalled();
+  });
+
+  it('re-polls on the 1500ms timer, sets report on completion, and clears pending timers on unmount', async () => {
+    vi.useFakeTimers();
+    const task = makeTask({ id: 'task-timer', name: 'Timer Sync' });
+    const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
+
+    installFetchRouter({
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
+      'GET /api/approvals': () => [],
+    });
+
+    const stats = makeSyncExecutionStats({
+      task_id: 'task-timer',
+      strm_created: 4,
+      strm_deleted: 1,
+      duration_ms: 120,
+    });
+    const statusSpy = vi
+      .spyOn(tasksApi, 'getTaskRunStatus')
+      .mockResolvedValueOnce({
+        job_id: 'job-timer-1',
+        task_id: 'task-timer',
+        task_name: 'Timer Sync',
+        status: 'running',
+        stats: null,
+        error: null,
+        finished_at: null,
+      })
+      .mockResolvedValueOnce({
+        job_id: 'job-timer-1',
+        task_id: 'task-timer',
+        task_name: 'Timer Sync',
+        status: 'completed',
+        stats,
+        error: null,
+        finished_at: '2026-12-22T10:01:00Z',
+      });
+    vi.spyOn(tasksApi, 'startRunTask')
+      .mockResolvedValueOnce({
+        started: true,
+        job_id: 'job-timer-1',
+        message: 'started',
+      })
+      .mockResolvedValueOnce({
+        started: true,
+        job_id: 'job-unmount-1',
+        message: 'started',
+      });
+
+    const { result, unmount } = renderHook(() => useTaskRunner({ tasks: [task], activeJobs: [] }));
+
+    await act(async () => {
+      await result.current.runTask(task, 'full_tree', false, 'skip');
+    });
+
+    // Advance initial 50ms check (returns 'running' and schedules 1500ms retry).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+
+    // Advance 1500ms retry timer (returns 'completed' with stats).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.report).toEqual(stats);
+    expect(result.current.taskForReport).toEqual(task);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Timer Sync: +4 / -1 (120ms)' })
+    );
+
+    // Start a second run and unmount before its 50ms timer fires to verify cleanup.
+    await act(async () => {
+      await result.current.runTask(task, 'full_local', true);
+    });
+    unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('handles already-running responses, failed runs without error text, and startRunTask rejections', async () => {
+    vi.useFakeTimers();
+    const task = makeTask({ id: 'task-edge', name: 'Edge Sync' });
+    const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
+
+    installFetchRouter({
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
+      'GET /api/approvals': () => [],
+    });
+
+    const startSpy = vi
+      .spyOn(tasksApi, 'startRunTask')
+      .mockResolvedValueOnce({
+        started: false,
+        job_id: '',
+        message: '',
+      })
+      .mockRejectedValueOnce(new Error('后端队列已满'))
+      .mockResolvedValueOnce({
+        started: true,
+        job_id: 'job-no-err-msg',
+        message: 'started',
+      });
+    vi.spyOn(tasksApi, 'getTaskRunStatus').mockResolvedValueOnce({
+      job_id: 'job-no-err-msg',
+      task_id: 'task-edge',
+      task_name: 'Edge Sync',
+      status: 'failed',
+      stats: null,
+      error: '',
+      finished_at: '2026-12-22T10:02:00Z',
+    });
+
+    const { result } = renderHook(() => useTaskRunner({ tasks: [task], activeJobs: [] }));
+
+    await act(async () => {
+      await result.current.runTask(task, 'full_tree', false);
+    });
+    expect(result.current.runningTaskId).toBe('');
+    expect(result.current.runningLabel).toBe('');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: '任务「Edge Sync」已有正在运行的后台同步任务',
+      })
+    );
+
+    await act(async () => {
+      await result.current.runTask(task, 'full_tree', false);
+    });
+    expect(result.current.runningTaskId).toBe('');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '后端队列已满' })
+    );
+
+    await act(async () => {
+      await result.current.runTask(task, 'incremental_api', false);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(startSpy).toHaveBeenCalledTimes(3);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'Edge Sync 执行失败' })
+    );
   });
 });

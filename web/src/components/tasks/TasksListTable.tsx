@@ -4,8 +4,13 @@ import { MetricStrip, MetricStripCell, StatusDotLabel } from '../ui/PrecisionPri
 import { PageHeader } from '../ui/PageHeader';
 import { Panel } from '../ui/Layout';
 import { ScrollableTable } from '../ui/ScrollableTable';
-import { btnPrimaryCls, btnSecondaryCls, stickyActionThCls, tableThCls } from '../ui/styles';
-import { stickyActionScrollCls } from '../ui/styles';
+import {
+  btnPrimaryCls,
+  btnSecondaryCls,
+  stickyActionScrollCls,
+  stickyActionThCls,
+  tableThCls,
+} from '../ui/styles';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { hasLocalMountTarget } from '../../utils/taskHelpers';
 import { TaskMobileCard, TaskTableRow } from './list/TaskTableRow';
