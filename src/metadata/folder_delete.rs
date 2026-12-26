@@ -54,8 +54,13 @@ pub fn smart_delete_local_folder_subtree(
     let mut strm_files = Vec::new();
     let mut managed_meta_files = Vec::new();
     let mut unmanaged_files = Vec::new();
+    let mut saw_walk_error = false;
 
-    for entry in WalkDir::new(target_folder).into_iter().flatten() {
+    for entry_res in WalkDir::new(io_target.as_ref()) {
+        let Ok(entry) = entry_res else {
+            saw_walk_error = true;
+            continue;
+        };
         let p = entry.path();
         let ft = entry.file_type();
         if ft.is_symlink() {
@@ -77,12 +82,13 @@ pub fn smart_delete_local_folder_subtree(
         } else if managed_meta_exts.contains(&ext)
             || is_stream_tech_cache(&fname)
             || FOLDER_PUBLIC_FILES.contains(&lower.as_str())
-            || p.ancestors().any(|a| {
-                a != target_folder
-                    && a.file_name()
+            || p.ancestors()
+                .take_while(|a| !path_eq(a, target_folder))
+                .any(|a| {
+                    a.file_name()
                         .and_then(|n| n.to_str())
                         .is_some_and(|n| FOLDER_PUBLIC_SUBDIRS.contains(&n.to_lowercase().as_str()))
-            })
+                })
         {
             managed_meta_files.push(p.to_path_buf());
         } else {
@@ -95,7 +101,7 @@ pub fn smart_delete_local_folder_subtree(
     res.deleted_meta_count = managed_meta_files.len();
     res.spared_unmanaged_count = unmanaged_files.len();
 
-    if allow_fastpath && !is_root_itself && unmanaged_files.is_empty() {
+    if allow_fastpath && !is_root_itself && !saw_walk_error && unmanaged_files.is_empty() {
         res.used_direct_fastpath = true;
         if !dry_run {
             std::fs::remove_dir_all(io_target.as_ref())?;
@@ -124,7 +130,7 @@ pub fn smart_delete_local_folder_subtree(
             let _ = std::fs::remove_file(to_windows_io_path(p));
         }
         // Prune empty subdirectories bottom-up
-        let mut dirs: Vec<PathBuf> = WalkDir::new(target_folder)
+        let mut dirs: Vec<PathBuf> = WalkDir::new(io_target.as_ref())
             .into_iter()
             .flatten()
             .filter(|e| e.file_type().is_dir() && !path_eq(e.path(), strm_root))

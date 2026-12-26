@@ -127,7 +127,16 @@ pub(super) fn remove_path(p: &Path, dry_run: bool) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    if !meta.file_type().is_symlink() && meta.is_dir() {
+    let ft = meta.file_type();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if ft.is_symlink_dir() {
+            std::fs::remove_dir(io_p.as_ref())?;
+            return Ok(());
+        }
+    }
+    if !ft.is_symlink() && meta.is_dir() {
         std::fs::remove_dir_all(io_p.as_ref())?;
     } else {
         std::fs::remove_file(io_p.as_ref())?;

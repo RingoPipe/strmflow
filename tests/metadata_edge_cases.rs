@@ -545,11 +545,51 @@ fn smart_delete_and_gc_never_follow_symlinks_into_external_dirs() {
     assert_eq!(res_child.spared_unmanaged_count, 1);
     assert!(external_file.exists());
 
-    // GC removing a symlinked public subdir must never recurse into the external target.
+    // GC removing symlinked paired/public assets pointing to an external dir must unlink
+    // the symlinks via `remove_path` without recursing into the external target.
     let gc_show = root.join("GcShow");
     std::fs::create_dir_all(&gc_show).unwrap();
     let strm = gc_show.join("Movie.strm");
-    symlink(&external, gc_show.join("extrafanart")).unwrap();
-    let _ = gc_after_strm_deleted(&root, &strm, true, false, false).unwrap();
+    let nfo_link = gc_show.join("Movie.nfo");
+    let poster_link = gc_show.join("poster.jpg");
+    symlink(&external, &nfo_link).unwrap();
+    symlink(&external, &poster_link).unwrap();
+    let removed = gc_after_strm_deleted(&root, &strm, true, false, false).unwrap();
+    assert!(removed.contains(&nfo_link));
+    assert!(removed.contains(&poster_link));
+    assert!(std::fs::symlink_metadata(&nfo_link).is_err());
+    assert!(std::fs::symlink_metadata(&poster_link).is_err());
     assert!(external_file.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn smart_delete_disables_fastpath_on_walk_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("strm_root");
+    let target = root.join("ShowWithLockedSubdir");
+    let locked_dir = target.join("locked");
+    std::fs::create_dir_all(&locked_dir).unwrap();
+    let strm = target.join("ep1.strm");
+    let precious = locked_dir.join("precious.mkv");
+    std::fs::write(&strm, b"http://example/ep1").unwrap();
+    std::fs::write(&precious, b"unmanaged").unwrap();
+
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = std::fs::read_dir(&locked_dir).is_err();
+    if !unreadable {
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    let managed: HashSet<String> = [".nfo".to_string()].into_iter().collect();
+    let res = smart_delete_local_folder_subtree(&root, &target, &managed, true, true, false);
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let res = res.unwrap();
+    assert!(!res.used_direct_fastpath);
+    assert!(!strm.exists());
+    assert!(precious.exists());
 }
