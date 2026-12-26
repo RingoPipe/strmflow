@@ -57,7 +57,8 @@ function SystemSettingsPanelContent({ config }: { config: AppConfig }) {
                 onClick={handleSave}
                 className={btnPrimaryCls}
               >
-                <Save className="h-3.5 w-3.5" /> {saving ? '保存中...' : '保存当前设置'}
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />{' '}
+                {saving ? '保存中...' : '保存当前设置'}
               </button>
             ) : undefined
           }

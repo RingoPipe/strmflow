@@ -11,6 +11,10 @@ interface SystemUpdateSettingsFormProps {
   onPatchUpdate: (patch: Partial<UpdateConfig>) => void;
 }
 
+function isUpdateChannel(value: string): value is UpdateConfig['channel'] {
+  return value === 'auto' || value === 'stable' || value === 'dev';
+}
+
 export function SystemUpdateSettingsForm({
   updateCfg,
   restarting,
@@ -30,7 +34,11 @@ export function SystemUpdateSettingsForm({
         <FieldSelect
           value={updateCfg.channel}
           disabled={restarting}
-          onChange={(e) => onPatchUpdate({ channel: e.target.value as UpdateConfig['channel'] })}
+          onChange={(e) => {
+            if (isUpdateChannel(e.target.value)) {
+              onPatchUpdate({ channel: e.target.value });
+            }
+          }}
           className={selectCls}
         >
           <option value="auto">跟随当前部署通道（推荐）</option>

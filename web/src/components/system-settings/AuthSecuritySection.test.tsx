@@ -206,4 +206,54 @@ describe('AuthSecuritySection', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('shows nighttime active badge when OS prefers dark scheme and defaults undefined restrict_to_domain to false', async () => {
+    const user = userEvent.setup();
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: query === '(prefers-color-scheme: dark)',
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }),
+    });
+
+    try {
+      const draft = makeConfig({
+        server: {
+          ...makeConfig().server,
+          restrict_to_domain: undefined as unknown as boolean,
+        },
+      });
+      render(<AuthSecuritySection draft={draft} onChange={vi.fn()} />);
+
+      const themeFieldset = screen.getByRole('group', { name: '界面主题配色' });
+      expect(within(themeFieldset).getByText('当前系统：夜间')).toBeInTheDocument();
+
+      const dayGroup = within(themeFieldset).getByRole('group', { name: '日间预设' });
+      const nightGroup = within(themeFieldset).getByRole('group', { name: '夜间预设' });
+      expect(within(dayGroup).queryByText('当前生效')).not.toBeInTheDocument();
+      expect(within(nightGroup).getByText('当前生效')).toBeInTheDocument();
+
+      const graphiteRadio = within(nightGroup).getByRole('radio', { name: '石墨暗' });
+      await user.click(graphiteRadio);
+      expect(document.documentElement.getAttribute('data-theme')).toBe('soft-graphite');
+
+      const switches = screen.getAllByRole('switch');
+      expect(switches[1]).toHaveAttribute('aria-checked', 'false');
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });

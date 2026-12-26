@@ -7,6 +7,14 @@ interface SyncDefaultsSectionProps {
   onPatchDefs: (patch: Partial<StrmDefaultsConfig>) => void;
 }
 
+function isStrmMode(value: string): value is StrmMode {
+  return value === 'cloud' || value === 'local';
+}
+
+function isCloudLinkType(value: string): value is CloudLinkType {
+  return value === 'cd2' || value === 'alist' || value === 'fastemby_redia' || value === 'custom';
+}
+
 export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionProps) {
   return (
     <div className="max-w-2xl space-y-1">
@@ -20,7 +28,11 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
       <FormRow label="默认 STRM 模式">
         <FieldSelect
           value={defs.default_strm_mode}
-          onChange={(e) => onPatchDefs({ default_strm_mode: e.target.value as StrmMode })}
+          onChange={(e) => {
+            if (isStrmMode(e.target.value)) {
+              onPatchDefs({ default_strm_mode: e.target.value });
+            }
+          }}
           className={selectCls}
         >
           <option value="cloud">远程直链 URL</option>
@@ -30,9 +42,11 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
       <FormRow label="默认直链协议">
         <FieldSelect
           value={defs.default_cloud_link_type}
-          onChange={(e) =>
-            onPatchDefs({ default_cloud_link_type: e.target.value as CloudLinkType })
-          }
+          onChange={(e) => {
+            if (isCloudLinkType(e.target.value)) {
+              onPatchDefs({ default_cloud_link_type: e.target.value });
+            }
+          }}
           className={selectCls}
         >
           <option value="cd2">CloudDrive2</option>
@@ -178,7 +192,7 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
           <button
             type="button"
             onClick={() => onPatchDefs({ tmdb_api_key: '', clear_tmdb_api_key: true })}
-            className="rounded-lg border border-border-default bg-surface-card px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-surface-hover"
+            className="rounded-lg border border-border-default bg-surface-card px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-surface-subtle"
           >
             清空 Key
           </button>

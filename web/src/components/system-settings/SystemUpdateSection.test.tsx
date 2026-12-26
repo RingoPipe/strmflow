@@ -787,4 +787,24 @@ describe('SystemUpdateSection', () => {
       });
     }
   });
+
+  it('patches draft.update via onChange even when draft.update starts undefined', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, 'getUpdateStatus').mockResolvedValue(makeSnapshot());
+    const onChange = vi.fn();
+    const draft = makeConfig({ update: undefined });
+
+    render(<SystemUpdateSection draft={draft} onChange={onChange} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/当前版本 v0\.3\.3/)).toBeInTheDocument();
+    });
+
+    await user.selectOptions(screen.getByLabelText('更新通道'), 'dev');
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({ channel: 'dev' }),
+      })
+    );
+  });
 });

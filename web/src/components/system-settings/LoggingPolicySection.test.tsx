@@ -87,4 +87,30 @@ describe('LoggingPolicySection', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('notifies error toast when clearing log files fails', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'POST /api/logs/clear-files': () =>
+        new Response(JSON.stringify({ error: '权限不足' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <LoggingPolicySection draft={makeConfig()} onChange={() => {}} />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /立即清理日志文件/ }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: expect.stringContaining('权限不足') })
+      );
+    });
+  });
 });

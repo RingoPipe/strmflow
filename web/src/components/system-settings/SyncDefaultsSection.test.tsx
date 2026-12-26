@@ -76,4 +76,77 @@ describe('SyncDefaultsSection', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('handles metadata size limits, switches, TTL clamping on blur, and TMDB key editing/clearing', async () => {
+    const user = userEvent.setup();
+    let latest: StrmDefaultsConfig = {
+      ...DEFAULT_STRM_DEFS,
+      default_max_meta_size_mb: undefined,
+      default_oversized_meta_approval_enabled: undefined,
+      default_circuit_breaker_enabled: undefined,
+      auto_migrate_cross_task_moves: undefined,
+      cross_task_move_conflict_policy: undefined,
+      cross_drive_stash_ttl_minutes: undefined,
+      tmdb_api_key: undefined,
+      tmdb_use_google_proxy: undefined,
+      enable_bangumi_fallback: undefined,
+    };
+
+    function Harness() {
+      const [defs, setDefs] = useState<StrmDefaultsConfig>(latest);
+      latest = defs;
+      return (
+        <SyncDefaultsSection
+          defs={defs}
+          onPatchDefs={(patch) => setDefs((prev) => ({ ...prev, ...patch }))}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    const maxMetaInput = screen.getByLabelText('默认元数据上限 (MB)');
+    expect(maxMetaInput).toHaveValue(100);
+    await user.clear(maxMetaInput);
+    expect(latest.default_max_meta_size_mb).toBe(0);
+    await user.type(maxMetaInput, '250');
+    expect(latest.default_max_meta_size_mb).toBe(250);
+
+    // Toggle all 5 switches (oversized meta approval, circuit breaker, auto migrate, TMDB proxy, Bangumi)
+    const switches = screen.getAllByRole('switch');
+    expect(switches).toHaveLength(5);
+    for (const sw of switches) {
+      expect(sw).toHaveAttribute('aria-checked', 'true');
+      await user.click(sw);
+    }
+    expect(latest).toMatchObject({
+      default_oversized_meta_approval_enabled: false,
+      default_circuit_breaker_enabled: false,
+      auto_migrate_cross_task_moves: false,
+      tmdb_use_google_proxy: false,
+      enable_bangumi_fallback: false,
+    });
+
+    // TTL clamps upper bound to 120 and resets < 1 back to 15 on blur
+    const ttlInput = screen.getByLabelText('跨盘暂存保留时长 (分钟)');
+    expect(ttlInput).toHaveValue(15);
+    await user.clear(ttlInput);
+    expect(latest.cross_drive_stash_ttl_minutes).toBe(0);
+    await user.tab();
+    expect(latest.cross_drive_stash_ttl_minutes).toBe(15);
+
+    await user.clear(ttlInput);
+    await user.type(ttlInput, '500');
+    expect(latest.cross_drive_stash_ttl_minutes).toBe(120);
+
+    // TMDB API Key typing and clearing
+    const tmdbInput = screen.getByLabelText('全局 TMDB API Key');
+    await user.type(tmdbInput, 'tmdb-secret-key');
+    expect(latest.tmdb_api_key).toBe('tmdb-secret-key');
+    expect(latest.clear_tmdb_api_key).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: '清空 Key' }));
+    expect(latest.tmdb_api_key).toBe('');
+    expect(latest.clear_tmdb_api_key).toBe(true);
+  });
 });

@@ -15,6 +15,10 @@ import {
 } from './systemSettingsHelpers';
 import { DEFAULT_STRM_DEFS, SETTINGS_SECTIONS, type SettingsSection } from './systemSettingsTypes';
 
+function isSettingsSection(value: unknown): value is SettingsSection {
+  return typeof value === 'string' && SETTINGS_SECTIONS.some((s) => s.key === value);
+}
+
 export function useSystemSettingsPanel(config: AppConfig) {
   const [sec, setSec] = useState<SettingsSection>('auth');
   const [allowlistText, setAllowlistText] = useState<string>(() =>
@@ -43,9 +47,9 @@ export function useSystemSettingsPanel(config: AppConfig) {
 
   useEffect(() => {
     const handler = (ev: Event) => {
-      const detail = (ev as CustomEvent<SettingsSection>).detail;
-      if (SETTINGS_SECTIONS.some((s) => s.key === detail)) {
-        setSec(detail);
+      if (!(ev instanceof CustomEvent)) return;
+      if (isSettingsSection(ev.detail)) {
+        setSec(ev.detail);
       }
     };
     window.addEventListener('strmflow:open-settings-section', handler);

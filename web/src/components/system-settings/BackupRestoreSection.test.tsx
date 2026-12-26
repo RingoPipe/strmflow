@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -125,5 +125,28 @@ describe('BackupRestoreSection', () => {
         expect.objectContaining({ type: 'error', text: '校验失败' })
       );
     });
+
+    // Non-object JSON payload is rejected before calling onRestoreConfig
+    const arrayFile = new File(['[1, 2, 3]'], 'array.json', { type: 'application/json' });
+    await user.upload(fileInput, arrayFile);
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '配置文件必须是有效的 JSON 对象' })
+      );
+    });
+    expect(onRestoreConfig).toHaveBeenCalledTimes(2);
+
+    // Empty file list change is a no-op
+    fireEvent.change(fileInput, { target: { files: [] } });
+    expect(onRestoreConfig).toHaveBeenCalledTimes(2);
+
+    // Clicking the visible restore button triggers the hidden file input
+    const inputClickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
+    try {
+      await user.click(screen.getByRole('button', { name: /选择 JSON 文件恢复/ }));
+      expect(inputClickSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      inputClickSpy.mockRestore();
+    }
   });
 });

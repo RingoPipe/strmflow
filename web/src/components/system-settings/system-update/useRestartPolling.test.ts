@@ -120,4 +120,77 @@ describe('useRestartPolling', () => {
       })
     );
   });
+
+  it('retries when /readyz is not ok after offline 503 and reloads once /readyz recovers', async () => {
+    vi.useFakeTimers();
+
+    const reloadSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    });
+
+    try {
+      let healthzCalls = 0;
+      let readyzCalls = 0;
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+        const url = String(input);
+        if (url === '/healthz') {
+          healthzCalls += 1;
+          if (healthzCalls === 1) {
+            return Promise.resolve(new Response('', { status: 503 }));
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify({ status: 'ok' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (url === '/readyz') {
+          readyzCalls += 1;
+          return Promise.resolve(new Response('', { status: readyzCalls === 1 ? 503 : 200 }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      });
+
+      const { result } = renderHook(() => useRestartPolling());
+      act(() => {
+        result.current.startRestartPolling(null);
+      });
+
+      // Poll 1: /healthz 503 sets sawOffline
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      // Poll 2: /healthz 200 without boot_id checks /readyz -> 503 (keeps polling)
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(readyzCalls).toBe(1);
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      // Poll 3: /healthz 200 checks /readyz -> 200 (reloads)
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(readyzCalls).toBe(2);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
 });

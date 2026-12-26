@@ -4,6 +4,7 @@ import { logsApi } from '../../api/logs';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { btnDangerCls, inputCls, selectCls } from '../ui/styles';
 import { notify } from '../../stores/toastStore';
+import { getErrorMessage } from '../../utils/error';
 import { useConfirm } from '../ui/confirmContext';
 
 interface LoggingPolicySectionProps {
@@ -131,12 +132,16 @@ export function LoggingPolicySection({ draft, onChange }: LoggingPolicySectionPr
             ) {
               return;
             }
-            const res = await logsApi.clearFileLogs();
-            notify('info', `已删除 ${res.removed_files} 个日志文件`);
+            try {
+              const res = await logsApi.clearFileLogs();
+              notify('info', `已删除 ${res.removed_files} 个日志文件`);
+            } catch (err: unknown) {
+              notify('error', getErrorMessage(err));
+            }
           }}
           className={btnDangerCls}
         >
-          <Trash2 className="h-3.5 w-3.5" /> 立即清理日志文件
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> 立即清理日志文件
         </button>
       </FormRow>
     </div>

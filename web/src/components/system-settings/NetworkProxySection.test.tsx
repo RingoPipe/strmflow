@@ -67,4 +67,21 @@ describe('NetworkProxySection', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('defaults undefined list_delay_ms to 250', () => {
+    const draft = makeConfig({
+      google: { ...makeConfig().google, list_delay_ms: undefined as unknown as number },
+    });
+
+    render(
+      <NetworkProxySection
+        draft={draft}
+        allowlistText=""
+        onAllowlistTextChange={vi.fn()}
+        onChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText('分页请求延迟 (ms)')).toHaveValue(250);
+  });
 });

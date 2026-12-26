@@ -3,18 +3,20 @@ import { makeConfig } from '../../test/fixtures';
 import {
   buildConfigBackupFilename,
   buildGdWebhookCallbackUrl,
+  buildStandardOAuthRedirectUri,
   computeSectionDirty,
   formatOutboundAllowlist,
   normalizeSystemConfig,
   parseOutboundAllowlist,
 } from './systemSettingsHelpers';
-import { DEFAULT_STRM_DEFS } from './systemSettingsTypes';
+import { DEFAULT_STRM_DEFS, DEFAULT_UPDATE_CONFIG } from './systemSettingsTypes';
 
 describe('systemSettingsHelpers', () => {
-  it('merges missing strm_defaults fields with DEFAULT_STRM_DEFS', () => {
-    const cfg = makeConfig({ strm_defaults: undefined });
+  it('merges missing strm_defaults and update fields with defaults', () => {
+    const cfg = makeConfig({ strm_defaults: undefined, update: undefined });
     const normalized = normalizeSystemConfig(cfg);
     expect(normalized.strm_defaults).toEqual(DEFAULT_STRM_DEFS);
+    expect(normalized.update).toEqual(DEFAULT_UPDATE_CONFIG);
 
     const partial = makeConfig({
       strm_defaults: {
@@ -47,10 +49,23 @@ describe('systemSettingsHelpers', () => {
     );
   });
 
+  it('builds standard OAuth redirect URIs with publicUrl, origin, and default fallbacks', () => {
+    expect(buildStandardOAuthRedirectUri('https://strm.example.com///', 'http://localhost')).toBe(
+      'https://strm.example.com/api/oauth/callback'
+    );
+    expect(buildStandardOAuthRedirectUri('   ', 'https://panel.local///')).toBe(
+      'https://panel.local/api/oauth/callback'
+    );
+    expect(buildStandardOAuthRedirectUri(undefined, undefined)).toBe(
+      'http://127.0.0.1:8686/api/oauth/callback'
+    );
+  });
+
   it('builds ISO date backup filenames', () => {
     expect(buildConfigBackupFilename(new Date('2026-04-15T18:30:00Z'))).toBe(
       'strmflow-config-2026-04-15.json'
     );
+    expect(buildConfigBackupFilename()).toMatch(/^strmflow-config-\d{4}-\d{2}-\d{2}\.json$/);
   });
 
   it('computes per-section dirty flags independently and keeps backup always clean', () => {
@@ -152,6 +167,31 @@ describe('systemSettingsHelpers', () => {
       defaults: false,
       logging: false,
       update: true,
+      backup: false,
+    });
+  });
+
+  it('treats missing optional server, strm_defaults, and update fields consistently when computing dirty flags', () => {
+    const rawConfig = makeConfig({
+      strm_defaults: undefined,
+      update: undefined,
+      server: {
+        ...makeConfig().server,
+        restrict_to_domain: undefined as unknown as boolean,
+        outbound_allowlist: undefined,
+        oauth_redirect_uri: undefined,
+        rclone_wait_seconds: undefined as unknown as number,
+      },
+    });
+    const rawDraft = structuredClone(rawConfig);
+
+    expect(computeSectionDirty(rawConfig, rawDraft)).toEqual({
+      auth: false,
+      network: false,
+      webhook: false,
+      defaults: false,
+      logging: false,
+      update: false,
       backup: false,
     });
   });

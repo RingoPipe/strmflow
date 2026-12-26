@@ -12,9 +12,9 @@ export function SystemUpdateReleasePanel({ latest }: SystemUpdateReleasePanelPro
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5 font-medium text-ink-primary">
           {latest.has_update ? (
-            <ArrowUpCircle className="h-3.5 w-3.5 text-ink-primary" />
+            <ArrowUpCircle aria-hidden="true" className="h-3.5 w-3.5 text-ink-primary" />
           ) : (
-            <CheckCircle2 className="h-3.5 w-3.5 text-ink-success" />
+            <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 text-ink-success" />
           )}
           <span>
             {latest.has_update
@@ -29,7 +29,7 @@ export function SystemUpdateReleasePanel({ latest }: SystemUpdateReleasePanelPro
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:underline"
           >
-            查看发布页 <ExternalLink className="h-3 w-3" />
+            查看发布页 <ExternalLink aria-hidden="true" className="h-3 w-3" />
           </a>
         )}
       </div>

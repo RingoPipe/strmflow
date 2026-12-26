@@ -13,6 +13,7 @@ describe('release-notes-markdown parsers', () => {
     expect(parseInlineLink('[Empty](http://)', 0)).toBeNull();
     expect(parseInlineLink('[Space](https://example.com/a b)', 0)).toBeNull();
     expect(parseInlineLink('[Unclosed](https://example.com/a', 0)).toBeNull();
+    expect(parseInlineLink('[Nested [tag](https://example.com)', 0)).toBeNull();
   });
 
   it('tokenizes mixed inline code, bold, links, and plain text', () => {
@@ -26,6 +27,9 @@ describe('release-notes-markdown parsers', () => {
       { type: 'text', value: ' and ' },
       { type: 'link', label: 'site', href: 'https://example.com' },
       { type: 'text', value: ' now' },
+    ]);
+    expect(parseInlineTokens('Unclosed `code and **bold')).toEqual([
+      { type: 'text', value: 'Unclosed `code and **bold' },
     ]);
   });
 

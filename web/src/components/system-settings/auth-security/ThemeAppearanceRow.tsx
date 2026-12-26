@@ -1,11 +1,10 @@
 import { Monitor, Moon, Sun } from 'lucide-react';
 import {
   DARK_THEME_PRESETS,
+  isDarkTheme,
   LIGHT_THEME_PRESETS,
   THEME_PRESETS,
   useTheme,
-  type DarkThemeId,
-  type LightThemeId,
   type ThemeMode,
 } from '../../../hooks/useTheme';
 import { FormRow } from '../../ui/FormControls';
@@ -74,7 +73,11 @@ export function ThemeAppearanceRow() {
                     preset={preset}
                     name="system_theme_light_preset"
                     selected={lightTheme === preset.id}
-                    onSelect={() => setLightTheme(preset.id as LightThemeId)}
+                    onSelect={() => {
+                      if (!isDarkTheme(preset.id)) {
+                        setLightTheme(preset.id);
+                      }
+                    }}
                   />
                 ))}
               </div>
@@ -100,7 +103,11 @@ export function ThemeAppearanceRow() {
                     preset={preset}
                     name="system_theme_dark_preset"
                     selected={darkTheme === preset.id}
-                    onSelect={() => setDarkTheme(preset.id as DarkThemeId)}
+                    onSelect={() => {
+                      if (isDarkTheme(preset.id)) {
+                        setDarkTheme(preset.id);
+                      }
+                    }}
                   />
                 ))}
               </div>
