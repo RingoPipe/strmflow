@@ -30,8 +30,6 @@ export function PathRulesEditor({
         const validation = validations[idx] ?? {};
         const fromErrId = validation.fromError ? `${idPrefix}-from-err-${idx}` : undefined;
         const toErrId = validation.toError ? `${idPrefix}-to-err-${idx}` : undefined;
-        const rowError = validation.fromError || validation.toError;
-        const rowErrorId = fromErrId ?? toErrId;
 
         return (
           <div key={idx} className="space-y-1">
@@ -84,9 +82,14 @@ export function PathRulesEditor({
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
-            {rowError && (
-              <p id={rowErrorId} role="alert" className="text-[11px] text-ink-danger leading-snug">
-                {rowError}
+            {validation.fromError && (
+              <p id={fromErrId} role="alert" className="text-[11px] text-ink-danger leading-snug">
+                {validation.fromError}
+              </p>
+            )}
+            {validation.toError && (
+              <p id={toErrId} role="alert" className="text-[11px] text-ink-danger leading-snug">
+                {validation.toError}
               </p>
             )}
           </div>

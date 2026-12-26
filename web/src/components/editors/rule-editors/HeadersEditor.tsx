@@ -19,42 +19,65 @@ const validInputCls = `${inputCls} font-mono lg:text-xs`;
 
 export function HeadersEditor({ headers, onChange }: HeadersEditorProps) {
   const idPrefix = useId();
-  const [collisionError, setCollisionError] = useState<{ key: string; message: string } | null>(
-    null
+  const [draftState, setDraftState] = useState<{
+    sourceHeaders: Record<string, string> | undefined;
+    drafts: Record<number, string>;
+  }>({ sourceHeaders: headers, drafts: {} });
+
+  const activeDrafts = useMemo(
+    () => (draftState.sourceHeaders === headers ? draftState.drafts : {}),
+    [draftState, headers]
   );
+
   const entries = useMemo(() => Object.entries(headers ?? {}), [headers]);
   const validations = useMemo(() => validateHeaderEntries(entries), [entries]);
+
+  const clearDraft = (index: number) => {
+    if (!Object.prototype.hasOwnProperty.call(activeDrafts, index)) return;
+    const nextDrafts = { ...activeDrafts };
+    delete nextDrafts[index];
+    setDraftState({ sourceHeaders: headers, drafts: nextDrafts });
+  };
 
   return (
     <div className="space-y-1.5">
       {entries.map(([k, v], i) => {
         const validation = validations[i] ?? {};
-        const keyError =
-          (collisionError && collisionError.key === k ? collisionError.message : undefined) ??
-          validation.keyError;
+        const hasDraft = Object.prototype.hasOwnProperty.call(activeDrafts, i);
+        const displayedKey = hasDraft ? activeDrafts[i] : k;
+        const collisionMessage = hasDraft
+          ? displayedKey.trim()
+            ? `请求头名称 "${displayedKey}" 已存在，无法重复命名`
+            : '请求头名称不能为空'
+          : undefined;
+        const keyError = collisionMessage ?? validation.keyError;
         const valueError = validation.valueError;
         const keyErrId = keyError ? `${idPrefix}-key-err-${i}` : undefined;
         const valErrId = valueError ? `${idPrefix}-val-err-${i}` : undefined;
-        const rowError = keyError || valueError;
-        const rowErrorId = keyErrId ?? valErrId;
 
         return (
           <div key={i} className="space-y-1">
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.5fr_auto] gap-1.5 items-center max-sm:rounded-lg max-sm:border max-sm:border-border-subtle max-sm:bg-surface-subtle/40 max-sm:p-2">
               <input
-                value={k}
+                value={displayedKey}
                 onChange={(e) => {
-                  const res = tryRenameHeaderKey(headers, k, e.target.value, v);
+                  const nextKey = e.target.value;
+                  if (nextKey === k) {
+                    clearDraft(i);
+                    return;
+                  }
+                  const res = tryRenameHeaderKey(headers, k, nextKey, v);
                   if (res.collision) {
-                    setCollisionError({
-                      key: k,
-                      message: `请求头名称 "${e.target.value}" 已存在，无法重复命名`,
+                    setDraftState({
+                      sourceHeaders: headers,
+                      drafts: { ...activeDrafts, [i]: nextKey },
                     });
                     return;
                   }
-                  setCollisionError(null);
+                  clearDraft(i);
                   onChange(res.headers);
                 }}
+                onBlur={() => clearDraft(i)}
                 placeholder="Header 名称"
                 aria-label={`Header 名称 ${i + 1}`}
                 aria-invalid={keyError ? true : undefined}
@@ -64,7 +87,6 @@ export function HeadersEditor({ headers, onChange }: HeadersEditorProps) {
               <input
                 value={v ?? ''}
                 onChange={(e) => {
-                  setCollisionError(null);
                   onChange(setHeaderValue(headers, k, e.target.value));
                 }}
                 placeholder="Header 值"
@@ -78,7 +100,6 @@ export function HeadersEditor({ headers, onChange }: HeadersEditorProps) {
                 aria-label={`删除第 ${i + 1} 条请求头`}
                 title="删除请求头"
                 onClick={() => {
-                  setCollisionError(null);
                   onChange(removeHeaderEntry(headers, k));
                 }}
                 className={`${btnDangerCls} max-sm:justify-self-end`}
@@ -86,9 +107,14 @@ export function HeadersEditor({ headers, onChange }: HeadersEditorProps) {
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
-            {rowError && (
-              <p id={rowErrorId} role="alert" className="text-[11px] text-ink-danger leading-snug">
-                {rowError}
+            {keyError && (
+              <p id={keyErrId} role="alert" className="text-[11px] text-ink-danger leading-snug">
+                {keyError}
+              </p>
+            )}
+            {valueError && (
+              <p id={valErrId} role="alert" className="text-[11px] text-ink-danger leading-snug">
+                {valueError}
               </p>
             )}
           </div>
@@ -97,7 +123,6 @@ export function HeadersEditor({ headers, onChange }: HeadersEditorProps) {
       <button
         type="button"
         onClick={() => {
-          setCollisionError(null);
           onChange(addHeaderEntry(headers));
         }}
         className={btnSecondaryCls}

@@ -379,36 +379,45 @@ describe('HeadersEditor', () => {
     expect(onChange).toHaveBeenLastCalledWith({ 'X-Header-1': '' });
   });
 
-  it('blocks duplicate key renames without data loss and announces invalid header names/values', async () => {
+  it('blocks duplicate key renames without data loss and announces both key and value errors with valid aria-describedby', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
 
     const { container, rerender } = render(
       <HeadersEditor
-        headers={{ Authorization: 'Bearer 1', 'X-Custom': 'v1' }}
+        headers={{ Authorization: 'Bearer 1', Authorizatio: 'v1' }}
         onChange={onChange}
       />
     );
 
-    // Attempt to rename X-Custom to exact existing key Authorization
+    // Attempt to rename Authorizatio -> Authorization (collides with row 1)
     const key2 = screen.getByLabelText('Header 名称 2');
-    await user.clear(key2);
-    // Re-render with original props simulating controlled parent; directly fire colliding rename
+    await user.type(key2, 'n');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(key2).toHaveValue('Authorization');
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('已存在');
+    expect(key2).toHaveAttribute('aria-invalid', 'true');
+    expect(key2).toHaveAttribute('aria-describedby', alert.id);
+
+    // Blurring clears the local draft and collision error, reverting to committed key
+    await user.tab();
+    expect(key2).toHaveValue('Authorizatio');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // External headers prop replacement (e.g., discard via UnsavedChangesBar) clears draft/error
+    await user.type(key2, 'n');
+    expect(screen.getByRole('alert')).toHaveTextContent('已存在');
     rerender(
       <HeadersEditor
         headers={{ Authorization: 'Bearer 1', Authorizatio: 'v1' }}
         onChange={onChange}
       />
     );
-    onChange.mockClear();
-    await user.type(screen.getByLabelText('Header 名称 2'), 'n');
-    expect(onChange).not.toHaveBeenCalled();
-    const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('已存在');
-    expect(screen.getByLabelText('Header 名称 2')).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByLabelText('Header 名称 2')).toHaveAttribute('aria-describedby', alert.id);
+    expect(screen.getByLabelText('Header 名称 2')).toHaveValue('Authorizatio');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
-    // Case-insensitive duplicate, illegal token characters, and CRLF value
+    // Case-insensitive duplicate, illegal token characters, and CRLF value on the same row
     rerender(
       <HeadersEditor
         headers={{
@@ -422,17 +431,71 @@ describe('HeadersEditor', () => {
     const alerts = screen.getAllByRole('alert');
     expect(alerts.some((el) => el.textContent?.includes('存在重复的请求头名称'))).toBe(true);
     expect(alerts.some((el) => el.textContent?.includes('请求头名称包含非法字符'))).toBe(true);
-    expect(screen.getByLabelText('Header 值 3')).toHaveAttribute('aria-invalid', 'true');
+    expect(alerts.some((el) => el.textContent?.includes('请求头值不能包含换行符'))).toBe(true);
+
+    const badKeyInput = screen.getByLabelText('Header 名称 3');
+    const badValInput = screen.getByLabelText('Header 值 3');
+    const keyErrId = badKeyInput.getAttribute('aria-describedby');
+    const valErrId = badValInput.getAttribute('aria-describedby');
+    expect(keyErrId).toBeTruthy();
+    expect(valErrId).toBeTruthy();
+    expect(keyErrId).not.toBe(valErrId);
+    expect(document.getElementById(keyErrId!)).toHaveTextContent('请求头名称包含非法字符');
+    expect(document.getElementById(valErrId!)).toHaveTextContent('请求头值不能包含换行符');
+    expect(badKeyInput).toHaveAttribute('aria-invalid', 'true');
+    expect(badValInput).toHaveAttribute('aria-invalid', 'true');
 
     const axeResults = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('allows backspacing through colliding header keys and clearing a second key when empty key exists', async () => {
+    const user = userEvent.setup();
+
+    function ControlledHarness({ initial }: { initial: Record<string, string> }) {
+      const [headers, setHeaders] = useState<Record<string, string>>(initial);
+      return <HeadersEditor headers={headers} onChange={setHeaders} />;
+    }
+
+    const { unmount } = render(
+      <ControlledHarness
+        initial={{ Authorization: 'Bearer 1', 'Authorization-Backup': 'Bearer 2' }}
+      />
+    );
+
+    // Backspacing "Authorization-Backup" through "Authorization" down to "Auth" must not get stuck
+    const key2 = screen.getByLabelText('Header 名称 2');
+    await user.click(key2);
+    await user.keyboard('{Backspace}'.repeat(7)); // -> "Authorization" (collides)
+    expect(key2).toHaveValue('Authorization');
+    expect(screen.getByRole('alert')).toHaveTextContent('已存在');
+    expect(screen.getByLabelText('Header 值 1')).toHaveValue('Bearer 1');
+
+    // Continuing to backspace resolves the collision and commits the shorter key
+    await user.keyboard('{Backspace}'.repeat(9)); // -> "Auth"
+    expect(key2).toHaveValue('Auth');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Header 值 2')).toHaveValue('Bearer 2');
+
+    unmount();
+
+    // Clearing a second header key when another key is "" must not freeze
+    render(<ControlledHarness initial={{ '': 'v1', 'X-Temp': 'v2' }} />);
+    const secondKey = screen.getByLabelText('Header 名称 2');
+    await user.clear(secondKey);
+    expect(secondKey).toHaveValue('');
+    expect(secondKey).toHaveAttribute('aria-invalid', 'true');
+
+    await user.type(secondKey, 'X-New');
+    expect(secondKey).toHaveValue('X-New');
+    expect(secondKey).not.toHaveAttribute('aria-invalid');
+  });
 });
 
 describe('RuleEditors boundary validation and tester keyboard/abort hardening', () => {
-  it('announces invalid/duplicate PathRules with aria-invalid and handles nullish rules safely', async () => {
+  it('announces invalid/duplicate PathRules including toError and dual-error rows without dangling aria-describedby', async () => {
     const onChange = vi.fn();
     const { container, rerender } = render(
       <PathRulesEditor rules={null as unknown as PathRule[]} onChange={onChange} />
@@ -444,20 +507,37 @@ describe('RuleEditors boundary validation and tester keyboard/abort hardening', 
         rules={[
           { from_prefix: '/gd/movies', to_prefix: '/mnt/movies' },
           { from_prefix: '/gd/movies', to_prefix: '/mnt/dup' },
-          { from_prefix: '   ', to_prefix: '/mnt/empty' },
+          { from_prefix: '/gd/ok', to_prefix: '   ' },
+          { from_prefix: '   ', to_prefix: '   ' },
         ]}
         onChange={onChange}
       />
     );
 
     const dupInput = screen.getByLabelText('源路径前缀 2');
-    const blankInput = screen.getByLabelText('源路径前缀 3');
+    const toOnlyInput = screen.getByLabelText('目标路径前缀 3');
+    const dualFromInput = screen.getByLabelText('源路径前缀 4');
+    const dualToInput = screen.getByLabelText('目标路径前缀 4');
+
     expect(dupInput).toHaveAttribute('aria-invalid', 'true');
-    expect(blankInput).toHaveAttribute('aria-invalid', 'true');
+    expect(toOnlyInput).toHaveAttribute('aria-invalid', 'true');
+    expect(dualFromInput).toHaveAttribute('aria-invalid', 'true');
+    expect(dualToInput).toHaveAttribute('aria-invalid', 'true');
+
+    const toOnlyErrId = toOnlyInput.getAttribute('aria-describedby');
+    const dualFromErrId = dualFromInput.getAttribute('aria-describedby');
+    const dualToErrId = dualToInput.getAttribute('aria-describedby');
+    expect(toOnlyErrId).toBeTruthy();
+    expect(dualFromErrId).toBeTruthy();
+    expect(dualToErrId).toBeTruthy();
+    expect(dualFromErrId).not.toBe(dualToErrId);
+
+    expect(document.getElementById(toOnlyErrId!)).toHaveTextContent('目标路径前缀不能为空白字符');
+    expect(document.getElementById(dualFromErrId!)).toHaveTextContent('源路径前缀不能为空');
+    expect(document.getElementById(dualToErrId!)).toHaveTextContent('目标路径前缀不能为空白字符');
+
     const alerts = screen.getAllByRole('alert');
-    expect(alerts).toHaveLength(2);
-    expect(alerts[0]).toHaveTextContent('存在重复的源路径前缀');
-    expect(alerts[1]).toHaveTextContent('源路径前缀不能为空');
+    expect(alerts).toHaveLength(4);
 
     const axeResults = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
