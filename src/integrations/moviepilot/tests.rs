@@ -640,12 +640,21 @@ fn test_moviepilot_cache_ttl_eviction_and_lock_pruning() {
         base_url: "http://127.0.0.1:3000".into(),
         query_title: "expired".into(),
     };
+    let expired_at = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .unwrap_or_else(|| {
+            let start = Instant::now();
+            while start.elapsed().is_zero() {
+                std::hint::spin_loop();
+            }
+            start
+        });
     dispatcher.moviepilot_recognize_cache.write().insert(
         expired_key.clone(),
         CachedMoviePilotRecognize {
             value: None,
-            cached_at: Instant::now() - Duration::from_secs(120),
-            ttl: Duration::from_secs(60),
+            cached_at: expired_at,
+            ttl: Duration::ZERO,
         },
     );
     assert!(read_cached_moviepilot_recognize(&dispatcher, &expired_key).is_none());
