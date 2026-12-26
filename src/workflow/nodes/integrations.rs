@@ -150,6 +150,8 @@ pub(crate) async fn exec_http_request(
     let method = cfg
         .get("method")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or("POST")
         .to_uppercase();
     let raw_body = cfg.get("body").and_then(|v| v.as_str()).unwrap_or("");
