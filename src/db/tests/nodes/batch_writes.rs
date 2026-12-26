@@ -554,3 +554,191 @@ fn test_upsert_nodes_batch_conflicting_duplicate_ids_and_unicode_special_names()
     );
     assert_fts5_integrity(&bdb);
 }
+
+#[test]
+fn test_commit_incremental_batch_with_side_effects_atomicity_and_rollback() {
+    use crate::db::IncrementalDeleteEvent;
+    use crate::models::{ApprovalBatchKind, PendingApprovalBatch};
+    use chrono::Utc;
+
+    let (_tmp, bdb) = open_blocking_test_db("incremental_side_effects.db");
+    let mut drive = sample_drive("drv_inc_se", "IncSideEffects");
+    drive.start_page_token = "tok_v1".to_string();
+    bdb.upsert_drive(&drive).unwrap();
+    bdb.replace_drive_tree(
+        &drive,
+        &[sample_node(
+            "existing_node",
+            "drv_inc_se",
+            "drv_inc_se",
+            "existing.mkv",
+            false,
+        )],
+    )
+    .unwrap();
+
+    let approval = PendingApprovalBatch {
+        id: "appr_inc_1".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: "task_se".to_string(),
+        task_name: "Task SE".to_string(),
+        created_at: Utc::now(),
+        reason: "delete guard triggered".to_string(),
+        delete_strm_paths: vec!["/strm/existing.strm".to_string()],
+        ..Default::default()
+    };
+    let delete_event = IncrementalDeleteEvent {
+        task_id: "task_se".to_string(),
+        net_deletes: 3,
+        recorded_at: 1_700_000_000,
+        window_secs: 3600,
+    };
+    let side_effects = IncrementalCommitSideEffects {
+        pending_approvals: std::slice::from_ref(&approval),
+        delete_events: std::slice::from_ref(&delete_event),
+    };
+
+    // Inject failure on task_delete_events insert and verify nodes, token, and approval roll back.
+    {
+        let conn = bdb.lock_writer();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_delete_event BEFORE INSERT ON task_delete_events
+             WHEN NEW.task_id = 'task_se'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_side_effect_abort');
+             END;",
+        )
+        .unwrap();
+    }
+    let err = bdb
+        .commit_incremental_batch(
+            "drv_inc_se",
+            &[sample_node(
+                "new_node_rb",
+                "drv_inc_se",
+                "drv_inc_se",
+                "new.mkv",
+                false,
+            )],
+            &[],
+            &["existing_node".to_string()],
+            Some("tok_v2"),
+            &side_effects,
+        )
+        .expect_err("side-effect trigger abort must roll back entire incremental commit");
+    assert!(err.to_string().contains("injected_side_effect_abort"));
+
+    assert!(bdb.get_node("new_node_rb").unwrap().is_none());
+    assert!(bdb.get_node("existing_node").unwrap().is_some());
+    assert!(bdb.get_pending_approval("appr_inc_1").unwrap().is_none());
+    assert_eq!(
+        bdb.get_drive("drv_inc_se")
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_v1"
+    );
+
+    // After removing the failure trigger, all mutations and side effects commit atomically.
+    {
+        let conn = bdb.lock_writer();
+        conn.execute_batch("DROP TRIGGER fail_delete_event;")
+            .unwrap();
+    }
+    bdb.commit_incremental_batch(
+        "drv_inc_se",
+        &[sample_node(
+            "new_node_ok",
+            "drv_inc_se",
+            "drv_inc_se",
+            "new_ok.mkv",
+            false,
+        )],
+        &[],
+        &["existing_node".to_string()],
+        Some("tok_v2"),
+        &side_effects,
+    )
+    .unwrap();
+
+    assert!(bdb.get_node("new_node_ok").unwrap().is_some());
+    assert!(bdb.get_node("existing_node").unwrap().is_none());
+    assert!(bdb.get_pending_approval("appr_inc_1").unwrap().is_some());
+    assert_eq!(
+        bdb.get_drive("drv_inc_se")
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_v2"
+    );
+    let event_count: i64 = bdb
+        .read_conn()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM task_delete_events WHERE task_id = 'task_se'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(event_count, 1);
+    assert_fts5_integrity(&bdb);
+}
+
+#[test]
+fn test_large_batch_upsert_atomic_visibility_under_concurrent_readers() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    let (_tmp, bdb) = open_blocking_test_db("batch_atomic_visibility.db");
+    let drive = sample_drive("drv_vis", "VisDrive");
+    bdb.upsert_drive(&drive).unwrap();
+    bdb.replace_drive_tree(&drive, &[]).unwrap();
+
+    let batch_size = 600usize;
+    let batch: Vec<_> = (0..batch_size)
+        .map(|i| {
+            sample_node(
+                &format!("vis_{:04}", i),
+                "drv_vis",
+                "drv_vis",
+                &format!("Episode_{:04}.mkv", i),
+                false,
+            )
+        })
+        .collect();
+
+    let reader_threads = 4usize;
+    let barrier = Arc::new(Barrier::new(reader_threads + 1));
+    let done = Arc::new(AtomicBool::new(false));
+
+    let mut handles = Vec::with_capacity(reader_threads);
+    for _ in 0..reader_threads {
+        let db_r = bdb.clone();
+        let bar = Arc::clone(&barrier);
+        let done_c = Arc::clone(&done);
+        handles.push(std::thread::spawn(move || {
+            bar.wait();
+            while !done_c.load(Ordering::Acquire) {
+                let count = db_r.browse_children("drv_vis", "drv_vis").unwrap().len();
+                assert!(
+                    count == 0 || count == batch_size,
+                    "reader observed partial batch write: count={}",
+                    count
+                );
+            }
+        }));
+    }
+
+    barrier.wait();
+    bdb.upsert_nodes_batch(&batch).unwrap();
+    done.store(true, Ordering::Release);
+
+    for h in handles {
+        h.join().expect("reader thread must complete cleanly");
+    }
+    assert_eq!(
+        bdb.browse_children("drv_vis", "drv_vis").unwrap().len(),
+        batch_size
+    );
+    assert_fts5_integrity(&bdb);
+}

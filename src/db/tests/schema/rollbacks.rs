@@ -431,3 +431,65 @@ fn test_multi_step_migration_failure_commits_prior_steps_and_rolls_back_failing_
         "step 3 must not execute after step 2 failure"
     );
 }
+
+#[test]
+fn test_end_to_end_migration_v5_to_v6_failure_rolls_back_and_recovers() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("migration_v5_v6_rollback.db");
+
+    // Seed a valid database rolled back to v5, then create a conflicting view named
+    // cross_drive_move_stash so v6 index creation fails mid-migration.
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS cross_drive_move_stash;
+             CREATE VIEW cross_drive_move_stash AS SELECT 1 AS id;
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        assert_eq!(read_user_version(&conn), 5);
+    }
+
+    assert!(
+        Database::open(&db_path).is_err(),
+        "v6 migration must fail when cross_drive_move_stash is a conflicting view"
+    );
+
+    {
+        let raw = Connection::open(&db_path).unwrap();
+        assert_eq!(
+            read_user_version(&raw),
+            5,
+            "failed v6 migration must keep user_version at 5"
+        );
+        let idx_count: i64 = raw
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name LIKE 'idx_move_stash_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            idx_count, 0,
+            "rolled-back v6 migration must leave no partial move-stash indexes"
+        );
+        raw.execute_batch("DROP VIEW cross_drive_move_stash;")
+            .unwrap();
+    }
+
+    // After removing the conflicting view, reopening upgrades cleanly to SCHEMA_VERSION.
+    let recovered = Database::open(&db_path).unwrap().blocking();
+    let conn = recovered.inner.writer.lock();
+    assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+    let idx_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index' AND name LIKE 'idx_move_stash_%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(idx_count, 3);
+}
