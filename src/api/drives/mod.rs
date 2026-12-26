@@ -7,11 +7,101 @@ mod sync;
 mod watch;
 mod webhook;
 
-use super::ApiState;
+use super::{err_resp, ApiState};
 use axum::{
+    http::StatusCode,
     routing::{get, post, put},
-    Router,
+    Json, Router,
 };
+
+pub(super) const MAX_DRIVE_ID_CHARS: usize = 256;
+pub(super) const MAX_DRIVE_NAME_CHARS: usize = 256;
+pub(super) const MAX_DRIVE_REMARK_CHARS: usize = 1000;
+pub(super) const MAX_DRIVE_IDENTIFIER_CHARS: usize = 128;
+pub(super) const MAX_NODE_ID_CHARS: usize = 256;
+pub(super) const MAX_PATH_PREFIX_CHARS: usize = 1024;
+pub(super) const MAX_IMPORT_PATH_CHARS: usize = 4096;
+pub(super) const MAX_PROVIDER_CONFIG_JSON_BYTES: usize = 64 * 1024;
+pub(super) const MAX_PULL_CONCURRENCY: usize = 512;
+pub(super) const MAX_DEDUPE_CONCURRENCY: usize = 64;
+
+pub(super) fn drive_internal_err(
+    e: impl std::fmt::Display,
+) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::error!(error = %e, "Drive API internal error");
+    err_resp(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "内部服务错误，请查看服务端日志",
+    )
+}
+
+pub(super) fn validate_drive_id(raw: &str) -> Result<&str, (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "网盘 ID 不能为空"));
+    }
+    if trimmed.chars().count() > MAX_DRIVE_ID_CHARS
+        || trimmed.chars().any(char::is_control)
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "网盘 ID 格式无效"));
+    }
+    Ok(trimmed)
+}
+
+pub(super) fn validate_optional_identifier<'a>(
+    raw: &'a str,
+    max_chars: usize,
+    label: &str,
+) -> Result<&'a str, (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(trimmed);
+    }
+    if trimmed.chars().count() > max_chars
+        || trimmed.chars().any(char::is_control)
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("{label}格式无效"),
+        ));
+    }
+    Ok(trimmed)
+}
+
+pub(super) fn validate_drive_text<'a>(
+    raw: &'a str,
+    max_chars: usize,
+    reject_newlines: bool,
+    label: &str,
+) -> Result<&'a str, (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > max_chars {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("{label}长度不能超过 {max_chars} 个字符"),
+        ));
+    }
+    let has_disallowed_control = trimmed.chars().any(|c| {
+        if reject_newlines {
+            c.is_control()
+        } else {
+            c.is_control() && c != '\n' && c != '\r' && c != '\t'
+        }
+    });
+    if has_disallowed_control {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("{label}包含非法控制字符"),
+        ));
+    }
+    Ok(trimmed)
+}
 
 pub(super) use watch::stop_cleared_watch_targets;
 pub(super) use webhook::{

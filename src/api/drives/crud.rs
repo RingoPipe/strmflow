@@ -1,9 +1,12 @@
 use super::watch::stop_cleared_watch_targets;
+use super::{
+    drive_internal_err, validate_drive_id, validate_drive_text, validate_optional_identifier,
+    MAX_DRIVE_IDENTIFIER_CHARS, MAX_DRIVE_ID_CHARS, MAX_DRIVE_NAME_CHARS, MAX_DRIVE_REMARK_CHARS,
+    MAX_PROVIDER_CONFIG_JSON_BYTES, MAX_PULL_CONCURRENCY,
+};
 use crate::api::config::target_origin_matches;
 use crate::api::services::drives::{update_drive_remark_service, DriveUpdateInput};
-use crate::api::{
-    bad_request_err, default_true_fn, err_resp, internal_err, service_err, ApiResult, ApiState,
-};
+use crate::api::{bad_request_err, default_true_fn, err_resp, service_err, ApiResult, ApiState};
 use crate::cloud_source::SourceTestResult;
 use crate::db::DriveMetadataUpsert;
 use crate::models::{CloudProviderType, DriveRecord, OpenListSourceConfig};
@@ -58,6 +61,9 @@ pub(super) fn resolve_openlist_config_input(
         return Ok(cfg);
     }
     if let Some(raw) = provider_config_json {
+        if raw.len() > MAX_PROVIDER_CONFIG_JSON_BYTES {
+            return Err("OpenList 配置 JSON 体积超出限制".to_string());
+        }
         let trimmed = raw.trim();
         if !trimmed.is_empty() && trimmed != "{}" {
             return serde_json::from_str::<OpenListSourceConfig>(trimmed)
@@ -67,8 +73,34 @@ pub(super) fn resolve_openlist_config_input(
     Ok(OpenListSourceConfig::default())
 }
 
+fn validate_pull_concurrency_mode(
+    raw: Option<String>,
+) -> Result<Option<String>, (StatusCode, Json<serde_json::Value>)> {
+    match raw {
+        Some(mode) => {
+            let trimmed = mode.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if trimmed.eq_ignore_ascii_case("auto") {
+                Ok(Some("auto".to_string()))
+            } else if trimmed.eq_ignore_ascii_case("manual") {
+                Ok(Some("manual".to_string()))
+            } else {
+                Err(bad_request_err("拉树并发模式仅支持 auto 或 manual"))
+            }
+        }
+        None => Ok(None),
+    }
+}
+
 pub(super) async fn list_drives(State(st): State<ApiState>) -> ApiResult<Vec<DriveRecord>> {
-    let drives = st.coord.db.list_drives().await.map_err(internal_err)?;
+    let drives = st
+        .coord
+        .db
+        .list_drives()
+        .await
+        .map_err(drive_internal_err)?;
     Ok(Json(
         drives.into_iter().map(|d| d.redacted_for_api()).collect(),
     ))
@@ -78,6 +110,17 @@ pub(super) async fn test_drive_source(
     State(st): State<ApiState>,
     Json(req): Json<TestDriveSourceReq>,
 ) -> ApiResult<SourceTestResult> {
+    let validated_drive_id = match req.drive_id.as_deref() {
+        Some(raw) => {
+            let trimmed = validate_optional_identifier(raw, MAX_DRIVE_ID_CHARS, "网盘 ID")?;
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
     match req.provider_type {
         CloudProviderType::OpenList => {
             let incoming = resolve_openlist_config_input(
@@ -85,21 +128,21 @@ pub(super) async fn test_drive_source(
                 req.provider_config_json.as_deref(),
             )
             .map_err(bad_request_err)?;
-            let existing_cfg = if let Some(did) = req
-                .drive_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                st.coord
-                    .db
-                    .get_drive(did)
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|d| d.is_openlist())
-                    .and_then(|d| d.parse_openlist_config().ok())
-                    .filter(|prev| target_origin_matches(&incoming.host, &prev.host))
+            let existing_cfg = if let Some(did) = validated_drive_id.as_deref() {
+                match st.coord.db.get_drive(did).await {
+                    Ok(opt) => opt
+                        .filter(|d| d.is_openlist())
+                        .and_then(|d| d.parse_openlist_config().ok())
+                        .filter(|prev| target_origin_matches(&incoming.host, &prev.host)),
+                    Err(err) => {
+                        tracing::warn!(
+                            drive_id = %did,
+                            error = %err,
+                            "Failed to load existing OpenList drive config while testing source"
+                        );
+                        None
+                    }
+                }
             } else {
                 None
             };
@@ -116,7 +159,7 @@ pub(super) async fn test_drive_source(
             ok: true,
             provider_type: CloudProviderType::GoogleDrive,
             version: "v3".to_string(),
-            root_path: req.drive_id.unwrap_or_default(),
+            root_path: validated_drive_id.unwrap_or_default(),
             sample_entries: 0,
             message: "Google Drive 源请通过账号页验证 OAuth/SA 凭证".to_string(),
         })),
@@ -127,15 +170,34 @@ pub(super) async fn upsert_drive(
     State(st): State<ApiState>,
     Json(req): Json<CreateDriveReq>,
 ) -> ApiResult<DriveRecord> {
-    let drive_name = req.drive_name.trim().to_string();
-    let mut drive_id = req.drive_id.trim().to_string();
+    let drive_name =
+        validate_drive_text(&req.drive_name, MAX_DRIVE_NAME_CHARS, true, "网盘名称")?.to_string();
+    if drive_name.is_empty() {
+        return Err(bad_request_err("请填写网盘名称"));
+    }
+    let remark =
+        validate_drive_text(&req.remark, MAX_DRIVE_REMARK_CHARS, false, "网盘备注")?.to_string();
+    let mut drive_id =
+        validate_optional_identifier(&req.drive_id, MAX_DRIVE_ID_CHARS, "网盘 ID")?.to_string();
+    let account_id =
+        validate_optional_identifier(&req.account_id, MAX_DRIVE_IDENTIFIER_CHARS, "账号 ID")?
+            .to_string();
+    let watch_account_id = validate_optional_identifier(
+        &req.watch_account_id,
+        MAX_DRIVE_IDENTIFIER_CHARS,
+        "通知账号 ID",
+    )?
+    .to_string();
+    let pool_id =
+        validate_optional_identifier(&req.pool_id, MAX_DRIVE_IDENTIFIER_CHARS, "号池 ID")?
+            .to_string();
     let mut is_team_drive = req.is_team_drive;
     let existing_drive = if !drive_id.is_empty() {
         st.coord
             .db
             .get_drive(&drive_id)
             .await
-            .map_err(internal_err)?
+            .map_err(drive_internal_err)?
     } else {
         None
     };
@@ -170,10 +232,10 @@ pub(super) async fn upsert_drive(
                 .dispatcher
                 .validate_openlist_url(&merged.host)
                 .map_err(|e| bad_request_err(format!("OpenList 服务地址校验失败: {}", e)))?;
-            serde_json::to_string(&merged).map_err(internal_err)?
+            serde_json::to_string(&merged).map_err(drive_internal_err)?
         }
         CloudProviderType::GoogleDrive => {
-            if drive_id.is_empty() || req.account_id.trim().is_empty() {
+            if drive_id.is_empty() || account_id.is_empty() {
                 return Err((
                     StatusCode::UNPROCESSABLE_ENTITY,
                     Json(json!({ "error": "Google Drive 网盘必须提供 drive_id 和 account_id" })),
@@ -188,17 +250,17 @@ pub(super) async fn upsert_drive(
         .db
         .upsert_drive_metadata(DriveMetadataUpsert {
             drive_id,
-            account_id: req.account_id.trim().to_string(),
-            watch_account_id: req.watch_account_id.trim().to_string(),
-            pool_id: req.pool_id.trim().to_string(),
+            account_id,
+            watch_account_id,
+            pool_id,
             drive_name,
-            remark: req.remark.trim().to_string(),
+            remark,
             is_team_drive,
             provider_type: req.provider_type,
             provider_config_json,
         })
         .await
-        .map_err(internal_err)?;
+        .map_err(drive_internal_err)?;
     Ok(Json(rec.redacted_for_api()))
 }
 
@@ -221,17 +283,59 @@ pub(super) struct UpdateDriveRemarkReq {
     pub provider_config_json: Option<String>,
 }
 
+struct ValidatedDriveUpdateFields {
+    drive_name: Option<String>,
+    pull_concurrency_mode: Option<String>,
+    remark: String,
+}
+
+fn validate_update_drive_fields(
+    req: &UpdateDriveRemarkReq,
+) -> Result<ValidatedDriveUpdateFields, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(ref acc_id) = req.account_id {
+        validate_optional_identifier(acc_id, MAX_DRIVE_IDENTIFIER_CHARS, "账号 ID")?;
+    }
+    if let Some(ref watch_acc_id) = req.watch_account_id {
+        validate_optional_identifier(watch_acc_id, MAX_DRIVE_IDENTIFIER_CHARS, "通知账号 ID")?;
+    }
+    if let Some(ref pool_id) = req.pool_id {
+        validate_optional_identifier(pool_id, MAX_DRIVE_IDENTIFIER_CHARS, "号池 ID")?;
+    }
+    let drive_name = match req.drive_name.as_deref() {
+        Some(raw) => {
+            let trimmed = validate_drive_text(raw, MAX_DRIVE_NAME_CHARS, true, "网盘名称")?;
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    let remark =
+        validate_drive_text(&req.remark, MAX_DRIVE_REMARK_CHARS, false, "网盘备注")?.to_string();
+    let pull_concurrency_mode = validate_pull_concurrency_mode(req.pull_concurrency_mode.clone())?;
+    Ok(ValidatedDriveUpdateFields {
+        drive_name,
+        pull_concurrency_mode,
+        remark,
+    })
+}
+
 pub(super) async fn update_drive_remark(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UpdateDriveRemarkReq>,
 ) -> ApiResult<serde_json::Value> {
+    let drive_id = validate_drive_id(&id)?;
+    let validated = validate_update_drive_fields(&req)?;
+    let (drive_name, pull_concurrency_mode, remark) = (
+        validated.drive_name,
+        validated.pull_concurrency_mode,
+        validated.remark,
+    );
     let existing_drive = st
         .coord
         .db
-        .get_drive(&id)
+        .get_drive(drive_id)
         .await
-        .map_err(internal_err)?
+        .map_err(drive_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     if let Some(req_pt) = req.provider_type {
         if req_pt != existing_drive.provider_type {
@@ -259,23 +363,23 @@ pub(super) async fn update_drive_remark(
             .dispatcher
             .validate_openlist_url(&merged.host)
             .map_err(|e| bad_request_err(format!("OpenList 服务地址校验失败: {}", e)))?;
-        Some(serde_json::to_string(&merged).map_err(internal_err)?)
+        Some(serde_json::to_string(&merged).map_err(drive_internal_err)?)
     } else {
         None
     };
 
     let outcome = update_drive_remark_service(
         &st.coord,
-        &id,
+        drive_id,
         DriveUpdateInput {
             account_id: req.account_id,
             watch_account_id: req.watch_account_id,
             pool_id: req.pool_id,
-            pull_concurrency_mode: req.pull_concurrency_mode,
-            pull_concurrency: req.pull_concurrency,
-            pull_stream_cap: req.pull_stream_cap,
-            drive_name: req.drive_name,
-            remark: req.remark,
+            pull_concurrency_mode,
+            pull_concurrency: req.pull_concurrency.map(|c| c.min(MAX_PULL_CONCURRENCY)),
+            pull_stream_cap: req.pull_stream_cap.map(|c| c.min(MAX_PULL_CONCURRENCY)),
+            drive_name,
+            remark,
             provider_type: req.provider_type,
             provider_config_json: resolved_provider_config_json,
         },
@@ -293,9 +397,15 @@ pub(super) async fn delete_drive(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    let cleared_watch = st.coord.db.delete_drive(&id).await.map_err(internal_err)?;
-    crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
-    st.coord.clear_watch_health(&id);
+    let drive_id = validate_drive_id(&id)?;
+    let cleared_watch = st
+        .coord
+        .db
+        .delete_drive(drive_id)
+        .await
+        .map_err(drive_internal_err)?;
+    crate::engine::clear_watch_renewal_throttle(&st.coord, drive_id);
+    st.coord.clear_watch_health(drive_id);
     if let Some(target) = cleared_watch {
         stop_cleared_watch_targets(&st.coord, &[target]).await;
     }

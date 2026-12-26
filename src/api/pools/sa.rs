@@ -1,35 +1,44 @@
-use super::super::{err_resp, internal_err, ApiResult, ApiState};
+use super::super::{err_resp, ApiResult, ApiState};
+use super::{pool_internal_err, validate_pool_id};
 use axum::{
     extract::{Path as AxumPath, State},
     http::StatusCode,
     Json,
 };
 use serde_json::json;
+use std::collections::HashSet;
 
 pub(super) async fn get_pool_sa_emails(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
+    let pid = validate_pool_id(&id)?.to_string();
     let (pool, emails) = st
         .coord
         .db
         .run_blocking(move |db| {
-            let Some(pool) = db.get_pool(&id)? else {
+            let Some(pool) = db.get_pool(&pid)? else {
                 return Ok(None);
             };
+            let acc_map = db.get_accounts_by_ids(&pool.account_ids)?;
+            let mut seen = HashSet::new();
             let mut emails = Vec::new();
             for aid in &pool.account_ids {
-                if let Some(acc) = db.get_account(aid)? {
+                if let Some(acc) = acc_map.get(aid) {
                     // Strictly export Service Account emails only (never personal OAuth emails or secrets)
-                    if acc.is_service_account() && !acc.email.trim().is_empty() {
-                        emails.push(acc.email.trim().to_string());
+                    let email = acc.email.trim();
+                    if acc.is_service_account()
+                        && !email.is_empty()
+                        && seen.insert(email.to_string())
+                    {
+                        emails.push(email.to_string());
                     }
                 }
             }
             Ok(Some((pool, emails)))
         })
         .await
-        .map_err(internal_err)?
+        .map_err(pool_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
     let chunks: Vec<Vec<String>> = emails.chunks(10).map(<[String]>::to_vec).collect();
     Ok(Json(json!({
@@ -182,5 +191,89 @@ mod unit_tests {
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].as_array().unwrap().len(), 10);
         assert_eq!(chunks[1].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn get_pool_sa_emails_rejects_blank_id_and_deduplicates_duplicate_emails() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "sa-dedup-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        for (id, email) in [
+            ("sa-dup-1", "shared@demo.iam.gserviceaccount.com"),
+            ("sa-dup-2", "  shared@demo.iam.gserviceaccount.com  "),
+            ("sa-uniq-3", "unique@demo.iam.gserviceaccount.com"),
+        ] {
+            let acc = GoogleAccount {
+                id: id.into(),
+                name: id.into(),
+                email: email.into(),
+                auth_type: GoogleAuthType::ServiceAccount,
+                client_id: String::new(),
+                client_secret: String::new(),
+                refresh_token: String::new(),
+                sa_private_key: String::new(),
+                sa_project_id: "proj-dup".into(),
+                sa_token_uri: String::new(),
+                oauth_scopes: String::new(),
+                qps_limit: None,
+                enabled: true,
+                read_only_lock: true,
+                created_at: Utc::now(),
+            };
+            state.coord.db.upsert_account(&acc).await.unwrap();
+        }
+        state
+            .coord
+            .db
+            .upsert_pool(&AccountPool {
+                id: "pool-dup-emails".into(),
+                name: "Dup Email Pool".into(),
+                description: String::new(),
+                account_ids: vec!["sa-dup-1".into(), "sa-dup-2".into(), "sa-uniq-3".into()],
+                strategy: PoolScheduleStrategy::LeastInflight,
+                max_concurrency: 4,
+                cooldown_base_secs: 15,
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+
+        let app = build_router(state);
+        let bad_id = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/pools/%20%20/sa-emails")
+                    .header(header::AUTHORIZATION, "Bearer sa-dedup-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_id.status(), StatusCode::BAD_REQUEST);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/pools/pool-dup-emails/sa-emails")
+                    .header(header::AUTHORIZATION, "Bearer sa-dedup-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_body(resp).await;
+        assert_eq!(body["count"], 2);
+        assert_eq!(
+            body["emails"],
+            json!([
+                "shared@demo.iam.gserviceaccount.com",
+                "unique@demo.iam.gserviceaccount.com"
+            ])
+        );
     }
 }
