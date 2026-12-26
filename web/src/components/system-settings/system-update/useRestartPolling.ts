@@ -11,9 +11,11 @@ export function useRestartPolling() {
 
   const pollTimerRef = useRef<number | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
+  const pollSessionRef = useRef(0);
   const mountedRef = useRef(true);
 
   const stopRestartPolling = useCallback(() => {
+    pollSessionRef.current += 1;
     if (pollTimerRef.current !== null) {
       window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -29,7 +31,6 @@ export function useRestartPolling() {
     return () => {
       mountedRef.current = false;
       stopRestartPolling();
-      setRestarting(false);
     };
   }, [stopRestartPolling]);
 
@@ -37,20 +38,24 @@ export function useRestartPolling() {
     (initialBootId: string | null) => {
       if (!mountedRef.current) return;
       stopRestartPolling();
+      const sessionId = ++pollSessionRef.current;
       setRestarting(true);
       let attempts = 0;
       let sawOffline = false;
       let baselineBootId = initialBootId?.trim() || null;
 
+      const isActiveSession = (ctrl?: AbortController) =>
+        mountedRef.current && sessionId === pollSessionRef.current && !ctrl?.signal.aborted;
+
       const pollOnce = async () => {
         pollTimerRef.current = null;
-        if (!mountedRef.current) return;
+        if (!isActiveSession()) return;
         attempts += 1;
         const ctrl = new AbortController();
         pollAbortRef.current = ctrl;
         try {
           const resp = await fetch('/healthz', { cache: 'no-store', signal: ctrl.signal });
-          if (!mountedRef.current || ctrl.signal.aborted) return;
+          if (!isActiveSession(ctrl)) return;
           if (!resp.ok) {
             sawOffline = true;
           } else {
@@ -60,7 +65,7 @@ export function useRestartPolling() {
             } catch {
               // Fall back to /readyz check after an offline transition if /healthz is non-JSON.
             }
-            if (!mountedRef.current || ctrl.signal.aborted) return;
+            if (!isActiveSession(ctrl)) return;
 
             if (baselineBootId && bootId) {
               if (bootId !== baselineBootId) {
@@ -75,7 +80,7 @@ export function useRestartPolling() {
                 cache: 'no-store',
                 signal: ctrl.signal,
               });
-              if (!mountedRef.current || ctrl.signal.aborted) return;
+              if (!isActiveSession(ctrl)) return;
               if (readyResp.ok) {
                 stopRestartPolling();
                 window.location.reload();
@@ -84,7 +89,7 @@ export function useRestartPolling() {
             }
           }
         } catch {
-          if (!mountedRef.current || ctrl.signal.aborted) return;
+          if (!isActiveSession(ctrl)) return;
           sawOffline = true;
         } finally {
           if (pollAbortRef.current === ctrl) {
@@ -92,7 +97,7 @@ export function useRestartPolling() {
           }
         }
 
-        if (!mountedRef.current) return;
+        if (!isActiveSession()) return;
         if (attempts >= RESTART_POLL_MAX_ATTEMPTS) {
           stopRestartPolling();
           setRestarting(false);

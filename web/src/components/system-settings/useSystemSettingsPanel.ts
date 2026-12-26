@@ -8,10 +8,13 @@ import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
 import {
+  collectDraftSecrets,
   computeSectionDirty,
   formatOutboundAllowlist,
   normalizeSystemConfig,
   parseOutboundAllowlist,
+  sanitizeErrorMessage,
+  validateSystemSettingsDraft,
 } from './systemSettingsHelpers';
 import { DEFAULT_STRM_DEFS, SETTINGS_SECTIONS, type SettingsSection } from './systemSettingsTypes';
 
@@ -83,10 +86,11 @@ export function useSystemSettingsPanel(config: AppConfig) {
 
   const handleSave = async () => {
     if (savingRef.current) return;
-    if (!draft.auth.username.trim()) {
-      setSec('auth');
-      setStatusAnnouncement('管理员账号不能为空');
-      notify('error', '管理员账号不能为空');
+    const { firstError } = validateSystemSettingsDraft(draft);
+    if (firstError) {
+      setSec(firstError.section);
+      setStatusAnnouncement(firstError.message);
+      notify('error', firstError.message);
       return;
     }
     savingRef.current = true;
@@ -102,7 +106,7 @@ export function useSystemSettingsPanel(config: AppConfig) {
       }
       notify('success', '系统设置已保存');
     } catch (e: unknown) {
-      const message = getErrorMessage(e);
+      const message = sanitizeErrorMessage(getErrorMessage(e), collectDraftSecrets(draft));
       if (mountedRef.current) {
         setStatusAnnouncement(message);
       }
@@ -122,9 +126,24 @@ export function useSystemSettingsPanel(config: AppConfig) {
   };
 
   const handleRestoreConfig = async (parsed: AppConfig) => {
-    await runSave(async () => {
-      await saveAppConfig(parsed, { restore: true });
-    });
+    if (savingRef.current) {
+      throw new Error('当前有保存或恢复任务正在进行，请稍后重试');
+    }
+    savingRef.current = true;
+    if (mountedRef.current) {
+      setSaving(true);
+    }
+    try {
+      await runSave(async () => {
+        await saveAppConfig(parsed, { restore: true });
+      });
+      savedBrandIconRef.current = parsed.server?.brand_icon;
+    } finally {
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
+    }
   };
 
   return {

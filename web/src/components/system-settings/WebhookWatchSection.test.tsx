@@ -133,6 +133,12 @@ describe('WebhookWatchSection', () => {
       screen.getByText(/OAuth 回调地址必须是有效的 http:\/\/ 或 https:\/\/ URL/)
     ).toBeInTheDocument();
 
+    const oauthInput = screen.getByLabelText('默认 OAuth 回调地址');
+    expect(oauthInput).toHaveAttribute('aria-invalid', 'true');
+    const errorId = oauthInput.getAttribute('aria-errormessage');
+    expect(errorId).toBeTruthy();
+    expect(document.getElementById(errorId!)).toHaveTextContent(/OAuth 回调地址必须是有效的/);
+
     const axeResults = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });

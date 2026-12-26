@@ -37,13 +37,33 @@ export function buildStandardOAuthRedirectUri(publicUrl?: string, origin?: strin
   return `${base}/api/oauth/callback`;
 }
 
-const SENSITIVE_HEADER_RE = /(authorization|cookie|token|secret|api[-_]?key|password)/i;
+const SENSITIVE_HEADER_RE = /(authorization|cookie|token|secret|api[-_]?key|password|credential)/i;
 const OVERLY_BROAD_ALLOWLIST_SET = new Set(['*', '0.0.0.0/0', '::/0']);
 const SUPPORTED_PROXY_SCHEMES = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
+const URL_CREDENTIALS_RE = /([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+@)/gi;
+const BEARER_SECRET_RE = /(Bearer\s+)([^\s,;]+)/gi;
+const QUERY_SECRET_RE = /([?&](?:api[-_]?key|token|secret|password|access_token)=)([^&\s]+)/gi;
+const CRON_FIELD_RE = /^[\d*/,-]+$/;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasControlOrSpace(value: string): boolean {
+  return /\s/.test(value) || hasControlChar(value);
+}
 
 export function isSafeHttpUrl(raw?: string | null): boolean {
   const trimmed = raw?.trim();
-  if (!trimmed || /^https?:\/\/\//i.test(trimmed)) return false;
+  if (!trimmed || hasControlOrSpace(trimmed) || /^https?:\/\/\//i.test(trimmed)) {
+    return false;
+  }
   try {
     const parsed = new URL(trimmed);
     return (
@@ -57,12 +77,250 @@ export function isSafeHttpUrl(raw?: string | null): boolean {
 export function isValidProxyUrl(raw?: string | null): boolean {
   const trimmed = raw?.trim();
   if (!trimmed) return true;
+  if (hasControlOrSpace(trimmed) || /^(?:https?|socks5h?):\/\/\//i.test(trimmed)) {
+    return false;
+  }
   try {
     const parsed = new URL(trimmed);
     return SUPPORTED_PROXY_SCHEMES.has(parsed.protocol) && parsed.hostname.length > 0;
   } catch {
     return false;
   }
+}
+
+export function isValidWebhookPath(raw?: string | null): boolean {
+  const trimmed = raw?.trim();
+  if (!trimmed || !trimmed.startsWith('/') || hasControlOrSpace(trimmed)) {
+    return false;
+  }
+  const segments = trimmed.split('/').filter(Boolean);
+  if (segments.length === 0) {
+    return false;
+  }
+  return !segments.some((seg) => seg === '.' || seg === '..');
+}
+
+export function isValidCronExpression(raw?: string | null): boolean {
+  const trimmed = raw?.trim();
+  if (!trimmed || hasControlChar(trimmed)) {
+    return false;
+  }
+  const parts = trimmed.split(/\s+/);
+  if (parts.length !== 5 && parts.length !== 6) {
+    return false;
+  }
+  return parts.every((part) => CRON_FIELD_RE.test(part));
+}
+
+export function sanitizeErrorMessage(
+  message: string,
+  secrets?: ReadonlyArray<string | undefined | null>
+): string {
+  let sanitized = message
+    .replace(URL_CREDENTIALS_RE, '$1***@')
+    .replace(BEARER_SECRET_RE, '$1***')
+    .replace(QUERY_SECRET_RE, '$1***');
+
+  if (secrets) {
+    for (const secret of secrets) {
+      const trimmed = secret?.trim();
+      if (trimmed && trimmed.length >= 4) {
+        sanitized = sanitized.split(trimmed).join('***');
+      }
+    }
+  }
+  return sanitized;
+}
+
+export function collectDraftSecrets(draft: AppConfig): string[] {
+  const candidates: Array<string | undefined> = [
+    draft.auth.password,
+    draft.auth.api_token,
+    draft.server.gd_webhook_secret,
+    draft.oauth_draft?.client_secret,
+    draft.strm_defaults?.tmdb_api_key,
+    draft.update?.watchtower_token,
+  ];
+
+  const proxyUrl = draft.google.proxy_url?.trim();
+  if (proxyUrl) {
+    try {
+      const parsed = new URL(proxyUrl);
+      if (parsed.password) candidates.push(parsed.password);
+    } catch {
+      // Ignore malformed proxy URLs when extracting password credentials.
+    }
+  }
+
+  return candidates.filter((item): item is string => Boolean(item && item.trim().length >= 4));
+}
+
+export interface SystemSettingsFieldError {
+  section: SettingsSection;
+  field: string;
+  message: string;
+}
+
+export interface SystemSettingsValidationResult {
+  errors: Record<string, string>;
+  firstError: SystemSettingsFieldError | null;
+}
+
+export function validateSystemSettingsDraft(draft: AppConfig): SystemSettingsValidationResult {
+  const errors: Record<string, string> = {};
+  let firstError: SystemSettingsFieldError | null = null;
+
+  const record = (section: SettingsSection, field: string, message: string) => {
+    if (!errors[field]) {
+      errors[field] = message;
+    }
+    if (!firstError) {
+      firstError = { section, field, message };
+    }
+  };
+
+  if (!draft.auth.username.trim()) {
+    record('auth', 'auth.username', '管理员账号不能为空');
+  }
+
+  if (!isValidProxyUrl(draft.google.proxy_url)) {
+    record(
+      'network',
+      'google.proxy_url',
+      '代理地址格式无效，请使用 http://、https://、socks5:// 或 socks5h:// 开头并包含主机名。'
+    );
+  }
+
+  if (
+    !Number.isFinite(draft.google.qps_limit) ||
+    draft.google.qps_limit < 0.5 ||
+    draft.google.qps_limit > 10
+  ) {
+    record('network', 'google.qps_limit', 'Google API 速率 (QPS) 需在 0.5–10 之间');
+  }
+
+  const listDelayMs = draft.google.list_delay_ms ?? 250;
+  if (!Number.isFinite(listDelayMs) || listDelayMs < 0 || listDelayMs > 60000) {
+    record('network', 'google.list_delay_ms', '分页请求延迟需在 0–60000 ms 之间');
+  }
+
+  const trimmedPublicUrl = draft.server.public_url?.trim() || '';
+  if (trimmedPublicUrl && !isSafeHttpUrl(trimmedPublicUrl)) {
+    record('webhook', 'server.public_url', '公网域名必须是有效的 http:// 或 https:// URL');
+  }
+
+  if (!isValidWebhookPath(draft.server.gd_webhook_path)) {
+    record('webhook', 'server.gd_webhook_path', '接收路径必须以 / 开头且不能包含空白或路径穿越段');
+  }
+
+  const trimmedOAuthUri = draft.server.oauth_redirect_uri?.trim() || '';
+  if (trimmedOAuthUri && !isSafeHttpUrl(trimmedOAuthUri)) {
+    record(
+      'webhook',
+      'server.oauth_redirect_uri',
+      'OAuth 回调地址必须是有效的 http:// 或 https:// URL。'
+    );
+  }
+
+  if (
+    !Number.isFinite(draft.server.debounce_seconds) ||
+    draft.server.debounce_seconds < 1 ||
+    draft.server.debounce_seconds > 3600
+  ) {
+    record('webhook', 'server.debounce_seconds', '聚批防抖窗口需在 1–3600 秒之间');
+  }
+
+  const rcloneWait = draft.server.rclone_wait_seconds ?? 5;
+  if (!Number.isFinite(rcloneWait) || rcloneWait < 0 || rcloneWait > 300) {
+    record('webhook', 'server.rclone_wait_seconds', 'Rclone 刷新后等待需在 0–300 秒之间');
+  }
+
+  if (
+    !Number.isFinite(draft.server.fallback_poll_minutes) ||
+    draft.server.fallback_poll_minutes < 1 ||
+    draft.server.fallback_poll_minutes > 1440
+  ) {
+    record('webhook', 'server.fallback_poll_minutes', '定时轮询间隔需在 1–1440 分钟之间');
+  }
+
+  const defs = draft.strm_defaults || DEFAULT_STRM_DEFS;
+  const outputRoot = defs.default_strm_output_root?.trim() || '';
+  if (!outputRoot || hasControlChar(outputRoot)) {
+    record(
+      'defaults',
+      'strm_defaults.default_strm_output_root',
+      '默认输出根目录不能为空且不能包含控制字符'
+    );
+  }
+
+  const cloudBaseUrl = defs.default_cloud_base_url?.trim() || '';
+  if (defs.default_strm_mode === 'cloud' && cloudBaseUrl && !isSafeHttpUrl(cloudBaseUrl)) {
+    record(
+      'defaults',
+      'strm_defaults.default_cloud_base_url',
+      '默认直链 Base URL 必须是有效的 http:// 或 https:// URL'
+    );
+  }
+
+  if (!Number.isFinite(defs.default_min_video_size_mb) || defs.default_min_video_size_mb < 0) {
+    record('defaults', 'strm_defaults.default_min_video_size_mb', '默认最小体积不能为负数');
+  }
+
+  const maxMetaSize = defs.default_max_meta_size_mb ?? 100;
+  if (!Number.isFinite(maxMetaSize) || maxMetaSize < 0) {
+    record('defaults', 'strm_defaults.default_max_meta_size_mb', '默认元数据上限不能为负数');
+  }
+
+  const stashTtl = defs.cross_drive_stash_ttl_minutes ?? 15;
+  if (!Number.isFinite(stashTtl) || stashTtl < 1 || stashTtl > 120) {
+    record(
+      'defaults',
+      'strm_defaults.cross_drive_stash_ttl_minutes',
+      '跨盘暂存保留时长需在 1–120 分钟之间'
+    );
+  }
+
+  const logDir = draft.logging.log_dir?.trim() || '';
+  if (draft.logging.log_save_enabled && (!logDir || hasControlChar(logDir))) {
+    record('logging', 'logging.log_dir', '开启写入磁盘日志时，日志存储目录不能为空');
+  }
+
+  if (!Number.isFinite(draft.logging.log_max_size_mb) || draft.logging.log_max_size_mb < 1) {
+    record('logging', 'logging.log_max_size_mb', '单文件上限必须大于或等于 1 MB');
+  }
+
+  if (!Number.isFinite(draft.logging.retention_days) || draft.logging.retention_days < 1) {
+    record('logging', 'logging.retention_days', '保留天数必须大于或等于 1 天');
+  }
+
+  if (draft.logging.cleanup_enabled && !isValidCronExpression(draft.logging.cleanup_cron)) {
+    record(
+      'logging',
+      'logging.cleanup_cron',
+      '清理 Cron 表达式格式无效（需为 5 位或 6 位标准字段）'
+    );
+  }
+
+  const updateCfg = draft.update || DEFAULT_UPDATE_CONFIG;
+  if (
+    updateCfg.auto_check_enabled &&
+    (!Number.isFinite(updateCfg.check_interval_hours) ||
+      updateCfg.check_interval_hours < 1 ||
+      updateCfg.check_interval_hours > 168)
+  ) {
+    record('update', 'update.check_interval_hours', '检测周期需在 1–168 小时之间');
+  }
+
+  const watchtowerUrl = updateCfg.watchtower_url?.trim() || '';
+  if (watchtowerUrl && !isSafeHttpUrl(watchtowerUrl)) {
+    record(
+      'update',
+      'update.watchtower_url',
+      'Watchtower URL 必须是有效的 http:// 或 https:// URL'
+    );
+  }
+
+  return { errors, firstError };
 }
 
 export function findOverlyBroadAllowlistEntries(entries?: string[]): string[] {
@@ -73,18 +331,15 @@ export function generateSecureToken(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  const bytes = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  throw new Error('当前浏览器不支持安全随机数生成，无法生成新令牌');
 }
 
 function stripProxyCredentials(raw?: string): string {
@@ -132,35 +387,64 @@ export function sanitizeConfigForBackupExport(config: AppConfig): AppConfig {
     cloned.wechat.proxy_url = stripProxyCredentials(cloned.wechat.proxy_url);
   }
   if (cloned.custom_notify) {
+    cloned.custom_notify.url = stripProxyCredentials(cloned.custom_notify.url);
     cloned.custom_notify.headers = redactSensitiveHeaders(cloned.custom_notify.headers);
   }
   if (Array.isArray(cloned.rclone_targets)) {
-    cloned.rclone_targets = cloned.rclone_targets.map((target) => ({ ...target, password: '' }));
+    cloned.rclone_targets = cloned.rclone_targets.map((target) => ({
+      ...target,
+      host: stripProxyCredentials(target.host),
+      password: '',
+      ...(target.clear_password ? { clear_password: false } : {}),
+    }));
   }
   if (Array.isArray(cloned.alist_targets)) {
-    cloned.alist_targets = cloned.alist_targets.map((target) => ({ ...target, token: '' }));
+    cloned.alist_targets = cloned.alist_targets.map((target) => ({
+      ...target,
+      host: stripProxyCredentials(target.host),
+      token: '',
+    }));
   }
   if (Array.isArray(cloned.emby_servers)) {
-    cloned.emby_servers = cloned.emby_servers.map((server) => ({ ...server, api_key: '' }));
+    cloned.emby_servers = cloned.emby_servers.map((server) => ({
+      ...server,
+      host: stripProxyCredentials(server.host),
+      api_key: '',
+    }));
   }
   if (cloned.emby_webhook) {
     cloned.emby_webhook.callback_secret = '';
   }
   if (cloned.moviepilot) {
+    cloned.moviepilot.host = stripProxyCredentials(cloned.moviepilot.host);
     cloned.moviepilot.api_key = '';
+    if (cloned.moviepilot.clear_api_key) {
+      cloned.moviepilot.clear_api_key = false;
+    }
   }
   if (Array.isArray(cloned.outbound_webhooks)) {
     cloned.outbound_webhooks = cloned.outbound_webhooks.map((hook) => ({
       ...hook,
+      url: stripProxyCredentials(hook.url),
       secret: '',
+      ...(hook.clear_secret ? { clear_secret: false } : {}),
       headers: redactSensitiveHeaders(hook.headers),
     }));
   }
-  if (cloned.strm_defaults?.tmdb_api_key) {
-    cloned.strm_defaults.tmdb_api_key = '';
+  if (cloned.strm_defaults) {
+    if (cloned.strm_defaults.tmdb_api_key) {
+      cloned.strm_defaults.tmdb_api_key = '';
+    }
+    if (cloned.strm_defaults.clear_tmdb_api_key) {
+      cloned.strm_defaults.clear_tmdb_api_key = false;
+    }
   }
   if (cloned.update) {
+    cloned.update.watchtower_url = stripProxyCredentials(cloned.update.watchtower_url);
     cloned.update.watchtower_token = '';
+    if (cloned.update.clear_watchtower_token) {
+      cloned.update.clear_watchtower_token = false;
+    }
   }
   return cloned;
 }

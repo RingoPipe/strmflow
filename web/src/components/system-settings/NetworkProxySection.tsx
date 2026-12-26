@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { AppConfig } from '../../types/config';
 import { AlertBanner } from '../ui/AlertBanner';
 import { FieldInput, FieldTextarea, FormRow, Switch } from '../ui/FormControls';
@@ -17,7 +18,15 @@ export function NetworkProxySection({
   onAllowlistTextChange,
   onChange,
 }: NetworkProxySectionProps) {
+  const proxyErrorId = useId();
+  const allowlistWarningId = useId();
   const hasInvalidProxy = !isValidProxyUrl(draft.google.proxy_url);
+  const qpsOutOfRange =
+    !Number.isFinite(draft.google.qps_limit) ||
+    draft.google.qps_limit < 0.5 ||
+    draft.google.qps_limit > 10;
+  const delayValue = draft.google.list_delay_ms ?? 250;
+  const delayOutOfRange = !Number.isFinite(delayValue) || delayValue < 0 || delayValue > 60000;
   const broadAllowlistEntries = draft.server.block_private_outbound
     ? findOverlyBroadAllowlistEntries(draft.server.outbound_allowlist)
     : [];
@@ -31,6 +40,11 @@ export function NetworkProxySection({
       >
         <div className="space-y-2">
           <FieldInput
+            autoComplete="off"
+            spellCheck={false}
+            aria-invalid={hasInvalidProxy || undefined}
+            aria-errormessage={hasInvalidProxy ? proxyErrorId : undefined}
+            aria-describedby={hasInvalidProxy ? proxyErrorId : undefined}
             value={draft.google.proxy_url}
             onChange={(e) =>
               onChange({
@@ -42,13 +56,19 @@ export function NetworkProxySection({
             className={`${inputCls} font-mono text-xs`}
           />
           {hasInvalidProxy && (
-            <AlertBanner variant="warning" compact>
-              代理地址格式无效，请使用 http://、https://、socks5:// 或 socks5h:// 开头并包含主机名。
-            </AlertBanner>
+            <div id={proxyErrorId} role="alert">
+              <AlertBanner variant="warning" compact>
+                代理地址格式无效，请使用 http://、https://、socks5:// 或 socks5h://
+                开头并包含主机名。
+              </AlertBanner>
+            </div>
           )}
         </div>
       </FormRow>
-      <FormRow label="Google API 速率 (QPS)">
+      <FormRow
+        label="Google API 速率 (QPS)"
+        error={qpsOutOfRange ? 'Google API 速率 (QPS) 需在 0.5–10 之间' : undefined}
+      >
         <FieldInput
           type="number"
           step="0.5"
@@ -64,11 +84,15 @@ export function NetworkProxySection({
           className={`${inputCls} font-mono text-xs w-40`}
         />
       </FormRow>
-      <FormRow label="分页请求延迟 (ms)">
+      <FormRow
+        label="分页请求延迟 (ms)"
+        error={delayOutOfRange ? '分页请求延迟需在 0–60000 ms 之间' : undefined}
+      >
         <FieldInput
           type="number"
           min={0}
-          value={draft.google.list_delay_ms ?? 250}
+          max={60000}
+          value={delayValue}
           onChange={(e) =>
             onChange({
               ...draft,
@@ -120,16 +144,20 @@ export function NetworkProxySection({
           <div className="space-y-2">
             <FieldTextarea
               rows={3}
+              spellCheck={false}
+              aria-describedby={broadAllowlistEntries.length > 0 ? allowlistWarningId : undefined}
               value={allowlistText}
               onChange={(e) => onAllowlistTextChange(e.target.value)}
               placeholder={'127.0.0.1\n172.16.0.0/12\n192.168.1.0/24\nemby'}
               className={`${inputCls} font-mono text-xs`}
             />
             {broadAllowlistEntries.length > 0 && (
-              <AlertBanner variant="warning" compact>
-                检测到宽泛白名单条目（{broadAllowlistEntries.join('、')}），可能会绕过严格 SSRF
-                防护，请缩小为具体 IP、CIDR 或主机名。
-              </AlertBanner>
+              <div id={allowlistWarningId} role="status" aria-live="polite">
+                <AlertBanner variant="warning" compact>
+                  检测到宽泛白名单条目（{broadAllowlistEntries.join('、')}），可能会绕过严格 SSRF
+                  防护，请缩小为具体 IP、CIDR 或主机名。
+                </AlertBanner>
+              </div>
             )}
           </div>
         </FormRow>

@@ -3,6 +3,7 @@ import type { UpdateConfig } from '../../types/config';
 import { DisclosureButton } from '../ui/DisclosureButton';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { inputCls, selectCls } from '../ui/styles';
+import { isSafeHttpUrl } from './systemSettingsHelpers';
 import { clampCheckIntervalHours } from './systemUpdateHelpers';
 
 interface SystemUpdateSettingsFormProps {
@@ -24,6 +25,11 @@ export function SystemUpdateSettingsForm({
     Boolean(updateCfg.watchtower_url?.trim())
   );
   const watchtowerPanelId = useId();
+  const trimmedWatchtowerUrl = updateCfg.watchtower_url?.trim() || '';
+  const watchtowerUrlError =
+    trimmedWatchtowerUrl && !isSafeHttpUrl(trimmedWatchtowerUrl)
+      ? 'Watchtower URL 必须是有效的 http:// 或 https:// URL'
+      : undefined;
 
   return (
     <div className="space-y-1">
@@ -110,8 +116,10 @@ export function SystemUpdateSettingsForm({
           <FormRow
             label="Watchtower URL"
             extra="仅在不挂载 /var/run/docker.sock 时需要填写，例如 http://watchtower:8080/v1/update"
+            error={watchtowerUrlError}
           >
             <FieldInput
+              spellCheck={false}
               value={updateCfg.watchtower_url}
               onChange={(e) => onPatchUpdate({ watchtower_url: e.target.value })}
               placeholder="http://watchtower:8080/v1/update"
@@ -121,6 +129,8 @@ export function SystemUpdateSettingsForm({
           <FormRow label="Watchtower Token" extra="留空保持已保存的密钥不变">
             <FieldInput
               type="password"
+              autoComplete="off"
+              spellCheck={false}
               value={updateCfg.watchtower_token}
               onChange={(e) =>
                 onPatchUpdate({ watchtower_token: e.target.value, clear_watchtower_token: false })

@@ -59,4 +59,18 @@ describe('SystemUpdateSettingsForm', () => {
       clear_watchtower_token: false,
     });
   });
+
+  it('marks malformed Watchtower URL with aria-invalid and inline error alert', () => {
+    render(
+      <SystemUpdateSettingsForm
+        updateCfg={{ ...DEFAULT_UPDATE_CONFIG, watchtower_url: 'ftp://invalid-host' }}
+        restarting={false}
+        onPatchUpdate={vi.fn()}
+      />
+    );
+
+    const wtInput = screen.getByLabelText('Watchtower URL');
+    expect(wtInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(/Watchtower URL 必须是有效的/)).toBeInTheDocument();
+  });
 });

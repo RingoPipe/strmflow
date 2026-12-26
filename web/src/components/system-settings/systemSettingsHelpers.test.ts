@@ -4,15 +4,20 @@ import {
   buildConfigBackupFilename,
   buildGdWebhookCallbackUrl,
   buildStandardOAuthRedirectUri,
+  collectDraftSecrets,
   computeSectionDirty,
   findOverlyBroadAllowlistEntries,
   formatOutboundAllowlist,
   generateSecureToken,
   isSafeHttpUrl,
+  isValidCronExpression,
   isValidProxyUrl,
+  isValidWebhookPath,
   normalizeSystemConfig,
   parseOutboundAllowlist,
   sanitizeConfigForBackupExport,
+  sanitizeErrorMessage,
+  validateSystemSettingsDraft,
 } from './systemSettingsHelpers';
 import { DEFAULT_STRM_DEFS, DEFAULT_UPDATE_CONFIG } from './systemSettingsTypes';
 
@@ -391,5 +396,162 @@ describe('systemSettingsHelpers', () => {
     expect(sanitized.strm_defaults?.tmdb_api_key).toBe('');
     expect(sanitized.update?.watchtower_token).toBe('');
     vi.restoreAllMocks();
+  });
+
+  it('rejects control chars, whitespace, and triple-slash URLs and validates webhook paths and cron expressions', () => {
+    expect(isSafeHttpUrl('https://example.com\r\nX-Injected: 1')).toBe(false);
+    expect(isSafeHttpUrl('https://example.com/a b')).toBe(false);
+    expect(isValidProxyUrl('socks5:///127.0.0.1:1080')).toBe(false);
+    expect(isValidProxyUrl('http://127.0.0.1:7890\n')).toBe(true);
+    expect(isValidProxyUrl('http://127.0.0.1:7890\r\nfoo')).toBe(false);
+
+    expect(isValidWebhookPath('/gd-webhook')).toBe(true);
+    expect(isValidWebhookPath('//hooks/drive')).toBe(true);
+    expect(isValidWebhookPath('gd-webhook')).toBe(false);
+    expect(isValidWebhookPath('/')).toBe(false);
+    expect(isValidWebhookPath('/hooks/../secret')).toBe(false);
+    expect(isValidWebhookPath('/hooks/with space')).toBe(false);
+
+    expect(isValidCronExpression('0 3 * * *')).toBe(true);
+    expect(isValidCronExpression('0 0 3 * * *')).toBe(true);
+    expect(isValidCronExpression('*/15 1-5 * * 1,3,5')).toBe(true);
+    expect(isValidCronExpression('')).toBe(false);
+    expect(isValidCronExpression('invalid cron')).toBe(false);
+    expect(isValidCronExpression('0 3 * *')).toBe(false);
+  });
+
+  it('scrubs credentials, bearer tokens, query secrets, and draft secrets from error messages', () => {
+    const draft = makeConfig({
+      auth: { enabled: true, username: 'admin', password: 'my-password', api_token: 'tok-98765' },
+      google: { ...makeConfig().google, proxy_url: 'http://bob:proxy-pass@127.0.0.1:7890' },
+      update: { ...DEFAULT_UPDATE_CONFIG, watchtower_token: 'wt-secret-key' },
+    });
+    const secrets = collectDraftSecrets(draft);
+    expect(secrets).toContain('my-password');
+    expect(secrets).toContain('tok-98765');
+    expect(secrets).toContain('proxy-pass');
+    expect(secrets).toContain('wt-secret-key');
+
+    const raw =
+      'failed http://bob:proxy-pass@127.0.0.1:7890?api_key=abc12345 Authorization: Bearer xyz98765 with wt-secret-key';
+    const scrubbed = sanitizeErrorMessage(raw, secrets);
+    expect(scrubbed).not.toContain('proxy-pass');
+    expect(scrubbed).not.toContain('abc12345');
+    expect(scrubbed).not.toContain('xyz98765');
+    expect(scrubbed).not.toContain('wt-secret-key');
+    expect(scrubbed).toContain('http://***@127.0.0.1:7890');
+    expect(scrubbed).toContain('Bearer ***');
+  });
+
+  it('fails closed in generateSecureToken when Web Crypto is unavailable', () => {
+    const originalRandomUUID = crypto.randomUUID;
+    const originalGetRandomValues = crypto.getRandomValues;
+    Object.defineProperty(crypto, 'randomUUID', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    Object.defineProperty(crypto, 'getRandomValues', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    try {
+      expect(() => generateSecureToken()).toThrow('当前浏览器不支持安全随机数生成');
+    } finally {
+      Object.defineProperty(crypto, 'randomUUID', {
+        configurable: true,
+        writable: true,
+        value: originalRandomUUID,
+      });
+      Object.defineProperty(crypto, 'getRandomValues', {
+        configurable: true,
+        writable: true,
+        value: originalGetRandomValues,
+      });
+    }
+  });
+
+  it('validates system settings draft across sections and bounds', () => {
+    const valid = normalizeSystemConfig(makeConfig());
+    expect(validateSystemSettingsDraft(valid).firstError).toBeNull();
+
+    const invalidNumericAndCron = normalizeSystemConfig(
+      makeConfig({
+        google: { ...makeConfig().google, qps_limit: 99, list_delay_ms: 99999 },
+        server: {
+          ...makeConfig().server,
+          gd_webhook_path: '../bad',
+          debounce_seconds: 0,
+          rclone_wait_seconds: 999,
+          fallback_poll_minutes: 0,
+        },
+        strm_defaults: {
+          ...DEFAULT_STRM_DEFS,
+          default_strm_output_root: '',
+          default_cloud_base_url: 'javascript:alert(1)',
+          default_min_video_size_mb: -1,
+          cross_drive_stash_ttl_minutes: 0,
+        },
+        logging: {
+          ...makeConfig().logging,
+          log_save_enabled: true,
+          log_dir: '',
+          log_max_size_mb: 0,
+          retention_days: 0,
+          cleanup_enabled: true,
+          cleanup_cron: 'not-a-cron',
+        },
+        update: {
+          ...DEFAULT_UPDATE_CONFIG,
+          auto_check_enabled: true,
+          check_interval_hours: 999,
+          watchtower_url: 'ftp://watchtower',
+        },
+      })
+    );
+    const result = validateSystemSettingsDraft(invalidNumericAndCron);
+    expect(result.firstError?.section).toBe('network');
+    expect(result.errors['google.qps_limit']).toBeDefined();
+    expect(result.errors['google.list_delay_ms']).toBeDefined();
+    expect(result.errors['server.gd_webhook_path']).toBeDefined();
+    expect(result.errors['server.debounce_seconds']).toBeDefined();
+    expect(result.errors['server.rclone_wait_seconds']).toBeDefined();
+    expect(result.errors['server.fallback_poll_minutes']).toBeDefined();
+    expect(result.errors['strm_defaults.default_strm_output_root']).toBeDefined();
+    expect(result.errors['strm_defaults.default_cloud_base_url']).toBeDefined();
+    expect(result.errors['strm_defaults.default_min_video_size_mb']).toBeDefined();
+    expect(result.errors['strm_defaults.cross_drive_stash_ttl_minutes']).toBeDefined();
+    expect(result.errors['logging.log_dir']).toBeDefined();
+    expect(result.errors['logging.log_max_size_mb']).toBeDefined();
+    expect(result.errors['logging.retention_days']).toBeDefined();
+    expect(result.errors['logging.cleanup_cron']).toBeDefined();
+    expect(result.errors['update.check_interval_hours']).toBeDefined();
+    expect(result.errors['update.watchtower_url']).toBeDefined();
+  });
+
+  it('strips embedded URL credentials and resets clear_* flags during backup export', () => {
+    const cfg = makeConfig({
+      custom_notify: {
+        ...makeConfig().custom_notify,
+        url: 'https://user:pass@notify.example.com/hook',
+        headers: { 'X-Credential': 'secret', 'X-Safe': 'ok' },
+      },
+      strm_defaults: {
+        ...DEFAULT_STRM_DEFS,
+        clear_tmdb_api_key: true,
+      },
+      update: {
+        ...DEFAULT_UPDATE_CONFIG,
+        watchtower_url: 'http://admin:secret@watchtower:8080/v1/update',
+        clear_watchtower_token: true,
+      },
+    });
+    const sanitized = sanitizeConfigForBackupExport(cfg);
+    expect(sanitized.custom_notify.url).toBe('https://notify.example.com/hook');
+    expect(sanitized.custom_notify.headers).toEqual({ 'X-Safe': 'ok' });
+    expect(sanitized.strm_defaults?.clear_tmdb_api_key).toBe(false);
+    expect(sanitized.update?.watchtower_url).toBe('http://watchtower:8080/v1/update');
+    expect(sanitized.update?.clear_watchtower_token).toBe(false);
   });
 });

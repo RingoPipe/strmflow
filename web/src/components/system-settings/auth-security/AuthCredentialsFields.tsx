@@ -13,6 +13,7 @@ interface AuthCredentialsFieldsProps {
 export function AuthCredentialsFields({ draft, onChange }: AuthCredentialsFieldsProps) {
   const showDomainLockoutWarning =
     Boolean(draft.server.restrict_to_domain) && !draft.server.public_url?.trim();
+  const usernameError = !draft.auth.username.trim() ? '管理员账号不能为空' : undefined;
 
   return (
     <>
@@ -24,9 +25,10 @@ export function AuthCredentialsFields({ draft, onChange }: AuthCredentialsFields
           />
         </div>
       </FormRow>
-      <FormRow label="管理员账号">
+      <FormRow label="管理员账号" error={usernameError}>
         <FieldInput
           required
+          aria-required="true"
           autoComplete="username"
           value={draft.auth.username}
           onChange={(e) =>

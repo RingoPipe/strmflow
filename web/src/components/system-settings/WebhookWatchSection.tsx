@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { AppConfig } from '../../types/config';
 import { AlertBanner } from '../ui/AlertBanner';
 import { CopyButton } from '../ui/CopyButton';
@@ -8,6 +9,7 @@ import {
   buildGdWebhookCallbackUrl,
   buildStandardOAuthRedirectUri,
   isSafeHttpUrl,
+  isValidWebhookPath,
 } from './systemSettingsHelpers';
 
 interface WebhookWatchSectionProps {
@@ -16,6 +18,8 @@ interface WebhookWatchSectionProps {
 }
 
 export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProps) {
+  const publicUrlHintId = useId();
+  const oauthErrorId = useId();
   const gdCallback = buildGdWebhookCallbackUrl(
     draft.server.public_url,
     draft.server.gd_webhook_path
@@ -25,17 +29,42 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
     typeof window !== 'undefined' ? window.location.origin : undefined
   );
   const trimmedPublicUrl = draft.server.public_url?.trim() || '';
+  const hasMalformedPublicUrl = trimmedPublicUrl.length > 0 && !isSafeHttpUrl(trimmedPublicUrl);
   const showPublicUrlWarning =
     trimmedPublicUrl.length > 0 &&
-    (!trimmedPublicUrl.startsWith('https://') || !isSafeHttpUrl(trimmedPublicUrl));
+    (!trimmedPublicUrl.startsWith('https://') || hasMalformedPublicUrl);
+  const webhookPathError = !isValidWebhookPath(draft.server.gd_webhook_path)
+    ? '接收路径必须以 / 开头且不能包含空白或路径穿越段'
+    : undefined;
   const trimmedOAuthUri = draft.server.oauth_redirect_uri?.trim() || '';
   const showOAuthUriWarning = trimmedOAuthUri.length > 0 && !isSafeHttpUrl(trimmedOAuthUri);
+  const debounceError =
+    !Number.isFinite(draft.server.debounce_seconds) ||
+    draft.server.debounce_seconds < 1 ||
+    draft.server.debounce_seconds > 3600
+      ? '聚批防抖窗口需在 1–3600 秒之间'
+      : undefined;
+  const rcloneWait = draft.server.rclone_wait_seconds ?? 5;
+  const rcloneWaitError =
+    !Number.isFinite(rcloneWait) || rcloneWait < 0 || rcloneWait > 300
+      ? 'Rclone 刷新后等待需在 0–300 秒之间'
+      : undefined;
+  const pollError =
+    !Number.isFinite(draft.server.fallback_poll_minutes) ||
+    draft.server.fallback_poll_minutes < 1 ||
+    draft.server.fallback_poll_minutes > 1440
+      ? '定时轮询间隔需在 1–1440 分钟之间'
+      : undefined;
 
   return (
     <div className="max-w-2xl space-y-1">
       <FormRow label="公网 HTTPS 域名" tip="向 Google 注册实时 Watch 通道必填">
         <div className="space-y-2">
           <FieldInput
+            spellCheck={false}
+            aria-invalid={hasMalformedPublicUrl || undefined}
+            aria-errormessage={hasMalformedPublicUrl ? publicUrlHintId : undefined}
+            aria-describedby={showPublicUrlWarning ? publicUrlHintId : undefined}
             value={draft.server.public_url}
             onChange={(e) =>
               onChange({
@@ -47,15 +76,18 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
             className={`${inputCls} font-mono text-xs`}
           />
           {showPublicUrlWarning && (
-            <AlertBanner variant="warning" compact>
-              Google Push Watch 仅支持有效的 https:// 公网域名；非 HTTPS 地址保存后将自动停止实时
-              Watch 通道。
-            </AlertBanner>
+            <div id={publicUrlHintId} role={hasMalformedPublicUrl ? 'alert' : 'status'}>
+              <AlertBanner variant="warning" compact>
+                Google Push Watch 仅支持有效的 https:// 公网域名；非 HTTPS 地址保存后将自动停止实时
+                Watch 通道。
+              </AlertBanner>
+            </div>
           )}
         </div>
       </FormRow>
-      <FormRow label="接收路径">
+      <FormRow label="接收路径" error={webhookPathError}>
         <FieldInput
+          spellCheck={false}
           value={draft.server.gd_webhook_path}
           onChange={(e) =>
             onChange({
@@ -98,6 +130,10 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
       >
         <div className="space-y-1.5">
           <FieldInput
+            spellCheck={false}
+            aria-invalid={showOAuthUriWarning || undefined}
+            aria-errormessage={showOAuthUriWarning ? oauthErrorId : undefined}
+            aria-describedby={showOAuthUriWarning ? oauthErrorId : undefined}
             value={draft.server.oauth_redirect_uri || ''}
             onChange={(e) =>
               onChange({
@@ -109,9 +145,11 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
             className={`${inputCls} font-mono text-xs`}
           />
           {showOAuthUriWarning && (
-            <AlertBanner variant="warning" compact>
-              OAuth 回调地址必须是有效的 http:// 或 https:// URL。
-            </AlertBanner>
+            <div id={oauthErrorId} role="alert">
+              <AlertBanner variant="warning" compact>
+                OAuth 回调地址必须是有效的 http:// 或 https:// URL。
+              </AlertBanner>
+            </div>
           )}
           <div className="flex flex-wrap gap-1.5">
             <button
@@ -153,10 +191,11 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
           </div>
         </div>
       </FormRow>
-      <FormRow label="聚批防抖窗口 (秒)">
+      <FormRow label="聚批防抖窗口 (秒)" error={debounceError}>
         <FieldInput
           type="number"
           min={1}
+          max={3600}
           value={draft.server.debounce_seconds}
           onChange={(e) =>
             onChange({
@@ -170,11 +209,12 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
           className={`${inputCls} font-mono text-xs w-40`}
         />
       </FormRow>
-      <FormRow label="Rclone 刷新后等待 (秒)">
+      <FormRow label="Rclone 刷新后等待 (秒)" error={rcloneWaitError}>
         <FieldInput
           type="number"
           min={0}
-          value={draft.server.rclone_wait_seconds ?? 5}
+          max={300}
+          value={rcloneWait}
           onChange={(e) =>
             onChange({
               ...draft,
@@ -187,10 +227,11 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
           className={`${inputCls} font-mono text-xs w-40`}
         />
       </FormRow>
-      <FormRow label="定时轮询间隔 (分钟)">
+      <FormRow label="定时轮询间隔 (分钟)" error={pollError}>
         <FieldInput
           type="number"
           min={1}
+          max={1440}
           value={draft.server.fallback_poll_minutes}
           onChange={(e) =>
             onChange({

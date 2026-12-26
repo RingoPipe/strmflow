@@ -110,6 +110,12 @@ describe('NetworkProxySection', () => {
     expect(screen.getByText(/代理地址格式无效/)).toBeInTheDocument();
     expect(screen.getByText(/检测到宽泛白名单条目（0\.0\.0\.0\/0、\*）/)).toBeInTheDocument();
 
+    const proxyInput = screen.getByLabelText('代理服务器');
+    expect(proxyInput).toHaveAttribute('aria-invalid', 'true');
+    const errorId = proxyInput.getAttribute('aria-errormessage');
+    expect(errorId).toBeTruthy();
+    expect(document.getElementById(errorId!)).toHaveTextContent(/代理地址格式无效/);
+
     const axeResults = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
