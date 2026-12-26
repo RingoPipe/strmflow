@@ -2,55 +2,17 @@ use super::super::http::{
     send_measured, send_measured_deferred, IntegrationOutcome, IntegrationTarget,
 };
 use super::super::*;
+use super::{parse_metric_value, AbortOnDrop};
 use axum::{http::StatusCode, routing::get, routing::post, Json, Router};
 use serde_json::json;
 use std::time::Duration;
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-fn parse_metric_value(snapshot: &str, metric_name: &str, labels: &[(&str, &str)]) -> f64 {
-    for line in snapshot.lines() {
-        if line.starts_with('#') || line.trim().is_empty() {
-            continue;
-        }
-        let Some((head, val_str)) = line.rsplit_once(' ') else {
-            continue;
-        };
-        if labels.is_empty() {
-            if head == metric_name {
-                return val_str.parse::<f64>().unwrap_or(0.0);
-            }
-            continue;
-        }
-        let Some(rest) = head.strip_prefix(metric_name) else {
-            continue;
-        };
-        if !rest.starts_with('{') || !rest.ends_with('}') {
-            continue;
-        }
-        let inner = &rest[1..rest.len() - 1];
-        if labels
-            .iter()
-            .all(|(k, v)| inner.contains(&format!(r#"{}="{}""#, k, v)))
-        {
-            return val_str.parse::<f64>().unwrap_or(0.0);
-        }
-    }
-    0.0
-}
 
 #[tokio::test]
 async fn test_integration_requests_record_outcomes_and_duration_metrics() {
     let handle =
         crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
 
-    let slow_release = Arc::new(tokio::sync::Notify::new());
+    let (slow_release_tx, slow_release_rx) = tokio::sync::watch::channel(false);
     let app = Router::new()
         .route("/emby/System/Info", get(|| async { Json(json!({ "ServerName": "MockEmby", "Version": "4.8", "OperatingSystem": "Linux" })) }))
         .route("/emby/Library/VirtualFolders", get(|| async { Json(json!([])) }))
@@ -62,10 +24,13 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
         .route(
             "/slow",
             get({
-                let release = Arc::clone(&slow_release);
-                move || async move {
-                    release.notified().await;
-                    StatusCode::OK
+                let release_rx = slow_release_rx.clone();
+                move || {
+                    let mut release_rx = release_rx.clone();
+                    async move {
+                        let _ = release_rx.wait_for(|&done| done).await;
+                        StatusCode::OK
+                    }
                 }
             }),
         )
@@ -211,7 +176,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
         .await
         .unwrap_err();
     assert!(timeout_err.is_timeout());
-    slow_release.notify_waiters();
+    let _ = slow_release_tx.send(true);
 
     // WeChat HTTP 200 with errcode != 0 -> app_error (exact non-increment of success is verified in tests/metrics_boundaries.rs)
     let wc = WeChatChannelConfig {
@@ -490,6 +455,7 @@ async fn test_moviepilot_rename_recognize_and_cover_metrics() {
     let handle =
         crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
 
+    let (mp_slow_tx, mp_slow_rx) = tokio::sync::watch::channel(false);
     let app = Router::new()
         .route(
             "/ok/api/v1/system/env",
@@ -552,9 +518,15 @@ async fn test_moviepilot_rename_recognize_and_cover_metrics() {
         )
         .route(
             "/slow",
-            get(|| async {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                StatusCode::OK
+            get({
+                let release_rx = mp_slow_rx.clone();
+                move || {
+                    let mut release_rx = release_rx.clone();
+                    async move {
+                        let _ = release_rx.wait_for(|&done| done).await;
+                        StatusCode::OK
+                    }
+                }
             }),
         );
 
@@ -689,6 +661,7 @@ async fn test_moviepilot_rename_recognize_and_cover_metrics() {
             .unwrap_err()
             .is_timeout()
     );
+    let _ = mp_slow_tx.send(true);
 
     let snap_after = handle.render();
     let req_after = |outcome: &str| {
@@ -720,7 +693,7 @@ async fn test_workflow_http_and_mount_probe_metrics() {
     let handle =
         crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
 
-    let slow_release = Arc::new(tokio::sync::Notify::new());
+    let (slow_release_tx, slow_release_rx) = tokio::sync::watch::channel(false);
     let app = Router::new()
         .route("/ok", get(|| async { StatusCode::OK }))
         .route("/redirect", get(|| async { StatusCode::FOUND }))
@@ -732,10 +705,13 @@ async fn test_workflow_http_and_mount_probe_metrics() {
         .route(
             "/slow",
             get({
-                let release = Arc::clone(&slow_release);
-                move || async move {
-                    release.notified().await;
-                    StatusCode::OK
+                let release_rx = slow_release_rx.clone();
+                move || {
+                    let mut release_rx = release_rx.clone();
+                    async move {
+                        let _ = release_rx.wait_for(|&done| done).await;
+                        StatusCode::OK
+                    }
                 }
             }),
         );
@@ -856,7 +832,7 @@ async fn test_workflow_http_and_mount_probe_metrics() {
             .unwrap_err()
             .is_timeout()
     );
-    slow_release.notify_waiters();
+    let _ = slow_release_tx.send(true);
 
     let snap_after = handle.render();
     let req_after = |target: &str, outcome: &str| {

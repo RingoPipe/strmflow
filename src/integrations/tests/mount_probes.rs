@@ -165,3 +165,82 @@ async fn test_probe_local_with_timeout_deduplicates_in_flight_per_sign_file() {
     assert!(fourth_res.contains("本地标志文件正常"));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn test_check_mount_rule_empty_config_local_false_and_http_probe_paths() {
+    use axum::{http::StatusCode, routing::get, Router};
+
+    let app = Router::new()
+        .route("/ok", get(|| async { (StatusCode::OK, "alive") }))
+        .route("/not-found", get(|| async { StatusCode::NOT_FOUND }))
+        .route("/err", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = super::AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    // Rule with both sign_file and sign_file_url empty fails cleanly
+    let empty_rule = CloudStatusRule {
+        id: "r-empty".into(),
+        name: "EmptyRule".into(),
+        enabled: true,
+        sign_file: "   ".into(),
+        sign_file_url: "   ".into(),
+    };
+    assert!(dispatcher.check_mount_rule(&empty_rule).await.is_err());
+
+    // Local probe returning false reports missing sign file
+    let local_false_err = dispatcher
+        .probe_local_with_timeout("/mnt/missing/.sign", Duration::from_secs(2), || false)
+        .await
+        .unwrap_err();
+    assert!(local_false_err.to_string().contains("不存在"));
+
+    // HTTP probe 200 OK succeeds
+    let http_ok_rule = CloudStatusRule {
+        id: "r-http-ok".into(),
+        name: "HttpOk".into(),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: format!("http://{}/ok", addr),
+    };
+    assert!(dispatcher.check_mount_rule(&http_ok_rule).await.is_ok());
+
+    // HTTP probe 404 and 500 fail
+    for path in ["/not-found", "/err"] {
+        let fail_rule = CloudStatusRule {
+            id: "r-http-fail".into(),
+            name: "HttpFail".into(),
+            enabled: true,
+            sign_file: String::new(),
+            sign_file_url: format!("http://{}{}", addr, path),
+        };
+        assert!(
+            dispatcher.check_mount_rule(&fail_rule).await.is_err(),
+            "expected HTTP probe {} to fail",
+            path
+        );
+    }
+
+    // Cloud metadata endpoint is blocked by outbound SSRF policy
+    let ssrf_rule = CloudStatusRule {
+        id: "r-ssrf".into(),
+        name: "SsrfProbe".into(),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: "http://169.254.169.254/latest/meta-data/".into(),
+    };
+    let ssrf_err = dispatcher
+        .check_mount_rule(&ssrf_rule)
+        .await
+        .expect_err("metadata URL must be blocked by outbound policy");
+    assert!(
+        ssrf_err.to_string().contains("出站") || ssrf_err.to_string().contains("拦截"),
+        "unexpected SSRF error: {}",
+        ssrf_err
+    );
+}

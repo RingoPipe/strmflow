@@ -178,7 +178,7 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
         ]
     );
 
-    // 2. Second WeChat message via cloned dispatcher reuses cached token (0 extra /cgi-bin/gettoken calls)
+    // Second WeChat message via cloned dispatcher reuses cached token (0 extra /cgi-bin/gettoken calls)
     let cloned_dispatcher = dispatcher.clone();
     let second_msg = cloned_dispatcher
         .send_wechat(&cfg.wechat, "second message")
@@ -192,7 +192,7 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
     );
     assert_eq!(wc_send_hits.load(Ordering::SeqCst), 2);
 
-    // 3. Expired token errcode 42001 invalidates cache, refreshes once, and retries once
+    // Expired token errcode 42001 invalidates cache, refreshes once, and retries once
     expire_next_code.store(42001, Ordering::SeqCst);
     let retried_42001 = dispatcher
         .send_wechat(&cfg.wechat, "after 42001")
@@ -202,7 +202,7 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
     assert_eq!(wc_token_hits.load(Ordering::SeqCst), 2);
     assert_eq!(wc_send_hits.load(Ordering::SeqCst), 4);
 
-    // 4. Invalid token errcode 40014 also invalidates cache, refreshes once, and retries once
+    // Invalid token errcode 40014 also invalidates cache, refreshes once, and retries once
     expire_next_code.store(40014, Ordering::SeqCst);
     let retried_40014 = dispatcher
         .send_wechat(&cfg.wechat, "after 40014")
@@ -212,7 +212,7 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
     assert_eq!(wc_token_hits.load(Ordering::SeqCst), 3);
     assert_eq!(wc_send_hits.load(Ordering::SeqCst), 6);
 
-    // 5. Partial failure isolation in broadcast_notification
+    // Partial failure isolation in broadcast_notification
     fail_custom.store(true, Ordering::SeqCst);
     let iso_results = dispatcher
         .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", "Title", "Body")
@@ -222,7 +222,7 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
     assert_eq!(iso_results[1], "企业微信应用消息推送成功");
     assert!(iso_results[2].contains("自定义通知发送失败"));
 
-    // 6. Token with expires_in <= 300s refresh margin is not reused
+    // Token with expires_in <= 300s refresh margin is not reused
     short_ttl.store(true, Ordering::SeqCst);
     let mut short_wc = cfg.wechat.clone();
     short_wc.corpid = "corp-short".into();
@@ -359,7 +359,7 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
     cfg.wechat.notify_sync_task = false;
     cfg.wechat.filter_words = "SKIP_WC".into();
 
-    // 1. Category gating: realtime_strm sends to WeChat bot only, not Telegram
+    // Category gating: realtime_strm sends to WeChat bot only, not Telegram
     let res_rt = dispatcher
         .broadcast_notification(
             &cfg,
@@ -374,7 +374,7 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
     assert_eq!(bot_hits.load(Ordering::SeqCst), 1);
     assert_eq!(last_bot_key.lock().as_str(), "bot-key-xyz");
 
-    // 2. Filter words suppress matching non-test notifications
+    // Filter words suppress matching non-test notifications
     let res_filtered = dispatcher
         .broadcast_notification(
             &cfg,
@@ -387,7 +387,7 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
     assert!(res_filtered.is_empty());
     assert_eq!(tg_hits.load(Ordering::SeqCst), 0);
 
-    // 3. Category "test" bypasses enabled=false and filter_words
+    // Category "test" bypasses enabled=false and filter_words
     cfg.telegram.enabled = false;
     cfg.wechat.enabled = false;
     let res_test = dispatcher
@@ -407,12 +407,12 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
         ]
     );
 
-    // 4. Empty webhook_bot key returns error
+    // Empty webhook_bot key returns error
     let mut empty_bot = cfg.wechat.clone();
     empty_bot.bot_webhook_key.clear();
     assert!(dispatcher.send_wechat(&empty_bot, "hi").await.is_err());
 
-    // 5. send_custom_notify GET and POST paths
+    // send_custom_notify GET and POST paths
     let mut hdrs = HashMap::new();
     hdrs.insert("X-Notify-Auth".into(), "secret-hdr".into());
     let custom_get = CustomMessageNotifyConfig {
@@ -1520,4 +1520,70 @@ async fn test_send_telegram_studio_test_emby_event_cover_fallbacks_offline() {
     assert_eq!(msg_hits.load(Ordering::SeqCst), msg_before);
 
     srv_handle.abort();
+}
+
+#[tokio::test]
+async fn test_notifications_boundary_inputs_empty_urls_and_unconfigured_channels() {
+    // Boundary inputs for hit_filter_words must return false
+    for words in ["", "   ", ";；\n\t  "] {
+        assert!(
+            !IntegrationDispatcher::hit_filter_words("Any notification text", words),
+            "expected empty/delimiter-only filter_words {:?} not to match",
+            words
+        );
+    }
+    assert!(!IntegrationDispatcher::hit_filter_words(
+        "",
+        "Trailer;Sample"
+    ));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    // Custom notify with blank URL fails before network call
+    let blank_custom = CustomMessageNotifyConfig {
+        enabled: true,
+        name: "BlankCustom".into(),
+        url: "   ".into(),
+        ..CustomMessageNotifyConfig::default()
+    };
+    assert!(dispatcher
+        .send_custom_notify(&blank_custom, "Title", "Body")
+        .await
+        .is_err());
+
+    // Telegram with missing bot_token or chat_id fails before network call
+    let missing_token = TelegramChannelConfig {
+        enabled: true,
+        bot_token: String::new(),
+        chat_id: "12345".into(),
+        ..TelegramChannelConfig::default()
+    };
+    assert!(dispatcher
+        .send_telegram(&dispatcher.lan_client, &missing_token, "hello")
+        .await
+        .is_err());
+
+    let missing_chat = TelegramChannelConfig {
+        enabled: true,
+        bot_token: "TOKEN".into(),
+        chat_id: String::new(),
+        ..TelegramChannelConfig::default()
+    };
+    assert!(dispatcher
+        .send_telegram(&dispatcher.lan_client, &missing_chat, "hello")
+        .await
+        .is_err());
+
+    // broadcast_notification with all channels disabled produces no results
+    let disabled_cfg = AppConfig::default();
+    let results = dispatcher
+        .broadcast_notification(
+            &disabled_cfg,
+            &dispatcher.lan_client,
+            "sync_task",
+            "Title",
+            "Body",
+        )
+        .await;
+    assert!(results.is_empty());
 }

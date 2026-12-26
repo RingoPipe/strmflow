@@ -316,10 +316,7 @@ async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
     let failing_app = Router::new()
         .route(
             "/emby/System/Info",
-            get(|| async {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                StatusCode::INTERNAL_SERVER_ERROR
-            }),
+            get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
         )
         .route(
             "/emby/Items/Counts",
@@ -1241,4 +1238,124 @@ async fn test_image_helpers_drain_non_2xx_and_classify_chunk_errors() {
 
     err_server.abort();
     trunc_server.abort();
+}
+
+#[tokio::test]
+async fn test_dashboard_malformed_json_empty_servers_and_poster_error_not_cached() {
+    use axum::{
+        http::{header, StatusCode},
+        response::IntoResponse,
+        routing::get,
+        Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // Validate poster tag boundary cases
+    assert!(IntegrationDispatcher::is_valid_poster_tag("a"));
+    assert!(IntegrationDispatcher::is_valid_poster_tag("abc_123-XYZ"));
+    assert!(IntegrationDispatcher::is_valid_poster_tag(&"a".repeat(128)));
+    for bad_tag in [
+        "",
+        " ",
+        "abc.0",
+        "../secret",
+        "tag with space",
+        "tag?x=1",
+        "tag/sub",
+        &"a".repeat(129),
+    ] {
+        assert!(
+            !IntegrationDispatcher::is_valid_poster_tag(bad_tag),
+            "expected tag {:?} to be rejected",
+            bad_tag
+        );
+    }
+
+    let poster_hits = Arc::new(AtomicUsize::new(0));
+    let ph = Arc::clone(&poster_hits);
+
+    let app = Router::new()
+        .route(
+            "/emby/System/Info",
+            get(|| async { (StatusCode::OK, "{malformed-json") }),
+        )
+        .route(
+            "/emby/Items/Counts",
+            get(|| async { (StatusCode::OK, "not-json") }),
+        )
+        .route(
+            "/emby/Library/VirtualFolders",
+            get(|| async { (StatusCode::OK, "not-json") }),
+        )
+        .route(
+            "/emby/Items",
+            get(|| async { (StatusCode::OK, "not-json") }),
+        )
+        .route(
+            "/emby/Items/flaky-poster/Images/Primary",
+            get(move || {
+                let hits = Arc::clone(&ph);
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        StatusCode::NOT_FOUND.into_response()
+                    } else if n == 1 {
+                        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    } else {
+                        ([(header::CONTENT_TYPE, "image/png")], b"PNG_OK".to_vec()).into_response()
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = super::AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    // Empty server list returns empty dashboard snapshot without error
+    let (empty_summaries, empty_items, empty_map) =
+        dispatcher.fetch_emby_dashboard_snapshot(&[], 10).await;
+    assert!(empty_summaries.is_empty());
+    assert!(empty_items.is_empty());
+    assert!(empty_map.is_empty());
+
+    // Server returning malformed JSON on System/Info is skipped cleanly
+    let bad_srv = make_test_emby_server("emby-bad-json", "BadJsonEmby", format!("http://{}", addr));
+    let (bad_summaries, bad_items, bad_map) = dispatcher
+        .fetch_emby_dashboard_snapshot(std::slice::from_ref(&bad_srv), 10)
+        .await;
+    assert!(bad_summaries.is_empty());
+    assert!(bad_items.is_empty());
+    assert!(bad_map.is_empty());
+
+    // HTTP 404 and 500 poster responses must fail and must NOT poison the poster cache
+    assert!(dispatcher
+        .proxy_emby_poster_cached(&bad_srv, "flaky-poster", Some("tag-1"), false)
+        .await
+        .is_err());
+    assert!(dispatcher
+        .proxy_emby_poster_cached(&bad_srv, "flaky-poster", Some("tag-1"), false)
+        .await
+        .is_err());
+    let (bytes, ct) = dispatcher
+        .proxy_emby_poster_cached(&bad_srv, "flaky-poster", Some("tag-1"), false)
+        .await
+        .expect("poster fetch should succeed once upstream recovers");
+    assert_eq!(bytes, b"PNG_OK");
+    assert_eq!(ct, "image/png");
+    assert_eq!(poster_hits.load(Ordering::SeqCst), 3);
+
+    // Subsequent fetch is served from cache
+    let (cached_bytes, cached_ct) = dispatcher
+        .proxy_emby_poster_cached(&bad_srv, "flaky-poster", Some("tag-1"), false)
+        .await
+        .expect("cached poster should succeed");
+    assert_eq!(cached_bytes, b"PNG_OK");
+    assert_eq!(cached_ct, "image/png");
+    assert_eq!(poster_hits.load(Ordering::SeqCst), 3);
 }
