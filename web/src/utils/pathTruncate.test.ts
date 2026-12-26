@@ -167,9 +167,9 @@ describe('pathTruncate', () => {
     expect(exactExtBudget.endsWith('.zh-Hans.ass')).toBe(true);
     expect(measureVisualWidth(exactExtBudget)).toBeLessThanOrEqual(23);
 
-    // Wide CJK leaf forces tail clamping when preserved tail exceeds available - 1
-    const cjkClamp = truncatePathMiddle('葬送的芙莉莲第一季全集高清收藏版', 5);
-    expect(cjkClamp).toContain('…');
-    expect(measureVisualWidth(cjkClamp)).toBeLessThanOrEqual(5);
+    // Wide CJK leaf preserves single-character head and tail within tight maxUnits
+    const cjkTight = truncatePathMiddle('葬送的芙莉莲第一季全集高清收藏版', 5);
+    expect(cjkTight).toBe('葬…版');
+    expect(measureVisualWidth(cjkTight)).toBeLessThanOrEqual(5);
   });
 });

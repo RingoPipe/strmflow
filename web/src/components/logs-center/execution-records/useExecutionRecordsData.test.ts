@@ -230,13 +230,21 @@ describe('useExecutionRecordsData', () => {
   });
 
   it('handles AbortError thrown during media enrichment without resetting enriched state', async () => {
+    let rejectEnrich!: (err: unknown) => void;
+    const enrichPromise = new Promise<DashboardMediaResp>((_resolve, reject) => {
+      rejectEnrich = reject;
+    });
     const getMediaSpy = vi.spyOn(authApi, 'getDashboardMedia');
     installFetchRouter({
       'GET /api/history': () => [],
     });
     getMediaSpy
       .mockResolvedValueOnce(makeUnenrichedMedia(''))
-      .mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+      .mockReturnValueOnce(enrichPromise)
+      .mockResolvedValueOnce({
+        ...makeUnenrichedMedia('https://emby.local/unexpected-retry.jpg'),
+        emby_connected: true,
+      });
 
     try {
       const { result, rerender } = renderHook(
@@ -252,6 +260,17 @@ describe('useExecutionRecordsData', () => {
       await waitFor(() => {
         expect(getMediaSpy).toHaveBeenCalledTimes(2);
       });
+
+      await act(async () => {
+        rejectEnrich(new DOMException('Aborted', 'AbortError'));
+        await enrichPromise.catch(() => {});
+        await Promise.resolve();
+      });
+
+      // Toggling away and back to media must not re-trigger enrichment when AbortError was ignored
+      rerender({ tab: 'batches' });
+      rerender({ tab: 'media' });
+      expect(getMediaSpy).toHaveBeenCalledTimes(2);
     } finally {
       getMediaSpy.mockRestore();
     }
