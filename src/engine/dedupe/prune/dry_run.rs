@@ -15,7 +15,7 @@ pub(in crate::engine::dedupe) fn run_dedupe_prune_empty_dirs_dry_run(
             break;
         };
         if layer_set.is_empty() {
-            break;
+            continue;
         }
         for (dpath, did) in layer_set {
             if is_dedupe_cancelled(control) {

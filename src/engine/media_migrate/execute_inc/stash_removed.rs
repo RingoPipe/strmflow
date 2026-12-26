@@ -84,6 +84,9 @@ pub(in crate::engine) async fn stash_incremental_removed_changes(
 
     let mut stashed = 0usize;
     for ch in resolved_changes {
+        if ctrl.is_some_and(|c| c.is_cancelled()) {
+            break;
+        }
         let (Some(old_p), None) = (ch.old_path.as_deref(), ch.new_path.as_deref()) else {
             continue;
         };

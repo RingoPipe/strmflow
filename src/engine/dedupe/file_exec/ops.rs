@@ -15,7 +15,10 @@ pub(super) async fn execute_planned_file_ops(
     state: &mut DedupeGraphState,
 ) -> Result<()> {
     let total_ops = planned_file_ops.len();
-    let batch_conc = ctx.pool.eff_conc.min(total_ops);
+    if total_ops == 0 {
+        return Ok(());
+    }
+    let batch_conc = ctx.pool.eff_conc.min(total_ops).max(1);
     let w_count = ctx.pool.write_accts.len();
     if let Some(jid) = ctx.job_id {
         coord.update_job_progress(
@@ -37,6 +40,10 @@ pub(super) async fn execute_planned_file_ops(
         let (op, res) = match res {
             Ok(val) => val,
             Err(join_err) => {
+                state
+                    .report
+                    .errors
+                    .push(format!("同名/空文件处理工作线程异常: {}", join_err));
                 crate::metrics::record_join_error("dedupe_worker", join_err, Some(coord));
                 return;
             }
@@ -47,6 +54,10 @@ pub(super) async fn execute_planned_file_ops(
         }
     };
 
+    let w_pk_shared: Arc<str> = Arc::from(ctx.pool.write_pkey.as_str());
+    let did_shared: Arc<str> = Arc::from(ctx.drive.drive_id.as_str());
+    let jid_shared: Option<Arc<str>> = ctx.job_id.map(Arc::from);
+
     for op in planned_file_ops {
         while let Some(res) = join_set.try_join_next() {
             apply_result(res, state);
@@ -56,12 +67,12 @@ pub(super) async fn execute_planned_file_ops(
         };
         let hub = coord.gdrive.clone();
         let w_accts = ctx.pool.write_accts.clone();
-        let w_pk = ctx.pool.write_pkey.clone();
+        let w_pk = Arc::clone(&w_pk_shared);
         let w_strat = ctx.pool.write_strat;
         let w_cd = ctx.pool.write_cd;
-        let did = ctx.drive.drive_id.clone();
+        let did = Arc::clone(&did_shared);
         let coord_clone = coord.clone();
-        let jid_owned = ctx.job_id.map(str::to_string);
+        let jid_owned = jid_shared.clone();
         let dc = done_cnt.clone();
 
         join_set.spawn(async move {

@@ -21,10 +21,8 @@ pub(super) async fn dispatch_deferred_tree_rclone_barrier(
     if rclone_hints.is_empty() {
         return Ok(());
     }
-    let mut all_drive_tasks = Vec::with_capacity(sibling_tasks.len() + 1);
-    all_drive_tasks.push(task.clone());
-    all_drive_tasks.extend(sibling_tasks.iter().cloned());
-    let need_sync_rclone = should_use_sync_rclone_barrier(&all_drive_tasks, cfg);
+    let need_sync_rclone = should_use_sync_rclone_barrier(std::slice::from_ref(task), cfg)
+        || should_use_sync_rclone_barrier(sibling_tasks, cfg);
     let notify_fut = coord.dispatcher.notify_rclone(
         &cfg.rclone_shared_mappings,
         &cfg.rclone_targets,

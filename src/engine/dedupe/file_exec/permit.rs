@@ -33,3 +33,44 @@ pub(in crate::engine) async fn acquire_permit_cancellable(
         return Ok(Some(permit));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn acquire_permit_cancellable_returns_none_when_cancelled_before_or_during_wait() {
+        let sem = Arc::new(Semaphore::new(1));
+        let pre_cancelled = JobControl::new();
+        pre_cancelled.cancel();
+        let res = acquire_permit_cancellable(&sem, Some(&pre_cancelled))
+            .await
+            .unwrap();
+        assert!(res.is_none());
+        assert_eq!(sem.available_permits(), 1);
+
+        let held = sem.clone().acquire_owned().await.unwrap();
+        let ctrl = Arc::new(JobControl::new());
+        let ctrl_bg = Arc::clone(&ctrl);
+        let cancel_task = tokio::spawn(async move {
+            ctrl_bg.cancel();
+        });
+        let waited = acquire_permit_cancellable(&sem, Some(&ctrl)).await.unwrap();
+        cancel_task.await.unwrap();
+        assert!(waited.is_none());
+        drop(held);
+        assert_eq!(sem.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn acquire_permit_cancellable_succeeds_without_control() {
+        let sem = Arc::new(Semaphore::new(1));
+        let permit = acquire_permit_cancellable(&sem, None)
+            .await
+            .unwrap()
+            .expect("permit must be acquired");
+        assert_eq!(sem.available_permits(), 0);
+        drop(permit);
+        assert_eq!(sem.available_permits(), 1);
+    }
+}

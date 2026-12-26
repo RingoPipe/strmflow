@@ -27,7 +27,9 @@ pub(in super::super) async fn stage_or_upload_cloud_meta_item(
                 return None;
             }
             if task.max_meta_size_mb > 0 {
-                let max_bytes = (task.max_meta_size_mb as i64).saturating_mul(1024 * 1024);
+                let max_bytes = i64::try_from(task.max_meta_size_mb)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(1024 * 1024);
                 if node.size > max_bytes {
                     record_oversized_meta_skip(&req, &evaluated.dst, stats, pending_oversized_meta);
                     return None;

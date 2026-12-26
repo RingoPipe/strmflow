@@ -23,7 +23,7 @@ pub(in crate::engine::tree_pull) async fn fetch_drive_tree_pages_controlled(
     let (owned_job_guard, job_id, ctrl) =
         init_tree_pull_job_control(coord, drive, existing_job_id, parent_ctrl);
 
-    let prev_total = (drive.total_nodes > 0).then_some(drive.total_nodes as usize);
+    let prev_total = usize::try_from(drive.total_nodes).ok().filter(|&n| n > 0);
     let provider_label = match drive.provider_type {
         CloudProviderType::GoogleDrive => "Google Drive",
         CloudProviderType::OpenList => "OpenList",

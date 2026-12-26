@@ -264,3 +264,23 @@ async fn test_clear_and_cleanup_file_logs_reject_unconfined_dir() {
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_emit_log_buffers_without_broadcast_subscribers() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let mut cfg = crate::models::AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.logging.log_level = "info".to_string();
+    let coord = build_logging_test_coordinator(tmp.path(), &cfg);
+
+    assert_eq!(coord.log_tx.receiver_count(), 0);
+    coord.emit_log("INFO", "ZeroSub", "buffered-without-sub");
+    coord.emit_log("DEBUG", "ZeroSub", "filtered-debug");
+
+    let buffered = coord.get_buffered_logs();
+    assert_eq!(buffered.len(), 1);
+    assert_eq!(buffered[0].scope, "ZeroSub");
+    assert_eq!(buffered[0].message, "buffered-without-sub");
+
+    coord.shutdown_log_writer().await;
+}

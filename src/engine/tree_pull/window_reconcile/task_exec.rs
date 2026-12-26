@@ -104,8 +104,9 @@ pub(super) async fn reconcile_single_window_task(
     let existing_job_arg = linked_job
         .as_ref()
         .map(|(_, jid, ctrl)| (jid.clone(), ctrl.clone()));
+    let task_name = t.name.clone();
     let (ok, rep, pd) = match Box::pin(coord.run_task_full_sync_body_inner(
-        t.clone(),
+        t,
         cfg.clone(),
         SyncTriggerMode::FullTree,
         false,
@@ -158,7 +159,7 @@ pub(super) async fn reconcile_single_window_task(
             coord.emit_log(
                 "ERROR",
                 "TreeRebuildReconcile",
-                format!("任务 '{}' 建树并发对账失败: {}", t.name, e),
+                format!("任务 '{}' 建树并发对账失败: {}", task_name, e),
             );
             (false, None, None)
         }

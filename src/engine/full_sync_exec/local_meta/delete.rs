@@ -25,23 +25,85 @@ pub(super) async fn delete_or_defer_local_only_metas(
     }
 
     let sample_room = MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
-    let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
-        let mut cnt = 0usize;
-        let mut samples = Vec::new();
-        for (lp, rel_s) in local_metas_to_delete {
-            if !dry_run {
-                let _ = std::fs::remove_file(&lp);
-            }
-            cnt += 1;
-            if samples.len() < sample_room {
-                samples.push(format!("[-多余元数据] {}", rel_s));
-            }
-        }
-        (cnt, samples)
+    let (deleted_cnt, samples, errors) = tokio::task::spawn_blocking(move || {
+        delete_local_metas_blocking(&local_metas_to_delete, dry_run, sample_room)
     })
     .await
     .map_err(|e| anyhow!("清理多余元数据任务异常: {}", e))?;
     state.stats.meta_deleted_or_gc += deleted_cnt;
     state.stats.sample_actions.extend(samples);
+    state.stats.errors.extend(errors);
     Ok(())
+}
+
+fn delete_local_metas_blocking(
+    local_metas_to_delete: &[(PathBuf, String)],
+    dry_run: bool,
+    sample_room: usize,
+) -> (usize, Vec<String>, Vec<String>) {
+    let mut cnt = 0usize;
+    let mut samples = Vec::new();
+    let mut errors = Vec::new();
+    for (lp, rel_s) in local_metas_to_delete {
+        if !dry_run {
+            let io_lp = crate::path_utils::to_windows_io_path(lp);
+            match std::fs::remove_file(io_lp.as_ref()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    errors.push(format!("删除多余元数据失败 {}: {}", rel_s, e));
+                    continue;
+                }
+            }
+        }
+        cnt += 1;
+        if samples.len() < sample_room {
+            samples.push(format!("[-多余元数据] {}", rel_s));
+        }
+    }
+    (cnt, samples, errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_local_metas_blocking_handles_deleted_missing_and_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ok_file = tmp.path().join("ok.nfo");
+        let missing_file = tmp.path().join("missing.nfo");
+        let blocked_dir = tmp.path().join("blocked.nfo");
+        std::fs::write(&ok_file, b"<movie/>").unwrap();
+        std::fs::create_dir(&blocked_dir).unwrap();
+
+        let items = vec![
+            (ok_file.clone(), "ok.nfo".to_string()),
+            (missing_file, "missing.nfo".to_string()),
+            (blocked_dir.clone(), "blocked.nfo".to_string()),
+        ];
+        let (cnt, samples, errors) = delete_local_metas_blocking(&items, false, 10);
+
+        assert_eq!(cnt, 1);
+        assert_eq!(samples, vec!["[-多余元数据] ok.nfo"]);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("blocked.nfo"));
+        assert!(!ok_file.exists());
+        assert!(blocked_dir.is_dir());
+    }
+
+    #[test]
+    fn delete_local_metas_blocking_dry_run_preserves_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("keep.nfo");
+        std::fs::write(&file, b"<movie/>").unwrap();
+
+        let items = vec![(file.clone(), "keep.nfo".to_string())];
+        let (cnt, samples, errors) = delete_local_metas_blocking(&items, true, 1);
+
+        assert_eq!(cnt, 1);
+        assert_eq!(samples.len(), 1);
+        assert!(errors.is_empty());
+        assert!(file.exists());
+    }
 }
