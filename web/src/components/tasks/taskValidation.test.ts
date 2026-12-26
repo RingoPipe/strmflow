@@ -108,7 +108,29 @@ describe('taskValidation', () => {
       expect(TASK_FIELD_TAB_MAP.strm_mode).toBe('strm');
     });
 
-    it('rejects invalid cloud_base_url protocols, NUL bytes in paths, and out-of-range numeric bounds', () => {
+    it('allows non-HTTP custom cloud_base_url prefixes and valid 0 / sub-0.01 circuit breaker thresholds', () => {
+      const smbTask = makeTask({
+        strm_mode: 'cloud',
+        cloud_link_type: 'custom',
+        cloud_base_url: 'smb://nas.local/media',
+        circuit_breaker_enabled: true,
+        max_delete_count: 0,
+        max_delete_ratio: 0,
+      });
+      expect(validateTaskFields(smbTask, [])).toEqual({});
+
+      const mountPathTask = makeTask({
+        strm_mode: 'cloud',
+        cloud_link_type: 'custom',
+        cloud_base_url: '/mnt/media',
+        circuit_breaker_enabled: true,
+        max_delete_count: 1_000_000,
+        max_delete_ratio: 0.005,
+      });
+      expect(validateTaskFields(mountPathTask, [])).toEqual({});
+    });
+
+    it('rejects control characters in cloud_base_url, NUL bytes in paths, and out-of-range numeric bounds', () => {
       const task = makeTask({
         name: 'Boundary Task',
         strm_output_dir: '/strm/\0bad',
@@ -123,10 +145,10 @@ describe('taskValidation', () => {
         poll_interval_seconds: -5,
         full_sync_interval_hours: 1.5,
         strm_mode: 'cloud',
-        cloud_base_url: 'ftp://example.com',
+        cloud_base_url: 'https://a.com/\r\n',
         min_video_size_mb: Number.NaN,
         circuit_breaker_enabled: true,
-        max_delete_count: 0,
+        max_delete_count: -1,
         max_delete_ratio: 1.5,
       });
 
@@ -136,14 +158,26 @@ describe('taskValidation', () => {
         folder_mappings: '目录映射路径不能包含非法空字符',
         poll_interval_seconds: '增量轮询间隔须为大于等于 0 的整数',
         full_sync_interval_hours: '定期全量对账间隔须为大于等于 0 的整数',
-        cloud_base_url: '服务地址 (Base URL) 须为有效的 http:// 或 https:// 地址',
+        cloud_base_url: '服务地址 (Base URL) 不能包含非法控制字符',
         min_video_size_mb: '最小文件体积不能小于 0',
-        max_delete_count: '单次删除数量上限须为大于等于 1 的整数',
-        max_delete_ratio: '单次删除比例上限须在 0.01 ~ 1.0 之间',
+        max_delete_count: '单次删除数量上限须为 0 ~ 1000000 之间的整数',
+        max_delete_ratio: '单次删除比例上限须在 0.0 ~ 1.0 之间',
       });
       expect(TASK_FIELD_TAB_MAP.poll_interval_seconds).toBe('schedule');
       expect(TASK_FIELD_TAB_MAP.min_video_size_mb).toBe('filter');
       expect(TASK_FIELD_TAB_MAP.max_delete_count).toBe('clean');
+
+      const overMaxCount = makeTask({
+        strm_mode: 'cloud',
+        cloud_base_url: 'https://a.com/\0bad',
+        circuit_breaker_enabled: true,
+        max_delete_count: 1_000_001,
+        max_delete_ratio: -0.01,
+      });
+      const overMaxErrors = validateTaskFields(overMaxCount, []);
+      expect(overMaxErrors.cloud_base_url).toBe('服务地址 (Base URL) 不能包含非法控制字符');
+      expect(overMaxErrors.max_delete_count).toBe('单次删除数量上限须为 0 ~ 1000000 之间的整数');
+      expect(overMaxErrors.max_delete_ratio).toBe('单次删除比例上限须在 0.0 ~ 1.0 之间');
     });
 
     it('skips circuit breaker threshold validation when circuit_breaker_enabled is false and tolerates partial payloads', () => {

@@ -97,7 +97,7 @@ describe('TaskCleanTab', () => {
     expect(lastTask.circuit_breaker_enabled).toBe(false);
   });
 
-  it('clamps out-of-range circuit breaker counts/ratios and renders accessible inline errors', () => {
+  it('preserves valid 0 and sub-0.01 thresholds, clamps out-of-range counts/ratios, and renders accessible inline errors', () => {
     const onChangeSpy = vi.fn();
     render(
       <Harness
@@ -107,8 +107,8 @@ describe('TaskCleanTab', () => {
           max_delete_ratio: 0.15,
         })}
         fieldErrors={{
-          max_delete_count: '单次删除数量上限须为大于等于 1 的整数',
-          max_delete_ratio: '单次删除比例上限须在 0.01 ~ 1.0 之间',
+          max_delete_count: '单次删除数量上限须为 0 ~ 1000000 之间的整数',
+          max_delete_ratio: '单次删除比例上限须在 0.0 ~ 1.0 之间',
         }}
         onChangeSpy={onChangeSpy}
       />
@@ -120,16 +120,30 @@ describe('TaskCleanTab', () => {
     expect(maxRatioInput).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getAllByRole('alert')).toHaveLength(2);
 
+    fireEvent.change(maxCountInput, { target: { value: '0' } });
+    expect(onChangeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ max_delete_count: 0 }));
+
     fireEvent.change(maxCountInput, { target: { value: '-25' } });
-    expect(onChangeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ max_delete_count: 1 }));
+    expect(onChangeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ max_delete_count: 0 }));
 
     fireEvent.change(maxCountInput, { target: { value: '12.9' } });
     expect(onChangeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ max_delete_count: 12 }));
 
-    fireEvent.change(maxRatioInput, { target: { value: '-0.5' } });
+    fireEvent.change(maxCountInput, { target: { value: '1500000' } });
     expect(onChangeSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ max_delete_ratio: 0.01 })
+      expect.objectContaining({ max_delete_count: 1_000_000 })
     );
+
+    fireEvent.change(maxRatioInput, { target: { value: '0' } });
+    expect(onChangeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ max_delete_ratio: 0 }));
+
+    fireEvent.change(maxRatioInput, { target: { value: '0.005' } });
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ max_delete_ratio: 0.005 })
+    );
+
+    fireEvent.change(maxRatioInput, { target: { value: '-0.5' } });
+    expect(onChangeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ max_delete_ratio: 0 }));
 
     fireEvent.change(maxRatioInput, { target: { value: '3.5' } });
     expect(onChangeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ max_delete_ratio: 1 }));

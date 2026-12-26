@@ -33,15 +33,16 @@ export const TASK_FIELD_TAB_MAP: Record<keyof TaskFieldErrors, TaskEditTab> = {
   max_delete_ratio: 'clean',
 };
 
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return (
-      (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0
-    );
-  } catch {
-    return false;
+const MAX_DELETE_COUNT_UPPER = 1_000_000;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
   }
+  return false;
 }
 
 function hasNullByte(value: string): boolean {
@@ -118,11 +119,11 @@ export function validateTaskFields(
     errors.strm_mode = '请选择内容生成模式';
   }
   if (task.strm_mode === 'cloud') {
-    const baseUrl = (task.cloud_base_url ?? '').trim();
-    if (!baseUrl) {
+    const rawBaseUrl = task.cloud_base_url ?? '';
+    if (!rawBaseUrl.trim()) {
       errors.cloud_base_url = '远程直链模式下请填写服务地址 (Base URL)';
-    } else if (!isValidHttpUrl(baseUrl)) {
-      errors.cloud_base_url = '服务地址 (Base URL) 须为有效的 http:// 或 https:// 地址';
+    } else if (hasControlChar(rawBaseUrl)) {
+      errors.cloud_base_url = '服务地址 (Base URL) 不能包含非法控制字符';
     }
   }
   if (!Number.isFinite(task.min_video_size_mb) || task.min_video_size_mb < 0) {
@@ -132,16 +133,17 @@ export function validateTaskFields(
     if (
       !Number.isFinite(task.max_delete_count) ||
       !Number.isInteger(task.max_delete_count) ||
-      task.max_delete_count < 1
+      task.max_delete_count < 0 ||
+      task.max_delete_count > MAX_DELETE_COUNT_UPPER
     ) {
-      errors.max_delete_count = '单次删除数量上限须为大于等于 1 的整数';
+      errors.max_delete_count = '单次删除数量上限须为 0 ~ 1000000 之间的整数';
     }
     if (
       !Number.isFinite(task.max_delete_ratio) ||
-      task.max_delete_ratio < 0.01 ||
+      task.max_delete_ratio < 0 ||
       task.max_delete_ratio > 1
     ) {
-      errors.max_delete_ratio = '单次删除比例上限须在 0.01 ~ 1.0 之间';
+      errors.max_delete_ratio = '单次删除比例上限须在 0.0 ~ 1.0 之间';
     }
   }
   return errors;
