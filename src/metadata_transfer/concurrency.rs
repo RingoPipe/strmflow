@@ -62,8 +62,8 @@ impl AdaptiveSlotLimiter {
                     .is_ok()
                 {
                     return Some(SlotGuard {
-                        inflight: self.inflight.clone(),
-                        slot_notify: self.slot_notify.clone(),
+                        inflight: Arc::clone(&self.inflight),
+                        slot_notify: Arc::clone(&self.slot_notify),
                     });
                 }
                 continue;

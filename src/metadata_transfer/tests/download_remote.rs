@@ -203,3 +203,121 @@ async fn test_download_batch_stream_to_path_fail_fast_failover_and_rate_limit_ba
         "on_rate_limit_backoff must fire promptly when all pooled accounts are rate-limited"
     );
 }
+
+#[tokio::test]
+async fn test_download_batch_in_memory_bytes_and_non_429_errors_skip_backoff() {
+    let router = axum::Router::new().route(
+        "/drive/v3/files/:id",
+        get(
+            |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                match id.as_str() {
+                    "f_ok_bytes" => {
+                        (StatusCode::OK, b"<nfo>in-memory</nfo>".to_vec()).into_response()
+                    }
+                    "f_not_found" => (
+                        StatusCode::NOT_FOUND,
+                        r#"{"error":{"message":"File not found"}}"#,
+                    )
+                        .into_response(),
+                    _ => (
+                        StatusCode::BAD_REQUEST,
+                        r#"{"error":{"message":"Invalid request"}}"#,
+                    )
+                        .into_response(),
+                }
+            },
+        ),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_mem_bytes.db")).unwrap();
+    let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+    hub.set_retry_backoff_ms(10);
+
+    let acc = test_google_account("meta-mem-a1");
+    hub.auth().seed_access_token(&acc.id, "tok-meta-mem");
+    let read_pool = MetaReadPool {
+        accounts: Arc::new(vec![acc]),
+        pool_key: "pool_meta_mem".into(),
+        strategy: PoolScheduleStrategy::Failover,
+        cooldown_base_secs: 60,
+    };
+    let pipeline = MetadataTransferPipeline::new(hub, db);
+
+    let dst_ok = tmp.path().join("mem_out/ok.nfo");
+    let dst_404 = tmp.path().join("mem_out/missing.nfo");
+    let dst_400 = tmp.path().join("mem_out/bad.nfo");
+    let items = vec![
+        MetaDownloadItem {
+            node: sample_node("f_ok_bytes", "ok.nfo"),
+            full_cp: "/Drive/ok.nfo".into(),
+            rel_path: "ok.nfo".into(),
+            dst: dst_ok.clone(),
+            dst_display: dst_ok.to_string_lossy().into_owned(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            is_overwrite: false,
+        },
+        MetaDownloadItem {
+            node: sample_node("f_not_found", "missing.nfo"),
+            full_cp: "/Drive/missing.nfo".into(),
+            rel_path: "missing.nfo".into(),
+            dst: dst_404.clone(),
+            dst_display: dst_404.to_string_lossy().into_owned(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            is_overwrite: false,
+        },
+        MetaDownloadItem {
+            node: sample_node("f_bad_req", "bad.nfo"),
+            full_cp: "/Drive/bad.nfo".into(),
+            rel_path: "bad.nfo".into(),
+            dst: dst_400.clone(),
+            dst_display: dst_400.to_string_lossy().into_owned(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            is_overwrite: false,
+        },
+    ];
+
+    let backoff_events: Arc<Mutex<Vec<(usize, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+    let backoff_cb = Arc::clone(&backoff_events);
+    let outcome = pipeline
+        .download_batch(
+            items,
+            &read_pool,
+            MetaDownloadOptions {
+                drive_id: "drv_test".into(),
+                concurrency: 3,
+                control: None,
+                stream_to_path: false,
+                local_mount_resolver: None,
+                on_rate_limit_backoff: Some(Arc::new(move |prev, next| {
+                    backoff_cb.lock().push((prev, next));
+                })),
+                on_progress: None,
+            },
+        )
+        .await;
+
+    assert!(!outcome.was_cancelled);
+    assert_eq!(outcome.downloaded, 1);
+    assert_eq!(outcome.errors.len(), 2);
+    assert!(
+        backoff_events.lock().is_empty(),
+        "non-429 errors must not trigger rate-limit backoff"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dst_ok).unwrap(),
+        "<nfo>in-memory</nfo>"
+    );
+    assert!(!dst_404.exists());
+    assert!(!dst_400.exists());
+}

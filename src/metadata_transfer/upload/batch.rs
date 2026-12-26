@@ -84,18 +84,21 @@ impl MetadataTransferPipeline {
 
         let eff_conc = opts.concurrency.max(1).min(items.len());
         let sem = Arc::new(Semaphore::new(eff_conc));
-        let default_ctrl = opts.control.is_none().then(JobControl::new);
-        let effective_ctrl: &JobControl = opts
-            .control
-            .as_deref()
-            .unwrap_or_else(|| default_ctrl.as_ref().unwrap());
+        let default_ctrl;
+        let effective_ctrl: &JobControl = match opts.control.as_deref() {
+            Some(ctrl) => ctrl,
+            None => {
+                default_ctrl = JobControl::new();
+                &default_ctrl
+            }
+        };
         let batch_ctrl = Arc::new(JobControl::new());
         if let Some(ref parent) = opts.control {
             parent.link_child(&batch_ctrl);
         }
         let shared_ctx = UploadTaskCtx {
             hub: self.gdrive.clone(),
-            accounts: write_pool.accounts.clone(),
+            accounts: Arc::clone(&write_pool.accounts),
             pool_key: write_pool.pool_key.clone(),
             strategy: write_pool.strategy,
             cooldown_base_secs: write_pool.cooldown_base_secs,
@@ -118,7 +121,7 @@ impl MetadataTransferPipeline {
                     was_cancelled = true;
                     break;
                 }
-                res = sem.clone().acquire_owned() => match res {
+                res = Arc::clone(&sem).acquire_owned() => match res {
                     Ok(permit) => permit,
                     Err(_) => break,
                 },

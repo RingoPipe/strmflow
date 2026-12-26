@@ -34,6 +34,12 @@ fn remove_log_file_with_tracker(path: &Path, tracker: Option<&DiskLogErrorTracke
     }
 }
 
+fn is_valid_log_dir(log_dir: &Path) -> bool {
+    let clean_dir = crate::path_confinement::strip_trailing_separators(log_dir);
+    std::fs::symlink_metadata(&clean_dir)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
+}
+
 /// Deletes all regular non-symlink `strmflow-*.log` files in `log_dir`.
 pub fn clear_log_files_in_dir(log_dir: &Path) -> usize {
     clear_log_files_in_dir_with_tracker(log_dir, None)
@@ -44,19 +50,14 @@ pub(crate) fn clear_log_files_in_dir_with_tracker(
     tracker: Option<&DiskLogErrorTracker>,
 ) -> usize {
     let mut removed = 0usize;
-    let clean_dir = crate::path_confinement::strip_trailing_separators(log_dir);
-    let Ok(dir_meta) = std::fs::symlink_metadata(&clean_dir) else {
-        return 0;
-    };
-    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+    if !is_valid_log_dir(log_dir) {
         return 0;
     }
     if let Ok(rd) = std::fs::read_dir(log_dir) {
         for entry in rd.flatten() {
             let is_regular_file = entry
                 .file_type()
-                .map(|ft| ft.is_file() && !ft.is_symlink())
-                .unwrap_or(false);
+                .is_ok_and(|ft| ft.is_file() && !ft.is_symlink());
             if !is_regular_file {
                 continue;
             }
@@ -90,11 +91,7 @@ pub(crate) fn cleanup_expired_logs_in_dir_with_tracker(
     tracker: Option<&DiskLogErrorTracker>,
 ) -> usize {
     let mut removed = 0usize;
-    let clean_dir = crate::path_confinement::strip_trailing_separators(log_dir);
-    let Ok(dir_meta) = std::fs::symlink_metadata(&clean_dir) else {
-        return 0;
-    };
-    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+    if !is_valid_log_dir(log_dir) {
         return 0;
     }
     let today = now.date_naive();
@@ -106,8 +103,7 @@ pub(crate) fn cleanup_expired_logs_in_dir_with_tracker(
         for entry in rd.flatten() {
             let is_regular_file = entry
                 .file_type()
-                .map(|ft| ft.is_file() && !ft.is_symlink())
-                .unwrap_or(false);
+                .is_ok_and(|ft| ft.is_file() && !ft.is_symlink());
             if !is_regular_file {
                 continue;
             }
@@ -125,8 +121,7 @@ pub(crate) fn cleanup_expired_logs_in_dir_with_tracker(
                 entry
                     .metadata()
                     .and_then(|m| m.modified())
-                    .map(|mtime| mtime < cutoff)
-                    .unwrap_or(false)
+                    .is_ok_and(|mtime| mtime < cutoff)
             } else {
                 false
             };
