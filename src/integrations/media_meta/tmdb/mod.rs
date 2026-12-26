@@ -4,6 +4,9 @@ mod movie;
 mod search;
 mod tv;
 
+#[cfg(test)]
+mod tests;
+
 pub use client::is_tmdb_series_ended;
 pub use episode_groups::{fetch_episode_group_detail_cached, fetch_tv_episode_groups_cached};
 pub use movie::fetch_movie_details_cached;

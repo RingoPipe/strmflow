@@ -15,6 +15,17 @@ pub async fn search_anime_cached(
     year: Option<u32>,
     force_refresh: bool,
 ) -> Result<Option<i64>> {
+    search_anime_cached_with_base(db, http, BGM_API_BASE, title, year, force_refresh).await
+}
+
+pub(super) async fn search_anime_cached_with_base(
+    db: &Database,
+    http: &reqwest::Client,
+    api_base: &str,
+    title: &str,
+    year: Option<u32>,
+    force_refresh: bool,
+) -> Result<Option<i64>> {
     let clean = title.trim();
     if clean.is_empty() {
         return Ok(None);
@@ -28,7 +39,7 @@ pub async fn search_anime_cached(
         return Ok(cached);
     }
 
-    let url = format!("{}/v0/search/subjects?limit=5", BGM_API_BASE);
+    let url = format!("{}/v0/search/subjects?limit=5", api_base);
     let body = serde_json::json!({
         "keyword": clean,
         "filter": {
@@ -57,12 +68,12 @@ pub async fn search_anime_cached(
     let candidates = parsed
         .get("data")
         .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let mut picked = None;
     if let Some(y) = year {
         let prefix = y.to_string();
-        for c in &candidates {
+        for c in candidates {
             if c.get("date")
                 .and_then(|d| d.as_str())
                 .is_some_and(|d| d.starts_with(&prefix))

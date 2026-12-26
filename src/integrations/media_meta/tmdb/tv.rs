@@ -1,6 +1,7 @@
 use super::super::types::{TmdbEpisodeInfo, TmdbSeasonBrief, TmdbTvSummary};
 use super::client::{
-    is_tmdb_series_ended, read_cached_json, tmdb_get_json, ttl_for_ended, write_cached_json,
+    is_tmdb_series_ended, read_cached_json, tmdb_get_json_with_base, ttl_for_ended,
+    write_cached_json, TmdbSeasonFetchParams, TMDB_API_BASE,
 };
 use crate::db::Database;
 use anyhow::Result;
@@ -8,6 +9,18 @@ use anyhow::Result;
 pub async fn fetch_tv_details_cached(
     db: &Database,
     http: &reqwest::Client,
+    api_key: &str,
+    tmdb_id: i64,
+    force_refresh: bool,
+) -> Result<Option<TmdbTvSummary>> {
+    fetch_tv_details_cached_with_base(db, http, TMDB_API_BASE, api_key, tmdb_id, force_refresh)
+        .await
+}
+
+pub(super) async fn fetch_tv_details_cached_with_base(
+    db: &Database,
+    http: &reqwest::Client,
+    api_base: &str,
     api_key: &str,
     tmdb_id: i64,
     force_refresh: bool,
@@ -21,7 +34,7 @@ pub async fn fetch_tv_details_cached(
     }
     let path = format!("/3/tv/{}", tmdb_id);
     let query = vec![("language", "zh-CN".to_string())];
-    let Some(body) = tmdb_get_json(http, api_key, &path, &query).await else {
+    let Some(body) = tmdb_get_json_with_base(http, api_base, api_key, &path, &query).await else {
         return Ok(None);
     };
     let seasons = body
@@ -137,18 +150,40 @@ pub async fn fetch_tv_season_cached(
     ended: bool,
     force_refresh: bool,
 ) -> Result<Option<Vec<TmdbEpisodeInfo>>> {
-    if tmdb_id <= 0 || api_key.trim().is_empty() {
+    fetch_tv_season_cached_with_base(
+        db,
+        http,
+        TmdbSeasonFetchParams {
+            api_base: TMDB_API_BASE,
+            api_key,
+            tmdb_id,
+            season_number,
+            ended,
+            force_refresh,
+        },
+    )
+    .await
+}
+
+pub(super) async fn fetch_tv_season_cached_with_base(
+    db: &Database,
+    http: &reqwest::Client,
+    params: TmdbSeasonFetchParams<'_>,
+) -> Result<Option<Vec<TmdbEpisodeInfo>>> {
+    if params.tmdb_id <= 0 || params.api_key.trim().is_empty() {
         return Ok(None);
     }
-    let cache_key = format!("tmdb:tv:{}:s:{}", tmdb_id, season_number);
+    let cache_key = format!("tmdb:tv:{}:s:{}", params.tmdb_id, params.season_number);
     if let Some(cached) =
-        read_cached_json::<Vec<TmdbEpisodeInfo>>(db, &cache_key, force_refresh).await
+        read_cached_json::<Vec<TmdbEpisodeInfo>>(db, &cache_key, params.force_refresh).await
     {
         return Ok(Some(cached));
     }
-    let path = format!("/3/tv/{}/season/{}", tmdb_id, season_number);
+    let path = format!("/3/tv/{}/season/{}", params.tmdb_id, params.season_number);
     let query = vec![("language", "zh-CN".to_string())];
-    let Some(body) = tmdb_get_json(http, api_key, &path, &query).await else {
+    let Some(body) =
+        tmdb_get_json_with_base(http, params.api_base, params.api_key, &path, &query).await
+    else {
         return Ok(None);
     };
     let eps = body
@@ -175,6 +210,6 @@ pub async fn fetch_tv_season_cached(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    write_cached_json(db, &cache_key, "tmdb", &eps, ttl_for_ended(ended)).await;
+    write_cached_json(db, &cache_key, "tmdb", &eps, ttl_for_ended(params.ended)).await;
     Ok(Some(eps))
 }

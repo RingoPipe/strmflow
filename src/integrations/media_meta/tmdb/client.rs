@@ -8,10 +8,19 @@ use chrono::Utc;
 use serde::{de::DeserializeOwned, Serialize};
 use std::time::Duration;
 
-const TMDB_API_BASE: &str = "https://api.themoviedb.org";
+pub(super) const TMDB_API_BASE: &str = "https://api.themoviedb.org";
 pub(super) const SEARCH_TTL_SECS: i64 = 24 * 3600;
 const AIRING_TTL_SECS: i64 = 6 * 3600;
 const ENDED_TTL_SECS: i64 = 7 * 24 * 3600;
+
+pub(super) struct TmdbSeasonFetchParams<'a> {
+    pub(super) api_base: &'a str,
+    pub(super) api_key: &'a str,
+    pub(super) tmdb_id: i64,
+    pub(super) season_number: u32,
+    pub(super) ended: bool,
+    pub(super) force_refresh: bool,
+}
 
 fn now_epoch() -> i64 {
     Utc::now().timestamp()
@@ -67,8 +76,9 @@ pub(super) async fn write_cached_json<T: Serialize>(
         .await;
 }
 
-pub(super) async fn tmdb_get_json(
+pub(super) async fn tmdb_get_json_with_base(
     http: &reqwest::Client,
+    api_base: &str,
     api_key: &str,
     path: &str,
     extra_query: &[(&str, String)],
@@ -78,7 +88,7 @@ pub(super) async fn tmdb_get_json(
         return None;
     }
     let is_bearer = key.starts_with("eyJ") || key.len() > 64;
-    let url = format!("{}{}", TMDB_API_BASE, path);
+    let url = format!("{}{}", api_base, path);
     let mut req = http.get(&url).timeout(Duration::from_secs(10));
     if is_bearer {
         req = req.bearer_auth(key);

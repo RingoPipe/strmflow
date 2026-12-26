@@ -2,7 +2,8 @@ use super::super::types::{
     TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail, TmdbEpisodeGroupSeason, TmdbEpisodeInfo,
 };
 use super::client::{
-    read_cached_json, tmdb_get_json, ttl_for_ended, write_cached_json, SEARCH_TTL_SECS,
+    read_cached_json, tmdb_get_json_with_base, ttl_for_ended, write_cached_json, SEARCH_TTL_SECS,
+    TMDB_API_BASE,
 };
 use crate::db::Database;
 use anyhow::Result;
@@ -10,6 +11,25 @@ use anyhow::Result;
 pub async fn fetch_tv_episode_groups_cached(
     db: &Database,
     http: &reqwest::Client,
+    api_key: &str,
+    tmdb_id: i64,
+    force_refresh: bool,
+) -> Result<Vec<TmdbEpisodeGroupBrief>> {
+    fetch_tv_episode_groups_cached_with_base(
+        db,
+        http,
+        TMDB_API_BASE,
+        api_key,
+        tmdb_id,
+        force_refresh,
+    )
+    .await
+}
+
+pub(super) async fn fetch_tv_episode_groups_cached_with_base(
+    db: &Database,
+    http: &reqwest::Client,
+    api_base: &str,
     api_key: &str,
     tmdb_id: i64,
     force_refresh: bool,
@@ -24,7 +44,7 @@ pub async fn fetch_tv_episode_groups_cached(
         return Ok(cached);
     }
     let path = format!("/3/tv/{}/episode_groups", tmdb_id);
-    let Some(body) = tmdb_get_json(http, api_key, &path, &[]).await else {
+    let Some(body) = tmdb_get_json_with_base(http, api_base, api_key, &path, &[]).await else {
         return Ok(Vec::new());
     };
     let groups = body
@@ -71,6 +91,27 @@ pub async fn fetch_episode_group_detail_cached(
     ended: bool,
     force_refresh: bool,
 ) -> Result<Option<TmdbEpisodeGroupDetail>> {
+    fetch_episode_group_detail_cached_with_base(
+        db,
+        http,
+        TMDB_API_BASE,
+        api_key,
+        group_id,
+        ended,
+        force_refresh,
+    )
+    .await
+}
+
+pub(super) async fn fetch_episode_group_detail_cached_with_base(
+    db: &Database,
+    http: &reqwest::Client,
+    api_base: &str,
+    api_key: &str,
+    group_id: &str,
+    ended: bool,
+    force_refresh: bool,
+) -> Result<Option<TmdbEpisodeGroupDetail>> {
     let gid = group_id.trim();
     if gid.is_empty() || api_key.trim().is_empty() {
         return Ok(None);
@@ -83,7 +124,7 @@ pub async fn fetch_episode_group_detail_cached(
     }
     let path = format!("/3/tv/episode_group/{}", gid);
     let query = vec![("language", "zh-CN".to_string())];
-    let Some(body) = tmdb_get_json(http, api_key, &path, &query).await else {
+    let Some(body) = tmdb_get_json_with_base(http, api_base, api_key, &path, &query).await else {
         return Ok(None);
     };
     let mut groups = body
