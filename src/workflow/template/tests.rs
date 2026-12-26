@@ -389,3 +389,30 @@ fn test_eval_condition_null_payload_and_huge_threshold() {
         .0
     );
 }
+
+#[test]
+fn test_render_template_empty_placeholder_utf8_and_output_amplification_bound() {
+    use super::render::MAX_RENDERED_TEMPLATE_BYTES;
+
+    let ctx = UpstreamContext {
+        ok: true,
+        trigger_payload: json!({"msg": "中文载荷".repeat(256)}),
+        ..Default::default()
+    };
+
+    assert_eq!(render_template("{{}}", "WF", "Manual", &ctx), "{{}}");
+    assert_eq!(
+        render_template("前{{workflow_name}}后", "中文名", "Manual", &ctx),
+        "前中文名后"
+    );
+
+    // Repeating {{payload}} many times must stop at MAX_RENDERED_TEMPLATE_BYTES without panicking on UTF-8 boundaries.
+    let amplified_tpl = "{{payload}}".repeat(200);
+    let rendered = render_template(&amplified_tpl, "WF", "Manual", &ctx);
+    assert!(rendered.ends_with("...(truncated)"));
+    assert!(
+        rendered.len() <= MAX_RENDERED_TEMPLATE_BYTES + "...(truncated)".len(),
+        "rendered len {} exceeded cap",
+        rendered.len()
+    );
+}

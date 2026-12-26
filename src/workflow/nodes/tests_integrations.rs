@@ -924,3 +924,165 @@ async fn test_action_http_request_trims_method_and_defaults_blank_to_post() {
     coord.shutdown_log_writer().await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn test_sanitize_url_for_log_redacts_credentials_and_query_values() {
+    use super::integrations::sanitize_url_for_log;
+
+    let with_creds = sanitize_url_for_log(
+        "https://alice:top-secret-pw@api.example.com:8443/hook?token=tok123&api_key=k999#frag",
+    );
+    assert!(!with_creds.contains("alice"));
+    assert!(!with_creds.contains("top-secret-pw"));
+    assert!(!with_creds.contains("tok123"));
+    assert!(!with_creds.contains("k999"));
+    assert!(!with_creds.contains("#frag"));
+    assert!(with_creds.contains("api.example.com:8443/hook"));
+    assert!(with_creds.contains("token=%2A%2A%2A") || with_creds.contains("token=***"));
+
+    let plain = sanitize_url_for_log("http://127.0.0.1:8080/plain");
+    assert_eq!(plain, "http://127.0.0.1:8080/plain");
+
+    assert_eq!(
+        sanitize_url_for_log("not a url with secret:pass"),
+        "<invalid-url>"
+    );
+}
+
+#[tokio::test]
+async fn test_action_http_request_redacts_url_secrets_and_validates_method_and_headers() {
+    let (tmp_dir, coord) = make_test_coord("http_hardening");
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let (addr, server) = spawn_http_stub(captured.clone()).await;
+    let ctx = UpstreamContext::default();
+
+    // Success summary must redact query-string tokens.
+    let ok_url = format!(
+        "http://127.0.0.1:{}/hook?token=secret-tok&mode=fast",
+        addr.port()
+    );
+    let ok_res = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "h_ok_redact",
+            "http_request",
+            json!({"url": ok_url, "method": "POST"}),
+        ),
+        ctx.clone(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(ok_res.run.status, "success", "err: {:?}", ok_res.run.error);
+    assert!(!ok_res.run.summary.contains("secret-tok"));
+    assert!(!ok_res.run.summary.contains("mode=fast"));
+
+    // Non-2xx failure message must also redact query-string secrets.
+    let fail_url = format!("http://127.0.0.1:{}/fail?api_key=fail-key", addr.port());
+    let fail_res = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "h_fail_redact",
+            "http_request",
+            json!({"url": fail_url, "method": "DELETE"}),
+        ),
+        ctx.clone(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(fail_res.run.status, "failed");
+    let fail_err = fail_res.run.error.as_deref().unwrap_or("");
+    assert!(fail_err.contains("500"));
+    assert!(!fail_err.contains("fail-key"));
+
+    // Unsupported HTTP methods (including ones not dispatched by send_workflow_http_request) are rejected cleanly.
+    for method in ["TRACE", "PATCH", "HEAD", "OPTIONS"] {
+        let bad_method = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node(
+                &format!("h_bad_method_{}", method.to_ascii_lowercase()),
+                "http_request",
+                json!({"url": format!("http://127.0.0.1:{}/hook", addr.port()), "method": method}),
+            ),
+            ctx.clone(),
+            Arc::new(JobControl::new()),
+        )
+        .await;
+        assert_eq!(bad_method.run.status, "failed", "method={method}");
+        assert!(
+            bad_method
+                .run
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("不支持的 HTTP 请求方法"),
+            "method={method}, err={:?}",
+            bad_method.run.error
+        );
+    }
+
+    {
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].starts_with("POST /hook"));
+        assert!(reqs[1].starts_with("DELETE /fail"));
+    }
+
+    // Non-object headers and CRLF header values are rejected cleanly.
+    let bad_headers_type = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "h_bad_hdr_type",
+            "http_request",
+            json!({
+                "url": format!("http://127.0.0.1:{}/hook", addr.port()),
+                "headers": ["not-an-object"]
+            }),
+        ),
+        ctx.clone(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(bad_headers_type.run.status, "failed");
+    assert!(bad_headers_type
+        .run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("JSON 对象"));
+
+    let crlf_header = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "h_crlf",
+            "http_request",
+            json!({
+                "url": format!("http://127.0.0.1:{}/hook", addr.port()),
+                "headers": {"X-Test": "ok\r\nX-Injected: bad"}
+            }),
+        ),
+        ctx,
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(crlf_header.run.status, "failed");
+    assert!(crlf_header
+        .run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("非法换行或空字符"));
+
+    server.abort();
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

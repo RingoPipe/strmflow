@@ -38,6 +38,7 @@ pub async fn fail_prepersisted_run_record(
     reason: &str,
 ) -> WorkflowRunRecord {
     let elapsed_ms = (Utc::now() - started_at).num_milliseconds().max(0) as u128;
+    crate::metrics::record_workflow_run("failed", elapsed_ms as f64 / 1000.0);
     let summary = format!("后台启动失败：{}", reason);
     let record = WorkflowRunRecord {
         id: run_id,
@@ -62,6 +63,14 @@ pub async fn fail_prepersisted_run_record(
             run_id = %record.id,
             error = %err,
             "Failed to finalize failed pre-persisted workflow run record"
+        );
+        coord.emit_log(
+            "ERROR",
+            "Workflow",
+            format!(
+                "工作流 '{}' (run_id={}) 启动失败记录持久化失败：{}",
+                wf.name, record.id, err
+            ),
         );
     }
     record

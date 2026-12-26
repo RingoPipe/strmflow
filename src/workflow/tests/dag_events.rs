@@ -443,3 +443,53 @@ async fn test_parallel_branch_stop_failure_allows_surviving_branch_to_reach_merg
     coord.shutdown_log_writer().await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_execute_workflow_rejects_over_depth_dag_without_leaking_locks() {
+    let (tmp_dir, db, coord) = make_test_coord("over_depth_reject");
+    let nodes: Vec<_> = (0..130)
+        .map(|i| {
+            mk_node(
+                &format!("n{i}"),
+                "delay",
+                &format!("N{i}"),
+                json!({"seconds": 0}),
+            )
+        })
+        .collect();
+    let edges: Vec<_> = (0..129)
+        .map(|i| {
+            mk_edge(
+                &format!("e{i}"),
+                &format!("n{i}"),
+                "out",
+                &format!("n{}", i + 1),
+            )
+        })
+        .collect();
+    let wf = WorkflowDefinition {
+        id: "wf_over_depth".into(),
+        name: "OverDepth".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes,
+        edges,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    let err = execute_workflow(&coord, &wf, "Manual", vec!["n0".into()], json!({}))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("最大执行深度"));
+    assert!(db.list_workflow_runs(&wf.id, 5).await.unwrap().is_empty());
+    assert!(coord.try_mark_workflow_running(&wf.id));
+    coord.unmark_workflow_running(&wf.id);
+
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

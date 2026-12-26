@@ -35,12 +35,17 @@ pub(crate) async fn exec_drive_incremental(
             Some(ctrl),
         )
         .await?;
-    let c: usize = reps.iter().map(|r| r.strm_created).sum();
-    let d: usize = reps.iter().map(|r| r.strm_deleted).sum();
-    let m: usize = reps
+    let c: usize = reps
         .iter()
-        .map(|r| r.meta_downloaded + r.meta_deleted_or_gc + r.strm_updated)
-        .sum();
+        .fold(0usize, |acc, r| acc.saturating_add(r.strm_created));
+    let d: usize = reps
+        .iter()
+        .fold(0usize, |acc, r| acc.saturating_add(r.strm_deleted));
+    let m: usize = reps.iter().fold(0usize, |acc, r| {
+        acc.saturating_add(r.meta_downloaded)
+            .saturating_add(r.meta_deleted_or_gc)
+            .saturating_add(r.strm_updated)
+    });
     let summary = format!(
         "网盘增量同步完成（{} 个任务）：+{} / -{} STRM{}",
         reps.len(),
@@ -54,7 +59,7 @@ pub(crate) async fn exec_drive_incremental(
         branch_taken: None,
         strm_created: c,
         strm_deleted: d,
-        changed_count: c + d + m,
+        changed_count: c.saturating_add(d).saturating_add(m),
         dedupe_found: 0,
     })
 }
@@ -69,13 +74,14 @@ pub(crate) async fn exec_drive_dedupe(
     let rep = coord
         .reconcile_drive_duplicates_with_control(drive_id, &opts, Some(ctrl))
         .await?;
-    let ops = rep.dirs_merged
-        + rep.identical_files_trashed
-        + rep.mismatch_files_trashed
-        + rep.mismatch_files_renamed
-        + rep.zero_byte_files_trashed
-        + rep.empty_dirs_trashed;
-    let found = ops + rep.mismatch_groups_skipped;
+    let ops = rep
+        .dirs_merged
+        .saturating_add(rep.identical_files_trashed)
+        .saturating_add(rep.mismatch_files_trashed)
+        .saturating_add(rep.mismatch_files_renamed)
+        .saturating_add(rep.zero_byte_files_trashed)
+        .saturating_add(rep.empty_dirs_trashed);
+    let found = ops.saturating_add(rep.mismatch_groups_skipped);
     let summary = format!(
         "{}整合：合并目录 {}，去重/冲突 {}/{}/{}，0B {}，空目录 {}",
         if rep.dry_run { "[预览] " } else { "" },

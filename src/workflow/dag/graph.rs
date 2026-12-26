@@ -67,6 +67,9 @@ impl WorkflowGraph {
         let mut incoming: HashMap<String, Vec<WorkflowEdge>> = HashMap::new();
         let mut outgoing: HashMap<String, Vec<WorkflowEdge>> = HashMap::new();
         for e in &wf.edges {
+            if !node_ids.contains(e.source.as_str()) || !node_ids.contains(e.target.as_str()) {
+                continue;
+            }
             incoming
                 .entry(e.target.clone())
                 .or_default()

@@ -3,8 +3,20 @@ use crate::models::WorkflowDefinition;
 use anyhow::{bail, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+pub(crate) const MAX_WORKFLOW_NODES: usize = 256;
+pub(crate) const MAX_WORKFLOW_EDGES: usize = 1024;
+pub(crate) const MAX_WORKFLOW_FAN_OUT: usize = 64;
+pub(crate) const MAX_WORKFLOW_DEPTH: usize = 128;
+
 fn validate_dag_nodes(wf: &WorkflowDefinition) -> Result<HashSet<&str>> {
-    let mut ids: HashSet<&str> = HashSet::new();
+    if wf.nodes.len() > MAX_WORKFLOW_NODES {
+        bail!(
+            "工作流节点数量 ({}) 超过安全上限 ({})",
+            wf.nodes.len(),
+            MAX_WORKFLOW_NODES
+        );
+    }
+    let mut ids: HashSet<&str> = HashSet::with_capacity(wf.nodes.len());
     for n in &wf.nodes {
         if n.id.trim().is_empty() {
             bail!("工作流节点 ID 不能为空");
@@ -33,6 +45,13 @@ fn validate_dag_nodes(wf: &WorkflowDefinition) -> Result<HashSet<&str>> {
 }
 
 fn check_dag_acyclic(wf: &WorkflowDefinition, ids: &HashSet<&str>) -> Result<()> {
+    if wf.edges.len() > MAX_WORKFLOW_EDGES {
+        bail!(
+            "工作流连线数量 ({}) 超过安全上限 ({})",
+            wf.edges.len(),
+            MAX_WORKFLOW_EDGES
+        );
+    }
     let mut in_deg: HashMap<&str, usize> = wf.nodes.iter().map(|n| (n.id.as_str(), 0)).collect();
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut edge_ids: HashSet<&str> = HashSet::with_capacity(wf.edges.len());
@@ -49,24 +68,51 @@ fn check_dag_acyclic(wf: &WorkflowDefinition, ids: &HashSet<&str>) -> Result<()>
         if !ids.contains(e.source.as_str()) || !ids.contains(e.target.as_str()) {
             bail!("存在指向不存在节点的连线 ({} -> {})", e.source, e.target);
         }
-        adj.entry(e.source.as_str())
-            .or_default()
-            .push(e.target.as_str());
+        let outs = adj.entry(e.source.as_str()).or_default();
+        outs.push(e.target.as_str());
+        if outs.len() > MAX_WORKFLOW_FAN_OUT {
+            bail!(
+                "节点 '{}' 出度连线数 ({}) 超过安全上限 ({})",
+                e.source,
+                outs.len(),
+                MAX_WORKFLOW_FAN_OUT
+            );
+        }
         *in_deg.entry(e.target.as_str()).or_insert(0) += 1;
     }
 
-    let mut q: VecDeque<&str> = in_deg
-        .iter()
-        .filter(|(_, &d)| d == 0)
-        .map(|(&id, _)| id)
-        .collect();
+    // Seed Kahn's queue in definition order for deterministic topological traversal and depth checks.
+    let mut q: VecDeque<&str> = VecDeque::new();
+    let mut depth: HashMap<&str, usize> = HashMap::with_capacity(wf.nodes.len());
+    for n in &wf.nodes {
+        let id = n.id.as_str();
+        if in_deg.get(id).copied() == Some(0) {
+            q.push_back(id);
+            depth.insert(id, 1);
+        }
+    }
     let mut visited = 0usize;
+    let mut max_depth = 0usize;
     while let Some(u) = q.pop_front() {
         visited += 1;
+        let u_depth = depth.get(u).copied().unwrap_or(1);
+        max_depth = max_depth.max(u_depth);
+        if max_depth > MAX_WORKFLOW_DEPTH {
+            bail!(
+                "工作流最大执行深度 ({}) 超过安全上限 ({})",
+                max_depth,
+                MAX_WORKFLOW_DEPTH
+            );
+        }
         let Some(nexts) = adj.get(u) else {
             continue;
         };
         for &v in nexts {
+            let next_depth = u_depth.saturating_add(1);
+            let entry = depth.entry(v).or_insert(1);
+            if next_depth > *entry {
+                *entry = next_depth;
+            }
             let Some(d) = in_deg.get_mut(v) else {
                 continue;
             };
