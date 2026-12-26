@@ -293,4 +293,106 @@ describe('useTaskRunner', () => {
       expect.objectContaining({ type: 'error', text: 'Edge Sync 执行失败' })
     );
   });
+
+  it('prevents concurrent duplicate startRunTask calls for the same task and clears busy state when job_id is empty', async () => {
+    const task = makeTask({ id: 'task-dup-guard', name: 'Dup Guard Sync' });
+    let resolveStart!: (value: { started: boolean; job_id: string; message: string }) => void;
+    const startSpy = vi.spyOn(tasksApi, 'startRunTask').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        })
+    );
+
+    const { result } = renderHook(() => useTaskRunner({ tasks: [task], activeJobs: [] }));
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.runTask(task, 'full_tree', false);
+      p2 = result.current.runTask(task, 'full_tree', false);
+    });
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.runningTaskId).toBe('task-dup-guard');
+
+    await act(async () => {
+      resolveStart({ started: true, job_id: '', message: 'started without job id' });
+      await Promise.all([p1, p2]);
+    });
+
+    expect(result.current.runningTaskId).toBe('');
+    expect(result.current.runningLabel).toBe('');
+  });
+
+  it('aborts in-flight getTaskRunStatus signal and skips timer scheduling when unmounted mid-start', async () => {
+    vi.useFakeTimers();
+    const task = makeTask({ id: 'task-abort', name: 'Abort Sync' });
+    let capturedSignal: AbortSignal | undefined;
+    let resolveStatus!: () => void;
+
+    vi.spyOn(tasksApi, 'startRunTask').mockResolvedValueOnce({
+      started: true,
+      job_id: 'job-abort-1',
+      message: 'started',
+    });
+    const statusSpy = vi.spyOn(tasksApi, 'getTaskRunStatus').mockImplementation(
+      (_jobId, opts) =>
+        new Promise((resolve) => {
+          capturedSignal = opts?.signal;
+          resolveStatus = () =>
+            resolve({
+              job_id: 'job-abort-1',
+              task_id: 'task-abort',
+              task_name: 'Abort Sync',
+              status: 'running',
+              stats: null,
+              error: null,
+              finished_at: null,
+            });
+        })
+    );
+
+    const { result, unmount } = renderHook(() => useTaskRunner({ tasks: [task], activeJobs: [] }));
+
+    await act(async () => {
+      await result.current.runTask(task, 'full_tree', false);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      resolveStatus();
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+
+    // Unmounting while startRunTask is still pending must not schedule any poll timer.
+    let resolvePendingStart!: (value: {
+      started: boolean;
+      job_id: string;
+      message: string;
+    }) => void;
+    vi.spyOn(tasksApi, 'startRunTask').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePendingStart = resolve;
+        })
+    );
+    const secondHook = renderHook(() => useTaskRunner({ tasks: [task], activeJobs: [] }));
+    let startPromise!: Promise<void>;
+    act(() => {
+      startPromise = secondHook.result.current.runTask(task, 'full_tree', false);
+    });
+    secondHook.unmount();
+    await act(async () => {
+      resolvePendingStart({ started: true, job_id: 'job-after-unmount', message: 'started' });
+      await startPromise;
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+  });
 });

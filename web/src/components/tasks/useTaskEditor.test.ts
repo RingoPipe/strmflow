@@ -654,4 +654,74 @@ describe('useTaskEditor', () => {
       });
     }
   });
+
+  it('preserves rapid sequential confirmPickedDirs calls and blocks draft switches while saving', async () => {
+    const params = makeParams();
+    let resolvePost!: () => void;
+    installFetchRouter({
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
+      'POST /api/tasks': (req) =>
+        new Promise((resolve) => {
+          resolvePost = () => resolve({ ...req.body, id: 'task-saved-seq' });
+        }),
+    });
+
+    const { result, unmount } = renderHook(() => useTaskEditor(params));
+
+    act(() => {
+      result.current.openCreateTask();
+    });
+    act(() => {
+      result.current.setEditing({
+        ...result.current.editing!,
+        name: 'Sequential Picks',
+        strm_output_dir: '/data/strm/Seq',
+      });
+      result.current.confirmPickedDirs([
+        {
+          cloud_path: '/BatchA',
+          cloud_folder_id: 'fld-a',
+          strm_sub_dir: 'BatchA',
+          local_mount_path: '',
+        },
+      ]);
+      result.current.confirmPickedDirs([
+        {
+          cloud_path: '/BatchB',
+          cloud_folder_id: 'fld-b',
+          strm_sub_dir: 'BatchB',
+          local_mount_path: '',
+        },
+      ]);
+    });
+
+    expect(result.current.editing?.folder_mappings?.map((m) => m.cloud_path)).toEqual([
+      '/BatchA',
+      '/BatchB',
+    ]);
+
+    let savePromise!: Promise<void>;
+    act(() => {
+      savePromise = result.current.saveEditing();
+    });
+    expect(result.current.saving).toBe(true);
+
+    // Attempting to switch or clone drafts while saving must be ignored.
+    act(() => {
+      result.current.openEditTask(params.tasks[0]);
+      result.current.openCloneTask(params.tasks[1]);
+      result.current.openCreateTask();
+    });
+    expect(result.current.editing?.name).toBe('Sequential Picks');
+
+    unmount();
+    await act(async () => {
+      resolvePost();
+      await savePromise;
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '同步任务已保存' })
+    );
+  });
 });

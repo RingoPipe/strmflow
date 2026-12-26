@@ -42,7 +42,7 @@ export function TaskScheduleTab({
           onChange={(e) =>
             onChange({
               ...editing,
-              poll_interval_seconds: Number(e.target.value) || 0,
+              poll_interval_seconds: Math.max(0, Number(e.target.value) || 0),
             })
           }
           className={`${inputCls} font-mono text-xs w-44`}
@@ -56,7 +56,7 @@ export function TaskScheduleTab({
           onChange={(e) =>
             onChange({
               ...editing,
-              full_sync_interval_hours: Number(e.target.value) || 0,
+              full_sync_interval_hours: Math.max(0, Number(e.target.value) || 0),
             })
           }
           className={`${inputCls} font-mono text-xs w-44`}

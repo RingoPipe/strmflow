@@ -17,11 +17,20 @@ export function DryRunMenu({
   disabled?: boolean;
   onRunDryRun: (task: SyncTask, mode: SyncTriggerMode) => void;
 }) {
+  const hasLocalMount = hasLocalMountTarget(task);
+  const hasAnyAction = Boolean(task.drive_id) || hasLocalMount;
+  const isDisabled = disabled || !hasAnyAction;
+
   return (
     <PopoverMenu
-      disabled={disabled}
+      disabled={isDisabled}
       trigger={
-        <button type="button" disabled={disabled} className={btnGhostCls}>
+        <button
+          type="button"
+          disabled={isDisabled}
+          aria-label={`${task.name} 演练`}
+          className={btnGhostCls}
+        >
           演练 <ChevronDown className="h-3 w-3" aria-hidden="true" />
         </button>
       }
@@ -46,7 +55,7 @@ export function DryRunMenu({
           </PopoverMenuItem>
         </>
       )}
-      {hasLocalMountTarget(task) && (
+      {hasLocalMount && (
         <PopoverMenuItem onSelect={() => onRunDryRun(task, 'full_local')} className={dryRunItemCls}>
           演练 · 扫本地挂载
         </PopoverMenuItem>

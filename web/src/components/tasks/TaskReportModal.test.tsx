@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { SyncExecutionStats } from '../../types/tasks';
 import { makeTask } from '../../test/fixtures';
@@ -291,5 +292,48 @@ describe('TaskReportModal', () => {
     expect(oversizedBtn.querySelector('[data-path-tail]')?.textContent).toContain('.zh-Hans.ass');
     await user.click(oversizedBtn);
     expect(await screen.findByRole('tooltip')).toHaveTextContent(oversizedItem);
+  });
+
+  it('passes axe with combined conflicts and oversized metadata and hides task-bound actions when taskForReport is null', async () => {
+    render(
+      <ConfirmProvider>
+        <TaskReportModal
+          report={makeReport({
+            duplicate_conflicts_skipped: 1,
+            duplicate_conflicts: [
+              {
+                rel_path: 'Show/S01E01.strm',
+                conflict_kind: 'duplicate_dir',
+                conflict_target: '/Movies/Show',
+                duplicate_count: 2,
+                skipped: true,
+              },
+            ],
+            meta_oversize_skipped: 1,
+            oversized_meta_items: [
+              {
+                rel_path: 'Show/extra.mka',
+                file_size: 120 * 1024 * 1024,
+                limit_mb: 100,
+              },
+            ],
+          })}
+          taskForReport={null}
+          onClose={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+          onRunTask={vi.fn().mockResolvedValue(undefined)}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(screen.queryByRole('button', { name: /去合并同名文件夹/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /忽视警告，强制生成/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '保持忽略这部分 STRM' })).toBeInTheDocument();
+
+    const dialog = screen.getByRole('dialog');
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

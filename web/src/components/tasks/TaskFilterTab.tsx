@@ -26,7 +26,7 @@ export function TaskFilterTab({
           onChange={(e) =>
             onChange({
               ...editing,
-              min_video_size_mb: Number(e.target.value) || 0,
+              min_video_size_mb: Math.max(0, Number(e.target.value) || 0),
             })
           }
           className={`${inputCls} font-mono text-xs w-44`}

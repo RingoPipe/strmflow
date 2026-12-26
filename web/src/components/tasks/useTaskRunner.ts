@@ -37,6 +37,8 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
 
   const trackedRunsRef = useRef<Map<string, TrackedTaskRun>>(new Map());
   const pollTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const pollControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const inFlightStartsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
 
   const clearPollTimer = useCallback((jobId: string) => {
@@ -47,17 +49,39 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
     }
   }, []);
 
+  const abortPollRequest = useCallback((jobId: string) => {
+    const controller = pollControllersRef.current.get(jobId);
+    if (controller) {
+      controller.abort();
+      pollControllersRef.current.delete(jobId);
+    }
+  }, []);
+
+  const setReportSafe = useCallback((next: SyncExecutionStats | null) => {
+    setReport(next);
+    if (!next) {
+      setReportCtx(null);
+    }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     const timers = pollTimersRef.current;
+    const controllers = pollControllersRef.current;
     const tracked = trackedRunsRef.current;
+    const starts = inFlightStartsRef.current;
     return () => {
       mountedRef.current = false;
       for (const timer of timers.values()) {
         clearTimeout(timer);
       }
       timers.clear();
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
       tracked.clear();
+      starts.clear();
     };
   }, []);
 
@@ -66,10 +90,16 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
       const entry = trackedRunsRef.current.get(jobId);
       if (!entry || entry.inFlight || !mountedRef.current) return;
       clearPollTimer(jobId);
+      abortPollRequest(jobId);
+      const controller = new AbortController();
+      pollControllersRef.current.set(jobId, controller);
       entry.inFlight = true;
       try {
-        const outcome = await tasksApi.getTaskRunStatus(jobId);
-        if (!mountedRef.current) return;
+        const outcome = await tasksApi.getTaskRunStatus(jobId, { signal: controller.signal });
+        if (pollControllersRef.current.get(jobId) === controller) {
+          pollControllersRef.current.delete(jobId);
+        }
+        if (!mountedRef.current || controller.signal.aborted) return;
         const current = trackedRunsRef.current.get(jobId);
         if (!current) return;
         current.inFlight = false;
@@ -97,9 +127,18 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
         }
 
         triggerJobPoll();
-        await refreshTasksDomain();
-      } catch {
-        if (!mountedRef.current) return;
+        await Promise.resolve(refreshTasksDomain()).catch(() => undefined);
+      } catch (e: unknown) {
+        if (pollControllersRef.current.get(jobId) === controller) {
+          pollControllersRef.current.delete(jobId);
+        }
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          (e instanceof Error && e.name === 'AbortError')
+        ) {
+          return;
+        }
         const current = trackedRunsRef.current.get(jobId);
         if (current) {
           trackedRunsRef.current.delete(jobId);
@@ -109,7 +148,7 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
         triggerJobPoll();
       }
     },
-    [clearPollTimer, triggerJobPoll]
+    [abortPollRequest, clearPollTimer, triggerJobPoll]
   );
 
   useEffect(() => {
@@ -124,46 +163,65 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
     }
   }, [activeJobs, checkTrackedRun]);
 
-  const runTask = async (
-    task: SyncTask,
-    mode: SyncTriggerMode,
-    dryRun: boolean,
-    duplicatePolicy: DuplicateStrmPolicy = 'skip'
-  ) => {
-    const label = formatTaskRunLabel(mode, dryRun, duplicatePolicy);
-    setRunningTaskId(task.id);
-    setRunningLabel(label);
-    try {
-      const startedRes = await tasksApi.startRunTask(task.id, mode, false, dryRun, duplicatePolicy);
-      scheduleJobPoll(250);
-      if (!startedRes.started) {
-        notify('info', startedRes.message || `任务「${task.name}」已有正在运行的后台同步任务`);
-        setRunningTaskId((prev) => (prev === task.id ? '' : prev));
-        setRunningLabel('');
-        return;
-      }
-      notify('info', `已启动「${task.name}」${label}，可在顶部状态栏或日志中心查看实时进度`);
-      if (startedRes.job_id) {
-        trackedRunsRef.current.set(startedRes.job_id, {
-          jobId: startedRes.job_id,
-          task,
+  const runTask = useCallback(
+    async (
+      task: SyncTask,
+      mode: SyncTriggerMode,
+      dryRun: boolean,
+      duplicatePolicy: DuplicateStrmPolicy = 'skip'
+    ) => {
+      if (inFlightStartsRef.current.has(task.id)) return;
+      inFlightStartsRef.current.add(task.id);
+      const label = formatTaskRunLabel(mode, dryRun, duplicatePolicy);
+      setRunningTaskId(task.id);
+      setRunningLabel(label);
+      try {
+        const startedRes = await tasksApi.startRunTask(
+          task.id,
           mode,
+          false,
           dryRun,
-          seenActive: false,
-          inFlight: false,
-        });
-        const timer = setTimeout(() => {
-          void checkTrackedRun(startedRes.job_id);
-        }, 50);
-        pollTimersRef.current.set(startedRes.job_id, timer);
+          duplicatePolicy
+        );
+        if (!mountedRef.current) return;
+        scheduleJobPoll(250);
+        if (!startedRes.started) {
+          notify('info', startedRes.message || `任务「${task.name}」已有正在运行的后台同步任务`);
+          setRunningTaskId((prev) => (prev === task.id ? '' : prev));
+          setRunningLabel((prev) => (trackedRunsRef.current.size === 0 ? '' : prev));
+          return;
+        }
+        notify('info', `已启动「${task.name}」${label}，可在顶部状态栏或日志中心查看实时进度`);
+        if (startedRes.job_id) {
+          clearPollTimer(startedRes.job_id);
+          trackedRunsRef.current.set(startedRes.job_id, {
+            jobId: startedRes.job_id,
+            task,
+            mode,
+            dryRun,
+            seenActive: false,
+            inFlight: false,
+          });
+          const timer = setTimeout(() => {
+            void checkTrackedRun(startedRes.job_id);
+          }, 50);
+          pollTimersRef.current.set(startedRes.job_id, timer);
+        } else {
+          setRunningTaskId((prev) => (prev === task.id ? '' : prev));
+          setRunningLabel((prev) => (trackedRunsRef.current.size === 0 ? '' : prev));
+        }
+      } catch (e: unknown) {
+        if (!mountedRef.current) return;
+        notify('error', getErrorMessage(e));
+        setRunningTaskId((prev) => (prev === task.id ? '' : prev));
+        setRunningLabel((prev) => (trackedRunsRef.current.size === 0 ? '' : prev));
+        triggerJobPoll();
+      } finally {
+        inFlightStartsRef.current.delete(task.id);
       }
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-      setRunningTaskId((prev) => (prev === task.id ? '' : prev));
-      setRunningLabel('');
-      triggerJobPoll();
-    }
-  };
+    },
+    [checkTrackedRun, clearPollTimer, scheduleJobPoll, triggerJobPoll]
+  );
 
   const taskForReport = report
     ? reportCtx?.task || tasks.find((x) => x.id === report.task_id) || null
@@ -173,7 +231,7 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
     runningTaskId,
     runningLabel,
     report,
-    setReport,
+    setReport: setReportSafe,
     taskForReport,
     triggerJobPoll,
     runTask,

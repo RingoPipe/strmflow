@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivesApi } from '../../api/drives';
 import type { CloudNode } from '../../types/drives';
@@ -173,5 +174,46 @@ describe('TaskDirPickerModal', () => {
     await user.click(screen.getByRole('button', { name: 'drv-empty' }));
     await screen.findByText('Sub');
     expect(browseSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('skips browsing when closed and exposes live status count with zero axe violations when open', async () => {
+    const browseSpy = vi.spyOn(drivesApi, 'browseTree').mockResolvedValue({
+      parent_id: 'drv-a11y',
+      current_path: '/',
+      items: [
+        makeNode({ id: 'dir-1', name: 'Media', drive_id: 'drv-a11y', parent_id: 'drv-a11y' }),
+      ],
+    });
+
+    const { rerender } = render(
+      <TaskDirPickerModal
+        open={false}
+        driveId="drv-a11y"
+        driveName="Media Drive"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(browseSpy).not.toHaveBeenCalled();
+
+    rerender(
+      <TaskDirPickerModal
+        open
+        driveId="drv-a11y"
+        driveName="Media Drive"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    await screen.findByText('Media');
+    expect(browseSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status')).toHaveTextContent('已勾选 0 个文件夹');
+
+    const dialog = screen.getByRole('dialog');
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

@@ -62,4 +62,36 @@ describe('useSyncAllIncremental', () => {
     );
     expect(pollSpy).not.toHaveBeenCalled();
   });
+
+  it('ignores concurrent duplicate invocations and handles unmount while in flight', async () => {
+    let resolveSync!: (value: { triggered_drives: number; message: string }) => void;
+    const syncSpy = vi.spyOn(integrationsApi, 'actionSyncAllIncremental').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSync = resolve;
+        })
+    );
+    vi.spyOn(appDomainsStore, 'triggerJobPoll').mockImplementation(() => {});
+    vi.spyOn(appDomainsStore, 'refreshTasksDomain').mockRejectedValue(new Error('refresh failed'));
+
+    const { result, unmount } = renderHook(() => useSyncAllIncremental());
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.handleSyncAllIncremental();
+      p2 = result.current.handleSyncAllIncremental();
+    });
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+
+    unmount();
+    await act(async () => {
+      resolveSync({ triggered_drives: 2, message: '已触发 2 个任务增量同步' });
+      await Promise.all([p1, p2]);
+    });
+
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已触发 2 个任务增量同步' })
+    );
+  });
 });

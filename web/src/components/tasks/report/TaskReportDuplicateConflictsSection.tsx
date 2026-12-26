@@ -15,17 +15,17 @@ export function TaskReportDuplicateConflictsSection({
   groupedConflicts,
 }: TaskReportDuplicateConflictsSectionProps) {
   return (
-    <div className="rounded-md border border-border-default bg-surface-card overflow-hidden">
+    <section className="rounded-md border border-border-default bg-surface-card overflow-hidden">
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border-default bg-surface-subtle text-xs">
         <div className="flex items-center gap-1.5 min-w-0 font-medium text-amber-700 dark:text-amber-400">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">
             {dupSkippedCount > 0
               ? `发现 ${dupSkippedCount} 个重名冲突 STRM，已跳过生成（建议先合并同名目录）`
               : `已强制生成 ${totalConflicts} 个存在重名冲突的 STRM`}
           </span>
         </div>
-        <span className="text-[11px] text-ink-muted shrink-0 font-mono">
+        <span className="text-[11px] text-ink-muted shrink-0 font-mono tabular-nums">
           {groupedConflicts.length} 组
         </span>
       </div>
@@ -38,7 +38,7 @@ export function TaskReportDuplicateConflictsSection({
           <div key={g.key} className="px-3 py-2 space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="shrink-0 rounded border border-border-default bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-zinc-300">
+                <span className="shrink-0 rounded border border-border-default bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary tabular-nums">
                   {g.conflict_kind === 'duplicate_dir'
                     ? `同名文件夹 ×${g.duplicate_count}`
                     : `同名文件 ×${g.duplicate_count}`}
@@ -50,7 +50,7 @@ export function TaskReportDuplicateConflictsSection({
                   />
                 </div>
               </div>
-              <span className="text-[11px] text-ink-muted shrink-0">
+              <span className="text-[11px] text-ink-muted shrink-0 tabular-nums">
                 影响 {g.items.length} 个 STRM
               </span>
             </div>
@@ -72,6 +72,6 @@ export function TaskReportDuplicateConflictsSection({
           </div>
         ))}
       </ScrollableRegion>
-    </div>
+    </section>
   );
 }
