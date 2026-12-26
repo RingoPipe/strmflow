@@ -131,10 +131,7 @@ pub(super) fn open_daily_log_file(
     tracker: &DiskLogErrorTracker,
 ) -> Option<OpenLogFile> {
     let clean_dir = crate::path_confinement::strip_trailing_separators(log_dir);
-    if std::fs::symlink_metadata(&clean_dir)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-    {
+    if std::fs::symlink_metadata(&clean_dir).is_ok_and(|m| m.file_type().is_symlink()) {
         let err = std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "refusing disk log write because log_dir is a symlink",
@@ -147,10 +144,7 @@ pub(super) fn open_daily_log_file(
         return None;
     }
     let path = log_dir.join(format!("strmflow-{}.log", date));
-    if std::fs::symlink_metadata(&path)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-    {
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
         let err = std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "refusing disk log write because target log file is a symlink",
@@ -169,7 +163,7 @@ pub(super) fn open_daily_log_file(
             return None;
         }
     };
-    let current_size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let current_size = file.metadata().map_or(0, |m| m.len());
     Some(OpenLogFile {
         log_dir: log_dir.to_path_buf(),
         date: date.to_string(),

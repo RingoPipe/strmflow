@@ -1250,4 +1250,531 @@ mod log_level_tests {
             );
         }
     }
+
+    #[test]
+    fn test_try_env_filter_from_log_level_case_insensitivity_and_whitespace() {
+        for (input, expected) in [
+            ("Trace", "trace"),
+            ("DeBuG", "debug"),
+            ("InFo", "info"),
+            ("WaRn", "warn"),
+            ("ErRoR", "error"),
+            ("OfF", "off"),
+            ("  warning  ", "warn"),
+        ] {
+            assert_eq!(
+                try_env_filter_from_log_level(input).unwrap().to_string(),
+                expected
+            );
+        }
+
+        let mixed_upper = try_env_filter_from_log_level("  WARN,strmflow=debug  ")
+            .unwrap()
+            .to_string();
+        assert!(mixed_upper.contains("warn"), "got {}", mixed_upper);
+        assert!(
+            mixed_upper.contains("strmflow=debug"),
+            "got {}",
+            mixed_upper
+        );
+
+        for invalid in [
+            " =debug",
+            "strmflow= ",
+            "strmflow=debug, ,info",
+            "WARN , strmflow=debug",
+        ] {
+            assert!(
+                try_env_filter_from_log_level(invalid).is_err(),
+                "expected '{}' to be rejected",
+                invalid
+            );
+        }
+    }
+}
+
+#[test]
+fn test_rotation_boundaries_disabled_exact_fit_oversized_first_and_index_skip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_dir = tmp.path().join("rot_bounds");
+    let mut state: Option<OpenLogFile> = None;
+    let tracker = DiskLogErrorTracker::new(Arc::new(AtomicU64::new(0)), DISK_LOG_WARN_INTERVAL);
+
+    // max_size_bytes == 0 disables size-based rotation completely.
+    for i in 0..5 {
+        write_log_entry_buffered_with_tracker(
+            &mut state,
+            &LogWriteEntry {
+                log_dir: log_dir.clone(),
+                date: "2026-04-01".to_string(),
+                line: format!("unlimited-line-{}", i),
+                max_size_bytes: 0,
+            },
+            &tracker,
+        );
+    }
+    flush_and_drop_log_writer(&mut state, &tracker);
+    assert!(!log_dir.join("strmflow-2026-04-01.1.log").exists());
+    let unlimited_content =
+        std::fs::read_to_string(log_dir.join("strmflow-2026-04-01.log")).unwrap();
+    assert_eq!(unlimited_content.lines().count(), 5);
+
+    // Exact boundary: 5 bytes ("aaaa\n") + 5 bytes ("bbbb\n") == 10 does not rotate;
+    // the next 1 byte triggers rotation.
+    for (line, expect_r1) in [("aaaa", false), ("bbbb", false), ("c", true)] {
+        write_log_entry_buffered_with_tracker(
+            &mut state,
+            &LogWriteEntry {
+                log_dir: log_dir.clone(),
+                date: "2026-04-02".to_string(),
+                line: line.to_string(),
+                max_size_bytes: 10,
+            },
+            &tracker,
+        );
+        assert_eq!(
+            log_dir.join("strmflow-2026-04-02.1.log").exists(),
+            expect_r1,
+            "unexpected rotation state after writing '{}'",
+            line
+        );
+    }
+    flush_and_drop_log_writer(&mut state, &tracker);
+    assert_eq!(
+        std::fs::read_to_string(log_dir.join("strmflow-2026-04-02.1.log")).unwrap(),
+        "aaaa\nbbbb\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(log_dir.join("strmflow-2026-04-02.log")).unwrap(),
+        "c\n"
+    );
+
+    // First write into a fresh empty file larger than max_size_bytes does not rotate an empty file,
+    // and pre-existing .1.log / .2.log indices are skipped on the subsequent rotation.
+    std::fs::write(log_dir.join("strmflow-2026-04-03.1.log"), "existing-1\n").unwrap();
+    std::fs::write(log_dir.join("strmflow-2026-04-03.2.log"), "existing-2\n").unwrap();
+    write_log_entry_buffered_with_tracker(
+        &mut state,
+        &LogWriteEntry {
+            log_dir: log_dir.clone(),
+            date: "2026-04-03".to_string(),
+            line: "oversized-first-line".to_string(),
+            max_size_bytes: 5,
+        },
+        &tracker,
+    );
+    assert!(!log_dir.join("strmflow-2026-04-03.3.log").exists());
+
+    write_log_entry_buffered_with_tracker(
+        &mut state,
+        &LogWriteEntry {
+            log_dir: log_dir.clone(),
+            date: "2026-04-03".to_string(),
+            line: "second".to_string(),
+            max_size_bytes: 5,
+        },
+        &tracker,
+    );
+    flush_and_drop_log_writer(&mut state, &tracker);
+    assert_eq!(
+        std::fs::read_to_string(log_dir.join("strmflow-2026-04-03.1.log")).unwrap(),
+        "existing-1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(log_dir.join("strmflow-2026-04-03.2.log")).unwrap(),
+        "existing-2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(log_dir.join("strmflow-2026-04-03.3.log")).unwrap(),
+        "oversized-first-line\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(log_dir.join("strmflow-2026-04-03.log")).unwrap(),
+        "second\n"
+    );
+}
+
+#[test]
+fn test_buffered_writer_switches_date_and_directory_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir_a = tmp.path().join("dir_a");
+    let dir_b = tmp.path().join("dir_b");
+    let mut state: Option<OpenLogFile> = None;
+
+    write_log_entry_buffered(
+        &mut state,
+        &LogWriteEntry {
+            log_dir: dir_a.clone(),
+            date: "2026-04-10".to_string(),
+            line: "day-one".to_string(),
+            max_size_bytes: 0,
+        },
+    );
+    write_log_entry_buffered(
+        &mut state,
+        &LogWriteEntry {
+            log_dir: dir_a.clone(),
+            date: "2026-04-11".to_string(),
+            line: "day-two".to_string(),
+            max_size_bytes: 0,
+        },
+    );
+    write_log_entry_buffered(
+        &mut state,
+        &LogWriteEntry {
+            log_dir: dir_b.clone(),
+            date: "2026-04-11".to_string(),
+            line: "other-dir".to_string(),
+            max_size_bytes: 0,
+        },
+    );
+    if let Some(open) = state.as_mut() {
+        open.flush().unwrap();
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(dir_a.join("strmflow-2026-04-10.log")).unwrap(),
+        "day-one\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir_a.join("strmflow-2026-04-11.log")).unwrap(),
+        "day-two\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir_b.join("strmflow-2026-04-11.log")).unwrap(),
+        "other-dir\n"
+    );
+}
+
+#[test]
+fn test_disk_log_error_tracker_emits_every_error_with_zero_interval() {
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let counter = Arc::new(AtomicU64::new(0));
+    let tracker = DiskLogErrorTracker::new(Arc::clone(&counter), Duration::ZERO);
+    let err = std::io::Error::other("simulated error");
+    tracker.record_error("write", std::path::Path::new("/tmp/a.log"), &err);
+    tracker.record_error("flush", std::path::Path::new("/tmp/a.log"), &err);
+
+    assert_eq!(counter.load(Ordering::Relaxed), 2);
+    let output = String::from_utf8(buf.0.lock().clone()).unwrap();
+    let lines: Vec<serde_json::Value> = output
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["fields"]["write_errors"].as_u64(), Some(1));
+    assert_eq!(lines[1]["fields"]["write_errors"].as_u64(), Some(2));
+}
+
+#[test]
+fn test_retention_filename_predicates_and_edge_cases() {
+    assert!(is_strmflow_log_file("strmflow-2026-03-20.log"));
+    assert!(is_strmflow_log_file("strmflow-2026-03-20.1.log"));
+    assert!(is_strmflow_log_file("strmflow-.log"));
+    assert!(!is_strmflow_log_file("strmflow.log"));
+    assert!(!is_strmflow_log_file("strmflow-2026-03-20.log.bak"));
+    assert!(!is_strmflow_log_file("other-2026-03-20.log"));
+    assert!(!is_strmflow_log_file(""));
+
+    assert_eq!(
+        parse_log_file_date("strmflow-2026-03-10.12.log"),
+        NaiveDate::from_ymd_opt(2026, 3, 10)
+    );
+    assert_eq!(parse_log_file_date("strmflow-2026-02-30.log"), None);
+    assert_eq!(parse_log_file_date("strmflow-2026-13-01.log"), None);
+    assert_eq!(parse_log_file_date("strmflow-2026.log"), None);
+    assert_eq!(parse_log_file_date("2026-03-10.log"), None);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 4, 15, 12, 0, 0).unwrap();
+
+    // Missing directory and regular-file paths return 0 without failing.
+    assert_eq!(
+        cleanup_expired_logs_in_dir(&tmp.path().join("does_not_exist"), 7, now),
+        0
+    );
+    assert_eq!(
+        clear_log_files_in_dir(&tmp.path().join("does_not_exist")),
+        0
+    );
+    let regular_file = tmp.path().join("not_a_dir");
+    std::fs::write(&regular_file, "x").unwrap();
+    assert_eq!(cleanup_expired_logs_in_dir(&regular_file, 7, now), 0);
+    assert_eq!(clear_log_files_in_dir(&regular_file), 0);
+
+    // retention_days == 0 deletes yesterday while keeping today and future dates;
+    // retention_days == u64::MAX never overflows or deletes.
+    let log_dir = tmp.path().join("edge_logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let yesterday = log_dir.join("strmflow-2026-04-14.log");
+    let today = log_dir.join("strmflow-2026-04-15.log");
+    let future = log_dir.join("strmflow-2099-01-01.log");
+    let custom = log_dir.join("strmflow-custom.log");
+    for p in [&yesterday, &today, &future, &custom] {
+        std::fs::write(p, "entry\n").unwrap();
+    }
+
+    assert_eq!(cleanup_expired_logs_in_dir(&log_dir, u64::MAX, now), 0);
+    assert!(yesterday.exists());
+
+    assert_eq!(cleanup_expired_logs_in_dir(&log_dir, 0, now), 1);
+    assert!(!yesterday.exists());
+    assert!(today.exists());
+    assert!(future.exists());
+    assert!(custom.exists());
+
+    // clear_log_files_in_dir removes all remaining strmflow-*.log files and preserves others.
+    let keep = log_dir.join("keep.txt");
+    std::fs::write(&keep, "keep").unwrap();
+    assert_eq!(clear_log_files_in_dir(&log_dir), 3);
+    assert!(!today.exists());
+    assert!(!future.exists());
+    assert!(!custom.exists());
+    assert!(keep.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_retention_and_clear_skip_symlink_dirs_and_symlink_files() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let real_dir = tmp.path().join("real_logs");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let outside_target = outside_dir.join("important.log");
+    std::fs::write(&outside_target, "do-not-delete").unwrap();
+    let symlink_file = real_dir.join("strmflow-2020-01-01.log");
+    symlink(&outside_target, &symlink_file).unwrap();
+
+    let real_old = real_dir.join("strmflow-2020-01-02.log");
+    std::fs::write(&real_old, "old").unwrap();
+
+    let symlink_dir = tmp.path().join("symlink_dir");
+    symlink(&real_dir, &symlink_dir).unwrap();
+
+    let now = Utc.with_ymd_and_hms(2026, 4, 15, 0, 0, 0).unwrap();
+
+    // Symlink directory must be ignored completely by both cleanup and clear.
+    assert_eq!(cleanup_expired_logs_in_dir(&symlink_dir, 7, now), 0);
+    assert_eq!(clear_log_files_in_dir(&symlink_dir), 0);
+    assert!(real_old.exists());
+
+    // Real directory deletes only the regular log file and preserves the symlink and its target.
+    assert_eq!(cleanup_expired_logs_in_dir(&real_dir, 7, now), 1);
+    assert!(!real_old.exists());
+    assert!(symlink_file.symlink_metadata().is_ok());
+    assert!(outside_target.exists());
+    assert_eq!(clear_log_files_in_dir(&real_dir), 0);
+    assert!(symlink_file.symlink_metadata().is_ok());
+    assert!(outside_target.exists());
+}
+
+#[test]
+fn test_should_run_log_retention_cleanup_handles_empty_invalid_and_next_minute() {
+    let dt1 = Local.with_ymd_and_hms(2026, 4, 15, 4, 0, 5).unwrap();
+    let dt2 = Local.with_ymd_and_hms(2026, 4, 15, 4, 1, 5).unwrap();
+
+    let empty_cfg = LoggingConfig {
+        cleanup_enabled: true,
+        cleanup_cron: "   ".to_string(),
+        ..Default::default()
+    };
+    let mut last_min = None;
+    assert!(!should_run_log_retention_cleanup(
+        &empty_cfg,
+        &dt1,
+        &mut last_min
+    ));
+    assert!(last_min.is_none());
+
+    let invalid_cfg = LoggingConfig {
+        cleanup_enabled: true,
+        cleanup_cron: "not a cron".to_string(),
+        ..Default::default()
+    };
+    assert!(!should_run_log_retention_cleanup(
+        &invalid_cfg,
+        &dt1,
+        &mut last_min
+    ));
+    assert!(last_min.is_none());
+
+    let every_min_cfg = LoggingConfig {
+        cleanup_enabled: true,
+        cleanup_cron: "* * * * *".to_string(),
+        ..Default::default()
+    };
+    assert!(should_run_log_retention_cleanup(
+        &every_min_cfg,
+        &dt1,
+        &mut last_min
+    ));
+    assert!(should_run_log_retention_cleanup(
+        &every_min_cfg,
+        &dt2,
+        &mut last_min
+    ));
+}
+
+#[test]
+fn test_sanitize_request_id_and_path_boundaries() {
+    assert_eq!(sanitize_request_id(""), None);
+    let max_valid = "a".repeat(128);
+    assert_eq!(sanitize_request_id(&max_valid), Some(max_valid));
+    assert_eq!(sanitize_request_id(&"a".repeat(129)), None);
+
+    assert_eq!(
+        sanitize_request_id("req_09-AZ.alpha:42"),
+        Some("req_09-AZ.alpha:42".to_string())
+    );
+    for bad in [
+        "line1\nline2",
+        "line1\r\nline2",
+        "with space",
+        "path/slash",
+        "semi;colon",
+        "quote\"char",
+        "非ASCII",
+    ] {
+        assert_eq!(
+            sanitize_request_id(bad),
+            None,
+            "expected '{}' to be rejected",
+            bad
+        );
+    }
+
+    let uri_with_query: axum::http::Uri = "/api/v1/items?token=secret&code=123".parse().unwrap();
+    assert_eq!(sanitize_request_path(&uri_with_query), "/api/v1/items");
+    let root_uri: axum::http::Uri = "/?secret=1".parse().unwrap();
+    assert_eq!(sanitize_request_path(&root_uri), "/");
+    let encoded_uri: axum::http::Uri = "/files/my%20movie.nfo?sig=abc".parse().unwrap();
+    assert_eq!(sanitize_request_path(&encoded_uri), "/files/my%20movie.nfo");
+}
+
+#[tokio::test]
+async fn test_async_log_writer_end_to_end_batch_cleanup_clear_and_closed_tx() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_dir = tmp.path().join("worker_logs");
+
+    // capacity == 0 is clamped to 1 and still processes writes and control commands.
+    let writer = AsyncLogWriter::spawn(0);
+    assert_eq!(writer.write_error_count(), 0);
+    assert_eq!(writer.dropped_count(), 0);
+
+    // Pre-seed an expired log file alongside today's active file.
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let expired_file = log_dir.join("strmflow-2020-01-01.log");
+    std::fs::write(&expired_file, "ancient\n").unwrap();
+
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    assert!(writer.try_write(LogWriteEntry {
+        log_dir: log_dir.clone(),
+        date: today.clone(),
+        line: "active-entry".to_string(),
+        max_size_bytes: 0,
+    }));
+    writer.flush_and_close().await;
+
+    let active_file = log_dir.join(format!("strmflow-{}.log", today));
+    assert!(std::fs::read_to_string(&active_file)
+        .unwrap()
+        .contains("active-entry"));
+
+    let expired_removed = writer.cleanup_expired(log_dir.clone(), 7).await;
+    assert_eq!(expired_removed, 1);
+    assert!(!expired_file.exists());
+    assert!(active_file.exists());
+
+    let cleared = writer.clear_files(log_dir.clone()).await;
+    assert_eq!(cleared, 1);
+    assert!(!active_file.exists());
+
+    assert!(writer.shutdown_with_timeout(Duration::from_secs(2)).await);
+    assert!(writer.is_stopped());
+
+    // Batch write exceeding LOG_WRITE_BATCH_LIMIT (256) drains all lines cleanly.
+    let batch_writer = AsyncLogWriter::spawn(512);
+    for i in 0..300 {
+        assert!(batch_writer.try_write(LogWriteEntry {
+            log_dir: log_dir.clone(),
+            date: "2026-04-20".to_string(),
+            line: format!("batch-line-{:03}", i),
+            max_size_bytes: 0,
+        }));
+    }
+    batch_writer.flush_and_close().await;
+    let batch_content = std::fs::read_to_string(log_dir.join("strmflow-2026-04-20.log")).unwrap();
+    assert_eq!(batch_content.lines().count(), 300);
+    batch_writer.shutdown().await;
+    assert!(batch_writer.is_stopped());
+
+    // Writer with tx == None handles all operations gracefully without hanging.
+    let detached = AsyncLogWriter {
+        inner: Arc::new(AsyncLogWriterInner {
+            tx: None,
+            handle: Mutex::new(None),
+            dropped_events: AtomicU64::new(0),
+            write_errors: Arc::new(AtomicU64::new(0)),
+        }),
+    };
+    assert!(!detached.try_write(LogWriteEntry {
+        log_dir: log_dir.clone(),
+        date: "2026-04-20".to_string(),
+        line: "dropped".to_string(),
+        max_size_bytes: 0,
+    }));
+    assert_eq!(detached.dropped_count(), 1);
+    detached.flush_and_close().await;
+    assert_eq!(detached.clear_files(log_dir.clone()).await, 0);
+    assert_eq!(detached.cleanup_expired(log_dir, 7).await, 0);
+    assert!(
+        detached
+            .shutdown_with_timeout(Duration::from_millis(50))
+            .await
+    );
+}
+
+#[tokio::test]
+async fn test_async_log_writer_shutdown_times_out_when_ack_never_arrives() {
+    let (tx, mut rx) = mpsc::channel(2);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+    // Worker reads Shutdown but never sends the ack until released.
+    let worker_handle = std::thread::Builder::new()
+        .name("test-no-ack-log-writer".into())
+        .spawn(move || {
+            let _cmd = rx.blocking_recv();
+            let _ = release_rx.recv();
+        })
+        .unwrap();
+
+    let writer = AsyncLogWriter {
+        inner: Arc::new(AsyncLogWriterInner {
+            tx: Some(tx),
+            handle: Mutex::new(Some(worker_handle)),
+            dropped_events: AtomicU64::new(0),
+            write_errors: Arc::new(AtomicU64::new(0)),
+        }),
+    };
+
+    let clean = writer
+        .shutdown_with_timeout(Duration::from_millis(40))
+        .await;
+    assert!(!clean);
+    assert!(writer.is_stopped());
+    let _ = release_tx.send(());
 }

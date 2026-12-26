@@ -13,10 +13,33 @@ pub enum LogFormat {
 pub type LogFilterReloader = Arc<dyn Fn(EnvFilter) -> Result<(), String> + Send + Sync>;
 
 fn is_standard_env_filter_level(token: &str) -> bool {
-    matches!(
-        token.to_ascii_lowercase().as_str(),
-        "trace" | "debug" | "info" | "warn" | "error" | "off"
-    )
+    token.eq_ignore_ascii_case("trace")
+        || token.eq_ignore_ascii_case("debug")
+        || token.eq_ignore_ascii_case("info")
+        || token.eq_ignore_ascii_case("warn")
+        || token.eq_ignore_ascii_case("error")
+        || token.eq_ignore_ascii_case("off")
+}
+
+fn normalize_named_log_level(token: &str) -> Option<&'static str> {
+    if token.eq_ignore_ascii_case("quiet")
+        || token.eq_ignore_ascii_case("warn")
+        || token.eq_ignore_ascii_case("warning")
+    {
+        Some("warn")
+    } else if token.eq_ignore_ascii_case("trace") {
+        Some("trace")
+    } else if token.eq_ignore_ascii_case("debug") {
+        Some("debug")
+    } else if token.eq_ignore_ascii_case("info") {
+        Some("info")
+    } else if token.eq_ignore_ascii_case("error") {
+        Some("error")
+    } else if token.eq_ignore_ascii_case("off") {
+        Some("off")
+    } else {
+        None
+    }
 }
 
 /// Parses a StrmFlow `LoggingConfig.log_level` (a named level such as `quiet`, `trace`,
@@ -27,17 +50,7 @@ pub fn try_env_filter_from_log_level(level: &str) -> Result<EnvFilter, String> {
     if trimmed.is_empty() {
         return Err("logging.log_level 不能为空".to_string());
     }
-    let normalized = match trimmed.to_ascii_lowercase().as_str() {
-        "quiet" => Some("warn"),
-        "trace" => Some("trace"),
-        "debug" => Some("debug"),
-        "info" => Some("info"),
-        "warn" | "warning" => Some("warn"),
-        "error" => Some("error"),
-        "off" => Some("off"),
-        _ => None,
-    };
-    if let Some(named) = normalized {
+    if let Some(named) = normalize_named_log_level(trimmed) {
         return EnvFilter::try_new(named)
             .map_err(|e| format!("无效的 logging.log_level '{}'：{}", trimmed, e));
     }

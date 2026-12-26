@@ -561,3 +561,174 @@ async fn test_download_batch_drop_aborts_join_set_tasks_and_cancels_copy() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_download_batch_empty_items_returns_empty_outcome() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_empty.db")).unwrap();
+    let hub = GoogleDriveHub::new("", 20.0).unwrap();
+    let pipeline = MetadataTransferPipeline::new(hub, db);
+
+    let read_pool = MetaReadPool {
+        accounts: Arc::new(Vec::new()),
+        pool_key: "pool_empty".into(),
+        strategy: PoolScheduleStrategy::RoundRobin,
+        cooldown_base_secs: 5,
+    };
+
+    let outcome = pipeline
+        .download_batch(
+            Vec::new(),
+            &read_pool,
+            MetaDownloadOptions {
+                drive_id: "drv_test".into(),
+                concurrency: 0,
+                control: None,
+                stream_to_path: false,
+                local_mount_resolver: None,
+                on_rate_limit_backoff: None,
+                on_progress: None,
+            },
+        )
+        .await;
+
+    assert!(!outcome.was_cancelled);
+    assert_eq!(outcome.downloaded, 0);
+    assert!(outcome.events.is_empty());
+    assert!(outcome.succeeded_items.is_empty());
+    assert!(outcome.errors.is_empty());
+}
+
+#[tokio::test]
+async fn test_download_batch_overwrite_unicode_partial_failure_and_local_429_no_backoff() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_edges.db")).unwrap();
+    let hub = GoogleDriveHub::new("", 20.0).unwrap();
+    let pipeline = MetadataTransferPipeline::new(hub, db);
+
+    let mount_root = tmp.path().join("mount");
+    let dst_root = tmp.path().join("dst");
+    let unicode_dir = mount_root.join("电影 (2026)");
+    std::fs::create_dir_all(&unicode_dir).unwrap();
+    std::fs::write(unicode_dir.join("剧集 01.nfo"), b"<nfo>unicode</nfo>").unwrap();
+    std::fs::write(mount_root.join("update.nfo"), b"<nfo>updated</nfo>").unwrap();
+    std::fs::write(mount_root.join("fail_429_a.nfo"), b"a").unwrap();
+    std::fs::write(mount_root.join("fail_429_b.nfo"), b"b").unwrap();
+
+    let dst_unicode = dst_root.join("电影 (2026)/剧集 01.nfo");
+    let dst_update = dst_root.join("update.nfo");
+    let dst_fail_a = dst_root.join("fail_429_a.nfo");
+    let dst_fail_b = dst_root.join("fail_429_b.nfo");
+
+    let items = vec![
+        MetaDownloadItem {
+            node: sample_node("f_u", "剧集 01.nfo"),
+            full_cp: "/Drive/电影 (2026)/剧集 01.nfo".into(),
+            rel_path: "电影 (2026)/剧集 01.nfo".into(),
+            dst: dst_unicode.clone(),
+            dst_display: dst_unicode.to_string_lossy().into_owned(),
+            local_mount_root: mount_root.to_string_lossy().into_owned(),
+            use_local_mount: true,
+            is_overwrite: false,
+        },
+        MetaDownloadItem {
+            node: sample_node("f_fail_a", "fail_429_a.nfo"),
+            full_cp: "/Drive/fail_429_a.nfo".into(),
+            rel_path: "fail_429_a.nfo".into(),
+            dst: dst_fail_a.clone(),
+            dst_display: dst_fail_a.to_string_lossy().into_owned(),
+            local_mount_root: mount_root.to_string_lossy().into_owned(),
+            use_local_mount: true,
+            is_overwrite: false,
+        },
+        MetaDownloadItem {
+            node: sample_node("f_fail_b", "fail_429_b.nfo"),
+            full_cp: "/Drive/fail_429_b.nfo".into(),
+            rel_path: "fail_429_b.nfo".into(),
+            dst: dst_fail_b.clone(),
+            dst_display: dst_fail_b.to_string_lossy().into_owned(),
+            local_mount_root: mount_root.to_string_lossy().into_owned(),
+            use_local_mount: true,
+            is_overwrite: false,
+        },
+        MetaDownloadItem {
+            node: sample_node("f_upd", "update.nfo"),
+            full_cp: "/Drive/update.nfo".into(),
+            rel_path: "update.nfo".into(),
+            dst: dst_update.clone(),
+            dst_display: dst_update.to_string_lossy().into_owned(),
+            local_mount_root: mount_root.to_string_lossy().into_owned(),
+            use_local_mount: true,
+            is_overwrite: true,
+        },
+    ];
+
+    let backoff_hits = Arc::new(AtomicUsize::new(0));
+    let backoff_cb = Arc::clone(&backoff_hits);
+    let read_pool = MetaReadPool {
+        accounts: Arc::new(Vec::new()),
+        pool_key: "pool_edges".into(),
+        strategy: PoolScheduleStrategy::RoundRobin,
+        cooldown_base_secs: 5,
+    };
+
+    let outcome = pipeline
+        .download_batch(
+            items,
+            &read_pool,
+            MetaDownloadOptions {
+                drive_id: "drv_test".into(),
+                concurrency: 4,
+                control: None,
+                stream_to_path: false,
+                local_mount_resolver: Some(Arc::new(|raw| {
+                    if raw
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("fail_429_"))
+                    {
+                        anyhow::bail!("HTTP 429 rateLimitExceeded from local mount")
+                    }
+                    Ok(raw.to_path_buf())
+                })),
+                on_rate_limit_backoff: Some(Arc::new(move |_prev, _next| {
+                    backoff_cb.fetch_add(1, Ordering::SeqCst);
+                })),
+                on_progress: None,
+            },
+        )
+        .await;
+
+    assert!(!outcome.was_cancelled);
+    assert_eq!(outcome.downloaded, 2);
+    assert_eq!(outcome.errors.len(), 2);
+    assert_eq!(
+        backoff_hits.load(Ordering::SeqCst),
+        0,
+        "local mount failures must never trigger remote 429 backoff"
+    );
+
+    let succeeded_indices: Vec<usize> = outcome.succeeded_items.iter().map(|(i, _)| *i).collect();
+    assert_eq!(succeeded_indices, vec![0, 3]);
+
+    let ev_create = outcome.events[0].as_ref().expect("index 0 event");
+    assert_eq!(ev_create.action, "create");
+    assert_eq!(ev_create.media_kind, "metadata");
+    assert!(!ev_create.is_dir);
+    assert_eq!(ev_create.cloud_rel_path, "/Drive/电影 (2026)/剧集 01.nfo");
+
+    let ev_update = outcome.events[3].as_ref().expect("index 3 event");
+    assert_eq!(ev_update.action, "update_meta");
+    assert_eq!(ev_update.cloud_rel_path, "/Drive/update.nfo");
+    assert!(outcome.events[1].is_none());
+    assert!(outcome.events[2].is_none());
+
+    assert_eq!(
+        std::fs::read_to_string(&dst_unicode).unwrap(),
+        "<nfo>unicode</nfo>"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dst_update).unwrap(),
+        "<nfo>updated</nfo>"
+    );
+}
