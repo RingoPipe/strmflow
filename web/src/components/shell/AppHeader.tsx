@@ -136,7 +136,7 @@ export const AppHeader = memo(function AppHeader({
               onClick={onLogout}
               className="hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-transparent hover:border-border-default hover:bg-surface-subtle px-2.5 text-xs leading-none font-medium text-ink-muted hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">退出</span>
             </button>
           )}

@@ -44,8 +44,7 @@ pub(super) async fn auth_status(
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.strip_prefix("Bearer "))
-            .map(|t| constant_time_eq(t.as_bytes(), expected_token))
-            .unwrap_or(false);
+            .is_some_and(|t| constant_time_eq(t.as_bytes(), expected_token));
         header_ok || verify_session_cookie(&st, &headers, &cfg.auth)
     };
     let brand_icon = normalize_brand_icon(&cfg.server.brand_icon);
@@ -71,19 +70,16 @@ pub(super) async fn auth_login(
     Json(req): Json<LoginReq>,
 ) -> Response {
     let peer_ip = normalize_peer_ip(connect_info);
-    if let Some(retry_after) = st
+    let retry_after = st
         .login_rate_limiter
         .lock()
-        .check_throttled(peer_ip, Instant::now())
-    {
+        .check_throttled(peer_ip, Instant::now());
+    if let Some(retry_after) = retry_after {
         return login_rate_limited_response(retry_after);
     }
 
-    let permit = match Arc::clone(&st.login_verify_semaphore).try_acquire_owned() {
-        Ok(permit) => permit,
-        Err(_) => {
-            return login_rate_limited_response(1);
-        }
+    let Ok(permit) = Arc::clone(&st.login_verify_semaphore).try_acquire_owned() else {
+        return login_rate_limited_response(1);
     };
 
     let cfg = match st.coord.db.load_config() {
@@ -170,4 +166,210 @@ pub(super) async fn auth_logout(
     resp.headers_mut()
         .append(header::SET_COOKIE, build_session_cookie("", 0, secure));
     resp
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::api::build_router;
+    use crate::api::test_support::{build_test_api_state, read_json_body};
+    use crate::models::{hash_password, AppConfig};
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn auth_status_handles_empty_api_token_and_cookie_auth() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".into();
+        cfg.auth.api_token = String::new();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state.clone());
+
+        // Enabled auth with empty api_token must omit username.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, "Bearer ")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_body(resp).await;
+        assert_eq!(body["auth_enabled"], true);
+        assert!(body.get("username").is_none());
+
+        // Configure a valid api_token and verify session cookie reveals username.
+        state
+            .coord
+            .db
+            .update_config(|live| {
+                live.auth.api_token = "tok-valid".into();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let live_cfg = state.coord.db.load_config().unwrap();
+        let now = Utc::now();
+        state.auth_sessions.lock().insert(
+            "valid-status-sess".into(),
+            AuthSession {
+                auth_fingerprint: auth_credentials_fingerprint(&live_cfg.auth),
+                created_at: now,
+                expires_at: now + chrono::Duration::seconds(300),
+            },
+        );
+        let cookie_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::COOKIE, "strmflow_session=valid-status-sess")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cookie_resp.status(), StatusCode::OK);
+        let cookie_body = read_json_body(cookie_resp).await;
+        assert_eq!(cookie_body["username"], "admin");
+    }
+
+    #[tokio::test]
+    async fn auth_login_rejects_empty_api_token_and_sets_secure_cookie_over_https() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".into();
+        cfg.auth.password = hash_password("pass12345");
+        cfg.auth.api_token = String::new();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state.clone());
+
+        // Empty api_token must reject login even with matching username and password.
+        let denied = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "username": "admin", "password": "pass12345" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        assert!(state.auth_sessions.lock().is_empty());
+
+        // Enable api_token and verify HTTPS forwarded proto produces Secure cookie.
+        state
+            .coord
+            .db
+            .update_config(|live| {
+                live.auth.api_token = "tok-live".into();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let ok_https = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-forwarded-proto", "https")
+                    .body(Body::from(
+                        json!({ "username": "admin", "password": "pass12345" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_https.status(), StatusCode::OK);
+        let set_cookie = ok_https
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header");
+        assert!(set_cookie.contains("; Secure"));
+    }
+
+    #[tokio::test]
+    async fn auth_logout_enforces_csrf_only_when_session_cookie_present() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state.clone());
+
+        // Without a session cookie, logout clears the cookie without CSRF headers.
+        let no_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/logout")
+                    .header("x-forwarded-proto", "https")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_cookie.status(), StatusCode::OK);
+        let cleared = no_cookie
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(cleared.contains("Max-Age=0"));
+        assert!(cleared.contains("; Secure"));
+
+        // With a session cookie and missing CSRF headers, logout returns 403 and preserves session.
+        let now = Utc::now();
+        state.auth_sessions.lock().insert(
+            "logout-sess".into(),
+            AuthSession {
+                auth_fingerprint: [1u8; 32],
+                created_at: now,
+                expires_at: now + chrono::Duration::seconds(300),
+            },
+        );
+        let blocked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/logout")
+                    .header(header::COOKIE, "strmflow_session=logout-sess")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+        assert!(state.auth_sessions.lock().contains_key("logout-sess"));
+
+        // With valid same-origin Sec-Fetch-Site, logout removes the session.
+        let allowed = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/logout")
+                    .header(header::COOKIE, "strmflow_session=logout-sess")
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert!(!state.auth_sessions.lock().contains_key("logout-sess"));
+    }
 }

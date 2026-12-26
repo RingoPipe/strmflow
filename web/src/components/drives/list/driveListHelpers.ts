@@ -35,13 +35,14 @@ export function formatCursorToken(startPageToken: string): string {
 }
 
 export function computeDriveJobProgress(activeJob?: ActiveJob): DriveJobProgress {
-  const hasTotal = Boolean(activeJob && typeof activeJob.total === 'number' && activeJob.total > 0);
+  const total = activeJob?.total;
+  const hasTotal = typeof total === 'number' && total > 0;
   if (!activeJob || !hasTotal) {
     return { hasTotal, percent: null };
   }
   const percent = activeJob.phase.includes('写入 SQLite')
     ? 99
-    : Math.min(98, Math.round((activeJob.processed / (activeJob.total as number)) * 100));
+    : Math.min(98, Math.round((activeJob.processed / total) * 100));
   return { hasTotal, percent };
 }
 

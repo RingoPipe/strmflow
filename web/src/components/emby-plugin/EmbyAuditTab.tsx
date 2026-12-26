@@ -696,7 +696,10 @@ export function EmbyAuditTab({
             >
               <>
                 {report.probe_summary.aborted_due_to_429 && (
-                  <div className="mx-4 mt-3 rounded-lg border border-border-default bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
+                  <div
+                    role="alert"
+                    className="mx-4 mt-3 rounded-lg border border-border-default bg-surface-subtle px-3 py-2 text-xs text-ink-secondary"
+                  >
                     检测到连续 2 次 HTTP 429 限流响应，已触发风控保护并立即中止剩余 302 抽检。
                   </div>
                 )}

@@ -1,13 +1,17 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import { lazy, type LazyExoticComponent } from 'react';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export interface RetryableLazyComponent<T extends ComponentType<any>> {
+type LazyComponentConstraint = Parameters<typeof lazy>[0] extends () => Promise<{
+  default: infer C;
+}>
+  ? C
+  : never;
+
+export interface RetryableLazyComponent<T extends LazyComponentConstraint> {
   getComponent: () => LazyExoticComponent<T>;
   reset: () => void;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function createRetryableLazy<T extends ComponentType<any>>(
+export function createRetryableLazy<T extends LazyComponentConstraint>(
   loader: () => Promise<{ default: T }>
 ): RetryableLazyComponent<T> {
   let Component = lazy(loader);

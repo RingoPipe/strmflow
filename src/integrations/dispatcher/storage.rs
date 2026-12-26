@@ -9,12 +9,10 @@ use super::IntegrationDispatcher;
 use crate::integrations::{alist, mapping, rclone, webhooks, DispatchReport, RcloneRefreshHint};
 
 impl IntegrationDispatcher {
-    #[allow(dead_code)]
     pub fn apply_prefix_rules(input: &str, rules: &[PathRule]) -> String {
         mapping::apply_prefix_rules(input, rules)
     }
 
-    #[allow(dead_code)]
     pub fn apply_regex_rules(input: &str, rules: &[RegexMappingRule]) -> (String, bool) {
         mapping::apply_regex_rules(input, rules)
     }
@@ -28,7 +26,6 @@ impl IntegrationDispatcher {
         mapping::apply_combined_mappings(input, shared_regex, own_regex, prefix_rules)
     }
 
-    #[allow(dead_code)]
     pub async fn check_mount_rule(&self, rule: &CloudStatusRule) -> Result<String> {
         self.check_mount_rule_with_timeout(rule, Duration::from_secs(12))
             .await
@@ -61,7 +58,6 @@ impl IntegrationDispatcher {
             .await
     }
 
-    #[allow(dead_code)]
     pub fn plan_rclone_refreshes(
         shared_regex: &[RegexMappingRule],
         target: &RcloneTarget,
@@ -136,7 +132,6 @@ impl IntegrationDispatcher {
         rclone::full_refresh_rclone_targets(self, targets).await
     }
 
-    #[allow(dead_code)]
     pub fn plan_alist_refreshes(
         target: &AlistTarget,
         cloud_full_paths: &[(String, bool)],
@@ -156,7 +151,6 @@ impl IntegrationDispatcher {
         alist::test_alist(self, target).await
     }
 
-    #[allow(dead_code)]
     pub fn build_clouddrive2_compat_payload(
         events: &[DownstreamChangeEvent],
     ) -> Option<serde_json::Value> {

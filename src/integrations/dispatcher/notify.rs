@@ -85,7 +85,6 @@ impl IntegrationDispatcher {
         notify_queue::enqueue_deferred_emby_media_with_debounce(self, input);
     }
 
-    #[allow(dead_code)]
     pub fn enqueue_notification(
         &self,
         cfg: AppConfig,
@@ -106,7 +105,6 @@ impl IntegrationDispatcher {
         );
     }
 
-    #[allow(dead_code)]
     pub fn enqueue_sync_notification(
         &self,
         cfg: AppConfig,

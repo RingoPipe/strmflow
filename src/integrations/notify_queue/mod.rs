@@ -13,7 +13,7 @@ pub(crate) use emby_batch::{
     enqueue_deferred_emby_media_with_debounce, enqueue_emby_media_with_debounce,
 };
 #[cfg(test)]
-use emby_merge::merge_emby_cards;
+pub(crate) use emby_merge::merge_emby_cards;
 pub(crate) use emby_merge::{format_episode_set, resolve_emby_local_roots};
 pub use runtime::DeferredEmbyBatchInput;
 pub(crate) use runtime::{NotifyRuntime, QueuedNotifyJob};

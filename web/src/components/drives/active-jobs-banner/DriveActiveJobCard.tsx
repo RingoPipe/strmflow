@@ -65,11 +65,11 @@ export function DriveActiveJobCard({
             >
               {isPaused ? (
                 <>
-                  <Play className="h-2.5 w-2.5" /> 继续
+                  <Play className="h-2.5 w-2.5" aria-hidden="true" /> 继续
                 </>
               ) : (
                 <>
-                  <Pause className="h-2.5 w-2.5" /> 暂停
+                  <Pause className="h-2.5 w-2.5" aria-hidden="true" /> 暂停
                 </>
               )}
             </button>
@@ -81,7 +81,7 @@ export function DriveActiveJobCard({
               onClick={() => void controlDriveJob(job, 'cancel')}
               className="inline-flex items-center gap-1 rounded border border-border-danger bg-surface-danger px-1.5 py-0.5 text-[11px] font-medium text-ink-danger hover:bg-surface-danger-hover transition-colors"
             >
-              <Square className="h-2.5 w-2.5" /> 停止
+              <Square className="h-2.5 w-2.5" aria-hidden="true" /> 停止
             </button>
           )}
         </div>

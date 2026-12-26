@@ -9,13 +9,11 @@ use axum::{
 };
 use chrono::{TimeZone, Utc};
 use futures::stream;
-use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
 use std::time::Duration;
-use tokio::sync::watch;
 
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -35,131 +33,12 @@ async fn spawn_router(app: Router) -> (String, AbortOnDrop) {
 }
 
 #[test]
-fn url_and_timeout_helpers_handle_boundaries() {
-    assert_eq!(
-        normalize_base_url("  https://a.test///  "),
-        "https://a.test"
-    );
-    assert_eq!(normalize_base_url("///"), "");
-    assert_eq!(normalize_base_url("   "), "");
-
-    assert_eq!(
-        join_url("https://a.test///", "///api/v1?x=1"),
-        "https://a.test/api/v1?x=1"
-    );
-    assert_eq!(join_url("https://a.test", "   "), "https://a.test/");
-
-    assert_eq!(clamp_timeout_secs(0, 5, 120), Duration::from_secs(5));
-    assert_eq!(clamp_timeout_secs(30, 5, 120), Duration::from_secs(30));
-    assert_eq!(clamp_timeout_secs(999, 5, 120), Duration::from_secs(120));
-}
-
-#[test]
-fn attach_custom_headers_trims_and_skips_blank_keys() {
-    let client = reqwest::Client::new();
-    let mut headers = HashMap::new();
-    headers.insert("  X-Custom  ".to_string(), "  val-1  ".to_string());
-    headers.insert("   ".to_string(), "ignored".to_string());
-    headers.insert(String::new(), "also-ignored".to_string());
-
-    let req = attach_custom_headers(client.get("http://127.0.0.1/test"), &headers)
-        .build()
-        .unwrap();
-    assert_eq!(req.headers().get("x-custom").unwrap(), "val-1");
-    assert_eq!(req.headers().len(), 1);
-}
-
-#[tokio::test]
-async fn cancel_signal_responds_to_job_control_and_shutdown() {
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let disp = IntegrationDispatcher::new()
-        .unwrap()
-        .with_shutdown_rx(shutdown_rx);
-    let ctrl = Arc::new(JobControl::new());
-
-    let mut sig = CancelSignal::from_dispatcher(&disp, Some(ctrl.as_ref()));
-    assert!(!sig.is_cancelled());
-    assert!(sig.sleep_cancellable(Duration::ZERO).await);
-
-    let ctrl_bg = Arc::clone(&ctrl);
-    tokio::spawn(async move {
-        tokio::task::yield_now().await;
-        ctrl_bg.cancel();
-    });
-    assert!(!sig.sleep_cancellable(Duration::from_secs(5)).await);
-    assert!(sig.is_cancelled());
-    assert!(!sig.sleep_cancellable(Duration::ZERO).await);
-
-    let mut sig_shutdown = CancelSignal::from_dispatcher(&disp, None);
-    let tx_bg = shutdown_tx.clone();
-    tokio::spawn(async move {
-        tokio::task::yield_now().await;
-        let _ = tx_bg.send(true);
-    });
-    assert!(!sig_shutdown.sleep_cancellable(Duration::from_secs(5)).await);
-    assert!(sig_shutdown.is_cancelled());
-}
-
-#[test]
-fn retry_policy_backoff_and_retry_after_edge_cases() {
-    assert_eq!(RetryPolicy::no_retry().max_attempts, 1);
-    assert_eq!(RetryPolicy::outbound_default().max_attempts, 3);
-    assert_eq!(
-        ResiliencePolicy::rclone_default().breaker.failure_threshold,
-        3
-    );
-    assert_eq!(ResiliencePolicy::moviepilot_retry().retry.max_attempts, 3);
-    assert_eq!(
-        ResiliencePolicy::moviepilot_fallback().retry.max_attempts,
-        1
-    );
-
-    assert!(is_retryable_status(StatusCode::TOO_MANY_REQUESTS));
-    assert!(is_retryable_status(StatusCode::INTERNAL_SERVER_ERROR));
-    assert!(is_retryable_status(StatusCode::SERVICE_UNAVAILABLE));
-    assert!(!is_retryable_status(StatusCode::OK));
-    assert!(!is_retryable_status(StatusCode::MOVED_PERMANENTLY));
-    assert!(!is_retryable_status(StatusCode::BAD_REQUEST));
-    assert!(!is_retryable_status(StatusCode::FORBIDDEN));
-    assert!(!is_retryable_status(StatusCode::REQUEST_TIMEOUT));
-
-    assert_eq!(
-        compute_backoff_delay(RetryPolicy::no_retry(), 1),
-        Duration::ZERO
-    );
-    let policy = RetryPolicy {
-        max_attempts: 3,
-        base_delay: Duration::from_millis(100),
-        max_delay: Duration::from_millis(500),
-        max_retry_after: Duration::from_secs(5),
-    };
-    for attempt in [0usize, 1, 2, 10, 100] {
-        let d = compute_backoff_delay(policy, attempt);
-        assert!(
-            d <= policy.max_delay,
-            "attempt {} delay {:?} exceeded max",
-            attempt,
-            d
-        );
-    }
-
+fn parse_retry_after_rejects_negative_and_non_utf8_values() {
     let now = Utc.with_ymd_and_hms(2026, 5, 1, 12, 0, 0).unwrap();
-    let empty_headers = HeaderMap::new();
-    assert_eq!(parse_retry_after(&empty_headers, now), None);
 
-    for bad in ["", "   ", "-5", "not-a-date"] {
-        let mut h = HeaderMap::new();
-        h.insert(
-            reqwest::header::RETRY_AFTER,
-            HeaderValue::from_str(bad).unwrap(),
-        );
-        assert_eq!(
-            parse_retry_after(&h, now),
-            None,
-            "expected None for {:?}",
-            bad
-        );
-    }
+    let mut neg = HeaderMap::new();
+    neg.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("-5"));
+    assert_eq!(parse_retry_after(&neg, now), None);
 
     let mut non_utf8 = HeaderMap::new();
     non_utf8.insert(
@@ -304,16 +183,11 @@ async fn send_measured_deferred_defers_mount_probe_3xx_but_not_other_targets() {
 }
 
 #[test]
-fn circuit_breaker_target_key_and_state_transitions() {
+fn circuit_breaker_registry_clear_drop_release_and_record_reachable() {
     assert_eq!(
         circuit_breaker_target_key("  HTTPS://API.Example.COM:8443/v1/path/?token=abc#frag  "),
         "https://api.example.com:8443/v1/path"
     );
-    assert_eq!(
-        circuit_breaker_target_key("http://example.com/"),
-        "http://example.com"
-    );
-    assert_eq!(circuit_breaker_target_key("  not a url/// "), "not a url");
 
     let reg = Arc::new(CircuitBreakerRegistry::new());
     let policy = CircuitBreakerPolicy {

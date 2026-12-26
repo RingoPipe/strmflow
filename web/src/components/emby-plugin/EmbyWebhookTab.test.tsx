@@ -183,7 +183,7 @@ describe('EmbyWebhookTab', () => {
           },
           {
             serverId: 'emby-2',
-            serverName: 'Emby 从节点',
+            serverName: '',
             enabled: true,
             inboundUrl:
               'https://strm.example.com/api/webhook/emby?token=<已隐藏，留空保持不变，点击重置生成新密钥>&server_id=emby-2',
@@ -195,6 +195,7 @@ describe('EmbyWebhookTab', () => {
     );
 
     expect(screen.getByRole('group', { name: '按服务器专属回调 URL' }).tagName).toBe('FIELDSET');
+    expect(screen.getByLabelText('emby-2 回调接收 URL')).toBeInTheDocument();
     // Only the static Jellyfin JSON template copy button remains when secret is masked
     expect(screen.getAllByRole('button', { name: '复制' })).toHaveLength(1);
   });

@@ -65,3 +65,51 @@ pub(in super::super) fn parse_manual_oauth_code_and_state(
 
     Ok((trimmed.to_string(), None))
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn has_http_scheme_handles_short_and_mixed_case_inputs() {
+        assert!(!has_http_scheme(""));
+        assert!(!has_http_scheme("http:"));
+        assert!(!has_http_scheme("ftp://example.com"));
+        assert!(has_http_scheme("HTTP://example.com"));
+        assert!(has_http_scheme("HtTpS://example.com"));
+    }
+
+    #[test]
+    fn parse_manual_oauth_code_and_state_handles_duplicates_fragments_and_errors() {
+        assert_eq!(
+            parse_manual_oauth_code_and_state("   ").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            parse_manual_oauth_code_and_state("http://[::1")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            parse_manual_oauth_code_and_state("https://example.com/cb?state=only")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // First non-empty code and state win when duplicate parameters appear.
+        let (code, state) = parse_manual_oauth_code_and_state(
+            "HTTPS://example.com/cb?code=&code=first-code&code=second-code&state=%20&state=s1&state=s2",
+        )
+        .unwrap();
+        assert_eq!(code, "first-code");
+        assert_eq!(state.as_deref(), Some("s1"));
+
+        // Bare query pairs with fragment strip the fragment before parsing.
+        let (bare_code, bare_state) =
+            parse_manual_oauth_code_and_state("state=st-bare&code=bare-123#section").unwrap();
+        assert_eq!(bare_code, "bare-123");
+        assert_eq!(bare_state.as_deref(), Some("st-bare"));
+    }
+}

@@ -58,16 +58,10 @@ pub struct IntegrationDispatcher {
 }
 
 impl IntegrationDispatcher {
-    #[allow(dead_code)]
     pub const MAX_RCLONE_REFRESH_DIRS: usize = rclone::MAX_RCLONE_REFRESH_DIRS;
-    #[allow(dead_code)]
     pub const MAX_CONCURRENT_RCLONE_TARGETS: usize = rclone::MAX_CONCURRENT_RCLONE_TARGETS;
-    #[allow(dead_code)]
     pub const MAX_ALIST_REFRESH_DIRS: usize = alist::MAX_ALIST_REFRESH_DIRS;
-    #[allow(dead_code)]
     pub const MAX_CONCURRENT_ALIST_TARGETS: usize = alist::MAX_CONCURRENT_ALIST_TARGETS;
-    #[allow(dead_code)]
     pub const CLOUDDRIVE2_WEBHOOK_CHUNK_SIZE: usize = webhooks::CLOUDDRIVE2_WEBHOOK_CHUNK_SIZE;
-    #[allow(dead_code)]
     pub const MAX_EMBY_POSTER_BYTES: usize = emby_dashboard::MAX_EMBY_POSTER_BYTES;
 }

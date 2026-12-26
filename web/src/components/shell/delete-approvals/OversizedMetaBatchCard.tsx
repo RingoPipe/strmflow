@@ -44,9 +44,7 @@ export function OversizedMetaBatchCard({
             <span className="inline-flex items-center rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
               超大元数据
             </span>
-            <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
-              {batch.task_name}
-            </span>
+            <span className="text-xs font-semibold text-ink-primary">{batch.task_name}</span>
             {batchRunning && (
               <span className="inline-flex items-center rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
                 后台执行中
@@ -130,10 +128,7 @@ export function OversizedMetaBatchCard({
                       onChange={() => onToggleItem(batch.id, item.item_key)}
                       className="h-3.5 w-3.5 shrink-0 rounded border-control-border accent-emerald-600"
                     />
-                    <span
-                      className="font-mono text-slate-700 dark:text-zinc-200 truncate"
-                      title={item.rel_path}
-                    >
+                    <span className="font-mono text-ink-secondary truncate" title={item.rel_path}>
                       {item.rel_path}
                     </span>
                   </span>

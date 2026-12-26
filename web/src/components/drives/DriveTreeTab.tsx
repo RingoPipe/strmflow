@@ -5,12 +5,12 @@ import {
   btnGhostCls,
   btnPrimaryCls,
   selectInlineCls,
+  stickyActionScrollCls,
   stickyActionTdCls,
   stickyActionThCls,
   tableTdCls,
   tableThCls,
 } from '../ui/styles';
-import { stickyActionScrollCls } from '../ui/styles';
 import { CloudDirTree, CloudTreeBreadcrumbs } from '../shared/CloudDirTree';
 import { formatBytes } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
@@ -69,7 +69,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
             onClick={() => onCreateTaskFromFolders(browserDriveId, selectedList)}
             className={btnPrimaryCls}
           >
-            <FolderPlus className="h-3.5 w-3.5" />
+            <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
             以勾选的 {selectedList.length} 个文件夹新建任务
           </button>
         }

@@ -75,10 +75,7 @@ export class PanelErrorBoundary extends React.Component<
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h2
-                id={titleId}
-                className="text-[15px] font-bold leading-snug text-slate-900 dark:text-zinc-100"
-              >
+              <h2 id={titleId} className="text-[15px] font-bold leading-snug text-ink-primary">
                 {this.props.panelLabel} 加载失败
               </h2>
               <p className="mt-1 text-[13px] leading-relaxed text-ink-muted">
@@ -95,7 +92,7 @@ export class PanelErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="rounded text-xs text-ink-muted transition-colors hover:text-slate-900 dark:hover:text-zinc-100"
+              className="rounded text-xs text-ink-muted transition-colors hover:text-ink-primary"
             >
               刷新页面
             </button>

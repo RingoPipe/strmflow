@@ -20,7 +20,7 @@ pub(in crate::api::auth) struct LoginAttemptState {
 }
 
 impl LoginAttemptState {
-    pub(super) fn new(now: Instant) -> Self {
+    pub(super) const fn new(now: Instant) -> Self {
         Self {
             failures: VecDeque::new(),
             locked_until: None,
@@ -99,8 +99,59 @@ pub(super) fn compute_lockout_secs(
     base_lockout_secs: u64,
     max_lockout_secs: u64,
 ) -> u64 {
-    let excess = (failure_count - max_failures).min(10) as u32;
+    let excess = u32::try_from(failure_count.saturating_sub(max_failures).min(10)).unwrap_or(10);
     base_lockout_secs
         .saturating_mul(1u64 << excess)
         .min(max_lockout_secs)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn remaining_retry_after_secs_rounds_up_subsecond_remainders() {
+        let now = Instant::now();
+        assert_eq!(remaining_retry_after_secs(now, now), None);
+        assert_eq!(
+            remaining_retry_after_secs(now + Duration::from_millis(1), now),
+            Some(1)
+        );
+        assert_eq!(
+            remaining_retry_after_secs(now + Duration::from_secs(5), now),
+            Some(5)
+        );
+        assert_eq!(
+            remaining_retry_after_secs(now + Duration::from_millis(5_001), now),
+            Some(6)
+        );
+    }
+
+    #[test]
+    fn compute_lockout_secs_applies_exponential_backoff_and_caps() {
+        assert_eq!(compute_lockout_secs(5, 5, 15, 900), 15);
+        assert_eq!(compute_lockout_secs(6, 5, 15, 900), 30);
+        assert_eq!(compute_lockout_secs(7, 5, 15, 900), 60);
+        assert_eq!(compute_lockout_secs(20, 5, 15, 900), 900);
+        assert_eq!(compute_lockout_secs(2, 5, 15, 900), 15);
+        assert_eq!(compute_lockout_secs(20, 5, u64::MAX, u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn login_attempt_state_expiry_respects_active_lockout() {
+        let t0 = Instant::now();
+        let window = Duration::from_secs(60);
+        let mut state = LoginAttemptState::new(t0);
+        assert!(state.is_expired(t0, window));
+
+        state.failures.push_back(t0);
+        assert!(!state.is_expired(t0 + Duration::from_secs(59), window));
+        assert!(state.is_expired(t0 + Duration::from_secs(60), window));
+
+        // Active lock prevents expiry even when failure queue is empty.
+        state.failures.clear();
+        state.locked_until = Some(t0 + Duration::from_secs(120));
+        assert!(!state.is_expired(t0 + Duration::from_secs(100), window));
+        assert!(state.is_expired(t0 + Duration::from_secs(120), window));
+    }
 }

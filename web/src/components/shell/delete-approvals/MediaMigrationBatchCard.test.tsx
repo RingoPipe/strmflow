@@ -65,4 +65,72 @@ describe('MediaMigrationBatchCard', () => {
     fireEvent.click(screen.getByText('忽略本批'));
     expect(onReject).toHaveBeenCalledWith(BATCH);
   });
+
+  it('handles partial selection, select-all toggle, busy/running spinner, and empty items', () => {
+    const onToggleItem = vi.fn();
+    const onSetBatchAll = vi.fn();
+    const onApproveSelected = vi.fn();
+    const onReject = vi.fn();
+
+    const { rerender } = render(
+      <MediaMigrationBatchCard
+        batch={BATCH}
+        selectedMap={{ 'season:f1:1': false }}
+        isBusy={false}
+        batchRunning={false}
+        batchLocked={false}
+        onToggleItem={onToggleItem}
+        onSetBatchAll={onSetBatchAll}
+        onApproveSelected={onApproveSelected}
+        onReject={onReject}
+      />
+    );
+
+    const selectAllBtn = screen.getByRole('button', { name: /全选 \(0\/1\)/ });
+    expect(selectAllBtn).toBeEnabled();
+    expect(screen.getByRole('button', { name: /放行迁移 \(0\)/ })).toBeDisabled();
+
+    fireEvent.click(selectAllBtn);
+    expect(onSetBatchAll).toHaveBeenCalledWith('batch-1', ['season:f1:1'], true);
+
+    rerender(
+      <MediaMigrationBatchCard
+        batch={BATCH}
+        selectedMap={{}}
+        isBusy
+        batchRunning
+        batchLocked
+        onToggleItem={onToggleItem}
+        onSetBatchAll={onSetBatchAll}
+        onApproveSelected={onApproveSelected}
+        onReject={onReject}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /迁移执行中/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '忽略本批' })).toBeDisabled();
+    expect(screen.getByRole('checkbox')).toBeDisabled();
+
+    const emptyBatch: PendingApprovalBatch = {
+      ...BATCH,
+      media_migration_items: undefined,
+    };
+    rerender(
+      <MediaMigrationBatchCard
+        batch={emptyBatch}
+        selectedMap={{}}
+        isBusy={false}
+        batchRunning={false}
+        batchLocked={false}
+        onToggleItem={onToggleItem}
+        onSetBatchAll={onSetBatchAll}
+        onApproveSelected={onApproveSelected}
+        onReject={onReject}
+      />
+    );
+
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /全选/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /放行迁移 \(0\)/ })).toBeDisabled();
+  });
 });

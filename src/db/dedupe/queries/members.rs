@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 fn build_in_placeholders(count: usize) -> String {
     (1..=count)
-        .map(|i| format!("?{}", i))
+        .map(|i| format!("?{i}"))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -53,8 +53,7 @@ pub(in super::super) fn load_duplicate_members_by_ids(
             "SELECT id, parent_id, name, mime_type, is_dir,
                     size, md5_checksum, modified_time, shortcut_target_id
              FROM gd_nodes
-             WHERE id IN ({})",
-            placeholders
+             WHERE id IN ({placeholders})"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(
@@ -81,5 +80,52 @@ mod tests {
         assert_eq!(build_in_placeholders(0), "");
         assert_eq!(build_in_placeholders(1), "?1");
         assert_eq!(build_in_placeholders(3), "?1, ?2, ?3");
+    }
+
+    #[test]
+    fn load_duplicate_members_by_ids_handles_empty_missing_and_multi_chunk() {
+        use crate::db::test_helpers::{sample_drive, sample_node};
+        use crate::db::Database;
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("members_chunk.db")).expect("open db");
+        let drive = sample_drive("drv_mem", "MemDrive");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+
+        let conn = db.lock_writer_raw();
+        let empty = load_duplicate_members_by_ids(&conn, &[]).expect("empty ids");
+        assert!(empty.is_empty());
+        drop(conn);
+
+        // Insert > SQLITE_IN_CHUNK_SIZE (500) duplicate nodes so multiple chunks are exercised.
+        let total_nodes = SQLITE_IN_CHUNK_SIZE + 5;
+        let nodes: Vec<_> = (0..total_nodes)
+            .map(|i| {
+                let mut n = sample_node(
+                    &format!("dup_{i}"),
+                    "drv_mem",
+                    "drv_mem",
+                    "shared.mkv",
+                    false,
+                );
+                n.size = (i as i64) + 1;
+                n
+            })
+            .collect();
+        db.blocking()
+            .replace_drive_tree(&drive, &nodes)
+            .expect("replace drive tree");
+
+        let mut query_ids: Vec<String> = (0..total_nodes).map(|i| format!("dup_{i}")).collect();
+        query_ids.push("nonexistent_id".to_string());
+
+        let conn = db.lock_writer_raw();
+        let grouped = load_duplicate_members_by_ids(&conn, &query_ids).expect("load chunks");
+        assert_eq!(grouped.len(), 1);
+        let members = grouped
+            .get(&("drv_mem".to_string(), "shared.mkv".to_string(), false))
+            .expect("shared group present");
+        assert_eq!(members.len(), total_nodes);
     }
 }

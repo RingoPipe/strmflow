@@ -7,7 +7,7 @@ export const SidebarIndexedNodes = memo(function SidebarIndexedNodes() {
   const totalIndexedNodes = useOverviewSelector((ov) => ov?.total_indexed_nodes ?? 0);
   return (
     <div className="flex items-center gap-1.5 text-[11px] leading-normal text-ink-muted font-mono tabular-nums">
-      <Database className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+      <Database className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
       <span className="truncate">已索引 {totalIndexedNodes.toLocaleString()} 节点</span>
     </div>
   );

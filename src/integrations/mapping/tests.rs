@@ -123,65 +123,173 @@ fn test_resolve_emby_webhook_server_priority_and_explicit_unknown() {
 }
 
 #[test]
-fn test_normalize_and_reverse_prefix_rules_edge_cases() {
-    let rules = vec![
-        PathRule {
-            from_prefix: "   ".to_string(),
-            to_prefix: "/ignored".to_string(),
-        },
-        PathRule {
-            from_prefix: "/mnt/a".to_string(),
-            to_prefix: "".to_string(),
-        },
-        PathRule {
-            from_prefix: "/mnt/b".to_string(),
-            to_prefix: "/".to_string(),
-        },
-        PathRule {
-            from_prefix: "/mnt/c".to_string(),
-            to_prefix: "/dest/c".to_string(),
-        },
-    ];
-    assert_eq!(compile_prefix_rules(&rules).len(), 3);
-    assert_eq!(apply_prefix_rules("/mnt/a/", &rules), "/");
-    assert_eq!(apply_prefix_rules("/mnt/a/file.strm", &rules), "/file.strm");
-    assert_eq!(apply_prefix_rules("/mnt/b/", &rules), "/");
-    assert_eq!(apply_prefix_rules("/mnt/c/", &rules), "/dest/c/");
+fn test_prefix_rule_edge_cases_windows_drive_trailing_slash_and_empty_targets() {
+    use super::normalize::{apply_normalized_prefix_rule, join_prefix_and_rel};
 
-    // Reverse mapping skips blank prefixes and selects longest matching to_prefix.
-    let rev_rules = vec![
-        PathRule {
-            from_prefix: "".to_string(),
-            to_prefix: "/media/movies".to_string(),
-        },
-        PathRule {
-            from_prefix: "/local/root".to_string(),
-            to_prefix: "/media".to_string(),
-        },
-        PathRule {
-            from_prefix: "/local/movies".to_string(),
-            to_prefix: "/media/movies".to_string(),
-        },
-    ];
-    let (score, mapped) =
-        reverse_apply_prefix_rules_with_score(r"\media\movies\A.strm", &rev_rules).unwrap();
-    assert_eq!(score, "/media/movies".len());
-    assert_eq!(mapped, "/local/movies/A.strm");
-    assert!(reverse_apply_prefix_rules_with_score("/other/A.strm", &rev_rules).is_none());
+    assert_eq!(join_prefix_and_rel("", ""), "/");
+    assert_eq!(join_prefix_and_rel("", "///a/b"), "/a/b");
+    assert_eq!(join_prefix_and_rel("/dst/", "/a/b"), "/dst/a/b");
+    assert_eq!(join_prefix_and_rel("/dst", ""), "/dst");
+
+    assert_eq!(apply_normalized_prefix_rule("/a/b", "", "/dst"), None);
+    assert_eq!(
+        apply_normalized_prefix_rule("C:/Media/Show/ep1.strm", "C:/", "/mnt/c"),
+        Some("/mnt/c/Media/Show/ep1.strm".to_string())
+    );
+    assert_eq!(
+        apply_normalized_prefix_rule("/mnt/media/", "/mnt/media", ""),
+        Some("/".to_string())
+    );
+    assert_eq!(
+        apply_normalized_prefix_rule("/mnt/media/", "/mnt/media", "/emby"),
+        Some("/emby/".to_string())
+    );
+    assert_eq!(
+        apply_normalized_prefix_rule("/mnt/media/", "/mnt/media", "/emby/"),
+        Some("/emby/".to_string())
+    );
+    assert_eq!(
+        apply_normalized_prefix_rule("/mnt/media_extra/a.strm", "/mnt/media", "/emby"),
+        None
+    );
 }
 
 #[test]
-fn test_emby_server_resolution_fallbacks_and_reverse_mapping_boundaries() {
-    // Top-level ServerId/ServerName fallback when nested Server object is absent.
-    let flat_payload = serde_json::json!({
-        "ServerId": "SRV-A",
-        "ServerName": "Alpha",
-        "Item": { "Path": "/media/a/movie.strm" }
-    });
-    let flat_hints = extract_emby_webhook_server_hints(&flat_payload, None);
-    assert_eq!(flat_hints.payload_server_id, Some("SRV-A"));
-    assert_eq!(flat_hints.payload_server_name, Some("Alpha"));
+fn test_compiled_mappings_skip_invalid_regex_and_normalize_backslashes() {
+    let invalid_and_backslash = vec![
+        RegexMappingRule {
+            regex: "   ".to_string(),
+            replacement: "/ignored".to_string(),
+        },
+        RegexMappingRule {
+            regex: "[unclosed".to_string(),
+            replacement: "/ignored".to_string(),
+        },
+        RegexMappingRule {
+            regex: r"^/win/".to_string(),
+            replacement: r"\mapped\".to_string(),
+        },
+    ];
+    let prefix = vec![PathRule {
+        from_prefix: "/mapped".to_string(),
+        to_prefix: "/final".to_string(),
+    }];
 
+    let compiled = CompiledPathMappings::compile(&invalid_and_backslash, &prefix);
+    let (out, matched) = compiled.apply(r"\win\movie.strm", &[]);
+    assert!(matched);
+    assert_eq!(out, "/final/movie.strm");
+
+    let noop_prefix = CompiledPathMappings::compile(
+        &[],
+        &[PathRule {
+            from_prefix: "/same".to_string(),
+            to_prefix: "/same".to_string(),
+        }],
+    );
+    let (unchanged, was_matched) = noop_prefix.apply("/same/item.strm", &[]);
+    assert_eq!(unchanged, "/same/item.strm");
+    assert!(!was_matched);
+}
+
+#[test]
+fn test_reverse_apply_prefix_rules_prefers_longest_matching_to_prefix() {
+    let rules = vec![
+        PathRule {
+            from_prefix: "".to_string(),
+            to_prefix: "/emby/media/movies".to_string(),
+        },
+        PathRule {
+            from_prefix: "/local/root".to_string(),
+            to_prefix: "/emby/media".to_string(),
+        },
+        PathRule {
+            from_prefix: "/local/movies".to_string(),
+            to_prefix: "/emby/media/movies".to_string(),
+        },
+    ];
+
+    let (score, mapped) =
+        reverse_apply_prefix_rules_with_score(r"\emby\media\movies\A.strm", &rules).unwrap();
+    assert_eq!(score, "/emby/media/movies".len());
+    assert_eq!(mapped, "/local/movies/A.strm");
+    assert_eq!(
+        reverse_apply_prefix_rules_with_score("/other/A.strm", &rules),
+        None
+    );
+}
+
+#[test]
+fn test_emby_server_resolution_fallbacks_and_reverse_map_isolation() {
+    let mut disabled = make_emby_server(
+        "srv-off",
+        "Disabled",
+        "http://emby-off:8096",
+        "k0",
+        "/local/off",
+        "/media/off",
+    );
+    disabled.enabled = false;
+    let no_id = make_emby_server(
+        "",
+        "FallbackHost",
+        "http://Emby-Host:8096",
+        "k1",
+        "/local/a",
+        "/media/a",
+    );
+    let named = make_emby_server(
+        "srv-2",
+        "MainServer",
+        "http://emby-2:8096",
+        "",
+        "/local/b",
+        "/media/b",
+    );
+    let servers = vec![disabled, no_id, named];
+
+    // Flat ServerName fallback matches case-insensitively.
+    let flat_payload = serde_json::json!({
+        "ServerName": "mainserver",
+        "Item": { "Path": "/media/b/ep1.strm" }
+    });
+    let hints = extract_emby_webhook_server_hints(&flat_payload, None);
+    match resolve_emby_webhook_server(&servers, hints) {
+        EmbyServerResolution::Matched(srv) => assert_eq!(srv.id, "srv-2"),
+        other => panic!("expected srv-2, got {other:?}"),
+    }
+    assert_eq!(
+        resolve_emby_aggregate_server_key(&servers, hints),
+        "srv:srv-2"
+    );
+
+    // No hints falls back to first enabled server with credentials and uses host: key when id is empty.
+    let empty_payload = serde_json::json!({});
+    let empty_hints = extract_emby_webhook_server_hints(&empty_payload, None);
+    assert_eq!(
+        resolve_emby_aggregate_server_key(&servers, empty_hints),
+        "host:http://emby-host:8096"
+    );
+
+    // Explicit unknown server_id prevents cross-server reverse mapping.
+    assert_eq!(
+        reverse_map_emby_path(r"\media\b\ep1.strm", &servers, Some("unknown"), None, None),
+        "/media/b/ep1.strm"
+    );
+    // Explicit matched server without matching prefix does not fall back to other servers.
+    assert_eq!(
+        reverse_map_emby_path(r"\media\a\ep1.strm", &servers, Some("srv-2"), None, None),
+        "/media/a/ep1.strm"
+    );
+    // Matching explicit server reverse-maps using its own rules.
+    assert_eq!(
+        reverse_map_emby_path(r"\media\b\ep1.strm", &servers, Some("SRV-2"), None, None),
+        "/local/b/ep1.strm"
+    );
+}
+
+#[test]
+fn test_emby_enrichment_fallback_empty_servers_and_payload_name_reverse_fallback() {
     let mut disabled =
         make_emby_server("srv-dis", "Disabled", "http://d:8096", "k", "/l/d", "/m/d");
     disabled.enabled = false;
@@ -195,34 +303,20 @@ fn test_emby_server_resolution_fallbacks_and_reverse_mapping_boundaries() {
         other => panic!("expected srv-b fallback, got {:?}", other),
     }
 
-    // Empty server id uses host:... for aggregate key; no servers yields empty key.
-    let nocreds_hints = EmbyWebhookServerHints {
-        payload_server_name: Some("  nocreds  "),
-        ..Default::default()
-    };
-    assert_eq!(
-        resolve_emby_aggregate_server_key(&servers, nocreds_hints),
-        "host:http://nocreds:8096"
-    );
+    // Empty server list yields empty aggregate key and normalized slashes for reverse mapping.
     assert_eq!(
         resolve_emby_aggregate_server_key(&[], EmbyWebhookServerHints::default()),
         ""
     );
-
-    // Explicit query server_id without matching path rule must not cross-map to another server.
     assert_eq!(
-        reverse_map_emby_path(r"\m\b\ep1.strm", &servers, Some("srv-missing"), None, None),
-        "/m/b/ep1.strm"
+        reverse_map_emby_path(r"\raw\ep1.strm", &[], None, None, None),
+        "/raw/ep1.strm"
     );
+
     // Matched by payload name (no explicit server_id) with unmatched rule falls back to longest enabled prefix.
     assert_eq!(
         reverse_map_emby_path("/m/b/ep1.strm", &servers, None, None, Some("NoCreds")),
         "/l/b/ep1.strm"
-    );
-    // No enabled servers returns normalized slashes.
-    assert_eq!(
-        reverse_map_emby_path(r"\raw\ep1.strm", &[], None, None, None),
-        "/raw/ep1.strm"
     );
 }
 

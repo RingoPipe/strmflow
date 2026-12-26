@@ -1,7 +1,8 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as mediaQueryHooks from '../../hooks/useMediaQuery';
 import type { EmbyServerConfig } from '../../types/config';
 import { EmbyServersTable } from './EmbyServersTable';
 
@@ -23,6 +24,10 @@ function makeServer(overrides: Partial<EmbyServerConfig> = {}): EmbyServerConfig
 }
 
 describe('EmbyServersTable', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('renders empty state when servers list is empty', async () => {
     const { container } = render(
       <EmbyServersTable
@@ -123,5 +128,51 @@ describe('EmbyServersTable', () => {
 
     expect(screen.getByRole('button', { name: '测试中...' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '测试连接' })).toBeEnabled();
+  });
+
+  it('renders mobile list layout when useIsMobile is true and shows Jellyfin badge', () => {
+    vi.spyOn(mediaQueryHooks, 'useIsMobile').mockReturnValue(true);
+    const jellyfinSrv = makeServer({
+      id: 'jf-1',
+      name: 'Jellyfin 主服',
+      server_type: 'jellyfin',
+    });
+
+    render(
+      <EmbyServersTable
+        servers={[jellyfinSrv]}
+        onToggleEnabled={vi.fn(async () => {})}
+        onTestServer={vi.fn(async () => {})}
+        onEditServer={vi.fn()}
+        onDeleteServer={vi.fn(async () => {})}
+      />
+    );
+
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByText('Jellyfin 主服')).toBeInTheDocument();
+    expect(screen.getByText('Jellyfin')).toBeInTheDocument();
+    expect(screen.getByText('延迟 2s')).toBeInTheDocument();
+  });
+
+  it('renders Jellyfin badge in desktop table view', () => {
+    vi.spyOn(mediaQueryHooks, 'useIsMobile').mockReturnValue(false);
+    const jellyfinSrv = makeServer({
+      id: 'jf-2',
+      name: 'Jellyfin 节点',
+      server_type: 'jellyfin',
+    });
+
+    render(
+      <EmbyServersTable
+        servers={[jellyfinSrv]}
+        onToggleEnabled={vi.fn(async () => {})}
+        onTestServer={vi.fn(async () => {})}
+        onEditServer={vi.fn()}
+        onDeleteServer={vi.fn(async () => {})}
+      />
+    );
+
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByText('Jellyfin')).toBeInTheDocument();
   });
 });

@@ -81,3 +81,81 @@ pub(super) async fn generate_oauth_url(
         "resolved_scope": resolved_scope
     })))
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::api::test_support::build_test_api_state;
+    use crate::models::AppConfig;
+
+    #[tokio::test]
+    async fn generate_oauth_url_rejects_blank_credentials() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+
+        let blank_draft = OAuthAppDraft {
+            client_id: "   ".into(),
+            client_secret: "secret".into(),
+            ..Default::default()
+        };
+        let err = generate_oauth_url(State(state.clone()), Json(blank_draft))
+            .await
+            .expect_err("blank client_id must return 400");
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+        let missing_secret = OAuthAppDraft {
+            client_id: "cid-1".into(),
+            client_secret: "  ".into(),
+            ..Default::default()
+        };
+        let err = generate_oauth_url(State(state), Json(missing_secret))
+            .await
+            .expect_err("blank client_secret must return 400");
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn generate_oauth_url_redirect_uri_fallback_and_reauth_draft_isolation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = AppConfig {
+            oauth_draft: OAuthAppDraft {
+                account_remark: "Saved Global Draft".into(),
+                client_id: "global-cid".into(),
+                client_secret: "global-sec".into(),
+                redirect_uri: "https://draft.example.com/api/oauth/callback".into(),
+                scope_mode: "readonly".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // When both request and server redirect_uri are blank, fall back to cfg.oauth_draft.redirect_uri.
+        let reauth_draft = OAuthAppDraft {
+            target_account_id: "acc-reauth-1".into(),
+            account_remark: "Temp Reauth".into(),
+            client_id: "reauth-cid".into(),
+            client_secret: "reauth-sec".into(),
+            redirect_uri: String::new(),
+            scope_mode: "readwrite".into(),
+            ..Default::default()
+        };
+        let Json(body) = generate_oauth_url(State(state.clone()), Json(reauth_draft))
+            .await
+            .expect("reauth url generation should succeed");
+        let parsed = url::Url::parse(body["url"].as_str().unwrap()).unwrap();
+        let redirect_q = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "redirect_uri")
+            .map(|(_, v)| v.into_owned());
+        assert_eq!(
+            redirect_q.as_deref(),
+            Some("https://draft.example.com/api/oauth/callback")
+        );
+
+        // Reauth must not overwrite persisted global cfg.oauth_draft.
+        let persisted = state.coord.db.load_config().unwrap().oauth_draft;
+        assert_eq!(persisted.client_id, "global-cid");
+        assert!(persisted.target_account_id.is_empty());
+    }
+}

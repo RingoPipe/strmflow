@@ -138,5 +138,35 @@ describe('EditDriveStreamPolicySection', () => {
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ pull_concurrency_mode: 'auto', pull_concurrency: 0 })
     );
+
+    // Zero total_nodes omits totalNodesLabel and auto original with 0 concurrency stays 0
+    const zeroNodesDraft = makeDraft({
+      original: makeDrive({
+        is_team_drive: true,
+        drive_id: 'drv-3',
+        pull_concurrency_mode: 'auto',
+        pull_concurrency: 0,
+        total_nodes: 0,
+      }),
+      pull_concurrency_mode: 'manual',
+      pull_concurrency: 4,
+    });
+    rerender(
+      <EditDriveStreamPolicySection
+        editDrive={zeroNodesDraft}
+        accounts={accounts}
+        pools={pools}
+        busy={false}
+        onChange={onChange}
+        onContinueCalibrate={vi.fn()}
+        onRecalibrate={vi.fn()}
+      />
+    );
+    const zeroProps = requireTreePullProps();
+    expect(zeroProps.totalNodesLabel).toBeUndefined();
+    zeroProps.onModeChange('auto', 4);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pull_concurrency_mode: 'auto', pull_concurrency: 0 })
+    );
   });
 });

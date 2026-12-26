@@ -81,8 +81,7 @@ pub(super) fn build_session_cookie(
     secure: bool,
 ) -> header::HeaderValue {
     let mut cookie = format!(
-        "{}={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
-        SESSION_COOKIE_NAME, value, max_age_secs
+        "{SESSION_COOKIE_NAME}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}"
     );
     if secure {
         cookie.push_str("; Secure");
@@ -120,13 +119,180 @@ pub(super) fn verify_session_cookie(
     };
     let expected_fp = auth_credentials_fingerprint(auth_cfg);
     let now = Utc::now();
-    let mut sessions = st.auth_sessions.lock();
-    let Some(session) = sessions.get(&token) else {
-        return false;
+    let valid = {
+        let mut sessions = st.auth_sessions.lock();
+        let Some(session) = sessions.get(&token) else {
+            return false;
+        };
+        if session.is_expired(now) || !constant_time_eq(&session.auth_fingerprint, &expected_fp) {
+            sessions.remove(&token);
+            false
+        } else {
+            true
+        }
     };
-    if session.is_expired(now) || !constant_time_eq(&session.auth_fingerprint, &expected_fp) {
-        sessions.remove(&token);
-        return false;
+    valid
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::api::test_support::build_test_api_state;
+    use crate::models::AppConfig;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn is_https_request_checks_uri_and_proxy_headers() {
+        let headers = HeaderMap::new();
+        assert!(is_https_request(
+            &headers,
+            &"https://example.com/api".parse().unwrap()
+        ));
+        assert!(is_https_request(
+            &headers,
+            &"HTTPS://example.com/api".parse().unwrap()
+        ));
+        assert!(!is_https_request(
+            &headers,
+            &"http://example.com/api".parse().unwrap()
+        ));
+
+        let http_uri: Uri = "/api/auth/login".parse().unwrap();
+
+        let mut xfp_https = HeaderMap::new();
+        xfp_https.insert(
+            "x-forwarded-proto",
+            HeaderValue::from_static(" HTTPS , http "),
+        );
+        assert!(is_https_request(&xfp_https, &http_uri));
+
+        let mut xfp_http_first = HeaderMap::new();
+        xfp_http_first.insert("x-forwarded-proto", HeaderValue::from_static("http, https"));
+        assert!(!is_https_request(&xfp_http_first, &http_uri));
+
+        let mut fwd_quoted = HeaderMap::new();
+        fwd_quoted.insert(
+            header::FORWARDED,
+            HeaderValue::from_static(
+                r#"for=192.0.2.1;PROTO="HTTPS";host=a.example, for=10.0.0.1;proto=http"#,
+            ),
+        );
+        assert!(is_https_request(&fwd_quoted, &http_uri));
+
+        let mut fwd_http_outer = HeaderMap::new();
+        fwd_http_outer.insert(
+            header::FORWARDED,
+            HeaderValue::from_static(
+                "for=192.0.2.1;malformed;proto=http, for=10.0.0.1;proto=https",
+            ),
+        );
+        assert!(!is_https_request(&fwd_http_outer, &http_uri));
     }
-    true
+
+    #[test]
+    fn build_and_extract_session_cookie_edge_cases() {
+        let plain = build_session_cookie("tok-123", 3600, false);
+        let plain_str = plain.to_str().unwrap();
+        assert!(plain_str.contains("strmflow_session=tok-123"));
+        assert!(plain_str.contains("HttpOnly"));
+        assert!(plain_str.contains("SameSite=Lax"));
+        assert!(plain_str.contains("Max-Age=3600"));
+        assert!(!plain_str.contains("Secure"));
+
+        let secure = build_session_cookie("", 0, true);
+        let secure_str = secure.to_str().unwrap();
+        assert!(secure_str.contains("strmflow_session=;"));
+        assert!(secure_str.contains("Max-Age=0"));
+        assert!(secure_str.ends_with("; Secure"));
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(extract_session_cookie(&headers), None);
+
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_static(
+                "other_strmflow_session=wrong; malformed_entry; strmflow_session=   ",
+            ),
+        );
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_static("foo=bar; strmflow_session=abc=def== ; baz=1"),
+        );
+        assert_eq!(
+            extract_session_cookie(&headers),
+            Some("abc=def==".to_string())
+        );
+    }
+
+    #[test]
+    fn credentials_fingerprint_prevents_boundary_collisions_and_token_is_unique() {
+        let a = AuthConfig {
+            enabled: true,
+            username: "ab".into(),
+            password: "c".into(),
+            api_token: "d".into(),
+        };
+        let b = AuthConfig {
+            enabled: true,
+            username: "a".into(),
+            password: "bc".into(),
+            api_token: "d".into(),
+        };
+        assert_eq!(
+            auth_credentials_fingerprint(&a),
+            auth_credentials_fingerprint(&a)
+        );
+        assert_ne!(
+            auth_credentials_fingerprint(&a),
+            auth_credentials_fingerprint(&b)
+        );
+
+        let tok1 = generate_session_token();
+        let tok2 = generate_session_token();
+        assert_eq!(tok1.len(), 43);
+        assert_ne!(tok1, tok2);
+        assert!(!tok1.contains('='));
+    }
+
+    #[test]
+    fn verify_session_cookie_evicts_fingerprint_mismatch_and_unknown_tokens() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".into();
+        cfg.auth.password = "secret-v1".into();
+        cfg.auth.api_token = "token-v1".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let now = Utc::now();
+        state.auth_sessions.lock().insert(
+            "sess-fp".to_string(),
+            AuthSession {
+                auth_fingerprint: auth_credentials_fingerprint(&cfg.auth),
+                created_at: now,
+                expires_at: now + chrono::Duration::seconds(300),
+            },
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("strmflow_session=sess-fp"),
+        );
+        assert!(verify_session_cookie(&state, &headers, &cfg.auth));
+
+        // Rotate password and confirm the stale session is rejected and evicted.
+        let mut rotated = cfg.auth.clone();
+        rotated.password = "secret-v2".into();
+        assert!(!verify_session_cookie(&state, &headers, &rotated));
+        assert!(!state.auth_sessions.lock().contains_key("sess-fp"));
+
+        // Unknown cookie token fails closed without panicking.
+        let mut unknown = HeaderMap::new();
+        unknown.insert(
+            header::COOKIE,
+            HeaderValue::from_static("strmflow_session=does-not-exist"),
+        );
+        assert!(!verify_session_cookie(&state, &unknown, &cfg.auth));
+    }
 }

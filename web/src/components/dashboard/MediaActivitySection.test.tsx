@@ -30,6 +30,9 @@ describe('MediaActivitySection', () => {
       <MediaActivitySection mediaData={null} loadingMedia={true} onNavigate={vi.fn()} />
     );
 
+    const statuses = screen.getAllByRole('status');
+    expect(statuses).toHaveLength(2);
+    statuses.forEach((el) => expect(el).toHaveAttribute('aria-busy', 'true'));
     expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
     expect(screen.queryByText('暂无新增入库动态')).not.toBeInTheDocument();
 
@@ -270,5 +273,80 @@ describe('MediaActivitySection', () => {
 
     const summaryOnlyRow = screen.getByText('Summary').parentElement;
     expect(summaryOnlyRow?.textContent).toBe('Summary');
+  });
+
+  it('renders non-expandable secondary label as plain text, falls back to file_name when media_title is empty, and recovers poster when url changes', () => {
+    const folderRec = makeRecord({
+      id: 60,
+      action: 'folder_deleted',
+      media_title: '',
+      episode_label: '',
+      file_name: 'Season 7',
+      rel_path: 'Season 7',
+      task_name: '',
+      file_size: 0,
+      emby_web_url: null,
+      poster_url: null,
+    });
+    const linkedRec = makeRecord({
+      id: 61,
+      action: 'added',
+      media_title: '',
+      episode_label: '',
+      file_name: 'Untitled.Movie.2026.mkv',
+      rel_path: 'Movies/Untitled.Movie.2026.mkv',
+      emby_web_url: 'https://emby.example.com/item/61',
+      poster_url: 'https://emby.example.com/poster/broken.jpg',
+    });
+
+    const { rerender } = render(
+      <MediaActivitySection
+        mediaData={{
+          emby_connected: true,
+          emby_summaries: [],
+          latest_items: [],
+          recent_added: [linkedRec],
+          recent_deleted: [folderRec],
+          today_added_count: 1,
+          today_deleted_count: 1,
+        }}
+        loadingMedia={false}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    // Non-expandable folder_deleted row renders a plain span rather than an expand button
+    expect(screen.queryByRole('button', { name: 'Season 7' })).not.toBeInTheDocument();
+    expect(screen.getAllByText('Season 7').length).toBeGreaterThanOrEqual(2);
+
+    // Empty media_title falls back to file_name for link text and poster alt
+    expect(screen.getByRole('link', { name: 'Untitled.Movie.2026.mkv' })).toHaveAttribute(
+      'href',
+      'https://emby.example.com/item/61'
+    );
+    const brokenImg = screen.getByRole('img', { name: 'Untitled.Movie.2026.mkv' });
+    fireEvent.error(brokenImg);
+    expect(screen.queryByRole('img', { name: 'Untitled.Movie.2026.mkv' })).not.toBeInTheDocument();
+
+    // Updating poster_url clears the broken state and renders the new image
+    rerender(
+      <MediaActivitySection
+        mediaData={{
+          emby_connected: true,
+          emby_summaries: [],
+          latest_items: [],
+          recent_added: [{ ...linkedRec, poster_url: 'https://emby.example.com/poster/fixed.jpg' }],
+          recent_deleted: [folderRec],
+          today_added_count: 1,
+          today_deleted_count: 1,
+        }}
+        loadingMedia={false}
+        onNavigate={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('img', { name: 'Untitled.Movie.2026.mkv' })).toHaveAttribute(
+      'src',
+      'https://emby.example.com/poster/fixed.jpg'
+    );
   });
 });

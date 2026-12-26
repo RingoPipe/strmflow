@@ -42,15 +42,15 @@ pub(in super::super) async fn finish_oauth_exchange(
         .map_err(OAuthExchangeError::Client)?;
 
     let target_id = draft.target_account_id.trim();
-    let existing = if !target_id.is_empty() {
+    let existing = if target_id.is_empty() {
+        None
+    } else {
         st.coord
             .db
             .get_account(target_id)
             .await
             .map_err(OAuthExchangeError::Internal)?
             .filter(|a| !a.is_service_account())
-    } else {
-        None
     };
     let is_reauth = existing.is_some();
 
@@ -79,4 +79,24 @@ pub(in super::super) async fn finish_oauth_exchange(
         },
     );
     Ok(acc)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn oauth_exchange_error_maps_client_to_400_and_internal_to_500() {
+        let client_err = OAuthExchangeError::Client(anyhow::anyhow!("invalid_grant"));
+        assert_eq!(client_err.message(), "invalid_grant");
+        let (status, Json(body)) = client_err.into_api_error();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_grant");
+
+        let internal_err = OAuthExchangeError::Internal(anyhow::anyhow!("sqlite busy"));
+        assert_eq!(internal_err.message(), "sqlite busy");
+        let (status, Json(body)) = internal_err.into_api_error();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(body.get("error").is_some());
+    }
 }

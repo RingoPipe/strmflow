@@ -43,3 +43,50 @@ impl IntegrationDispatcher {
         notify_ok && subtitle_ok
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn detached_for_delivery_closes_notify_runtime_and_rejects_deferred_tasks() {
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        assert!(!dispatcher.is_notify_closed());
+
+        let detached = dispatcher.detached_for_delivery();
+        assert!(detached.is_notify_closed());
+        assert!(!detached.spawn_deferred_subtitle_task(async {}));
+
+        dispatcher.update_outbound_policy(true, &["192.168.1.10".to_string()]);
+        assert!(dispatcher
+            .validate_outbound_url("http://127.0.0.1:8080/hook")
+            .is_err());
+        assert!(detached
+            .validate_outbound_url("http://127.0.0.1:8080/hook")
+            .is_err());
+        assert!(detached
+            .validate_outbound_url("http://192.168.1.10:8080/hook")
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn spawn_deferred_subtitle_task_runs_and_rejects_after_shutdown() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let dispatcher = IntegrationDispatcher::new().unwrap().with_shutdown_rx(rx);
+
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_clone = Arc::clone(&ran);
+        assert!(dispatcher.spawn_deferred_subtitle_task(async move {
+            ran_clone.store(true, Ordering::SeqCst);
+        }));
+
+        assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
+        assert!(ran.load(Ordering::SeqCst));
+        assert!(dispatcher.is_notify_closed());
+
+        tx.send_replace(true);
+        assert!(!dispatcher.spawn_deferred_subtitle_task(async {}));
+    }
+}

@@ -1,7 +1,14 @@
 use super::{BlockingReadDb, Database};
-use crate::models::*;
+use crate::models::CloudNode;
 use anyhow::Result;
 use rusqlite::params;
+
+const VIDEO_EXTS: &[&str] = &[
+    ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb", ".webm",
+];
+const SUB_EXTS: &[&str] = &[".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
+const IMG_EXTS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
+const META_EXTS: &[&str] = &[".nfo", ".xml", ".json", ".txt"];
 
 impl BlockingReadDb {
     fn escape_fts5_trigram_query(kw: &str) -> String {
@@ -75,11 +82,7 @@ impl BlockingReadDb {
                 params![fts_query, drive_id, pattern, fetch_cap],
                 super::nodes::map_cloud_node_row,
             )?;
-            let mut v = Vec::new();
-            for r in rows {
-                v.push(r?);
-            }
-            v
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
         } else {
             let sql = if dir_only {
                 "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
@@ -103,30 +106,18 @@ impl BlockingReadDb {
                 params![drive_id, pattern, fetch_cap],
                 super::nodes::map_cloud_node_row,
             )?;
-            let mut v = Vec::new();
-            for r in rows {
-                v.push(r?);
-            }
-            v
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
-
-        let video_exts = [
-            ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb",
-            ".webm",
-        ];
-        let sub_exts = [".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
-        let img_exts = [".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
-        let meta_exts = [".nfo", ".xml", ".json", ".txt"];
 
         let mut matched: Vec<CloudNode> = Vec::new();
         for n in nodes {
             let lower = n.name.to_lowercase();
             let keep = match kind_filter {
                 "dir" => n.is_dir,
-                "video" => !n.is_dir && video_exts.iter().any(|e| lower.ends_with(e)),
-                "subtitle" => !n.is_dir && sub_exts.iter().any(|e| lower.ends_with(e)),
-                "image" => !n.is_dir && img_exts.iter().any(|e| lower.ends_with(e)),
-                "meta" => !n.is_dir && meta_exts.iter().any(|e| lower.ends_with(e)),
+                "video" => !n.is_dir && VIDEO_EXTS.iter().any(|e| lower.ends_with(e)),
+                "subtitle" => !n.is_dir && SUB_EXTS.iter().any(|e| lower.ends_with(e)),
+                "image" => !n.is_dir && IMG_EXTS.iter().any(|e| lower.ends_with(e)),
+                "meta" => !n.is_dir && META_EXTS.iter().any(|e| lower.ends_with(e)),
                 _ => true,
             };
             if !keep {
@@ -143,7 +134,6 @@ impl BlockingReadDb {
     }
 }
 
-#[allow(dead_code)]
 impl Database {
     pub async fn search_drive_nodes(
         &self,
@@ -157,5 +147,206 @@ impl Database {
         let kind_filter = kind_filter.to_string();
         self.run_blocking(move |db| db.search_drive_nodes(&drive_id, &keyword, &kind_filter, limit))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_helpers::{sample_drive, sample_node};
+    use tempfile::TempDir;
+
+    #[test]
+    fn escape_fts5_trigram_query_wraps_and_doubles_embedded_quotes() {
+        assert_eq!(BlockingReadDb::escape_fts5_trigram_query(""), "\"\"");
+        assert_eq!(
+            BlockingReadDb::escape_fts5_trigram_query("Interstellar"),
+            "\"Interstellar\""
+        );
+        assert_eq!(
+            BlockingReadDb::escape_fts5_trigram_query("a\"b\"\"c"),
+            "\"a\"\"b\"\"\"\"c\""
+        );
+        assert_eq!(
+            BlockingReadDb::escape_fts5_trigram_query("流浪地球"),
+            "\"流浪地球\""
+        );
+    }
+
+    #[test]
+    fn search_drive_nodes_handles_empty_nul_unknown_drive_and_limit_clamping() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("search_edges.db")).expect("open db");
+        let drive = sample_drive("drv_s", "SearchDrive");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+
+        // Create 510 matching files so upper limit clamping at 500 is exercised.
+        let mut nodes: Vec<CloudNode> = (0..510)
+            .map(|i| {
+                sample_node(
+                    &format!("f_{i:04}"),
+                    "drv_s",
+                    "drv_s",
+                    &format!("BatchToken_{i:04}.mkv"),
+                    false,
+                )
+            })
+            .collect();
+        // Add a directory with a video extension to confirm file filters exclude directories.
+        nodes.push(sample_node(
+            "d_fake_vid",
+            "drv_s",
+            "drv_s",
+            "FakeVideoDir.MKV",
+            true,
+        ));
+        nodes.push(sample_node(
+            "f_upper_vid",
+            "drv_s",
+            "drv_s",
+            "UpperCase.WEBM",
+            false,
+        ));
+        nodes.push(sample_node(
+            "f_upper_sub",
+            "drv_s",
+            "drv_s",
+            "UpperCase.VTT",
+            false,
+        ));
+        nodes.push(sample_node(
+            "f_upper_img",
+            "drv_s",
+            "drv_s",
+            "UpperCase.WEBP",
+            false,
+        ));
+        nodes.push(sample_node(
+            "f_upper_meta",
+            "drv_s",
+            "drv_s",
+            "UpperCase.JSON",
+            false,
+        ));
+        nodes.push(sample_node(
+            "f_other_ext",
+            "drv_s",
+            "drv_s",
+            "UpperCase.bin",
+            false,
+        ));
+
+        db.blocking()
+            .replace_drive_tree(&drive, &nodes)
+            .expect("replace drive tree");
+
+        let read = db.blocking();
+        assert!(read
+            .search_drive_nodes("drv_s", "   \t\n ", "all", 10)
+            .expect("whitespace keyword")
+            .is_empty());
+        assert!(read
+            .search_drive_nodes("unknown_drive", "BatchToken", "all", 10)
+            .expect("unknown drive")
+            .is_empty());
+        // NUL byte bypasses FTS5 cleanly without SQLite errors.
+        assert!(read
+            .search_drive_nodes("drv_s", "Batch\0Token", "all", 10)
+            .expect("nul keyword fallback")
+            .is_empty());
+
+        // limit = 0 clamps to 1; limit > 500 clamps to 500.
+        let clamped_low = read
+            .search_drive_nodes("drv_s", "BatchToken", "all", 0)
+            .expect("limit 0 clamp");
+        assert_eq!(clamped_low.len(), 1);
+
+        let clamped_high = read
+            .search_drive_nodes("drv_s", "BatchToken", "all", 999)
+            .expect("limit 999 clamp");
+        assert_eq!(clamped_high.len(), 500);
+
+        // Directories ending with .mkv must not match kind_filter="video".
+        let fake_vid = read
+            .search_drive_nodes("drv_s", "FakeVideoDir", "video", 10)
+            .expect("dir excluded from video");
+        assert!(fake_vid.is_empty());
+        let fake_vid_dir = read
+            .search_drive_nodes("drv_s", "FakeVideoDir", "dir", 10)
+            .expect("dir included in dir");
+        assert_eq!(fake_vid_dir.len(), 1);
+
+        // Case-insensitive extension matching and unknown kind_filter fallthrough.
+        assert_eq!(
+            read.search_drive_nodes("drv_s", "UpperCase", "video", 10)
+                .expect("video")
+                .len(),
+            1
+        );
+        assert_eq!(
+            read.search_drive_nodes("drv_s", "UpperCase", "subtitle", 10)
+                .expect("subtitle")
+                .len(),
+            1
+        );
+        assert_eq!(
+            read.search_drive_nodes("drv_s", "UpperCase", "image", 10)
+                .expect("image")
+                .len(),
+            1
+        );
+        assert_eq!(
+            read.search_drive_nodes("drv_s", "UpperCase", "meta", 10)
+                .expect("meta")
+                .len(),
+            1
+        );
+        assert_eq!(
+            read.search_drive_nodes("drv_s", "UpperCase", "unrecognized_kind", 10)
+                .expect("unknown kind falls back to all")
+                .len(),
+            5
+        );
+    }
+
+    #[tokio::test]
+    async fn search_drive_nodes_async_supports_concurrent_queries() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("search_async.db")).expect("open db");
+        let drive = sample_drive("drv_async_s", "AsyncSearch");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+        db.blocking()
+            .replace_drive_tree(
+                &drive,
+                &[
+                    sample_node("d1", "drv_async_s", "drv_async_s", "Movies", true),
+                    sample_node("f1", "drv_async_s", "d1", "Arrival.2016.mkv", false),
+                    sample_node("f2", "drv_async_s", "d1", "Arrival.2016.srt", false),
+                ],
+            )
+            .expect("replace drive tree");
+
+        let mut tasks = Vec::new();
+        for kind in ["all", "video", "subtitle", "dir"] {
+            let db_clone = db.clone();
+            tasks.push(tokio::spawn(async move {
+                let kw = if kind == "dir" { "Movies" } else { "Arrival" };
+                let res = db_clone
+                    .search_drive_nodes("drv_async_s", kw, kind, 10)
+                    .await
+                    .expect("async search");
+                (kind, res.len())
+            }));
+        }
+
+        let mut counts = std::collections::HashMap::new();
+        for task in tasks {
+            let (kind, count) = task.await.expect("join search task");
+            counts.insert(kind, count);
+        }
+        assert_eq!(counts["all"], 2);
+        assert_eq!(counts["video"], 1);
+        assert_eq!(counts["subtitle"], 1);
+        assert_eq!(counts["dir"], 1);
     }
 }

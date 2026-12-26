@@ -42,5 +42,23 @@ describe('SidebarFooter', () => {
 
     expect(screen.getByRole('button', { name: '切换浅色' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument();
+
+    rerender(
+      <SidebarFooter
+        scope="desktop"
+        dark={false}
+        onToggleDark={onToggleDark}
+        authEnabled
+        onLogout={onLogout}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: '切换深色' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument();
+
+    rerender(<SidebarFooter scope="mobile" authEnabled onLogout={onLogout} />);
+
+    expect(screen.queryByRole('button', { name: /切换/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '退出登录' })).toBeInTheDocument();
   });
 });

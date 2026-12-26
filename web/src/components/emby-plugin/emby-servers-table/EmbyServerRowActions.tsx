@@ -30,7 +30,7 @@ export function EmbyServerRowActions({
         onClick={() => onDeleteServer(index, server)}
         className={btnDangerCls}
       >
-        <Trash2 className="h-3.5 w-3.5" />
+        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
   );

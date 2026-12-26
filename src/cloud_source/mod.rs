@@ -97,3 +97,52 @@ pub trait CloudSourceProvider: Send + Sync {
         control: Option<Arc<JobControl>>,
     ) -> BoxFuture<'a, Result<u64>>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_provider_capabilities_matrix() {
+        let gd = CloudProviderType::GoogleDrive.capabilities();
+        assert_eq!(
+            gd,
+            ProviderCapabilities {
+                supports_incremental_cursor: true,
+                supports_push_watch: true,
+                supports_cloud_dedupe: true,
+                supports_direct_meta_download: true,
+            }
+        );
+
+        let ol = CloudProviderType::OpenList.capabilities();
+        assert_eq!(
+            ol,
+            ProviderCapabilities {
+                supports_incremental_cursor: false,
+                supports_push_watch: false,
+                supports_cloud_dedupe: false,
+                supports_direct_meta_download: true,
+            }
+        );
+    }
+
+    #[test]
+    fn test_source_test_result_serializes_expected_fields() {
+        let res = SourceTestResult {
+            ok: true,
+            provider_type: CloudProviderType::OpenList,
+            version: "v3.40.0".to_string(),
+            root_path: "/Media".to_string(),
+            sample_entries: 4,
+            message: "ok".to_string(),
+        };
+        let val = serde_json::to_value(&res).expect("serialize SourceTestResult");
+        assert_eq!(val["ok"], true);
+        assert_eq!(val["provider_type"], "open_list");
+        assert_eq!(val["version"], "v3.40.0");
+        assert_eq!(val["root_path"], "/Media");
+        assert_eq!(val["sample_entries"], 4);
+        assert_eq!(val["message"], "ok");
+    }
+}

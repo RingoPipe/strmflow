@@ -11,6 +11,7 @@ import {
   formatRefreshTriggers,
   generateRandomSecretHex,
   validateEmbyServer,
+  validateEmbyServerFields,
   validateForceRefreshPath,
 } from './embyPluginHelpers';
 
@@ -232,5 +233,51 @@ describe('embyPluginHelpers', () => {
     expect(parsed.SeasonNumber).toBe('{{SeasonNumber}}');
     expect(parsed.EpisodeNumber).toBe('{{EpisodeNumber}}');
     expect(parsed.Year).toBe('{{Year}}');
+  });
+
+  it('validates individual Emby server fields for create and edit modes', () => {
+    expect(
+      validateEmbyServerFields(makeServer({ name: '  ', host: '', api_key: '  ' }), false)
+    ).toEqual({
+      name: '请填写名称',
+      host: '请填写内网地址',
+      api_key: '请填写 API Key',
+    });
+
+    expect(
+      validateEmbyServerFields(makeServer({ name: '', host: ' ', api_key: '' }), true)
+    ).toEqual({
+      name: '请填写名称',
+      host: '请填写内网地址',
+    });
+
+    expect(validateEmbyServerFields(makeServer({ api_key: '' }), true)).toEqual({});
+  });
+
+  it('routes Jellyfin per-server webhook URLs to /api/webhook/jellyfin and falls back to serverId when name is blank', () => {
+    const embySrv = makeServer({ id: 'emby-1', name: '主 Emby', server_type: 'emby' });
+    const jellyfinSrv = makeServer({ id: 'jf-1', name: '   ', server_type: 'jellyfin' });
+
+    expect(
+      buildEmbyServerWebhookUrls('https://strm.example.com', 'http://localhost:8080', 'tok', [
+        embySrv,
+        jellyfinSrv,
+      ])
+    ).toEqual([
+      {
+        serverId: 'emby-1',
+        serverName: '主 Emby',
+        serverType: 'emby',
+        enabled: true,
+        inboundUrl: 'https://strm.example.com/api/webhook/emby?token=tok&server_id=emby-1',
+      },
+      {
+        serverId: 'jf-1',
+        serverName: 'jf-1',
+        serverType: 'jellyfin',
+        enabled: true,
+        inboundUrl: 'https://strm.example.com/api/webhook/jellyfin?token=tok&server_id=jf-1',
+      },
+    ]);
   });
 });

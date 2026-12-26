@@ -78,7 +78,7 @@ where
         }
     };
 
-    let result = match tokio::time::timeout(timeout, rx.wait_for(|v| v.is_some())).await {
+    let result = match tokio::time::timeout(timeout, rx.wait_for(Option::is_some)).await {
         Ok(Ok(val)) => match val.as_ref() {
             Some(Ok(LocalProbeOutcome::Present)) => Ok(format!("本地标志文件正常 ({})", sign_file)),
             Some(Ok(LocalProbeOutcome::Missing)) => {
@@ -140,7 +140,7 @@ pub(in crate::integrations) async fn check_mount_rule_with_policy_and_timeout(
             crate::path_confinement::validate_mount_sign_file_lexical(p, sign_file)?;
         }
         let sign_file_owned = sign_file.to_string();
-        let policy_owned = policy.clone();
+        let policy_owned = policy;
         let msg = probe_local_outcome_with_timeout(
             dispatcher,
             sign_file,

@@ -121,7 +121,6 @@ impl IntegrationDispatcher {
         .await
     }
 
-    #[allow(dead_code)]
     pub fn validate_poster_content_type(raw: Option<&str>) -> Result<&'static str> {
         emby_dashboard::validate_poster_content_type(raw)
     }

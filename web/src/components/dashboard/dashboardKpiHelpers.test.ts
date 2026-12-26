@@ -182,4 +182,122 @@ describe('dashboardKpiHelpers', () => {
     healthItems[3]?.onAction();
     expect(onNavigate).toHaveBeenCalledWith('workflows');
   });
+
+  it('handles failed mount rule_id fallback, >2 mount truncation, expiring-only/critical-only watch alerts, and suppression edge cases', () => {
+    const onNavigate = vi.fn();
+
+    const items = buildAttentionItems({
+      overview: makeOverview({
+        total_drives: 1,
+        failed_mounts: [
+          {
+            rule_id: 'r1',
+            rule_name: '',
+            healthy: false,
+            error: 'timeout',
+            checked_at: '2026-05-01T10:00:00Z',
+          },
+          {
+            rule_id: 'r2',
+            rule_name: 'Mount B',
+            healthy: false,
+            error: 'missing',
+            checked_at: '2026-05-01T10:00:00Z',
+          },
+          {
+            rule_id: 'r3',
+            rule_name: 'Mount C',
+            healthy: false,
+            error: 'offline',
+            checked_at: '2026-05-01T10:00:00Z',
+          },
+        ],
+        watch_alerts: [
+          {
+            drive_id: 'drv-1',
+            drive_name: 'Drive 1',
+            status: 'expiring_soon',
+            remaining_hours: 3,
+          },
+        ],
+      }),
+      config: makeConfig(),
+      mediaData: null,
+      drives: [makeDrive()],
+      tasks: [
+        makeTask({ id: 't-disabled', enabled: false, last_status: '同步失败' }),
+        makeTask({ id: 't-empty', enabled: true, last_status: '' }),
+      ],
+      approvals: [
+        makeApproval({ id: 'b-meta', kind: 'oversized_meta' }),
+        makeApproval({ id: 'b-mig', kind: 'media_migration' }),
+      ],
+      accountHealth: [makeAccountHealth({ status: 'healthy', denied_drives: undefined })],
+      loadingMedia: false,
+      loadingOverview: false,
+      onNavigate,
+    });
+
+    expect(items.map((item) => item.key)).toEqual(['approvals', 'failed-mounts', 'watch-alerts']);
+    expect(items[0]?.detail).toBe('1 个超大元数据 · 1 个媒体迁移等待处理');
+    expect(items[1]?.detail).toBe('r1、Mount B 等 3 个挂载点探测失败，可能影响本地同步');
+    expect(items[2]?.tone).toBe('warn');
+    expect(items[2]?.detail).toBe('1 个通道即将到期');
+
+    const criticalWatchOnly = buildAttentionItems({
+      overview: makeOverview({
+        total_drives: 0,
+        watch_alerts: [
+          {
+            drive_id: 'drv-1',
+            drive_name: 'Drive 1',
+            status: 'expired',
+          },
+          {
+            drive_id: 'drv-2',
+            drive_name: 'Drive 2',
+            status: 'non_https_skipped',
+          },
+        ],
+      }),
+      config: makeConfig({
+        emby_servers: [
+          {
+            id: 'e1',
+            name: 'Emby 1',
+            enabled: true,
+            host: 'http://emby:8096',
+            public_host: '',
+            api_key: 'k',
+            time_delay: 0,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: [],
+          },
+        ],
+      }),
+      mediaData: {
+        emby_connected: false,
+        emby_summaries: [],
+        latest_items: [],
+        recent_added: [],
+        recent_deleted: [],
+        today_added_count: 0,
+        today_deleted_count: 0,
+      },
+      drives: [],
+      tasks: [],
+      approvals: [],
+      accountHealth: [],
+      loadingMedia: true,
+      loadingOverview: true,
+      onNavigate,
+    });
+
+    expect(criticalWatchOnly).toHaveLength(1);
+    expect(criticalWatchOnly[0]?.key).toBe('watch-alerts');
+    expect(criticalWatchOnly[0]?.tone).toBe('bad');
+    expect(criticalWatchOnly[0]?.detail).toBe('2 个通道失效或续期失败');
+  });
 });

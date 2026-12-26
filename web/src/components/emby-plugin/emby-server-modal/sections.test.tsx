@@ -96,4 +96,63 @@ describe('emby-server-modal sections', () => {
       })
     );
   });
+
+  it('switches server type between emby and jellyfin in EmbyBasicFieldsSection', async () => {
+    const user = userEvent.setup();
+    const onChangeItem = vi.fn();
+
+    const { rerender } = render(
+      <EmbyBasicFieldsSection
+        item={makeServer({ server_type: 'emby', sync_subtitles_via_strm_assistant: true })}
+        isEditing={false}
+        fieldErrors={{}}
+        onChangeItem={onChangeItem}
+      />
+    );
+
+    const typeSelect = screen.getByLabelText('服务器类型');
+    await user.selectOptions(typeSelect, 'jellyfin');
+    expect(onChangeItem).toHaveBeenCalledWith(
+      expect.objectContaining({
+        server_type: 'jellyfin',
+        sync_subtitles_via_strm_assistant: false,
+      })
+    );
+
+    rerender(
+      <EmbyBasicFieldsSection
+        item={makeServer({ server_type: 'jellyfin', sync_subtitles_via_strm_assistant: false })}
+        isEditing={false}
+        fieldErrors={{}}
+        onChangeItem={onChangeItem}
+      />
+    );
+    expect(screen.getByPlaceholderText('https://jellyfin.example.com')).toBeInTheDocument();
+    await user.selectOptions(typeSelect, 'emby');
+    expect(onChangeItem).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        server_type: 'emby',
+        sync_subtitles_via_strm_assistant: false,
+      })
+    );
+  });
+
+  it('ignores generate rule click in EmbyPathMappingsSection when selected task no longer exists', async () => {
+    const user = userEvent.setup();
+    const onChangeItem = vi.fn();
+    const taskA = makeTask({ id: 't1', name: 'Movies', strm_output_dir: '/data/strm/Movies' });
+    const taskB = makeTask({ id: 't2', name: 'Shows', strm_output_dir: '/data/strm/Shows' });
+
+    const { rerender } = render(
+      <EmbyPathMappingsSection item={makeServer()} tasks={[taskA]} onChangeItem={onChangeItem} />
+    );
+
+    // Replace task list so initial helperTaskId ('t1') is no longer present
+    rerender(
+      <EmbyPathMappingsSection item={makeServer()} tasks={[taskB]} onChangeItem={onChangeItem} />
+    );
+
+    await user.click(screen.getByRole('button', { name: '生成规则' }));
+    expect(onChangeItem).not.toHaveBeenCalled();
+  });
 });
