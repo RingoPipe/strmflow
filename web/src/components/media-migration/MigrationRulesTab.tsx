@@ -10,7 +10,6 @@ interface MigrationRulesTabProps {
 }
 
 export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
-  const safeTasks = Array.isArray(tasks) ? tasks : [];
   const {
     cachedRules,
     rules,
@@ -21,8 +20,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
     groupsText,
     setGroupsText,
     saving,
-    runningId,
-    runningMode,
+    runningModes,
     togglingIds,
     deletingIds,
     previewReport,
@@ -34,9 +32,9 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
     handleToggleEnabled,
     handleDelete,
     handleRun,
-  } = useMigrationRulesState(safeTasks);
+  } = useMigrationRulesState(tasks);
 
-  const taskNameById = new Map(safeTasks.map((t) => [t.id, t.name]));
+  const taskNameById = new Map(tasks.map((t) => [t.id, t.name]));
 
   return (
     <div className="space-y-4">
@@ -75,22 +73,25 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-          {rules.map((rule) => (
-            <MigrationRuleCard
-              key={rule.id}
-              rule={rule}
-              taskNameById={taskNameById}
-              busy={runningId === rule.id}
-              runningMode={runningId === rule.id ? runningMode : null}
-              toggling={Boolean(togglingIds[rule.id])}
-              deleting={Boolean(deletingIds[rule.id])}
-              onToggleEnabled={(r) => void handleToggleEnabled(r)}
-              onDryRun={(r) => void handleRun(r, true)}
-              onRunNow={(r) => void handleRun(r, false)}
-              onEdit={openEdit}
-              onDelete={(r) => void handleDelete(r)}
-            />
-          ))}
+          {rules.map((rule) => {
+            const ruleRunningMode = runningModes[rule.id] ?? null;
+            return (
+              <MigrationRuleCard
+                key={rule.id}
+                rule={rule}
+                taskNameById={taskNameById}
+                busy={ruleRunningMode !== null}
+                runningMode={ruleRunningMode}
+                toggling={Boolean(togglingIds[rule.id])}
+                deleting={Boolean(deletingIds[rule.id])}
+                onToggleEnabled={(r) => void handleToggleEnabled(r)}
+                onDryRun={(r) => void handleRun(r, true)}
+                onRunNow={(r) => void handleRun(r, false)}
+                onEdit={openEdit}
+                onDelete={(r) => void handleDelete(r)}
+              />
+            );
+          })}
         </div>
       )}
 
@@ -99,7 +100,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
         draft={draft}
         groupsText={groupsText}
         saving={saving}
-        tasks={safeTasks}
+        tasks={tasks}
         onDraftChange={setDraft}
         onGroupsTextChange={setGroupsText}
         onClose={closeEditor}

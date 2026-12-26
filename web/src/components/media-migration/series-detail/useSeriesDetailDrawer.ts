@@ -133,6 +133,8 @@ export function useSeriesDetailDrawer({
   useEffect(() => {
     const nextKey = open && cardTaskId && cardFolderId ? `${cardTaskId}:${cardFolderId}` : '';
     activeEntryKeyRef.current = nextKey;
+    groupingSeqRef.current += 1;
+    setSavingGrouping(false);
     if (nextKey) {
       setGranularity('series');
       setSelectedVersionKey('');
@@ -151,36 +153,25 @@ export function useSeriesDetailDrawer({
       setLoadError(null);
     }
     return () => {
+      groupingSeqRef.current += 1;
       detailAbortRef.current?.abort();
     };
   }, [open, cardTaskId, cardFolderId, loadDetail]);
 
-  const safeSeasons = useMemo(
-    () => (Array.isArray(detail?.seasons) ? detail.seasons : []),
-    [detail?.seasons]
-  );
-  const safeMovieVersions = useMemo(
-    () => (Array.isArray(detail?.movie_versions) ? detail.movie_versions : []),
-    [detail?.movie_versions]
-  );
-  const safeTasks = useMemo(() => (Array.isArray(tasks) ? tasks : []), [tasks]);
+  const safeSeasons = useMemo(() => detail?.seasons ?? [], [detail?.seasons]);
+  const safeMovieVersions = useMemo(() => detail?.movie_versions ?? [], [detail?.movie_versions]);
 
   const isMovie = detail?.card?.media_kind === 'movie';
   const currentSeason = isMovie
     ? null
     : (safeSeasons.find((s) => s.season_number === activeSeason) ?? null);
   const availableVersions = useMemo(
-    () =>
-      isMovie
-        ? safeMovieVersions
-        : Array.isArray(currentSeason?.versions)
-          ? currentSeason.versions
-          : [],
+    () => (isMovie ? safeMovieVersions : (currentSeason?.versions ?? [])),
     [isMovie, safeMovieVersions, currentSeason]
   );
   const canMigrateSeason = Boolean(!isMovie && currentSeason && currentSeason.folder_id);
   const canMigrateVersion = availableVersions.length > 0;
-  const targetTasks = safeTasks.filter((t) => t.id !== card?.task_id);
+  const targetTasks = tasks.filter((t) => t.id !== card?.task_id);
 
   useEffect(() => {
     if (availableVersions.length === 0) {
@@ -197,17 +188,13 @@ export function useSeriesDetailDrawer({
     [availableVersions, selectedVersionKey]
   );
 
-  const activeCluster = useMemo(() => {
-    const clusters = Array.isArray(currentSeason?.mergeable_clusters)
-      ? currentSeason.mergeable_clusters
-      : [];
-    return (
-      clusters.find(
-        (c) =>
-          Array.isArray(c.member_version_keys) && c.member_version_keys.includes(selectedVersionKey)
-      ) ?? null
-    );
-  }, [currentSeason, selectedVersionKey]);
+  const activeCluster = useMemo(
+    () =>
+      (currentSeason?.mergeable_clusters ?? []).find((c) =>
+        c.member_version_keys.includes(selectedVersionKey)
+      ) ?? null,
+    [currentSeason, selectedVersionKey]
+  );
 
   const dstSubpathError = validateSubpath(dstSubpath);
   const useClusterForMigrate = Boolean(
@@ -291,16 +278,13 @@ export function useSeriesDetailDrawer({
     try {
       const resp = await mediaCatalogApi.mergeVersions({
         task_id: card.task_id,
-        file_ids: Array.isArray(cluster.member_file_ids) ? cluster.member_file_ids : [],
-        source_release_groups: Array.isArray(cluster.member_release_groups)
-          ? cluster.member_release_groups
-          : [],
+        file_ids: cluster.member_file_ids,
+        source_release_groups: cluster.member_release_groups,
         target_release_group: targetGroup,
         refresh_emby: refreshEmby,
       });
-      const respErrors = Array.isArray(resp?.errors) ? resp.errors : [];
-      if (respErrors.length > 0) {
-        notify('error', `合并完成但有 ${respErrors.length} 项警告：${respErrors[0]}`);
+      if (resp.errors.length > 0) {
+        notify('error', `合并完成但有 ${resp.errors.length} 项警告：${resp.errors[0]}`);
       } else {
         notify(
           'success',
@@ -309,11 +293,8 @@ export function useSeriesDetailDrawer({
       }
       if (!mountedRef.current || activeEntryKeyRef.current !== reqKey) return;
       await loadDetail(true);
-      if (mountedRef.current && activeEntryKeyRef.current === reqKey) {
-        onMigrated();
-      }
+      onMigrated();
     } catch (err) {
-      if (!mountedRef.current) return;
       notify('error', err instanceof Error ? err.message : '版本命名合并失败');
     } finally {
       mergingRef.current = false;
@@ -321,19 +302,7 @@ export function useSeriesDetailDrawer({
   };
 
   const handleMigrate = async () => {
-    if (migratingRef.current) return;
-    if (!card || !dstTaskId) {
-      notify('error', '请先选择目标同步任务');
-      return;
-    }
-    if (dstTaskId === card.task_id) {
-      notify('error', '目标同步任务不能与源任务相同');
-      return;
-    }
-    if (dstSubpathError) {
-      notify('error', dstSubpathError);
-      return;
-    }
+    if (migratingRef.current || !card || !dstTaskId) return;
     if (granularity === 'season' && !canMigrateSeason) {
       notify('error', '当前季缺少独立季子目录，请改用「迁移整部剧集」');
       return;
@@ -342,23 +311,12 @@ export function useSeriesDetailDrawer({
       notify('error', '请先选择要迁移的单一版本');
       return;
     }
-    if (isCustomPostMergeIncomplete) {
-      notify(
-        'error',
-        validateReleaseGroupName(postMergeCustomGroup) ?? '请输入有效的自定义制作组名称'
-      );
-      return;
-    }
     const useCluster = useClusterForMigrate;
     const versionFileIds = useCluster
-      ? Array.isArray(activeCluster?.member_file_ids)
-        ? activeCluster.member_file_ids
-        : []
-      : Array.isArray(selectedVersion?.file_ids)
-        ? selectedVersion.file_ids
-        : Array.isArray(selectedVersion?.cells)
-          ? selectedVersion.cells.map((c) => c.file_id ?? '').filter(Boolean)
-          : [];
+      ? activeCluster!.member_file_ids
+      : (selectedVersion?.file_ids ??
+        selectedVersion?.cells.map((c) => c.file_id ?? '').filter(Boolean) ??
+        []);
     if (granularity === 'version' && versionFileIds.length === 0) {
       notify('error', '当前所选版本未找到可迁移的视频文件');
       return;
@@ -404,9 +362,8 @@ export function useSeriesDetailDrawer({
           },
         ],
       });
-      const respErrors = Array.isArray(resp?.errors) ? resp.errors : [];
-      if (respErrors.length > 0) {
-        notify('error', `迁移完成但有 ${respErrors.length} 项警告：${respErrors[0]}`);
+      if (resp.errors.length > 0) {
+        notify('error', `迁移完成但有 ${resp.errors.length} 项警告：${resp.errors[0]}`);
       } else {
         notify(
           'success',
@@ -417,7 +374,6 @@ export function useSeriesDetailDrawer({
       onMigrated();
       onClose();
     } catch (err) {
-      if (!mountedRef.current) return;
       notify('error', err instanceof Error ? err.message : '媒体迁移失败');
     } finally {
       migratingRef.current = false;

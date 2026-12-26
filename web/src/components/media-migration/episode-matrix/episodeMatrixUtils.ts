@@ -1,6 +1,17 @@
 import type { SeasonCatalogDetail, VersionEpisodeCell } from '../../../types/mediaCatalog';
 
 export const MAX_RENDERED_EPISODES = 500;
+export const MAX_RELEASE_GROUP_BYTES = 128;
+
+const UTF8_ENCODER = new TextEncoder();
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 export function formatBytesShort(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '';
@@ -18,8 +29,14 @@ export function formatCellStateLabel(state: VersionEpisodeCell['state']): string
 export function validateReleaseGroupName(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return '请输入目标制作组名称';
-  if (/[/\\\0]/.test(trimmed) || trimmed.includes('..')) {
-    return '制作组名称不能包含路径分隔符或 ..';
+  if (UTF8_ENCODER.encode(trimmed).length > MAX_RELEASE_GROUP_BYTES) {
+    return '制作组名称长度不能超过 128 字节';
+  }
+  if (hasControlChar(trimmed)) {
+    return '制作组名称不能包含控制字符';
+  }
+  if (trimmed === '.' || /[/\\]/.test(trimmed) || trimmed.includes('..')) {
+    return '制作组名称不能包含路径分隔符、. 或 ..';
   }
   return null;
 }
@@ -58,11 +75,9 @@ export function computeMatrixLayout(
     Number.isFinite(season?.expected_episodes) && season.expected_episodes > 0
       ? Math.trunc(season.expected_episodes)
       : 0;
-  const safeVersions = Array.isArray(season?.versions) ? season.versions : [];
   let maxCells = 0;
-  for (const version of safeVersions) {
-    const len = Array.isArray(version?.cells) ? version.cells.length : 0;
-    if (len > maxCells) maxCells = len;
+  for (const version of season.versions) {
+    if (version.cells.length > maxCells) maxCells = version.cells.length;
   }
   const rawEpCount = Math.max(safeExpected, maxCells, 0);
   const epCount = Math.min(rawEpCount, MAX_RENDERED_EPISODES);

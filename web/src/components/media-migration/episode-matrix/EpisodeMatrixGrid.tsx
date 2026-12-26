@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowRightLeft, CheckCircle2, Layers } from 'lucide-react';
 import type { SeasonCatalogDetail } from '../../../types/mediaCatalog';
 import { cn } from '../cn';
@@ -32,17 +32,11 @@ export function EpisodeMatrixGrid({
   const [focusedDetail, setFocusedDetail] = useState<string | null>(null);
   const cellRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  const safeVersions = useMemo(
-    () => (Array.isArray(season.versions) ? season.versions : []),
-    [season.versions]
-  );
-  const rowCount = safeVersions.length;
-  const safeRow = rowCount > 0 ? Math.min(activeCoord.row, rowCount - 1) : 0;
-  const activeRowCells = Array.isArray(safeVersions[safeRow]?.cells)
-    ? safeVersions[safeRow].cells.slice(0, epCount)
-    : [];
-  const activeRowCellCount = activeRowCells.length;
-  const safeCol = activeRowCellCount > 0 ? Math.min(activeCoord.col, activeRowCellCount - 1) : 0;
+  const versions = season.versions;
+  const rowCount = versions.length;
+  const safeRow = Math.min(activeCoord.row, Math.max(0, rowCount - 1));
+  const activeRowCellCount = Math.min(versions[safeRow]?.cells.length ?? 0, epCount);
+  const safeCol = Math.min(activeCoord.col, Math.max(0, activeRowCellCount - 1));
 
   const focusCell = useCallback((rowIdx: number, colIdx: number) => {
     setActiveCoord({ row: rowIdx, col: colIdx });
@@ -51,12 +45,8 @@ export function EpisodeMatrixGrid({
 
   const handleCellKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>, rowIdx: number, colIdx: number) => {
-      const getRowCellCount = (r: number) => {
-        const cells = safeVersions[r]?.cells;
-        return Array.isArray(cells) ? Math.min(cells.length, epCount) : 0;
-      };
+      const getRowCellCount = (r: number) => Math.min(versions[r]?.cells.length ?? 0, epCount);
       const currentRowCells = getRowCellCount(rowIdx);
-      if (currentRowCells === 0) return;
 
       let nextRow = rowIdx;
       let nextCol = colIdx;
@@ -109,7 +99,7 @@ export function EpisodeMatrixGrid({
         focusCell(nextRow, nextCol);
       }
     },
-    [epCount, focusCell, rowCount, safeVersions]
+    [epCount, focusCell, rowCount, versions]
   );
 
   return (
@@ -120,8 +110,8 @@ export function EpisodeMatrixGrid({
           <span>多版本发布进度</span>
           <span className="tabular-nums text-ink-muted">
             {isLocalOnly
-              ? `${safeVersions.length} 个版本 · 本地已入库 ${season.expected_episodes} 集（未接入官方基准）`
-              : `${safeVersions.length} 个版本 · ${season.aired_episodes}/${season.expected_episodes} 集已播`}
+              ? `${versions.length} 个版本 · 本地已入库 ${season.expected_episodes} 集（未接入官方基准）`
+              : `${versions.length} 个版本 · ${season.aired_episodes}/${season.expected_episodes} 集已播`}
           </span>
         </div>
         <div className="flex items-center gap-3 text-[11px] text-ink-muted">
@@ -201,9 +191,9 @@ export function EpisodeMatrixGrid({
             )}
           </div>
 
-          {safeVersions.map((row, rowIdx) => {
+          {versions.map((row, rowIdx) => {
             const isSelected = selectedVersionKey === row.version_key;
-            const visibleCells = Array.isArray(row.cells) ? row.cells.slice(0, epCount) : [];
+            const visibleCells = row.cells.slice(0, epCount);
             return (
               <div
                 key={row.version_key}
@@ -337,14 +327,16 @@ export function EpisodeMatrixGrid({
         </div>
       </div>
 
-      {focusedDetail && (
-        <div
-          aria-live="polite"
-          className="border-t border-border-subtle bg-surface-subtle/40 px-3.5 py-1.5 text-[11px] text-ink-secondary truncate"
-        >
-          {focusedDetail}
-        </div>
-      )}
+      <div
+        aria-live="polite"
+        aria-atomic="true"
+        className={cn(
+          'border-t border-border-subtle bg-surface-subtle/40 px-3.5 py-1.5 text-[11px] text-ink-secondary truncate',
+          !focusedDetail && 'sr-only'
+        )}
+      >
+        {focusedDetail ?? ''}
+      </div>
     </div>
   );
 }

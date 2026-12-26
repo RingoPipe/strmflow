@@ -42,7 +42,7 @@ const FILTER_OPTIONS: { key: MediaMigrationStatusFilter; label: string }[] = [
 export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   const store = useMediaCatalogStore();
   const {
-    tasks: rawTasks,
+    tasks,
     subTab,
     srcTaskId,
     dstTaskId,
@@ -54,12 +54,8 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
     posterBust,
   } = store;
 
-  const tasks = useMemo(() => (Array.isArray(rawTasks) ? rawTasks : []), [rawTasks]);
   const catalog = srcTaskId ? (catalogByTaskId[srcTaskId] ?? null) : null;
-  const catalogItems = useMemo(
-    () => (Array.isArray(catalog?.items) ? catalog.items : []),
-    [catalog?.items]
-  );
+  const catalogItems = useMemo(() => catalog?.items ?? [], [catalog?.items]);
   const loading = Boolean(srcTaskId && loadingTaskId === srcTaskId);
 
   const srcSelectId = useId();
@@ -99,18 +95,17 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   }, [catalog, catalogItems]);
 
   const filteredItems = useMemo(() => {
-    const q = (search ?? '').trim().toLowerCase();
+    const q = search.trim().toLowerCase();
     return catalogItems.filter((item) => {
-      if (!item) return false;
       if (filter === 'ready' && !item.ready_for_archive) return false;
       if (filter === 'season_ended' && !item.any_season_ended) return false;
       if (filter === 'series_ended' && !item.series_ended) return false;
       if (filter === 'airing' && (item.series_ended || item.media_kind === 'movie')) return false;
       if (
         q &&
-        !(item.title ?? '').toLowerCase().includes(q) &&
-        !(item.original_title ?? '').toLowerCase().includes(q) &&
-        !(item.folder_name ?? '').toLowerCase().includes(q)
+        !item.title.toLowerCase().includes(q) &&
+        !item.original_title.toLowerCase().includes(q) &&
+        !item.folder_name.toLowerCase().includes(q)
       ) {
         return false;
       }
@@ -163,9 +158,8 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
           granularity: 'series',
         })),
       });
-      const respErrors = Array.isArray(resp?.errors) ? resp.errors : [];
-      if (respErrors.length > 0) {
-        notify('error', `批量迁移完成，有 ${respErrors.length} 项警告：${respErrors[0]}`);
+      if (resp.errors.length > 0) {
+        notify('error', `批量迁移完成，有 ${resp.errors.length} 项警告：${resp.errors[0]}`);
       } else {
         notify(
           'success',

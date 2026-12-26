@@ -8,26 +8,24 @@ import {
 import { notify } from '../../../stores/toastStore';
 import type { MediaMigrationRule, RuleEvalReport } from '../../../types/mediaCatalog';
 import type { SyncTask } from '../../../types/tasks';
-import { emptyDraft, parsePreferredGroups, validateRuleDraft } from './ruleHelpers';
+import { emptyDraft, parsePreferredGroups } from './ruleHelpers';
 
 export type RuleRunMode = 'dry' | 'live' | null;
 
 export function useMigrationRulesState(tasks: SyncTask[]) {
   const { rules: cachedRules, rulesLoading: loading } = useMediaCatalogStore();
-  const rules = Array.isArray(cachedRules) ? cachedRules : [];
+  const rules = cachedRules ?? [];
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<MediaMigrationRule>(() => emptyDraft(tasks));
   const [groupsText, setGroupsText] = useState('');
   const [saving, setSaving] = useState(false);
-  const [runningId, setRunningId] = useState<string | null>(null);
-  const [runningMode, setRunningMode] = useState<RuleRunMode>(null);
+  const [runningModes, setRunningModes] = useState<Record<string, 'dry' | 'live'>>({});
   const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const [previewReport, setPreviewReport] = useState<RuleEvalReport | null>(null);
   const mountedRef = useRef(true);
   const savingRef = useRef(false);
-  const runSeqRef = useRef(0);
-  const runningRuleIdRef = useRef<string | null>(null);
+  const runningModesRef = useRef<Map<string, 'dry' | 'live'>>(new Map());
   const togglingSetRef = useRef<Set<string>>(new Set());
   const deletingSetRef = useRef<Set<string>>(new Set());
 
@@ -48,12 +46,11 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
 
   const openEdit = (rule: MediaMigrationRule) => {
     setDraft({ ...rule });
-    setGroupsText(Array.isArray(rule.preferred_groups) ? rule.preferred_groups.join(', ') : '');
+    setGroupsText(rule.preferred_groups.join(', '));
     setEditorOpen(true);
   };
 
   const closeEditor = () => {
-    if (savingRef.current) return;
     setEditorOpen(false);
   };
 
@@ -63,40 +60,29 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
 
   const handleSave = async () => {
     if (savingRef.current) return;
-    const validation = validateRuleDraft(draft);
-    if (!validation.valid) {
-      notify('error', validation.error ?? '规则参数无效');
-      return;
-    }
     savingRef.current = true;
     setSaving(true);
     try {
       const payload: MediaMigrationRule = {
         ...draft,
         name: draft.name.trim(),
-        cron_expr: (draft.cron_expr ?? '').trim(),
-        dst_subpath: (draft.dst_subpath ?? '').trim(),
+        cron_expr: draft.cron_expr.trim(),
+        dst_subpath: draft.dst_subpath.trim(),
         preferred_groups: parsePreferredGroups(groupsText),
       };
       if (draft.id) {
         await mediaCatalogApi.updateRule(draft.id, payload);
-        if (mountedRef.current) {
-          notify('success', '已更新自动归档规则');
-        }
+        notify('success', '已更新自动归档规则');
       } else {
         await mediaCatalogApi.createRule(payload);
-        if (mountedRef.current) {
-          notify('success', '已创建自动归档规则');
-        }
+        notify('success', '已创建自动归档规则');
       }
       if (mountedRef.current) {
         setEditorOpen(false);
       }
       await loadMediaMigrationRules(true);
     } catch (err) {
-      if (mountedRef.current) {
-        notify('error', err instanceof Error ? err.message : '保存规则失败');
-      }
+      notify('error', err instanceof Error ? err.message : '保存规则失败');
     } finally {
       savingRef.current = false;
       if (mountedRef.current) {
@@ -117,9 +103,7 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
       if (!mountedRef.current) return;
       setMediaMigrationRules((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
     } catch (err) {
-      if (mountedRef.current) {
-        notify('error', err instanceof Error ? err.message : '切换启用状态失败');
-      }
+      notify('error', err instanceof Error ? err.message : '切换启用状态失败');
     } finally {
       togglingSetRef.current.delete(rule.id);
       if (mountedRef.current) {
@@ -145,9 +129,7 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
       }
       notify('success', `已删除规则「${rule.name}」`);
     } catch (err) {
-      if (mountedRef.current) {
-        notify('error', err instanceof Error ? err.message : '删除规则失败');
-      }
+      notify('error', err instanceof Error ? err.message : '删除规则失败');
     } finally {
       deletingSetRef.current.delete(rule.id);
       if (mountedRef.current) {
@@ -161,14 +143,13 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
   };
 
   const handleRun = async (rule: MediaMigrationRule, dryRun: boolean) => {
-    if (runningRuleIdRef.current === rule.id || deletingSetRef.current.has(rule.id)) return;
-    const seq = ++runSeqRef.current;
-    runningRuleIdRef.current = rule.id;
-    setRunningId(rule.id);
-    setRunningMode(dryRun ? 'dry' : 'live');
+    if (runningModesRef.current.has(rule.id) || deletingSetRef.current.has(rule.id)) return;
+    const mode: 'dry' | 'live' = dryRun ? 'dry' : 'live';
+    runningModesRef.current.set(rule.id, mode);
+    setRunningModes((prev) => ({ ...prev, [rule.id]: mode }));
     try {
       const report = await mediaCatalogApi.runRule(rule.id, dryRun);
-      if (!mountedRef.current || seq !== runSeqRef.current) return;
+      if (!mountedRef.current) return;
       if (dryRun) {
         setPreviewReport(report);
       } else {
@@ -181,15 +162,17 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
         await loadMediaMigrationRules(true);
       }
     } catch (err) {
-      if (!mountedRef.current || seq !== runSeqRef.current) return;
-      notify('error', err instanceof Error ? err.message : '执行规则失败');
+      if (mountedRef.current) {
+        notify('error', err instanceof Error ? err.message : '执行规则失败');
+      }
     } finally {
-      if (seq === runSeqRef.current) {
-        runningRuleIdRef.current = null;
-        if (mountedRef.current) {
-          setRunningId(null);
-          setRunningMode(null);
-        }
+      runningModesRef.current.delete(rule.id);
+      if (mountedRef.current) {
+        setRunningModes((prev) => {
+          const next = { ...prev };
+          delete next[rule.id];
+          return next;
+        });
       }
     }
   };
@@ -204,8 +187,7 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
     groupsText,
     setGroupsText,
     saving,
-    runningId,
-    runningMode,
+    runningModes,
     togglingIds,
     deletingIds,
     previewReport,

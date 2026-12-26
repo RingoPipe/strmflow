@@ -11,35 +11,54 @@ import type { SyncTask } from '../../../types/tasks';
 
 export const MIN_QUIET_DAYS = 0;
 export const MAX_QUIET_DAYS = 90;
+export const MAX_CRON_EXPR_BYTES = 128;
+export const MAX_SUBPATH_BYTES = 1024;
 
-const CRON_FIELD_RE = /^[0-9A-Za-z*,/?#LW-]+$/;
+const CRON_FIELD_RE = /^[0-9*,/-]+$/;
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(value: string): number {
+  return UTF8_ENCODER.encode(value).length;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 export function validateCronExpr(raw?: string): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  const trimmed = (raw ?? '').trim();
   if (!trimmed) return null;
-  const fields = trimmed.split(/\s+/);
-  if (fields.length !== 5 && fields.length !== 6) {
-    return 'Cron 表达式需为 5 段或 6 段（例如 0 4 * * *）';
+  if (utf8ByteLength(trimmed) > MAX_CRON_EXPR_BYTES) {
+    return 'Cron 表达式长度不能超过 128 字节';
   }
-  for (const field of fields) {
-    if (!CRON_FIELD_RE.test(field)) {
-      return 'Cron 表达式包含非法字符';
-    }
+  const fields = trimmed.split(/\s+/);
+  if (fields.length !== 5) {
+    return 'Cron 表达式需为 5 段（分 时 日 月 周，例如 0 4 * * *）';
+  }
+  if (fields.some((field) => !CRON_FIELD_RE.test(field))) {
+    return 'Cron 表达式仅支持数字及 * , / - 符号';
   }
   return null;
 }
 
 export function validateSubpath(raw?: string): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  const trimmed = (raw ?? '').trim();
   if (!trimmed) return null;
-  if (trimmed.includes('\0')) {
-    return '目标子目录不能包含空字符';
+  if (utf8ByteLength(trimmed) > MAX_SUBPATH_BYTES) {
+    return '目标子目录长度不能超过 1024 字节';
   }
-  const segments = trimmed.split(/[/\\]+/);
-  if (segments.some((seg) => seg === '..')) {
-    return '目标子目录不能包含上级路径遍历（..）';
+  if (hasControlChar(trimmed)) {
+    return '目标子目录不能包含控制字符';
+  }
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\')) {
+    return '目标子目录不能以路径分隔符开头';
+  }
+  if (trimmed.split(/[/\\]+/).some((seg) => seg === '.' || seg === '..')) {
+    return '目标子目录不能包含 . 或 .. 路径段';
   }
   return null;
 }
@@ -105,7 +124,7 @@ export function validateRuleDraft(
   const sameTaskError = Boolean(
     draft.src_task_id && draft.dst_task_id && draft.src_task_id === draft.dst_task_id
   );
-  if (!(draft.name ?? '').trim()) {
+  if (!draft.name.trim()) {
     return { valid: false, sameTaskError, error: '请输入规则名称' };
   }
   if (!draft.src_task_id || !draft.dst_task_id) {
@@ -151,7 +170,6 @@ export function emptyDraft(tasks: SyncTask[]): MediaMigrationRule {
 }
 
 export function parsePreferredGroups(groupsText: string): string[] {
-  if (typeof groupsText !== 'string') return [];
   return Array.from(
     new Set(
       groupsText
@@ -177,8 +195,7 @@ export function formatVersionPolicyLabel(
 ): string {
   if (rule.version_policy === 'all_versions') return '全版本齐集';
   if (rule.version_policy === 'preferred_groups') {
-    const groups = Array.isArray(rule.preferred_groups) ? rule.preferred_groups : [];
-    return `优先组 (${groups.join('/') || '任意'})`;
+    return `优先组 (${rule.preferred_groups.join('/') || '任意'})`;
   }
   return `任一版本 + 静默 ${rule.quiet_days} 天`;
 }

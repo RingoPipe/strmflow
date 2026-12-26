@@ -154,9 +154,13 @@ describe('episodeMatrixUtils', () => {
 
     expect(validateReleaseGroupName('')).toBe('请输入目标制作组名称');
     expect(validateReleaseGroupName('   ')).toBe('请输入目标制作组名称');
-    expect(validateReleaseGroupName('Grp/Sub')).toBe('制作组名称不能包含路径分隔符或 ..');
-    expect(validateReleaseGroupName('..')).toBe('制作组名称不能包含路径分隔符或 ..');
+    expect(validateReleaseGroupName('Grp/Sub')).toBe('制作组名称不能包含路径分隔符、. 或 ..');
+    expect(validateReleaseGroupName('.')).toBe('制作组名称不能包含路径分隔符、. 或 ..');
+    expect(validateReleaseGroupName('..')).toBe('制作组名称不能包含路径分隔符、. 或 ..');
+    expect(validateReleaseGroupName('Bad\x07Grp')).toBe('制作组名称不能包含控制字符');
+    expect(validateReleaseGroupName('A'.repeat(129))).toBe('制作组名称长度不能超过 128 字节');
     expect(validateReleaseGroupName('LoliHouse&VCB')).toBeNull();
+    expect(validateReleaseGroupName('ANi.Sub')).toBeNull();
 
     const negativeSeason = makeSeason(-10, 0);
     expect(computeMatrixLayout(negativeSeason, false)).toMatchObject({

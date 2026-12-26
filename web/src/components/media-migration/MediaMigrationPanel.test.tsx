@@ -670,6 +670,61 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
     expect(screen.queryByRole('region', { name: '批量迁移操作栏' })).not.toBeInTheDocument();
   });
 
+  it('prunes removed items from selectedIds when catalog refreshes without clearing valid selections', async () => {
+    const secondCard: MediaCatalogCard = {
+      ...MOCK_CARD,
+      folder_id: 'f-second',
+      title: '连载中的故事',
+    };
+    vi.spyOn(mediaCatalogApi, 'listEntries')
+      .mockResolvedValueOnce({
+        task_id: 't-air',
+        task_name: '追新动漫',
+        drive_id: 'drv1',
+        has_tmdb_key: true,
+        tmdb_source: 'global',
+        bangumi_enabled: true,
+        items: [MOCK_CARD, secondCard],
+      })
+      .mockResolvedValueOnce({
+        task_id: 't-air',
+        task_name: '追新动漫',
+        drive_id: 'drv1',
+        has_tmdb_key: true,
+        tmdb_source: 'global',
+        bangumi_enabled: true,
+        items: [secondCard],
+      })
+      .mockResolvedValueOnce({
+        task_id: 't-air',
+        task_name: '追新动漫',
+        drive_id: 'drv1',
+        has_tmdb_key: true,
+        tmdb_source: 'global',
+        bangumi_enabled: true,
+        items: [secondCard],
+      });
+
+    render(<MediaMigrationPanel />);
+    expect(await screen.findByText('世界最强的魔女')).toBeInTheDocument();
+    expect(screen.getByText('连载中的故事')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('选择 世界最强的魔女'));
+    fireEvent.click(screen.getByLabelText('选择 连载中的故事'));
+    expect(screen.getByText('已选中 2 部条目')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新数据' }));
+    await waitFor(() => {
+      expect(screen.queryByText('世界最强的魔女')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('已选中 1 部条目')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新数据' }));
+    await waitFor(() => {
+      expect(screen.getByText('已选中 1 部条目')).toBeInTheDocument();
+    });
+  });
+
   it('renders empty task fallback option and disables refresh while catalog is loading', async () => {
     vi.spyOn(tasksApi, 'listTasks').mockResolvedValueOnce([]);
     render(<MediaMigrationPanel />);

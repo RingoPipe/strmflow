@@ -769,7 +769,7 @@ describe('SeriesDetailDrawer', () => {
     const subpathInput = screen.getByPlaceholderText('如：2026年1月新番');
     fireEvent.change(subpathInput, { target: { value: '../escape' } });
     expect(subpathInput).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByRole('alert')).toHaveTextContent('目标子目录不能包含上级路径遍历（..）');
+    expect(screen.getByRole('alert')).toHaveTextContent('目标子目录不能包含 . 或 .. 路径段');
     expect(screen.getByRole('button', { name: '开始无损迁移' })).toBeDisabled();
 
     fireEvent.change(subpathInput, { target: { value: '2026Q1' } });
@@ -782,7 +782,7 @@ describe('SeriesDetailDrawer', () => {
     const customGroupInput = screen.getByLabelText('迁移后自定义制作组名');
     fireEvent.change(customGroupInput, { target: { value: 'Invalid/Group' } });
     expect(customGroupInput).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByRole('alert')).toHaveTextContent('制作组名称不能包含路径分隔符或 ..');
+    expect(screen.getByRole('alert')).toHaveTextContent('制作组名称不能包含路径分隔符、. 或 ..');
     expect(screen.getByRole('button', { name: '无损迁移 GrpA' })).toBeDisabled();
 
     fireEvent.change(customGroupInput, { target: { value: 'ValidGrp' } });
@@ -802,5 +802,100 @@ describe('SeriesDetailDrawer', () => {
       });
       await Promise.resolve();
     });
+  });
+
+  it('unlocks grouping select on card switch and drops stale override after close/reopen of the same card', async () => {
+    const TV_CARD_2: MediaCatalogCard = {
+      ...TV_CARD,
+      folder_id: 'f-tv-2',
+      title: '测试剧集二',
+    };
+    const TV_DETAIL_2: MediaCatalogEntryDetail = {
+      ...TV_DETAIL,
+      card: TV_CARD_2,
+      overview: '剧集二简介',
+    };
+
+    vi.spyOn(mediaCatalogApi, 'getEntryDetail').mockImplementation(async (_taskId, folderId) =>
+      folderId === TV_CARD_2.folder_id ? TV_DETAIL_2 : TV_DETAIL
+    );
+
+    let resolveSwitchOverride: (value: MediaCatalogEntryDetail) => void = () => {};
+    let resolveReopenOverride: (value: MediaCatalogEntryDetail) => void = () => {};
+    vi.spyOn(mediaCatalogApi, 'saveOverride')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSwitchOverride = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveReopenOverride = resolve;
+          })
+      );
+
+    const { rerender } = render(
+      <SeriesDetailDrawer
+        open={true}
+        card={TV_CARD}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('剧集简介')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('集数编集基准'), { target: { value: 'tmdb_default' } });
+    expect(screen.getByLabelText('集数编集基准')).toBeDisabled();
+
+    rerender(
+      <SeriesDetailDrawer
+        open={true}
+        card={TV_CARD_2}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+    expect(await screen.findByText('剧集二简介')).toBeInTheDocument();
+    expect(screen.getByLabelText('集数编集基准')).not.toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('集数编集基准'), { target: { value: 'bangumi' } });
+    expect(screen.getByLabelText('集数编集基准')).toBeDisabled();
+
+    rerender(
+      <SeriesDetailDrawer
+        open={false}
+        card={TV_CARD_2}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+    rerender(
+      <SeriesDetailDrawer
+        open={true}
+        card={TV_CARD_2}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+    expect(await screen.findByText('剧集二简介')).toBeInTheDocument();
+    expect(screen.getByLabelText('集数编集基准')).not.toBeDisabled();
+
+    await act(async () => {
+      resolveSwitchOverride({ ...TV_DETAIL, overview: '过期切换覆盖' });
+      resolveReopenOverride({ ...TV_DETAIL_2, overview: '过期重开覆盖' });
+      await Promise.resolve();
+    });
+    expect(screen.getByText('剧集二简介')).toBeInTheDocument();
+    expect(screen.queryByText('过期重开覆盖')).not.toBeInTheDocument();
   });
 });

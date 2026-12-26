@@ -285,10 +285,10 @@ describe('RuleEditorModal', () => {
       'true'
     );
     const alerts = screen.getAllByRole('alert');
-    expect(alerts.some((el) => el.textContent?.includes('Cron 表达式需为 5 段或 6 段'))).toBe(true);
-    expect(
-      alerts.some((el) => el.textContent?.includes('目标子目录不能包含上级路径遍历（..）'))
-    ).toBe(true);
+    expect(alerts.some((el) => el.textContent?.includes('Cron 表达式需为 5 段'))).toBe(true);
+    expect(alerts.some((el) => el.textContent?.includes('目标子目录不能包含 . 或 .. 路径段'))).toBe(
+      true
+    );
     expect(screen.getAllByText('暂无可用同步任务')).toHaveLength(2);
     expect(screen.getByRole('button', { name: '保存规则' })).toBeDisabled();
   });

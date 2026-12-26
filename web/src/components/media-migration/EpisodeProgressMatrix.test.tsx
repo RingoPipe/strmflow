@@ -679,7 +679,7 @@ describe('EpisodeProgressMatrix', () => {
     const customInput = screen.getByLabelText('自定义合并制作组名称');
     fireEvent.change(customInput, { target: { value: 'Bad/Name' } });
     expect(customInput).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByRole('alert')).toHaveTextContent('制作组名称不能包含路径分隔符或 ..');
+    expect(screen.getByRole('alert')).toHaveTextContent('制作组名称不能包含路径分隔符、. 或 ..');
     expect(screen.getByRole('button', { name: '就地规范合并' })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText('选择合并目标制作组'), {
@@ -745,8 +745,12 @@ describe('EpisodeProgressMatrix', () => {
       ],
     };
 
-    render(<EpisodeProgressMatrix season={hugeSeason} />);
+    const { container } = render(<EpisodeProgressMatrix season={hugeSeason} />);
     expect(screen.getByRole('note')).toHaveTextContent('仅展示前 500 集（已省略后续 5 集');
+
+    const liveRegion = container.querySelector('[aria-live="polite"][aria-atomic="true"]');
+    expect(liveRegion).toBeInTheDocument();
+    expect(liveRegion).toHaveTextContent('');
 
     const epCells = screen.getAllByLabelText(/第 \d+ 集:/);
     expect(epCells).toHaveLength(520);
@@ -754,7 +758,7 @@ describe('EpisodeProgressMatrix', () => {
     act(() => {
       epCells[0].focus();
     });
-    expect(screen.getByText(/GrpA · 第 1 集（已入库）/)).toBeInTheDocument();
+    expect(liveRegion).toHaveTextContent(/GrpA · 第 1 集（已入库）/);
 
     fireEvent.keyDown(epCells[0], { key: 'PageDown' });
     expect(epCells[500]).toHaveFocus();
@@ -769,6 +773,7 @@ describe('EpisodeProgressMatrix', () => {
     expect(epCells[0]).toHaveFocus();
 
     fireEvent.blur(epCells[0]);
-    expect(screen.queryByText(/GrpA · 第 1 集（已入库）/)).not.toBeInTheDocument();
+    expect(liveRegion).toBeInTheDocument();
+    expect(liveRegion).toHaveTextContent('');
   });
 });
