@@ -25,6 +25,10 @@ export function useInert(inert: boolean): (node: HTMLElement | null) => void {
   }, [inert]);
 
   return useCallback((node: HTMLElement | null) => {
+    const prevNode = nodeRef.current;
+    if (prevNode && prevNode !== node) {
+      applyInert(prevNode, false);
+    }
     nodeRef.current = node;
     if (node) {
       applyInert(node, inertRef.current);

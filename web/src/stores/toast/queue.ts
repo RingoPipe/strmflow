@@ -28,8 +28,9 @@ export function resolvePersistent(type: ToastType, options?: NotifyOptions): boo
 }
 
 export function resolveDurationMs(type: ToastType, options?: NotifyOptions): number {
-  if (hasPositiveDuration(options)) {
-    return options!.durationMs!;
+  const override = options?.durationMs;
+  if (override !== undefined && Number.isFinite(override) && override > 0) {
+    return override;
   }
   return getDefaultDurationMs(type);
 }

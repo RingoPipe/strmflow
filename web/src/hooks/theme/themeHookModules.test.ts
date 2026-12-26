@@ -166,7 +166,60 @@ describe('useThemeSync and useThemeActions edge cases', () => {
 
     expect(result.current.mode).toBe('fixed');
     expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.darkTheme).toBe('carbon-dark');
     expect(result.current.systemDark).toBe(true);
+  });
+
+  it('ignores unrelated storage keys, updates theme meta tags, and cleans up legacy addListener matchMedia', () => {
+    const themeColorMeta = document.createElement('meta');
+    themeColorMeta.name = 'theme-color';
+    const colorSchemeMeta = document.createElement('meta');
+    colorSchemeMeta.name = 'color-scheme';
+    document.head.append(themeColorMeta, colorSchemeMeta);
+
+    const addListener = vi.fn();
+    const removeListener = vi.fn();
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener,
+        removeListener,
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    try {
+      const { result, unmount } = renderHook(() => useTheme());
+      expect(colorSchemeMeta.getAttribute('content')).toBe('light dark');
+      expect(addListener).toHaveBeenCalledTimes(1);
+
+      // Unrelated storage key must not alter current theme state
+      localStorage.setItem('strmflow_theme', 'carbon-dark');
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated_key' }));
+      });
+      expect(result.current.mode).toBe('system');
+      expect(result.current.theme).toBe('fog-light');
+
+      // Relevant storage key syncs preference and updates meta tags
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'strmflow_theme' }));
+      });
+      expect(result.current.mode).toBe('fixed');
+      expect(result.current.theme).toBe('carbon-dark');
+      expect(themeColorMeta.getAttribute('content')).toBe('#0f1013');
+      expect(colorSchemeMeta.getAttribute('content')).toBe('dark');
+
+      unmount();
+      expect(removeListener).toHaveBeenCalledTimes(1);
+    } finally {
+      themeColorMeta.remove();
+      colorSchemeMeta.remove();
+    }
   });
 
   it('keeps system mode clean when setMode("system") is called with no prior fixed theme', () => {

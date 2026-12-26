@@ -87,6 +87,7 @@ export function trackStartedJob(job: StartedJobInput): void {
 }
 
 export function setActiveJobsSnapshot(jobs: ActiveJob[]): string[] {
+  reqSeq += 1;
   return applyJobsSnapshot(jobs);
 }
 

@@ -215,4 +215,47 @@ describe('useAbortableRequest', () => {
     expect(onError).toHaveBeenCalledWith(realError);
     expect(result.current.loading).toBe(false);
   });
+
+  it('ignores non-abort errors from a superseded request while a newer retry is in flight', async () => {
+    const first = createDeferred<string>();
+    const second = createDeferred<string>();
+    const onError1 = vi.fn();
+    const onSuccess2 = vi.fn();
+    const onFinally1 = vi.fn();
+    const onFinally2 = vi.fn();
+
+    const { result } = renderHook(() => useAbortableRequest());
+
+    let p1!: Promise<string | undefined>;
+    let p2!: Promise<string | undefined>;
+
+    act(() => {
+      p1 = result.current.run(() => first.promise, {
+        onError: onError1,
+        onFinally: onFinally1,
+      });
+      p2 = result.current.run(() => second.promise, {
+        onSuccess: onSuccess2,
+        onFinally: onFinally2,
+      });
+    });
+
+    await act(async () => {
+      first.reject(new Error('stale 500'));
+      expect(await p1).toBeUndefined();
+    });
+
+    expect(onError1).not.toHaveBeenCalled();
+    expect(onFinally1).not.toHaveBeenCalled();
+    expect(result.current.loading).toBe(true);
+
+    await act(async () => {
+      second.resolve('recovered');
+      expect(await p2).toBe('recovered');
+    });
+
+    expect(onSuccess2).toHaveBeenCalledWith('recovered');
+    expect(onFinally2).toHaveBeenCalledTimes(1);
+    expect(result.current.loading).toBe(false);
+  });
 });

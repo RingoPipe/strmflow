@@ -9,6 +9,8 @@ import {
   clearCatalogAbort,
   getMediaCatalogState,
   isCurrentCatalogRequest,
+  isCurrentTasksRequest,
+  nextTasksRequestSeq,
   setMediaCatalogState,
   startCatalogRequest,
 } from './state';
@@ -31,8 +33,12 @@ export async function ensureMediaMigrationTasks(force = false): Promise<void> {
     }
     return;
   }
+  const seq = nextTasksRequestSeq();
   try {
     const list = await tasksApi.listTasks();
+    if (!isCurrentTasksRequest(seq)) {
+      return;
+    }
     const latest = getMediaCatalogState();
     const validIds = new Set(list.map((t) => t.id));
     const nextSrc =
@@ -58,6 +64,9 @@ export async function ensureMediaMigrationTasks(force = false): Promise<void> {
       await loadMediaCatalog(nextSrc, false);
     }
   } catch (err) {
+    if (!isCurrentTasksRequest(seq)) {
+      return;
+    }
     notify('error', err instanceof Error ? err.message : '加载同步任务失败');
   }
 }

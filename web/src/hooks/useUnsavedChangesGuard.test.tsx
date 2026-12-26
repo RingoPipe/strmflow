@@ -194,4 +194,28 @@ describe('useUnsavedChangesGuard', () => {
     window.dispatchEvent(ev3);
     expect(ev3.defaultPrevented).toBe(false);
   });
+
+  it('uses the remaining dirty panel options in confirmLeave after another dirty panel becomes clean', async () => {
+    render(
+      <ConfirmProvider>
+        <UnsavedChangesProvider>
+          <Harness initialDirtyA={true} initialDirtyB={true} optionsA={{ label: '系统设置' }} />
+        </UnsavedChangesProvider>
+      </ConfirmProvider>
+    );
+
+    // Clear panel A so only panel B ('通知管道') remains dirty
+    fireEvent.click(screen.getByText('toggle-a'));
+    expect(screen.getByTestId('dirty-flag')).toHaveTextContent('true');
+
+    fireEvent.click(screen.getByText('try-leave'));
+    expect(
+      await screen.findByText('通知管道中有未保存的修改。如果现在切换页面，这些修改将会丢失。')
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('放弃修改并离开'));
+    });
+    expect(screen.getByTestId('leave-result')).toHaveTextContent('allowed');
+  });
 });

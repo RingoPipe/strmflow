@@ -786,4 +786,50 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
     expect(result.current).toEqual([]);
     expect(getSseLogArrivalCount()).toBe(beforeCount);
   });
+
+  it('aborts in-flight backfill and detaches EventSource handlers on manual reconnectSse', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let resolveBackfill!: (resp: Response) => void;
+    fetchMock.mockImplementationOnce((_input, init) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => {
+        resolveBackfill = resolve;
+      });
+    });
+
+    act(() => {
+      syncSseConnection(true);
+      MockEventSource.instances[0].emitOpen();
+      reconnectSse();
+      MockEventSource.instances[1].emitOpen();
+    });
+
+    expect(MockEventSource.instances[0].onopen).toBeNull();
+    expect(MockEventSource.instances[0].onerror).toBeNull();
+    expect(MockEventSource.instances[0].onmessage).toBeNull();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Second manual reconnect aborts the in-flight backfill from the previous connection
+    act(() => {
+      reconnectSse();
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(MockEventSource.instances[1].onopen).toBeNull();
+    expect(MockEventSource.instances[1].onerror).toBeNull();
+    expect(MockEventSource.instances[1].onmessage).toBeNull();
+
+    await act(async () => {
+      resolveBackfill(
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+      await Promise.resolve();
+    });
+
+    act(() => {
+      syncSseConnection(false);
+    });
+  });
 });

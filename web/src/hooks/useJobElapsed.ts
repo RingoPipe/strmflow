@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ActiveJob } from '../types/common';
 import { computeJobElapsedSec } from '../utils/format';
 
@@ -8,9 +8,17 @@ export function useJobElapsed(
 ): number {
   const [tick, setTick] = useState(() => Date.now());
   const isPaused = job.state === 'paused';
+  const wasPausedRef = useRef(isPaused);
 
   useEffect(() => {
-    if (isPaused) return;
+    if (isPaused) {
+      wasPausedRef.current = true;
+      return;
+    }
+    if (wasPausedRef.current) {
+      wasPausedRef.current = false;
+      setTick(Date.now());
+    }
     const timer = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [isPaused]);

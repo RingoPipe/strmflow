@@ -96,15 +96,22 @@ describe('brandIconStore', () => {
     const darkFromDomHref = created?.href;
     expect(darkFromDomHref).not.toBe(lightHref);
 
-    // Reuses an existing svg icon link when #strmflow-favicon-svg is absent
+    // Reuses an existing svg icon link when #strmflow-favicon-svg is absent and keeps it connected
     document.head.innerHTML = '';
     const existingSvgLink = document.createElement('link');
     existingSvgLink.rel = 'icon';
     existingSvgLink.type = 'image/svg+xml';
-    document.head.appendChild(existingSvgLink);
+    const extraStaleIcon = document.createElement('link');
+    extraStaleIcon.rel = 'icon';
+    extraStaleIcon.href = '/other.ico';
+    document.head.append(existingSvgLink, extraStaleIcon);
 
     syncDocumentFavicon('monochrome-loop', false);
+    expect(existingSvgLink.id).toBe('strmflow-favicon-svg');
+    expect(existingSvgLink.isConnected).toBe(true);
     expect(existingSvgLink.href).toContain('data:image/svg+xml');
+    expect(extraStaleIcon.isConnected).toBe(false);
+    expect(document.querySelectorAll('link[rel="icon"]')).toHaveLength(1);
   });
 
   it('tolerates localStorage failures during setBrandIcon and resetBrandIconStoreForTest', () => {

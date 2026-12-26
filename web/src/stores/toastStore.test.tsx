@@ -404,4 +404,34 @@ describe('toastStore timer tracking and cleanup', () => {
       clearAllToasts();
     });
   });
+
+  it('creates a fresh error toast when an identical previous error toast is already closing and ignores pause/resume on persistent or unknown ids', () => {
+    render(<ToastViewport />);
+
+    let firstId = 0;
+    act(() => {
+      firstId = notify('error', '重复关闭测试');
+      pauseToast(firstId);
+      resumeToast(firstId);
+      pauseToast(99999);
+      resumeToast(99999);
+      dismissToast(firstId);
+    });
+
+    let secondId = 0;
+    act(() => {
+      secondId = notify('error', '重复关闭测试');
+    });
+    expect(secondId).not.toBe(firstId);
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_CLOSE_ANIMATION_MS);
+    });
+    expect(screen.getAllByText('重复关闭测试')).toHaveLength(1);
+    expect(getPendingToastTimerCount()).toBe(0);
+
+    act(() => {
+      clearAllToasts();
+    });
+  });
 });

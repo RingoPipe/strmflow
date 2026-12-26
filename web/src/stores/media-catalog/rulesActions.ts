@@ -28,8 +28,10 @@ export async function loadMediaMigrationRules(forceRefresh = false): Promise<voi
 export function setMediaMigrationRules(
   updater: (prev: MediaMigrationRule[]) => MediaMigrationRule[]
 ): void {
+  nextRulesRequestSeq();
   setMediaCatalogState((prev) => ({
     ...prev,
     rules: updater(prev.rules ?? []),
+    rulesLoading: false,
   }));
 }

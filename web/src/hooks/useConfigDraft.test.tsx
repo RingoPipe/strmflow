@@ -226,4 +226,81 @@ describe('useConfigDraft', () => {
     expect(onSync).toHaveBeenCalledTimes(1);
     expect(result.current.isDirty).toBe(false);
   });
+
+  it('skips post-save onSync after unmount and preserves force-sync across overlapping runSave calls', async () => {
+    const onSync = vi.fn();
+    let resolveUnmountSave!: () => void;
+    const { result: unmountResult, unmount } = renderHook(
+      ({ source }) => useConfigDraft(source, { onSync }),
+      { initialProps: { source: baseConfig } }
+    );
+
+    let unmountPromise!: Promise<void>;
+    act(() => {
+      unmountPromise = unmountResult.current.runSave(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveUnmountSave = resolve;
+          })
+      );
+    });
+    unmount();
+
+    await act(async () => {
+      resolveUnmountSave();
+      await unmountPromise;
+    });
+    expect(onSync).not.toHaveBeenCalled();
+
+    // Overlapping runSave calls keep force-sync active until the last save finishes
+    const onSyncOverlap = vi.fn();
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    const { result, rerender } = renderHook(
+      ({ source }) => useConfigDraft(source, { onSync: onSyncOverlap }),
+      { initialProps: { source: baseConfig } }
+    );
+
+    act(() => {
+      result.current.setDraft((prev) => ({
+        ...prev,
+        auth: { ...prev.auth, username: 'dirty-overlap' },
+      }));
+    });
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.runSave(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          })
+      );
+      p2 = result.current.runSave(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+    });
+
+    await act(async () => {
+      resolveFirst();
+      await p1;
+    });
+
+    const latestFromServer: SampleConfig = {
+      auth: { username: 'second-save-result', password: '' },
+      allowlist: ['127.0.0.1'],
+    };
+    rerender({ source: latestFromServer });
+    expect(result.current.draft).toEqual(latestFromServer);
+
+    await act(async () => {
+      resolveSecond();
+      await p2;
+    });
+    expect(result.current.isDirty).toBe(false);
+  });
 });

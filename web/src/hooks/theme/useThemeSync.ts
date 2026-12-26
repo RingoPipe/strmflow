@@ -73,11 +73,7 @@ export function useThemeSync({
       }
       const externalFixed = readStoredTheme();
       if (externalFixed !== null) {
-        const nextPref: ThemePreference = {
-          ...prefRef.current,
-          mode: 'fixed',
-          fixedTheme: externalFixed,
-        };
+        const nextPref = buildFixedThemePreference(prefRef.current, externalFixed);
         prefRef.current = nextPref;
         setPref(nextPref);
       }

@@ -179,4 +179,29 @@ describe('activeJobsStore', () => {
     await expect(pollActiveJobs({ onCompletedJobs })).resolves.toBeUndefined();
     expect(onCompletedJobs).not.toHaveBeenCalled();
   });
+
+  it('discards stale in-flight pollActiveJobs responses after setActiveJobsSnapshot updates state directly', async () => {
+    resetActiveJobsStore();
+
+    let resolveStalePoll!: (resp: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveStalePoll = resolve;
+        })
+    );
+
+    const onCompletedJobs = vi.fn();
+    const stalePoll = pollActiveJobs({ onCompletedJobs });
+
+    const fresherJob = makeJob({ id: 'job-fresh', target_name: 'Fresh Sync', processed: 9 });
+    setActiveJobsSnapshot([fresherJob]);
+
+    resolveStalePoll(jsonResponse([makeJob({ id: 'job-stale', target_name: 'Stale Sync' })]));
+    await stalePoll;
+
+    expect(isTrackedJobPending('job-fresh')).toBe(true);
+    expect(isTrackedJobPending('job-stale')).toBe(false);
+    expect(onCompletedJobs).not.toHaveBeenCalled();
+  });
 });

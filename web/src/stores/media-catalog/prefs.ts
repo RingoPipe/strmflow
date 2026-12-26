@@ -23,18 +23,20 @@ export function readStoredPrefs(): StoredPrefs {
     if (typeof window === 'undefined' || !window.localStorage) return {};
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const record = parsed as Record<string, unknown>;
     const prefs: StoredPrefs = {};
-    if (typeof parsed.srcTaskId === 'string') prefs.srcTaskId = parsed.srcTaskId;
-    if (typeof parsed.dstTaskId === 'string') prefs.dstTaskId = parsed.dstTaskId;
-    if (VALID_SUB_TABS.includes(parsed.subTab as MediaMigrationSubTab)) {
-      prefs.subTab = parsed.subTab as MediaMigrationSubTab;
+    if (typeof record.srcTaskId === 'string') prefs.srcTaskId = record.srcTaskId;
+    if (typeof record.dstTaskId === 'string') prefs.dstTaskId = record.dstTaskId;
+    if (VALID_SUB_TABS.includes(record.subTab as MediaMigrationSubTab)) {
+      prefs.subTab = record.subTab as MediaMigrationSubTab;
     }
-    if (VALID_FILTERS.includes(parsed.filter as MediaMigrationStatusFilter)) {
-      prefs.filter = parsed.filter as MediaMigrationStatusFilter;
+    if (VALID_FILTERS.includes(record.filter as MediaMigrationStatusFilter)) {
+      prefs.filter = record.filter as MediaMigrationStatusFilter;
     }
-    if (VALID_DENSITIES.includes(parsed.density as PosterWallDensity)) {
-      prefs.density = parsed.density as PosterWallDensity;
+    if (VALID_DENSITIES.includes(record.density as PosterWallDensity)) {
+      prefs.density = record.density as PosterWallDensity;
     }
     return prefs;
   } catch {

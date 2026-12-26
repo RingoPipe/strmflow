@@ -44,4 +44,31 @@ describe('sessionResetRegistry', () => {
       unregisterSucceeding();
     }
   });
+
+  it('snapshots registered handlers so self-unregistering during reset does not skip subsequent handlers', () => {
+    const order: string[] = [];
+    let unregisterSelf: () => void = () => {};
+    const selfUnregister = vi.fn(() => {
+      order.push('first');
+      unregisterSelf();
+    });
+    const second = vi.fn(() => {
+      order.push('second');
+    });
+
+    unregisterSelf = registerSessionResetHandler(selfUnregister);
+    const unregisterSecond = registerSessionResetHandler(second);
+
+    try {
+      runSessionResetHandlers();
+      expect(order).toEqual(['first', 'second']);
+
+      runSessionResetHandlers();
+      expect(selfUnregister).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(2);
+    } finally {
+      unregisterSelf();
+      unregisterSecond();
+    }
+  });
 });
