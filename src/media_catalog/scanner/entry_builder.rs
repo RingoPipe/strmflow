@@ -6,9 +6,12 @@ use super::classify::{
     has_explicit_tv_episode_tag, is_movie_library_path, is_video_name, scan_local_dir_fast,
 };
 use super::types::{RawScannedEntry, ScannedMediaEntry, ScannedSeasonBucket, ScannedVersionBucket};
+use crate::db::Database;
+use crate::engine::SyncCoordinator;
 use crate::models::{AppConfig, CloudNode};
+use crate::path_utils::{canonicalize_clean, path_strictly_within};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(in crate::media_catalog) struct EntryScanContext {
     pub task_id: String,
@@ -62,6 +65,9 @@ fn scan_entry_video_files(
     let mut has_explicit_tv_ep = false;
     let mut total_video_files = 0usize;
     let mut latest_modified_at = entry_node.modified_time;
+    let may_be_movie = season_dirs.by_num.is_empty();
+    let has_custom_templates = !ctx.cfg.moviepilot.tv_rename_format.trim().is_empty()
+        || !ctx.cfg.moviepilot.movie_rename_format.trim().is_empty();
 
     for (file_node, rel_under_entry) in subtree_files {
         if file_node.is_dir || file_node.trashed || !is_video_name(&file_node.name, &ctx.video_exts)
@@ -86,15 +92,7 @@ fn scan_entry_video_files(
             None
         };
         let full_rel_for_parse = format!("{}/{}", entry_node.name, norm_rel);
-        movie_versions.push(parse_movie_version(
-            &file_node.id,
-            &full_rel_for_parse,
-            &file_node.name,
-            file_node.size,
-            file_node.modified_time,
-            &ctx.cfg,
-        ));
-        if let Some(ep_file) = parse_video_episode_and_version(
+        let parsed_ep = parse_video_episode_and_version(
             &file_node.id,
             &full_rel_for_parse,
             &file_node.name,
@@ -102,7 +100,32 @@ fn scan_entry_video_files(
             file_node.size,
             file_node.modified_time,
             &ctx.cfg,
-        ) {
+        );
+        if may_be_movie {
+            let mv = match (&parsed_ep, has_custom_templates) {
+                (Some(ep), false) => ParsedEpisodeFile {
+                    file_id: ep.file_id.clone(),
+                    season: 1,
+                    episode: 1,
+                    release_group: ep.release_group.clone(),
+                    quality: ep.quality.clone(),
+                    language: ep.language.clone(),
+                    file_name: ep.file_name.clone(),
+                    file_size: ep.file_size,
+                    modified_time: ep.modified_time,
+                },
+                _ => parse_movie_version(
+                    &file_node.id,
+                    &full_rel_for_parse,
+                    &file_node.name,
+                    file_node.size,
+                    file_node.modified_time,
+                    &ctx.cfg,
+                ),
+            };
+            movie_versions.push(mv);
+        }
+        if let Some(ep_file) = parsed_ep {
             insert_episode_into_seasons(&mut seasons, &season_dirs.by_num, ep_file);
         }
     }
@@ -152,11 +175,36 @@ fn insert_episode_into_seasons(
         .episodes
         .entry(ep_file.episode)
         .and_modify(|prev| {
-            if ep_file.file_size > prev.file_size {
+            let prefer_new = ep_file.file_size > prev.file_size
+                || (ep_file.file_size == prev.file_size
+                    && (ep_file.modified_time > prev.modified_time
+                        || (ep_file.modified_time == prev.modified_time
+                            && ep_file.file_id < prev.file_id)));
+            if prefer_new {
                 *prev = ep_file.clone();
             }
         })
         .or_insert(ep_file);
+}
+
+fn resolve_confined_local_entry_dir(root: &Path, folder_name: &str) -> Option<PathBuf> {
+    let candidate = SyncCoordinator::join_rel(root, folder_name)
+        .ok()
+        .or_else(|| {
+            let sanitized = Database::sanitize_drive_segment(folder_name);
+            if sanitized != folder_name {
+                SyncCoordinator::join_rel(root, &sanitized).ok()
+            } else {
+                None
+            }
+        })?;
+    let canon_root = canonicalize_clean(root).ok()?;
+    let canon_dir = canonicalize_clean(&candidate).ok()?;
+    if canon_dir.is_dir() && path_strictly_within(&canon_dir, &canon_root) {
+        Some(canon_dir)
+    } else {
+        None
+    }
 }
 
 pub(in crate::media_catalog) fn build_scanned_media_entry(
@@ -170,8 +218,10 @@ pub(in crate::media_catalog) fn build_scanned_media_entry(
         return None;
     }
 
-    let local_dir = ctx.local_strm_root.join(&entry_node.name);
-    let (has_local_poster, nfo, has_movie_nfo, has_tvshow_nfo) = scan_local_dir_fast(&local_dir);
+    let (has_local_poster, nfo, has_movie_nfo, has_tvshow_nfo) =
+        resolve_confined_local_entry_dir(&ctx.local_strm_root, &entry_node.name)
+            .map(|local_dir| scan_local_dir_fast(&local_dir))
+            .unwrap_or((false, None, false, false));
     let (folder_title, folder_year, folder_tmdb) = extract_folder_identity(&entry_node.name);
 
     let title = nfo

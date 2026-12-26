@@ -17,17 +17,20 @@ pub(super) struct ParsedEpisodeFile {
     pub modified_time: i64,
 }
 
+pub(super) const MAX_PARSED_EPISODE_NUMBER: u32 = 5_000;
+
 fn re_season_dir() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:season\s*|s|第\s*)(\d{1,2})(?:\s*季)?$").expect("valid season regex")
+        Regex::new(r"(?i)^(?:season[\s._-]*|s|第\s*)(\d{1,2})(?:\s*季)?$")
+            .expect("valid season regex")
     })
 }
 
 fn re_folder_tmdb_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)[\{\[\(]\s*tmdb(?:id)?[-=:\s]*(\d+)\s*[\}\]\)]")
+        Regex::new(r"(?i)[\{\[\(（【]\s*tmdb(?:id)?[-=:\s]*(\d+)\s*[\}\])）】]")
             .expect("valid folder tmdb tag regex")
     })
 }
@@ -119,7 +122,9 @@ pub(super) fn parse_video_episode_and_version(
         .and_then(|s| s.to_str())
         .unwrap_or(file_name);
     let (_title, parsed_season, parsed_ep, _tail) = parse_episode_parts(stem);
-    let ep_num = parsed_ep.filter(|&e| e > 0)? as u32;
+    let ep_num = parsed_ep
+        .and_then(|e| u32::try_from(e).ok())
+        .filter(|&e| e > 0 && e <= MAX_PARSED_EPISODE_NUMBER)?;
     let season = parsed_season.or(folder_season).unwrap_or(1);
     let (release_group, quality, language) = extract_media_spec_fields(rel_path, "tv", cfg);
 

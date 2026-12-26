@@ -10,13 +10,30 @@ use crate::media_catalog::version_merge::detect_mergeable_clusters;
 use chrono::Utc;
 use std::collections::BTreeMap;
 
+const MAX_SEASON_EPISODE_CELLS: u32 = 5_000;
+
 pub(crate) fn today_ymd() -> String {
     Utc::now().format("%Y-%m-%d").to_string()
 }
 
+fn is_valid_ymd_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 10
+        && b[0].is_ascii_digit()
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[3].is_ascii_digit()
+        && b[4] == b'-'
+        && b[5].is_ascii_digit()
+        && b[6].is_ascii_digit()
+        && b[7] == b'-'
+        && b[8].is_ascii_digit()
+        && b[9].is_ascii_digit()
+}
+
 fn is_aired_on_or_before(air_date: &str, today: &str) -> bool {
     let trimmed = air_date.trim();
-    if trimmed.len() < 10 {
+    if !is_valid_ymd_prefix(trimmed) {
         return false;
     }
     &trimmed[..10] <= today
@@ -166,8 +183,12 @@ pub(crate) fn build_season_detail(
     }
 
     let ep_map_max = ep_info_map.keys().copied().max().unwrap_or(0);
-    let official_count = ep_map_max.max(fallback_expected_count);
-    let expected_episodes = official_count.max(local_max_ep);
+    let official_count = ep_map_max
+        .max(fallback_expected_count)
+        .min(MAX_SEASON_EPISODE_CELLS);
+    let expected_episodes = official_count
+        .max(local_max_ep)
+        .min(MAX_SEASON_EPISODE_CELLS);
 
     let (aired_episodes, latest_air_date, season_ended) = compute_season_airing_summary(
         &ep_info_map,

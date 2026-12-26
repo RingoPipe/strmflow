@@ -34,6 +34,11 @@ pub async fn merge_version_filenames(
     let mut seen_ids = HashSet::new();
 
     for fid in &req.file_ids {
+        if coord.is_shutting_down() {
+            out.errors
+                .push("服务正在关闭，已中止剩余重命名项".to_string());
+            break;
+        }
         let id = fid.trim();
         if id.is_empty() || !seen_ids.insert(id.to_string()) {
             continue;
@@ -55,6 +60,10 @@ pub async fn merge_version_filenames(
             out.skipped += 1;
             continue;
         };
+        if node.drive_id != drive.drive_id || node.is_dir || node.trashed {
+            out.skipped += 1;
+            continue;
+        }
         let Some(new_name) =
             replace_release_group_in_filename(&node.name, &req.source_release_groups, target)
         else {

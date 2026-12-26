@@ -44,11 +44,12 @@ pub(in crate::media_catalog) fn detect_mergeable_clusters(
             continue;
         }
         let mut seen_eps: HashSet<u32> = HashSet::new();
+        let mut seen_file_ids: HashSet<&str> = HashSet::new();
         let mut overlap = 0usize;
         let mut member_file_ids = Vec::new();
         for m in &members {
             for fid in &m.file_ids {
-                if !fid.is_empty() && !member_file_ids.contains(fid) {
+                if !fid.is_empty() && seen_file_ids.insert(fid.as_str()) {
                     member_file_ids.push(fid.clone());
                 }
             }

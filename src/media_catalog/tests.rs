@@ -6,7 +6,7 @@ use super::grouping::{
 };
 use super::migrate::{
     apply_transfer_result, copy_season_shared_metadata_non_destructive,
-    copy_show_root_metadata_non_destructive,
+    copy_show_root_metadata_non_destructive, join_confined_child,
 };
 use super::parser::{
     build_version_key, extract_folder_identity, extract_season_from_folder_name,
@@ -2867,4 +2867,217 @@ fn test_connector_cluster_policy_all_four_modes() {
     r_strict.connector_cluster_policy = MediaMigrationConnectorClusterPolicy::Strict;
     let c_strict = evaluate_entry_against_rule(&detail, &r_strict, 1_700_000_100);
     assert!(c_strict.is_empty());
+}
+
+#[test]
+fn test_hardening_cjk_air_dates_and_episode_matrix_caps() {
+    let bucket = ScannedSeasonBucket {
+        season_number: 1,
+        folder_id: "sf-cjk".to_string(),
+        folder_name: "Season 1".to_string(),
+        versions: BTreeMap::new(),
+    };
+    let official = vec![
+        TmdbEpisodeInfo {
+            episode_number: 1,
+            name: "CJK Date".to_string(),
+            air_date: "2026年01月01日".to_string(),
+        },
+        TmdbEpisodeInfo {
+            episode_number: 2,
+            name: "Malformed".to_string(),
+            air_date: "---unknown---".to_string(),
+        },
+        TmdbEpisodeInfo {
+            episode_number: 3,
+            name: "Valid Aired".to_string(),
+            air_date: "2026-01-05".to_string(),
+        },
+    ];
+    let season = build_season_detail(&bucket, Some(&official), 3, false, "2026-01-20");
+    assert_eq!(season.expected_episodes, 3);
+    assert_eq!(season.aired_episodes, 1);
+    assert!(!season.season_ended);
+
+    // Pathological fallback_expected_count must be capped to prevent OOM allocations.
+    let capped = build_season_detail(&bucket, None, u32::MAX, false, "2026-01-20");
+    assert_eq!(capped.expected_episodes, 5_000);
+}
+
+#[test]
+fn test_hardening_parser_cjk_tags_separators_and_episode_cap() {
+    assert_eq!(extract_season_from_folder_name("Season_02"), Some(2));
+    assert_eq!(extract_season_from_folder_name("Season.03"), Some(3));
+    assert_eq!(extract_season_from_folder_name("Season-4"), Some(4));
+    assert_eq!(extract_season_from_folder_name("第05季"), Some(5));
+
+    let (title, year, tmdb) = extract_folder_identity("葬送的芙莉莲 （2023）【tmdb-209867】");
+    assert_eq!(title, "葬送的芙莉莲");
+    assert_eq!(year, Some(2023));
+    assert_eq!(tmdb, Some(209867));
+
+    let (empty_title, empty_year, empty_tmdb) = extract_folder_identity("   ");
+    assert!(empty_title.is_empty());
+    assert_eq!(empty_year, None);
+    assert_eq!(empty_tmdb, None);
+
+    let cfg = AppConfig::default();
+    assert!(parse_video_episode_and_version(
+        "huge-ep",
+        "Show/Show - S01E999999.mkv",
+        "Show - S01E999999.mkv",
+        Some(1),
+        1024,
+        1_700_000_000,
+        &cfg,
+    )
+    .is_none());
+}
+
+#[test]
+fn test_hardening_cjk_cloud_path_and_filename_validation() {
+    let drive = make_drive("drv-cjk", "Media");
+    let task = SyncTask {
+        id: "t-cjk".to_string(),
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/a".to_string(),
+        strm_output_dir: "/tmp/strm_cjk".to_string(),
+        ..Default::default()
+    };
+    // Prefix length 3 ("/a/") falls inside multi-byte UTF-8 char in "/动画/剧集.mkv" and must not panic.
+    assert!(resolve_local_dir_for_cloud_file(&drive, &task, "/动画/剧集.mkv").is_none());
+
+    // Path separators in input filename must be rejected by replace_release_group_in_filename.
+    assert!(replace_release_group_in_filename(
+        "../Show [GroupA] S01E01.mkv",
+        &["GroupA".to_string()],
+        "GroupB",
+    )
+    .is_none());
+}
+
+#[test]
+fn test_hardening_confined_paths_symlinks_and_deterministic_duplicates() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("strm_root");
+    std::fs::create_dir_all(&root).unwrap();
+
+    // Traversal segments must be rejected by join_confined_child.
+    assert!(join_confined_child(&root, "..").is_none());
+    assert!(join_confined_child(&root, "../outside").is_none());
+    assert!(join_confined_child(&root, ".").is_none());
+    assert!(join_confined_child(&root, "Season 1").is_some());
+
+    // Traversal folder names in build_scanned_media_entry must not read outside local_strm_root.
+    std::fs::write(
+        tmp.path().join("tvshow.nfo"),
+        "<tvshow><title>LEAKED</title></tvshow>",
+    )
+    .unwrap();
+    let ctx = EntryScanContext {
+        task_id: "t1".to_string(),
+        drive_id: "drv1".to_string(),
+        root_cloud_path: "/TV".to_string(),
+        local_strm_root: root.clone(),
+        video_exts: task_video_exts(&SyncTask {
+            strm_exts: ".mkv".to_string(),
+            ..Default::default()
+        }),
+        cfg: AppConfig::default(),
+    };
+    let traversal_show = make_cloud_node("show-bad", "root", "..", true);
+    let ep_a = CloudNode {
+        id: "fid-b".to_string(),
+        size: 1000,
+        modified_time: 100,
+        ..make_cloud_node("fid-b", "show-bad", "Show S01E01 [GroupA].mkv", false)
+    };
+    let ep_b = CloudNode {
+        id: "fid-a".to_string(),
+        size: 1000,
+        modified_time: 100,
+        ..make_cloud_node("fid-a", "show-bad", "Show S01E01 [GroupA].mkv", false)
+    };
+    let built = build_scanned_media_entry(
+        &ctx,
+        (
+            traversal_show,
+            Vec::new(),
+            vec![
+                (ep_a, "Show S01E01 [GroupA].mkv".to_string()),
+                (ep_b, "Show S01E01 [GroupA].mkv".to_string()),
+            ],
+        ),
+    )
+    .expect("entry builds without reading escaped nfo");
+    assert_ne!(built.title, "LEAKED");
+    // Equal size and mtime tie-break deterministically selects lexicographically smaller file_id.
+    let s1 = built.seasons.get(&1).expect("season 1");
+    let v = s1.versions.values().next().expect("version");
+    assert_eq!(v.episodes.get(&1).expect("ep 1").file_id, "fid-a");
+
+    // Local STRM rename rejects traversal names and rewrites atomically.
+    let strm_dir = root.join("RenameShow");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::write(
+        strm_dir.join("Show [A] S01E01.strm"),
+        "http://example/Show [A] S01E01.mkv",
+    )
+    .unwrap();
+    assert_eq!(
+        rename_local_strm_and_paired_meta(&strm_dir, "../escape.mkv", "Show [B] S01E01.mkv"),
+        (0, 0)
+    );
+    let (renamed_strms, _) =
+        rename_local_strm_and_paired_meta(&strm_dir, "Show [A] S01E01.mkv", "Show [B] S01E01.mkv");
+    assert_eq!(renamed_strms, 1);
+    assert!(!strm_dir.join("Show [A] S01E01.strm").exists());
+    assert_eq!(
+        std::fs::read_to_string(strm_dir.join("Show [B] S01E01.strm")).unwrap(),
+        "http://example/Show [B] S01E01.mkv"
+    );
+
+    #[cfg(unix)]
+    {
+        // Symlinked poster must not shadow a valid non-symlink poster in the same directory.
+        let outside_img = tmp.path().join("outside_secret.jpg");
+        std::fs::write(&outside_img, b"secret").unwrap();
+        let mixed_dir = root.join("MixedPoster");
+        std::fs::create_dir_all(&mixed_dir).unwrap();
+        std::os::unix::fs::symlink(&outside_img, mixed_dir.join("poster.jpg")).unwrap();
+        std::fs::write(mixed_dir.join("folder.jpg"), b"safe-folder").unwrap();
+        let (bytes, mime) =
+            read_confined_poster_under_roots(std::slice::from_ref(&root), "MixedPoster")
+                .expect("falls back to safe folder.jpg");
+        assert_eq!(bytes, b"safe-folder");
+        assert_eq!(mime, "image/jpeg");
+
+        // Symlinked tvshow.nfo must be ignored by scan_local_dir_fast.
+        let sym_nfo_dir = root.join("SymNfo");
+        std::fs::create_dir_all(&sym_nfo_dir).unwrap();
+        std::os::unix::fs::symlink(
+            tmp.path().join("tvshow.nfo"),
+            sym_nfo_dir.join("tvshow.nfo"),
+        )
+        .unwrap();
+        let (_, nfo, _, has_tvshow) = scan_local_dir_fast(&sym_nfo_dir);
+        assert!(nfo.is_none());
+        assert!(!has_tvshow);
+
+        // Symlinked source/destination metadata files must not be copied or overwritten.
+        let meta_src = tmp.path().join("meta_src");
+        let meta_dst = tmp.path().join("meta_dst");
+        std::fs::create_dir_all(&meta_src).unwrap();
+        std::fs::create_dir_all(&meta_dst).unwrap();
+        std::os::unix::fs::symlink(&outside_img, meta_src.join("poster.jpg")).unwrap();
+        std::fs::write(meta_src.join("tvshow.nfo"), "<tvshow/>").unwrap();
+        std::os::unix::fs::symlink(&outside_img, meta_dst.join("tvshow.nfo")).unwrap();
+        let copied = copy_show_root_metadata_non_destructive(
+            &meta_src,
+            &meta_dst,
+            LocalMoveConflictPolicy::Overwrite,
+        );
+        assert_eq!(copied, 0);
+        assert_eq!(std::fs::read(&outside_img).unwrap(), b"secret");
+    }
 }

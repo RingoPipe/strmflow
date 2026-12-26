@@ -4,6 +4,8 @@ mod transfer;
 mod version;
 
 #[cfg(test)]
+pub(super) use context::join_confined_child;
+#[cfg(test)]
 pub(super) use metadata::{
     copy_season_shared_metadata_non_destructive, copy_show_root_metadata_non_destructive,
 };
@@ -65,6 +67,11 @@ pub async fn execute_catalog_migration(
 
     let mut out = MediaCatalogMigrateResp::default();
     for item in &req.items {
+        if coord.is_shutting_down() {
+            out.errors
+                .push("服务正在关闭，已中止剩余迁移项".to_string());
+            break;
+        }
         let fid = item.folder_id.trim();
         if fid.is_empty() {
             continue;
@@ -80,6 +87,11 @@ pub async fn execute_catalog_migration(
             out.errors.push(format!("源目录节点不存在: {}", fid));
             continue;
         };
+        if show_node.drive_id != ctx.src_drive.drive_id || !show_node.is_dir || show_node.trashed {
+            out.errors
+                .push(format!("源目录节点不属于当前源任务或不可用: {}", fid));
+            continue;
+        }
 
         match item.granularity {
             MediaMigrationGranularity::Series => {

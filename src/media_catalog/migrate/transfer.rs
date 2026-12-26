@@ -1,5 +1,5 @@
 use super::super::types::{MediaCatalogMigrateItemReq, MediaCatalogMigrateResp};
-use super::context::{ensure_cloud_child_folder, MigrationContext};
+use super::context::{ensure_cloud_child_folder, join_confined_child, MigrationContext};
 use super::metadata::copy_show_root_metadata_non_destructive;
 use crate::engine::media_migrate::FmMoveMigrationSummary;
 use crate::filemanager::{transfer_items_with_migration, FmOpResult, FmTransferReq};
@@ -105,19 +105,22 @@ pub(super) async fn migrate_season_item(
         Ok((op_res, migration_summary)) => {
             let succeeded = apply_transfer_result(out, op_res, migration_summary);
             if succeeded > 0 && ctx.req.shared_meta_mode == SharedMetaSyncMode::Copy {
-                let src_show_local = ctx.src_local_root.join(&show_node.name);
-                let dst_show_local = ctx.base_dst_local_dir.join(&show_node.name);
-                let policy = ctx.policy;
-                let copied = tokio::task::spawn_blocking(move || {
-                    copy_show_root_metadata_non_destructive(
-                        &src_show_local,
-                        &dst_show_local,
-                        policy,
-                    )
-                })
-                .await
-                .unwrap_or(0);
-                out.moved_meta_files += copied;
+                if let (Some(src_show_local), Some(dst_show_local)) = (
+                    join_confined_child(&ctx.src_local_root, &show_node.name),
+                    join_confined_child(&ctx.base_dst_local_dir, &show_node.name),
+                ) {
+                    let policy = ctx.policy;
+                    let copied = tokio::task::spawn_blocking(move || {
+                        copy_show_root_metadata_non_destructive(
+                            &src_show_local,
+                            &dst_show_local,
+                            policy,
+                        )
+                    })
+                    .await
+                    .unwrap_or(0);
+                    out.moved_meta_files += copied;
+                }
             }
         }
         Err(err) => out
