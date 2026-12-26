@@ -11,7 +11,7 @@ mod watch;
 #[allow(clippy::too_many_lines)]
 mod tests;
 
-use crate::models::GoogleAccount;
+use crate::models::{CloudProviderType, GoogleAccount};
 
 #[derive(Debug, Clone)]
 pub struct DriveMetadataUpsert {
@@ -22,6 +22,8 @@ pub struct DriveMetadataUpsert {
     pub drive_name: String,
     pub remark: String,
     pub is_team_drive: bool,
+    pub provider_type: CloudProviderType,
+    pub provider_config_json: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -34,6 +36,8 @@ pub struct DriveSettingsUpdate {
     pub pull_stream_cap: Option<usize>,
     pub drive_name: Option<String>,
     pub remark: String,
+    pub provider_type: Option<CloudProviderType>,
+    pub provider_config_json: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

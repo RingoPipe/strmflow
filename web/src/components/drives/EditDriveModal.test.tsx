@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountPool, GoogleAccount } from '../../types/accounts';
-import type { DriveRecord } from '../../types/drives';
+import { parseOpenListConfig, type DriveRecord } from '../../types/drives';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
@@ -13,6 +13,8 @@ import { EditDriveModal } from './EditDriveModal';
 function makeEditState(drive: DriveRecord): NonNullable<DriveTreeController['editDrive']> {
   return {
     original: drive,
+    provider_type: drive.provider_type === 'open_list' ? 'open_list' : 'google_drive',
+    openlist_config: parseOpenListConfig(drive.provider_config_json),
     account_id: drive.account_id,
     watch_account_id: drive.watch_account_id || '',
     pool_id: drive.pool_id || '',

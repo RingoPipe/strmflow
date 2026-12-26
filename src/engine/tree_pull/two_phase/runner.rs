@@ -43,13 +43,17 @@ pub(in crate::engine::tree_pull) async fn pull_drive_full_tree_two_phase_with_co
 
     let (drive, acc) = load_drive_and_account(coord, drive_id).await?;
     let initial_db_token = drive.start_page_token.clone();
+    let supports_incremental_cursor = drive
+        .provider_type
+        .capabilities()
+        .supports_incremental_cursor;
 
     let t0 = Instant::now();
     let Some((token_before, nodes, job_id, _owned_guard)) =
         fetch::fetch_drive_tree_pages_controlled(
             coord,
             &drive,
-            &acc,
+            acc.as_ref(),
             existing_job_id,
             continue_calibrate,
             parent_ctrl,
@@ -60,6 +64,58 @@ pub(in crate::engine::tree_pull) async fn pull_drive_full_tree_two_phase_with_co
     };
 
     let lock = coord.lock_for_drive(drive_id);
+
+    if !supports_incremental_cursor {
+        let job_ctrl = coord.get_job_control(&job_id);
+        let active_ctrl = job_ctrl.as_deref().or(parent_ctrl);
+        if active_ctrl.is_some_and(|c| c.is_cancelled()) {
+            log_tree_pull_cancelled(coord, &drive.drive_name);
+            return Ok(None);
+        }
+        let _guard = lock_mutex_cancellable(&lock, active_ctrl).await?;
+        if active_ctrl.is_some_and(|c| c.is_cancelled()) {
+            log_tree_pull_cancelled(coord, &drive.drive_name);
+            return Ok(None);
+        }
+        let latest_drive = coord
+            .db
+            .get_drive(drive_id)
+            .await?
+            .ok_or_else(|| anyhow!("全量拉取期间网盘 '{}' 已被删除", drive_id))?;
+        let node_count = nodes.len();
+        let progress_msg = format!("正在写入 SQLite ({} 节点)...", node_count);
+        replace_drive_tree_and_checkpoint(
+            coord,
+            &job_id,
+            progress_msg,
+            latest_drive.clone(),
+            nodes,
+        )
+        .await?;
+        let updated_drive = coord.db.get_drive(drive_id).await?.unwrap_or(latest_drive);
+        coord.emit_log(
+            "INFO",
+            "TreeSync",
+            format!(
+                "网盘 '{}' 目录树拉取完成，共 {} 条节点（耗时 {:.1}s）",
+                updated_drive.drive_name,
+                node_count,
+                t0.elapsed().as_secs_f64()
+            ),
+        );
+        return Ok(Some(TreeRebuildOutcome {
+            drive: updated_drive,
+            token_before: String::new(),
+            window_change_count: 0,
+            needs_reconcile: false,
+            rclone_hints: Vec::new(),
+            changed_paths: Vec::new(),
+            has_unresolved_delete: false,
+            pending_window_token: None,
+            deferred_window_changes: Vec::new(),
+        }));
+    }
+
     const MAX_WINDOW_ATTEMPTS: usize = 3;
     for attempt in 0..MAX_WINDOW_ATTEMPTS {
         let job_ctrl = coord.get_job_control(&job_id);

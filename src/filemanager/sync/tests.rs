@@ -148,6 +148,8 @@ async fn test_fm_sync_selected_dry_run_and_meta_conflict_policy() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 3,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();
@@ -388,6 +390,8 @@ async fn test_fm_sync_and_transfer_items_contain_traversal_drive_nodes() {
         total_nodes: 3,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 
@@ -564,6 +568,8 @@ async fn test_compare_cloud_vs_local_strm_preserves_allowed_roots_and_data_dir_g
         total_nodes: 2,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -679,6 +685,8 @@ fn test_resolve_sync_task_and_paths_selects_matching_mapping_and_applies_overrid
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let cfg = AppConfig::default();
     let mut task = build_adhoc_sync_task(&drive, &cfg, "/strm_root");
@@ -781,6 +789,8 @@ fn test_resolve_sync_task_and_paths_adhoc_requires_output_dir() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let cfg = AppConfig::default();
     let mut req = FmSyncSelectedReq {
@@ -1070,6 +1080,8 @@ async fn test_fm_sync_readonly_primary_with_writable_pool_uploads_metadata() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -1258,6 +1270,8 @@ async fn test_fm_sync_truly_readonly_drive_skips_metadata_uploads() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -1361,6 +1375,8 @@ async fn test_plan_strm_and_metadata_ops_respects_has_writable_account() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 1,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let mut base_task = build_adhoc_sync_task(&drive, &cfg, &out_dir.to_string_lossy());
     base_task.conflict_policy = MetaConflictPolicy::LocalUpload;
@@ -1466,6 +1482,8 @@ async fn test_fm_sync_selected_waits_for_strm_dir_lock_and_locks_canonical_root(
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -1589,6 +1607,8 @@ async fn test_fm_sync_selected_dry_run_bypasses_strm_dir_lock() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -1706,6 +1726,8 @@ async fn test_fm_sync_selected_untokenized_meta_upload_refreshes_drive_node_coun
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -1827,6 +1849,8 @@ async fn test_fm_sync_selected_releases_locks_before_tokenized_reconcile() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

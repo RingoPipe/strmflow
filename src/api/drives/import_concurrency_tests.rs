@@ -381,6 +381,8 @@ async fn test_import_sqlite_tree_rejects_non_empty_wal_sidecar_and_preserves_tar
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     state.coord.db.upsert_drive(&existing_drive).await.unwrap();
 
@@ -641,6 +643,8 @@ async fn test_delete_drive_endpoint_stops_watch_channel_and_tolerates_remote_fai
         pull_concurrency: 0,
         pull_calibrated_at: None,
         pull_stream_cap: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     state
         .coord

@@ -69,6 +69,8 @@ async fn test_cloud_write_paths_enforce_read_only_lock_and_writable_pool() {
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let rw_drive = DriveRecord {
         drive_id: "drv-rw".into(),

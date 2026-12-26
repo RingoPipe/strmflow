@@ -18,7 +18,7 @@ pub(super) fn log_tree_pull_cancelled(coord: &SyncCoordinator, drive_name: &str)
 pub(super) async fn load_drive_and_account(
     coord: &SyncCoordinator,
     drive_id: &str,
-) -> Result<(DriveRecord, GoogleAccount)> {
+) -> Result<(DriveRecord, Option<GoogleAccount>)> {
     let drive_id_owned = drive_id.to_string();
     coord
         .db
@@ -26,10 +26,14 @@ pub(super) async fn load_drive_and_account(
             let drive = db
                 .get_drive(&drive_id_owned)?
                 .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id_owned))?;
-            let acc = db
-                .get_account(&drive.account_id)?
-                .ok_or_else(|| anyhow!("Google 账号 '{}' 不存在", drive.account_id))?;
-            Ok((drive, acc))
+            if drive.provider_type == CloudProviderType::GoogleDrive {
+                let acc = db
+                    .get_account(&drive.account_id)?
+                    .ok_or_else(|| anyhow!("Google 账号 '{}' 不存在", drive.account_id))?;
+                Ok((drive, Some(acc)))
+            } else {
+                Ok((drive, None))
+            }
         })
         .await
 }

@@ -1,4 +1,5 @@
 import { Loader2 } from 'lucide-react';
+import { isOpenListDrive } from '../../../types/drives';
 import { MetaTag, StatusDotLabel } from '../../ui/PrecisionPrimitives';
 import { tableTdCls } from '../../ui/styles';
 import { DriveAccountCell } from './DriveAccountCell';
@@ -28,7 +29,7 @@ export function DriveMobileCard({
             <span className="font-semibold text-sm text-ink-primary break-words">
               {drive.drive_name}
             </span>
-            <MetaTag>{getDriveTypeLabel(drive.is_team_drive)}</MetaTag>
+            <MetaTag>{getDriveTypeLabel(drive.is_team_drive, drive.provider_type)}</MetaTag>
             {isBusy && (
               <MetaTag className="text-ink-success">
                 <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
@@ -61,14 +62,16 @@ export function DriveMobileCard({
         <StatusDotLabel
           tone={hasWatch ? 'good' : 'neutral'}
           pulse={hasWatch}
-          label={getWatchStatusLabel(hasWatch)}
+          label={isOpenListDrive(drive) ? 'OpenList 轮询/手动' : getWatchStatusLabel(hasWatch)}
         />
         <span className="font-mono tabular-nums text-ink-primary">
           {drive.total_nodes.toLocaleString()} 节点
         </span>
-        <span className="font-mono text-[11px] text-ink-muted">
-          游标 {formatCursorToken(drive.start_page_token)}
-        </span>
+        {!isOpenListDrive(drive) && (
+          <span className="font-mono text-[11px] text-ink-muted">
+            游标 {formatCursorToken(drive.start_page_token)}
+          </span>
+        )}
         {carrierMeta.accountName && (
           <span className="text-ink-muted truncate max-w-full">{carrierMeta.accountName}</span>
         )}
@@ -115,7 +118,7 @@ export function DriveListRow({
       <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
         <div className="flex items-center gap-2">
           <span className="font-semibold text-ink-primary">{drive.drive_name}</span>
-          <MetaTag>{getDriveTypeLabel(drive.is_team_drive)}</MetaTag>
+          <MetaTag>{getDriveTypeLabel(drive.is_team_drive, drive.provider_type)}</MetaTag>
           {isBusy && (
             <MetaTag className="text-ink-success">
               <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
@@ -138,11 +141,13 @@ export function DriveListRow({
           <StatusDotLabel
             tone={hasWatch ? 'good' : 'neutral'}
             pulse={hasWatch}
-            label={getWatchStatusLabel(hasWatch)}
+            label={isOpenListDrive(drive) ? 'OpenList 轮询/手动' : getWatchStatusLabel(hasWatch)}
           />
-          <span className="font-mono text-[11px] text-ink-muted">
-            {formatCursorToken(drive.start_page_token)}
-          </span>
+          {!isOpenListDrive(drive) && (
+            <span className="font-mono text-[11px] text-ink-muted">
+              {formatCursorToken(drive.start_page_token)}
+            </span>
+          )}
         </div>
       </td>
       <td className={`${tableTdCls} border-b-0 text-xs text-ink-muted`}>

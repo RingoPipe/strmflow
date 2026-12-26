@@ -42,6 +42,12 @@ pub(in crate::api::drives) async fn register_drive_watch(
         .await
         .map_err(internal_err)?;
     let mut drive = drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
+    if !drive.provider_type.capabilities().supports_push_watch {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "当前网盘来源不支持 Google Push 实时通道",
+        ));
+    }
     let acc = acc_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Webhook 通知账号不存在"))?;
 
     if drive.start_page_token.trim().is_empty() || drive.total_nodes <= 0 {

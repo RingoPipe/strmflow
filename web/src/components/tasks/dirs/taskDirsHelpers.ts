@@ -1,3 +1,4 @@
+import { isOpenListDrive, parseOpenListConfig, type DriveRecord } from '../../../types/drives';
 import type { SyncTask, TaskFolderMapping } from '../../../types/tasks';
 
 export function createEmptyFolderMapping(): TaskFolderMapping {
@@ -27,14 +28,28 @@ export function updateLocalMountRoot(editing: SyncTask, nextRoot: string): SyncT
   };
 }
 
-export function switchTaskDrive(editing: SyncTask, driveId: string): SyncTask {
-  return {
+export function switchTaskDrive(
+  editing: SyncTask,
+  driveId: string,
+  selectedDrive?: DriveRecord
+): SyncTask {
+  const base: SyncTask = {
     ...editing,
     drive_id: driveId,
     folder_mappings: [],
     cloud_monitor_path: '/',
     cloud_monitor_folder_id: '',
   };
+  if (selectedDrive && isOpenListDrive(selectedDrive)) {
+    const cfg = parseOpenListConfig(selectedDrive.provider_config_json);
+    return {
+      ...base,
+      strm_mode: 'cloud',
+      cloud_link_type: 'alist',
+      cloud_base_url: editing.cloud_base_url.trim() ? editing.cloud_base_url : cfg.host,
+    };
+  }
+  return base;
 }
 
 export function updateFolderMappingAt(

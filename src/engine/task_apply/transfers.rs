@@ -76,11 +76,20 @@ async fn stage_pending_meta_downloads(
     }
 
     if cached_read_pool.is_none() {
-        *cached_read_pool = Some(
-            coord
-                .resolve_drive_read_pool_cached(ctx.drive, ctx.acc)
-                .await,
-        );
+        *cached_read_pool = if ctx.drive.is_openlist() {
+            Some(ResolvedReadPool {
+                accounts: Arc::new(Vec::new()),
+                pool_key: String::new(),
+                strategy: PoolScheduleStrategy::RoundRobin,
+                cooldown_base_secs: 60,
+            })
+        } else {
+            Some(
+                coord
+                    .resolve_drive_read_pool_cached(ctx.drive, ctx.acc)
+                    .await,
+            )
+        };
     }
     let read_pool = cached_read_pool.as_ref().expect("cached read pool");
     let stage_parent = PathBuf::from(&ctx.task.strm_output_dir);

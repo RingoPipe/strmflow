@@ -1,3 +1,28 @@
+export type CloudProviderType = 'google_drive' | 'open_list';
+
+export interface OpenListSourceConfig {
+  host: string;
+  token: string;
+  root_path: string;
+  password: string;
+  qps_limit: number;
+  jitter_min_ms: number;
+  jitter_max_ms: number;
+  per_page: number;
+  max_depth: number;
+  force_refresh: boolean;
+  prune_unchanged_dirs: boolean;
+}
+
+export interface SourceTestResult {
+  ok: boolean;
+  provider_type: CloudProviderType;
+  version: string;
+  root_path: string;
+  sample_entries: number;
+  message: string;
+}
+
 export interface DriveRecord {
   drive_id: string;
   account_id: string;
@@ -17,6 +42,70 @@ export interface DriveRecord {
   total_nodes: number;
   last_full_sync_at: string | null;
   last_inc_sync_at: string | null;
+  provider_type?: CloudProviderType;
+  provider_config_json?: string;
+}
+
+export function isOpenListDrive(drive?: Pick<DriveRecord, 'provider_type'> | null): boolean {
+  return drive?.provider_type === 'open_list';
+}
+
+export function createDefaultOpenListConfig(): OpenListSourceConfig {
+  return {
+    host: '',
+    token: '',
+    root_path: '/',
+    password: '',
+    qps_limit: 5,
+    jitter_min_ms: 0,
+    jitter_max_ms: 0,
+    per_page: 200,
+    max_depth: 12,
+    force_refresh: false,
+    prune_unchanged_dirs: true,
+  };
+}
+
+export function parseOpenListConfig(raw?: string | null): OpenListSourceConfig {
+  const defaults = createDefaultOpenListConfig();
+  if (!raw || !raw.trim()) return defaults;
+  try {
+    const parsed = JSON.parse(raw) as Partial<OpenListSourceConfig>;
+    return {
+      host: typeof parsed.host === 'string' ? parsed.host : defaults.host,
+      token: typeof parsed.token === 'string' ? parsed.token : defaults.token,
+      root_path: typeof parsed.root_path === 'string' && parsed.root_path ? parsed.root_path : '/',
+      password: typeof parsed.password === 'string' ? parsed.password : defaults.password,
+      qps_limit:
+        typeof parsed.qps_limit === 'number' && Number.isFinite(parsed.qps_limit)
+          ? parsed.qps_limit
+          : defaults.qps_limit,
+      jitter_min_ms:
+        typeof parsed.jitter_min_ms === 'number' && Number.isFinite(parsed.jitter_min_ms)
+          ? parsed.jitter_min_ms
+          : defaults.jitter_min_ms,
+      jitter_max_ms:
+        typeof parsed.jitter_max_ms === 'number' && Number.isFinite(parsed.jitter_max_ms)
+          ? parsed.jitter_max_ms
+          : defaults.jitter_max_ms,
+      per_page:
+        typeof parsed.per_page === 'number' && Number.isFinite(parsed.per_page)
+          ? parsed.per_page
+          : defaults.per_page,
+      max_depth:
+        typeof parsed.max_depth === 'number' && Number.isFinite(parsed.max_depth)
+          ? parsed.max_depth
+          : defaults.max_depth,
+      force_refresh:
+        typeof parsed.force_refresh === 'boolean' ? parsed.force_refresh : defaults.force_refresh,
+      prune_unchanged_dirs:
+        typeof parsed.prune_unchanged_dirs === 'boolean'
+          ? parsed.prune_unchanged_dirs
+          : defaults.prune_unchanged_dirs,
+    };
+  } catch {
+    return defaults;
+  }
 }
 
 export interface CloudNode {

@@ -552,6 +552,8 @@ async fn test_multi_operation_overlapping_strm_roots_stress_under_pause_resume_c
         total_nodes: 3,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let seed_nodes = vec![
         CloudNode {
@@ -939,6 +941,8 @@ async fn test_lock_ordering_stress_overlapping_and_disjoint_dirs() {
         total_nodes: 5,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     let seed_nodes = vec![

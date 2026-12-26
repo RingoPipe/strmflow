@@ -63,6 +63,8 @@ async fn test_commit_tree_pull_window_defers_empty_change_token_and_gates_on_ret
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 
@@ -288,6 +290,8 @@ async fn test_tree_rebuild_reconcile_permanent_error_commits_and_retryable_hits_
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

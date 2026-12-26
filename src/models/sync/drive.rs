@@ -1,8 +1,225 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::fmt;
+
+pub const OPENLIST_MASKED_SECRET: &str = "***";
 
 fn default_pull_concurrency_mode() -> String {
     "auto".to_string()
+}
+
+fn default_provider_config_json() -> String {
+    "{}".to_string()
+}
+
+fn default_openlist_root_path() -> String {
+    "/".to_string()
+}
+
+fn default_openlist_qps_limit() -> f64 {
+    1.0
+}
+
+fn default_openlist_jitter_min_ms() -> u64 {
+    200
+}
+
+fn default_openlist_jitter_max_ms() -> u64 {
+    600
+}
+
+fn default_openlist_per_page() -> usize {
+    100
+}
+
+fn default_openlist_max_depth() -> usize {
+    12
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudProviderType {
+    #[default]
+    GoogleDrive,
+    #[serde(alias = "openlist")]
+    OpenList,
+}
+
+impl CloudProviderType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GoogleDrive => "google_drive",
+            Self::OpenList => "open_list",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("open_list") || trimmed.eq_ignore_ascii_case("openlist") {
+            Self::OpenList
+        } else {
+            Self::GoogleDrive
+        }
+    }
+}
+
+impl fmt::Display for CloudProviderType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenListSourceConfig {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default = "default_openlist_root_path")]
+    pub root_path: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_openlist_qps_limit")]
+    pub qps_limit: f64,
+    #[serde(default = "default_openlist_jitter_min_ms")]
+    pub jitter_min_ms: u64,
+    #[serde(default = "default_openlist_jitter_max_ms")]
+    pub jitter_max_ms: u64,
+    #[serde(default = "default_openlist_per_page")]
+    pub per_page: usize,
+    #[serde(default = "default_openlist_max_depth")]
+    pub max_depth: usize,
+    #[serde(default)]
+    pub force_refresh: bool,
+    #[serde(default = "default_true")]
+    pub prune_unchanged_dirs: bool,
+}
+
+impl Default for OpenListSourceConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            token: String::new(),
+            root_path: default_openlist_root_path(),
+            password: String::new(),
+            qps_limit: default_openlist_qps_limit(),
+            jitter_min_ms: default_openlist_jitter_min_ms(),
+            jitter_max_ms: default_openlist_jitter_max_ms(),
+            per_page: default_openlist_per_page(),
+            max_depth: default_openlist_max_depth(),
+            force_refresh: false,
+            prune_unchanged_dirs: true,
+        }
+    }
+}
+
+impl fmt::Debug for OpenListSourceConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token_disp = if self.token.trim().is_empty() {
+            ""
+        } else {
+            OPENLIST_MASKED_SECRET
+        };
+        let password_disp = if self.password.trim().is_empty() {
+            ""
+        } else {
+            OPENLIST_MASKED_SECRET
+        };
+        f.debug_struct("OpenListSourceConfig")
+            .field("host", &self.host)
+            .field("token", &token_disp)
+            .field("root_path", &self.root_path)
+            .field("password", &password_disp)
+            .field("qps_limit", &self.qps_limit)
+            .field("jitter_min_ms", &self.jitter_min_ms)
+            .field("jitter_max_ms", &self.jitter_max_ms)
+            .field("per_page", &self.per_page)
+            .field("max_depth", &self.max_depth)
+            .field("force_refresh", &self.force_refresh)
+            .field("prune_unchanged_dirs", &self.prune_unchanged_dirs)
+            .finish()
+    }
+}
+
+impl OpenListSourceConfig {
+    pub fn normalized_root_path(&self) -> String {
+        normalize_openlist_remote_path(&self.root_path)
+    }
+
+    pub fn sanitized(&self) -> Self {
+        let qps = if self.qps_limit.is_finite() && self.qps_limit > 0.0 {
+            self.qps_limit.clamp(0.1, 20.0)
+        } else {
+            default_openlist_qps_limit()
+        };
+        let jmin = self.jitter_min_ms.min(30_000);
+        let jmax = self.jitter_max_ms.max(jmin).min(60_000);
+        Self {
+            host: self.host.trim().trim_end_matches('/').to_string(),
+            token: self.token.trim().to_string(),
+            root_path: self.normalized_root_path(),
+            password: self.password.clone(),
+            qps_limit: qps,
+            jitter_min_ms: jmin,
+            jitter_max_ms: jmax,
+            per_page: self.per_page.clamp(1, 500),
+            max_depth: self.max_depth.clamp(1, 64),
+            force_refresh: self.force_refresh,
+            prune_unchanged_dirs: self.prune_unchanged_dirs,
+        }
+    }
+
+    pub fn masked(&self) -> Self {
+        let mut out = self.clone();
+        if !out.token.trim().is_empty() {
+            out.token = OPENLIST_MASKED_SECRET.to_string();
+        }
+        if !out.password.trim().is_empty() {
+            out.password = OPENLIST_MASKED_SECRET.to_string();
+        }
+        out
+    }
+
+    /// Preserves stored secrets when the incoming update passes the masked sentinel `"***"`.
+    pub fn merge_preserving_secrets(&self, existing: Option<&OpenListSourceConfig>) -> Self {
+        let mut next = self.sanitized();
+        if let Some(prev) = existing {
+            if next.token == OPENLIST_MASKED_SECRET {
+                next.token = prev.token.clone();
+            }
+            if next.password == OPENLIST_MASKED_SECRET {
+                next.password = prev.password.clone();
+            }
+        }
+        next
+    }
+
+    pub fn redact_secrets_in(&self, raw: &str) -> String {
+        let mut out = raw.to_string();
+        let tok = self.token.trim();
+        if !tok.is_empty() {
+            out = out.replace(tok, OPENLIST_MASKED_SECRET);
+        }
+        let pwd = self.password.trim();
+        if !pwd.is_empty() {
+            out = out.replace(pwd, OPENLIST_MASKED_SECRET);
+        }
+        out
+    }
+}
+
+pub fn normalize_openlist_remote_path(raw: &str) -> String {
+    let replaced = raw.trim().replace('\\', "/");
+    let parts: Vec<&str> = replaced.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", parts.join("/"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +249,10 @@ pub struct DriveRecord {
     pub total_nodes: i64,
     pub last_full_sync_at: Option<DateTime<Utc>>,
     pub last_inc_sync_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub provider_type: CloudProviderType,
+    #[serde(default = "default_provider_config_json")]
+    pub provider_config_json: String,
 }
 
 impl DriveRecord {
@@ -43,6 +264,32 @@ impl DriveRecord {
         } else {
             self.account_id.as_str()
         }
+    }
+
+    pub fn is_openlist(&self) -> bool {
+        self.provider_type == CloudProviderType::OpenList
+    }
+
+    pub fn parse_openlist_config(&self) -> anyhow::Result<OpenListSourceConfig> {
+        let raw = self.provider_config_json.trim();
+        if raw.is_empty() || raw == "{}" {
+            return Ok(OpenListSourceConfig::default());
+        }
+        let cfg: OpenListSourceConfig = serde_json::from_str(raw)?;
+        Ok(cfg.sanitized())
+    }
+
+    /// Returns a clone with provider secrets (`token`, `password`) masked for API responses.
+    pub fn redacted_for_api(&self) -> Self {
+        let mut cloned = self.clone();
+        if cloned.is_openlist() {
+            if let Ok(cfg) = cloned.parse_openlist_config() {
+                if let Ok(masked_json) = serde_json::to_string(&cfg.masked()) {
+                    cloned.provider_config_json = masked_json;
+                }
+            }
+        }
+        cloned
     }
 }
 

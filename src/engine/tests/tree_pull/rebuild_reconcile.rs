@@ -158,6 +158,8 @@ async fn test_tree_rebuild_reconciles_healthy_tasks_even_when_cursor_already_adv
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let nodes = vec![
         CloudNode {
@@ -376,6 +378,8 @@ async fn test_tree_rebuild_does_not_advance_token_when_task_reconcile_fails() {
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let initial_nodes = vec![
         CloudNode {
@@ -597,6 +601,8 @@ async fn test_commit_tree_pull_window_cas_prevents_regression_and_commits_on_mat
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let root_dir = CloudNode {
         id: "dir_movies".into(),
@@ -714,6 +720,8 @@ async fn test_reconcile_tree_rebuild_window_no_split_brain_on_failure_and_atomic
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 3,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let initial_nodes = vec![
         CloudNode {

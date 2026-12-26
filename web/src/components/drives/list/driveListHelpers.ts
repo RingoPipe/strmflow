@@ -1,6 +1,11 @@
 import type { AccountPool, GoogleAccount } from '../../../types/accounts';
 import type { ActiveJob } from '../../../types/common';
-import type { DriveRecord } from '../../../types/drives';
+import {
+  isOpenListDrive,
+  parseOpenListConfig,
+  type CloudProviderType,
+  type DriveRecord,
+} from '../../../types/drives';
 import {
   recommendedTreeStreamCap,
   resolveCarrierSummary,
@@ -14,7 +19,10 @@ import type {
   PendingDriveJob,
 } from './driveListTypes';
 
-export function getDriveTypeLabel(isTeamDrive: boolean): string {
+export function getDriveTypeLabel(isTeamDrive: boolean, providerType?: CloudProviderType): string {
+  if (providerType === 'open_list') {
+    return 'OpenList';
+  }
   return isTeamDrive ? '共享盘' : '个人盘';
 }
 
@@ -61,6 +69,23 @@ export function resolveDriveCarrierMeta(
   pools: AccountPool[],
   carrierIndex?: CarrierLookupIndex
 ): DriveCarrierMeta {
+  if (isOpenListDrive(drive)) {
+    const cfg = parseOpenListConfig(drive.provider_config_json);
+    const hostLabel = cfg.host || 'OpenList 未配置地址';
+    const rootLabel = cfg.root_path || '/';
+    return {
+      accountName: hostLabel,
+      watchAccountName: null,
+      carrierBadge: {
+        kind: 'single',
+        label: `根目录 ${rootLabel} · ${cfg.qps_limit} QPS`,
+        title: `OpenList 来源：${hostLabel}（根目录 ${rootLabel} · 限速 ${cfg.qps_limit} QPS）`,
+      },
+      concurrencyLabel: `${cfg.qps_limit} QPS`,
+      effectiveCap: 1,
+      recommendedCap: 1,
+    };
+  }
   const account = carrierIndex
     ? carrierIndex.accountsById.get(drive.account_id)
     : accounts.find((a) => a.id === drive.account_id);

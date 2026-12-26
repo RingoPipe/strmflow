@@ -65,6 +65,8 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();

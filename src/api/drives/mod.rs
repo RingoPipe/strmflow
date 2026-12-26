@@ -32,6 +32,7 @@ use std::path::Path;
 pub(super) fn router() -> Router<ApiState> {
     Router::new()
         .route("/drives", get(crud::list_drives).post(crud::upsert_drive))
+        .route("/drives/test-source", post(crud::test_drive_source))
         .route(
             "/drives/import-bench-db",
             post(import::import_existing_sqlite_tree),

@@ -42,6 +42,8 @@ fn make_drive(drive_id: &str, name: &str) -> DriveRecord {
         pull_concurrency: 0,
         pull_calibrated_at: None,
         pull_stream_cap: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }
 

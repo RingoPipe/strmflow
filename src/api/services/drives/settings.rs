@@ -1,6 +1,6 @@
 use super::super::{bad_request_service_err, ServiceError};
 use crate::engine::SyncCoordinator;
-use crate::models::{DriveRecord, GoogleAccount};
+use crate::models::{CloudProviderType, DriveRecord, GoogleAccount};
 
 pub(in crate::api) struct DriveUpdateInput {
     pub account_id: Option<String>,
@@ -11,6 +11,8 @@ pub(in crate::api) struct DriveUpdateInput {
     pub pull_stream_cap: Option<usize>,
     pub drive_name: Option<String>,
     pub remark: String,
+    pub provider_type: Option<CloudProviderType>,
+    pub provider_config_json: Option<String>,
 }
 
 pub(in crate::api) struct DriveUpdateOutcome {
@@ -84,6 +86,8 @@ async fn prepare_drive_settings_update(
                     pull_stream_cap: req.pull_stream_cap,
                     drive_name: req.drive_name,
                     remark: req.remark,
+                    provider_type: req.provider_type,
+                    provider_config_json: req.provider_config_json,
                 };
                 let Some(outcome) = db.update_drive_settings(&id_owned, &settings)? else {
                     return Ok(Err(ServiceError::NotFound("网盘不存在".to_string())));

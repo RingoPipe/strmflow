@@ -77,6 +77,8 @@ async fn test_bulk_same_drive_move_20_items_pooled_concurrent_and_batched_db() {
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 
@@ -289,6 +291,8 @@ async fn test_bulk_single_file_copy_20_items_pooled_concurrent_and_batched_db() 
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let dst_drive = DriveRecord {
         drive_id: "drv_dst20".into(),
@@ -542,6 +546,8 @@ async fn test_cross_drive_move_pooled_trash_and_partial_failure_safety() {
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let dst_drive = DriveRecord {
         drive_id: "drv_dst".into(),

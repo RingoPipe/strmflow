@@ -97,6 +97,8 @@ pub(super) fn scan_external_sqlite_snapshot(
             total_nodes: nodes.len() as i64,
             last_full_sync_at: Some(Utc::now()),
             last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         };
         total_imported += nodes.len();
         prepared.push((rec, nodes));

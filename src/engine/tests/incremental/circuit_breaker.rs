@@ -456,6 +456,8 @@ async fn test_incremental_circuit_breaker_defers_deleted_and_moved_metadata() {
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

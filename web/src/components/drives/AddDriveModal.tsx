@@ -65,7 +65,27 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      await drivesApi.saveDrive(newDrive);
+      const payload =
+        newDrive.provider_type === 'open_list'
+          ? {
+              drive_id: newDrive.drive_id.trim(),
+              account_id: '',
+              watch_account_id: '',
+              drive_name: newDrive.drive_name.trim(),
+              remark: newDrive.remark.trim(),
+              is_team_drive: false,
+              provider_type: 'open_list' as const,
+              provider_config_json: JSON.stringify(newDrive.openlist_config),
+            }
+          : {
+              drive_id: newDrive.drive_id.trim(),
+              account_id: newDrive.account_id,
+              watch_account_id: newDrive.watch_account_id,
+              drive_name: newDrive.drive_name.trim(),
+              remark: newDrive.remark.trim(),
+              is_team_drive: newDrive.is_team_drive,
+            };
+      await drivesApi.saveDrive(payload);
       closeAndReset();
       notify('success', '已添加网盘');
       await onRefreshAll();

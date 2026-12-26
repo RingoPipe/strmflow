@@ -93,6 +93,8 @@ async fn test_full_sync_unblocks_overlapping_approve_pending_batch_during_http_t
         total_nodes: 2,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -317,6 +319,8 @@ async fn test_full_sync_concurrent_folder_delete_during_download_does_not_recrea
         total_nodes: 5,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

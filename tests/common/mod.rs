@@ -1291,6 +1291,8 @@ impl TestHarness {
             total_nodes: 0,
             last_full_sync_at: None,
             last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         };
         self.db.upsert_drive(&drv).await.expect("upsert drive");
         drv

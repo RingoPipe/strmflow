@@ -88,6 +88,8 @@ async fn test_incremental_backlog_overflow_defers_window_token_until_all_tasks_r
             total_nodes: 1,
             last_full_sync_at: None,
             last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         };
         db.upsert_drive(&drive).await.unwrap();
 
@@ -470,6 +472,8 @@ async fn test_incremental_remove_file_failure_defers_token_preserves_db_and_reco
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 

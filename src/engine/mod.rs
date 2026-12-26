@@ -94,6 +94,7 @@ pub struct SyncCoordinator {
     pub db: Database,
     pub gdrive: GoogleDriveHub,
     pub dispatcher: IntegrationDispatcher,
+    pub openlist_limiters: Arc<crate::cloud_source::RateLimiterRegistry>,
     pub updater: Arc<crate::updater::UpdateManager>,
     pub log_tx: broadcast::Sender<RealtimeLogEvent>,
     pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
@@ -187,6 +188,7 @@ impl SyncCoordinator {
             db,
             gdrive,
             dispatcher,
+            openlist_limiters: Arc::new(crate::cloud_source::RateLimiterRegistry::new()),
             updater: Arc::new(crate::updater::UpdateManager::new()),
             log_tx,
             log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
@@ -229,6 +231,17 @@ impl SyncCoordinator {
         };
         coord.refresh_validated_log_dir();
         coord
+    }
+
+    pub fn gdrive_provider(&self) -> crate::cloud_source::GoogleDriveProvider {
+        crate::cloud_source::GoogleDriveProvider::new(self.gdrive.clone())
+    }
+
+    pub fn openlist_provider(&self) -> crate::cloud_source::OpenListProvider {
+        crate::cloud_source::OpenListProvider::new(
+            self.dispatcher.clone(),
+            Arc::clone(&self.openlist_limiters),
+        )
     }
 
     #[cfg(any(test, debug_assertions))]

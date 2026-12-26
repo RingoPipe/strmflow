@@ -89,6 +89,8 @@ async fn test_refresh_sa_drive_role_cache_drop_without_control_aborts_probes() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }];
 
     let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap())

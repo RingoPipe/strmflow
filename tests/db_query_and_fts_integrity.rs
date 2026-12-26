@@ -54,6 +54,8 @@ fn make_drive(drive_id: &str, account_id: &str, drive_name: &str) -> DriveRecord
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }
 

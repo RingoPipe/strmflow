@@ -92,6 +92,8 @@ pub(in crate::api) async fn import_rclone_conf_service(
                         drive_name: sec_name.clone(),
                         remark: format!("来自 rclone [{}]", sec_name),
                         is_team_drive: true,
+                        provider_type: crate::models::CloudProviderType::GoogleDrive,
+                        provider_config_json: "{}".to_string(),
                     })
                     .await
                     .map_err(internal_service_err)?;

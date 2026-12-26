@@ -6,6 +6,7 @@ mod conflicts_and_offload;
 mod ledger_and_drift;
 mod locks_and_cancel;
 mod metrics_and_staged;
+mod openlist;
 mod oversized_meta;
 mod unlocked_transfers;
 
@@ -42,6 +43,8 @@ pub(super) fn make_test_drive_record(drive_id: &str, drive_name: &str, token: &s
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }
 

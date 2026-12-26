@@ -2,7 +2,9 @@ import type { GoogleAccount } from '../../../types/accounts';
 import type { DriveTreeController } from '../useDriveTree';
 
 export type EditDriveDraft = NonNullable<DriveTreeController['editDrive']>;
-export type EditDriveFieldErrors = Partial<Record<'account_id' | 'drive_name', string>>;
+export type EditDriveFieldErrors = Partial<
+  Record<'account_id' | 'drive_name' | 'openlist_host', string>
+>;
 
 export interface UpdateDrivePayloadOverrides {
   pull_concurrency_mode?: 'auto' | 'manual';
@@ -10,17 +12,26 @@ export interface UpdateDrivePayloadOverrides {
 }
 
 export function isEditDriveDirty(liveEditDrive: EditDriveDraft | null): boolean {
-  return Boolean(
-    liveEditDrive &&
-    (liveEditDrive.account_id !== liveEditDrive.original.account_id ||
-      liveEditDrive.watch_account_id !== (liveEditDrive.original.watch_account_id || '') ||
-      liveEditDrive.pool_id !== (liveEditDrive.original.pool_id || '') ||
-      liveEditDrive.pull_concurrency_mode !==
-        (liveEditDrive.original.pull_concurrency_mode === 'manual' ? 'manual' : 'auto') ||
-      liveEditDrive.pull_concurrency !== (liveEditDrive.original.pull_concurrency || 0) ||
-      liveEditDrive.pull_stream_cap !== (liveEditDrive.original.pull_stream_cap || 0) ||
+  if (!liveEditDrive) return false;
+  if (liveEditDrive.provider_type === 'open_list') {
+    const origCfg = liveEditDrive.original.provider_config_json || '{}';
+    const nextCfg = JSON.stringify(liveEditDrive.openlist_config);
+    return (
       liveEditDrive.drive_name !== liveEditDrive.original.drive_name ||
-      liveEditDrive.remark !== liveEditDrive.original.remark)
+      liveEditDrive.remark !== liveEditDrive.original.remark ||
+      nextCfg !== origCfg
+    );
+  }
+  return Boolean(
+    liveEditDrive.account_id !== liveEditDrive.original.account_id ||
+    liveEditDrive.watch_account_id !== (liveEditDrive.original.watch_account_id || '') ||
+    liveEditDrive.pool_id !== (liveEditDrive.original.pool_id || '') ||
+    liveEditDrive.pull_concurrency_mode !==
+      (liveEditDrive.original.pull_concurrency_mode === 'manual' ? 'manual' : 'auto') ||
+    liveEditDrive.pull_concurrency !== (liveEditDrive.original.pull_concurrency || 0) ||
+    liveEditDrive.pull_stream_cap !== (liveEditDrive.original.pull_stream_cap || 0) ||
+    liveEditDrive.drive_name !== liveEditDrive.original.drive_name ||
+    liveEditDrive.remark !== liveEditDrive.original.remark
   );
 }
 
@@ -40,6 +51,22 @@ export function reconcileEditDriveFieldErrors(
       changed = true;
     }
   }
+  if (next.provider_type === 'open_list') {
+    if (next.openlist_config.host !== prev.openlist_config.host) {
+      const host = next.openlist_config.host.trim();
+      if (!host) {
+        updated.openlist_host = '请填写 OpenList 服务地址';
+        changed = true;
+      } else if (!/^https?:\/\//i.test(host)) {
+        updated.openlist_host = '服务地址需以 http:// 或 https:// 开头';
+        changed = true;
+      } else if (updated.openlist_host) {
+        delete updated.openlist_host;
+        changed = true;
+      }
+    }
+    return changed ? updated : current;
+  }
   if (next.account_id !== prev.account_id) {
     if (!next.account_id) {
       updated.account_id = '请选择所属授权账号';
@@ -54,7 +81,14 @@ export function reconcileEditDriveFieldErrors(
 
 export function validateEditDriveDraft(draft: EditDriveDraft): EditDriveFieldErrors {
   const errors: EditDriveFieldErrors = {};
-  if (!draft.account_id) {
+  if (draft.provider_type === 'open_list') {
+    const host = draft.openlist_config.host.trim();
+    if (!host) {
+      errors.openlist_host = '请填写 OpenList 服务地址';
+    } else if (!/^https?:\/\//i.test(host)) {
+      errors.openlist_host = '服务地址需以 http:// 或 https:// 开头';
+    }
+  } else if (!draft.account_id) {
     errors.account_id = '请选择所属授权账号';
   }
   if (!draft.drive_name.trim()) {
@@ -83,6 +117,14 @@ export function buildUpdateDrivePayload(
   draft: EditDriveDraft,
   overrides?: UpdateDrivePayloadOverrides
 ) {
+  if (draft.provider_type === 'open_list') {
+    return {
+      drive_name: draft.drive_name.trim(),
+      remark: draft.remark.trim(),
+      provider_type: 'open_list' as const,
+      provider_config_json: JSON.stringify(draft.openlist_config),
+    };
+  }
   const pullConcurrencyMode = overrides?.pull_concurrency_mode ?? draft.pull_concurrency_mode;
   const defaultPullConcurrency =
     draft.pull_concurrency_mode === 'manual'

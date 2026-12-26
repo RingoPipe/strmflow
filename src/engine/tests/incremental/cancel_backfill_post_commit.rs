@@ -64,6 +64,8 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&make_drive("drv_bf", "BfDrive"))
         .await

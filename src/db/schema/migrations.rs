@@ -3,7 +3,7 @@ use anyhow::Result;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::collections::HashSet;
 
-pub(in crate::db) const SCHEMA_VERSION: i32 = 7;
+pub(in crate::db) const SCHEMA_VERSION: i32 = 8;
 
 pub(in crate::db) struct SchemaMigration {
     pub(in crate::db) version: i32,
@@ -41,6 +41,17 @@ const GD_DRIVES_INCREMENTAL_COLUMNS: &[(&str, &str)] = &[
     ),
 ];
 
+const GD_DRIVES_V8_PROVIDER_COLUMNS: &[(&str, &str)] = &[
+    (
+        "provider_type",
+        "ALTER TABLE gd_drives ADD COLUMN provider_type TEXT NOT NULL DEFAULT 'google_drive'",
+    ),
+    (
+        "provider_config_json",
+        "ALTER TABLE gd_drives ADD COLUMN provider_config_json TEXT NOT NULL DEFAULT '{}'",
+    ),
+];
+
 const SCHEMA_MIGRATIONS: &[SchemaMigration] = &[
     SchemaMigration {
         version: 1,
@@ -67,8 +78,12 @@ const SCHEMA_MIGRATIONS: &[SchemaMigration] = &[
         apply: Database::apply_cross_drive_move_stash_migration,
     },
     SchemaMigration {
-        version: SCHEMA_VERSION,
+        version: 7,
         apply: Database::apply_media_catalog_v7_migration,
+    },
+    SchemaMigration {
+        version: SCHEMA_VERSION,
+        apply: Database::apply_cloud_source_v8_migration,
     },
 ];
 
@@ -115,6 +130,10 @@ impl Database {
 
     fn apply_incremental_column_migrations(tx: &Transaction<'_>) -> Result<()> {
         Self::apply_gd_drives_column_migrations(tx, GD_DRIVES_INCREMENTAL_COLUMNS)
+    }
+
+    fn apply_cloud_source_v8_migration(tx: &Transaction<'_>) -> Result<()> {
+        Self::apply_gd_drives_column_migrations(tx, GD_DRIVES_V8_PROVIDER_COLUMNS)
     }
 
     pub(in crate::db) fn apply_gd_drives_column_migrations(

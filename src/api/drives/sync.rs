@@ -94,12 +94,22 @@ pub(super) async fn trigger_drive_incremental(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<DryRunQuery>,
 ) -> ApiResult<Vec<SyncExecutionStats>> {
-    st.coord
+    let drive = st
+        .coord
         .db
         .get_drive(&id)
         .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
+    if !drive
+        .provider_type
+        .capabilities()
+        .supports_incremental_cursor
+    {
+        return Err(bad_request_err(
+            "当前网盘源类型不支持增量游标同步，请使用全量拉取目录树",
+        ));
+    }
     let res = st
         .coord
         .run_drive_incremental_sync(&id, "ManualIncremental", q.dry_run)

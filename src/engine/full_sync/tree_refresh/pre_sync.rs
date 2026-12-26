@@ -205,7 +205,35 @@ pub(in crate::engine::full_sync) async fn prepare_pre_sync_tree_state(
     {
         // Ensure local SQLite tree is fresh before reconciling.
         if let Ok(Some(drv)) = coord.db.get_drive(&task.drive_id).await {
-            if !args.dry_run {
+            if !drv.provider_type.capabilities().supports_incremental_cursor {
+                if !args.dry_run && drv.total_nodes == 0 {
+                    coord.emit_log(
+                        "WARN",
+                        "TreeHealth",
+                        format!(
+                            "网盘 '{}' 尚未建立本地目录树，树同步前自动执行全量拉取目录树...",
+                            drv.drive_name
+                        ),
+                    );
+                    coord.update_job_progress(
+                        task_job_id,
+                        "缺少本地目录树，正在拉取全量目录树...".to_string(),
+                        0,
+                        None,
+                    );
+                    let _ = coord
+                        .pull_drive_full_tree_two_phase_with_control(
+                            &task.drive_id,
+                            Some(task_job_id),
+                            false,
+                            false,
+                            false,
+                            Some(task_ctrl),
+                        )
+                        .await?
+                        .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+                }
+            } else if !args.dry_run {
                 deferred_tree_outcome =
                     catchup_or_heal_tree_before_sync(coord, task, &drv, task_job_id, task_ctrl)
                         .await?;

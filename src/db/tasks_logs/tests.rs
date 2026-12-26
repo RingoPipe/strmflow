@@ -175,6 +175,8 @@ fn test_get_overview_counts_matches_full_list_queries_and_handles_edge_cases() {
         total_nodes: 120,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     bdb.upsert_drive(&drv1).unwrap();
     drv1.drive_id = "drv-2".into();

@@ -42,6 +42,8 @@ async fn test_full_sync_commit_preserves_concurrent_task_edit_and_does_not_resur
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_account(&GoogleAccount {
         id: "acc_fs_scoped".into(),
@@ -326,6 +328,8 @@ async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_adv
             total_nodes: 0,
             last_full_sync_at: None,
             last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         };
         db.upsert_drive(&drive).await.unwrap();
 
@@ -675,6 +679,8 @@ async fn test_full_sync_overlapping_mapping_roots_deduplicates_orphans_and_binds
         total_nodes: 4,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

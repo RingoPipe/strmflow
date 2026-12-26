@@ -358,3 +358,65 @@ fn test_run_migrations_rejects_newer_schema_version_without_mutation() {
         "rejected database user_version must remain untouched"
     );
 }
+
+#[test]
+fn test_v7_database_upgrades_to_v8_preserving_google_drive_rows_with_provider_defaults() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("upgrade_v7_to_v8.db");
+
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DROP TABLE gd_drives;
+            CREATE TABLE gd_drives (
+                drive_id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                watch_account_id TEXT NOT NULL DEFAULT '',
+                pool_id TEXT NOT NULL DEFAULT '',
+                pull_concurrency_mode TEXT NOT NULL DEFAULT 'auto',
+                pull_concurrency INTEGER NOT NULL DEFAULT 0,
+                pull_stream_cap INTEGER NOT NULL DEFAULT 0,
+                pull_calibrated_at INTEGER,
+                drive_name TEXT NOT NULL,
+                remark TEXT NOT NULL DEFAULT '',
+                is_team_drive INTEGER NOT NULL DEFAULT 1,
+                start_page_token TEXT NOT NULL DEFAULT '',
+                watch_channel_id TEXT NOT NULL DEFAULT '',
+                watch_resource_id TEXT NOT NULL DEFAULT '',
+                watch_expiration INTEGER,
+                total_nodes INTEGER NOT NULL DEFAULT 0,
+                last_full_sync_at INTEGER,
+                last_inc_sync_at INTEGER
+            );
+            INSERT INTO gd_drives (drive_id, account_id, drive_name, total_nodes, start_page_token)
+            VALUES ('gd-legacy-1', 'acc-1', 'LegacyGD', 42, 'tok-42');
+            PRAGMA user_version = 7;",
+        )
+        .unwrap();
+        assert_eq!(read_user_version(&conn), 7);
+    }
+
+    let upgraded = Database::open(&db_path).unwrap().blocking();
+    {
+        let conn = upgraded.inner.writer.lock();
+        assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+        let cols = gd_drives_columns(&conn);
+        assert!(cols.contains("provider_type"));
+        assert!(cols.contains("provider_config_json"));
+    }
+
+    let drive = upgraded
+        .get_drive("gd-legacy-1")
+        .unwrap()
+        .expect("legacy drive must be preserved");
+    assert_eq!(drive.drive_name, "LegacyGD");
+    assert_eq!(drive.account_id, "acc-1");
+    assert_eq!(drive.total_nodes, 42);
+    assert_eq!(drive.start_page_token, "tok-42");
+    assert_eq!(
+        drive.provider_type,
+        crate::models::CloudProviderType::GoogleDrive
+    );
+    assert_eq!(drive.provider_config_json, "{}");
+}

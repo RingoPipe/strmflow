@@ -250,6 +250,8 @@ async fn test_get_overview_uses_aggregates_and_supports_summary_mode() {
             total_nodes: 350,
             last_full_sync_at: None,
             last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         })
         .unwrap();
 
@@ -272,6 +274,8 @@ async fn test_get_overview_uses_aggregates_and_supports_summary_mode() {
             total_nodes: 150,
             last_full_sync_at: None,
             last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         })
         .unwrap();
 
@@ -469,6 +473,8 @@ async fn bench_get_overview_seeded_latency_and_bytes() {
                 total_nodes: 1000 + i as i64,
                 last_full_sync_at: None,
                 last_inc_sync_at: None,
+                provider_type: Default::default(),
+                provider_config_json: "{}".to_string(),
             })
             .unwrap();
         }

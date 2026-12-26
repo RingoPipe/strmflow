@@ -62,6 +62,8 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
         total_nodes: 2,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let mut task = SyncTask {
         id: "task_lazy".into(),
@@ -310,6 +312,8 @@ async fn test_apply_changes_to_task_bounded_delete_guard_scans_when_threshold_re
         total_nodes: 35,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let task = SyncTask {
         id: "task_bounded".into(),

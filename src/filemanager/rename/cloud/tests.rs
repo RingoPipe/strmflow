@@ -112,6 +112,8 @@ async fn test_cloud_rename_preserves_tokenized_single_writer_and_updates_untoken
         total_nodes: 2,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();
@@ -300,6 +302,8 @@ async fn test_rename_cloud_item_returns_ok_when_reconcile_fails_after_drive_writ
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();
@@ -390,6 +394,8 @@ async fn test_batch_cloud_rename_aborts_on_drop_and_shutdown() {
         total_nodes: 12,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();
@@ -576,6 +582,8 @@ async fn test_batch_cloud_rename_drop_reconciles_completed_items_in_background()
         total_nodes: 12,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();
@@ -808,6 +816,8 @@ async fn test_batch_cloud_rename_drop_during_reconcile_still_reconciles_in_backg
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();

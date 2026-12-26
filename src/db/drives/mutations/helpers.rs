@@ -52,8 +52,8 @@ pub(in super::super) fn upsert_drive_row_on_tx(
             watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
             last_full_sync_at, last_inc_sync_at, remark, pool_id,
             pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
-            pull_stream_cap
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            pull_stream_cap, provider_type, provider_config_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         params![
             d.drive_id,
             d.account_id,
@@ -73,6 +73,8 @@ pub(in super::super) fn upsert_drive_row_on_tx(
             d.pull_calibrated_at.map(|t| t.to_rfc3339()),
             d.watch_account_id,
             d.pull_stream_cap as i64,
+            d.provider_type.as_str(),
+            d.provider_config_json,
         ],
     )?;
     Ok(())

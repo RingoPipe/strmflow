@@ -1,5 +1,5 @@
 use crate::db::BlockingReadDb;
-use crate::models::DriveRecord;
+use crate::models::{CloudProviderType, DriveRecord};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
@@ -11,7 +11,7 @@ pub(super) const DRIVE_SELECT_COLS: &str =
                     watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
                     last_full_sync_at, last_inc_sync_at, remark, pool_id,
                     pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
-                    pull_stream_cap";
+                    pull_stream_cap, provider_type, provider_config_json";
 
 impl BlockingReadDb {
     pub(super) fn drive_record_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DriveRecord> {
@@ -23,6 +23,12 @@ impl BlockingReadDb {
         let conc_i: i64 = r.get::<_, Option<i64>>(14)?.unwrap_or(0);
         let cal_s: Option<String> = r.get(15)?;
         let cap_i: i64 = r.get::<_, Option<i64>>(17)?.unwrap_or(0);
+        let provider_type_s: String = r
+            .get::<_, Option<String>>(18)?
+            .unwrap_or_else(|| "google_drive".to_string());
+        let provider_config_json: String = r
+            .get::<_, Option<String>>(19)?
+            .unwrap_or_else(|| "{}".to_string());
         Ok(DriveRecord {
             drive_id: r.get(0)?,
             account_id: r.get(1)?,
@@ -52,6 +58,8 @@ impl BlockingReadDb {
             last_inc_sync_at: inc_s
                 .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                 .map(|d| d.with_timezone(&Utc)),
+            provider_type: CloudProviderType::from_db_str(&provider_type_s),
+            provider_config_json,
         })
     }
 

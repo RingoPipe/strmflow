@@ -341,6 +341,8 @@ async fn test_cleanup_invalid_accounts_atomic_rollback_and_cache_invalidation() 
             pull_calibrated_at: None,
             watch_account_id: "sa-del-1".to_string(),
             pull_stream_cap: 0,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         })
         .await
         .unwrap();
@@ -781,6 +783,8 @@ async fn test_delete_account_and_cleanup_invalid_stop_watches_and_invalidate_cac
         pull_concurrency: 0,
         pull_calibrated_at: None,
         pull_stream_cap: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
 
     let acc_direct = make_acc("acc-direct-del");

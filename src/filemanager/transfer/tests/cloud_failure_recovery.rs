@@ -56,6 +56,8 @@ async fn test_cloud_transfer_upfront_auth_and_missing_node_behavior() {
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let drv_ro = DriveRecord {
         drive_id: "drv_ro".into(),
@@ -217,6 +219,8 @@ async fn test_stalled_folder_hierarchy_and_unmapped_parent_fail_without_trashing
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let dst_drive = DriveRecord {
         drive_id: "drv_dst_u".into(),
@@ -441,6 +445,8 @@ async fn test_mid_copy_failure_rolls_back_and_reconciles_tokenized_drive() {
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let dst_drive = DriveRecord {
         drive_id: "drv_dst_tok".into(),
@@ -665,6 +671,8 @@ async fn test_source_trash_failure_records_failure_without_incrementing_succeede
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let dst_drive = DriveRecord {
         drive_id: "drv_dst_tf".into(),

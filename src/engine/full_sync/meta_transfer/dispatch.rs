@@ -9,13 +9,113 @@ use super::reporting::{
 use super::types::{
     ConcurrentMetaDownloadReq, MetaDownloadBatchOutcome, PendingMetaDl, StagedMetaDownloadReq,
 };
+use crate::cloud_source::CloudSourceProvider;
 use crate::engine::full_sync::meta_stage::{
     compact_meta_stage_dir_name, StageDirGuard, StagedMetaDownloadBatch, StagedMetaMove,
 };
 use crate::engine::SyncCoordinator;
 use crate::job_control::JobControl;
 use crate::metadata_transfer::{CancelOnDrop, MetaDownloadOptions, MetadataTransferPipeline};
+use crate::models::{DownstreamChangeEvent, DriveRecord};
+use std::path::PathBuf;
 use std::sync::Arc;
+
+async fn run_openlist_meta_downloads(
+    coord: &SyncCoordinator,
+    drive: &DriveRecord,
+    pending_meta_dls: Vec<PendingMetaDl>,
+    req: &ConcurrentMetaDownloadReq<'_>,
+) -> MetaDownloadBatchOutcome {
+    let total = pending_meta_dls.len();
+    let provider = coord.openlist_provider();
+    let mut downloaded = 0usize;
+    let mut events: Vec<Option<DownstreamChangeEvent>> = vec![None; total];
+    let mut errors: Vec<String> = Vec::new();
+    let mut was_cancelled = false;
+
+    for (idx, item) in pending_meta_dls.into_iter().enumerate() {
+        if req.task_ctrl.is_some_and(|c| c.is_cancelled()) {
+            was_cancelled = true;
+            break;
+        }
+        let dl_res: anyhow::Result<()> =
+            if item.use_local_mount && !item.local_mount_root.trim().is_empty() {
+                let src = PathBuf::from(item.local_mount_root.trim())
+                    .join(item.rel_path.trim_start_matches('/'));
+                let dst = item.dst.clone();
+                if let Some(parent) = dst.parent() {
+                    let _ = crate::path_utils::create_dir_all_inheriting_perms_async(parent).await;
+                }
+                tokio::fs::copy(&src, &dst).await.map(|_| ()).map_err(|e| {
+                    anyhow::anyhow!("本地挂载复制元数据失败 ({}): {}", item.rel_path, e)
+                })
+            } else {
+                let raw_rel = if !item.full_cp.trim().is_empty() {
+                    item.full_cp.trim().trim_start_matches('/')
+                } else {
+                    item.rel_path.trim().trim_start_matches('/')
+                };
+                let drive_prefix = drive.drive_name.trim().trim_matches('/');
+                let remote_rel = if !drive_prefix.is_empty() {
+                    raw_rel
+                        .strip_prefix(drive_prefix)
+                        .and_then(|rest| rest.strip_prefix('/'))
+                        .unwrap_or(raw_rel)
+                } else {
+                    raw_rel
+                };
+                provider
+                    .download_file_to_path(drive, remote_rel, &item.dst, req.task_ctrl.cloned())
+                    .await
+                    .map(|_| ())
+            };
+
+        match dl_res {
+            Ok(()) => {
+                downloaded += 1;
+                events[idx] = Some(DownstreamChangeEvent {
+                    action: if item.is_overwrite {
+                        "update_meta".into()
+                    } else {
+                        "create".into()
+                    },
+                    media_kind: "metadata".into(),
+                    is_dir: false,
+                    cloud_rel_path: item.full_cp,
+                    local_path: item.dst.to_string_lossy().to_string(),
+                    file_size: item.node.size,
+                });
+            }
+            Err(e) => {
+                if req.task_ctrl.is_some_and(|c| c.is_cancelled())
+                    || e.to_string().contains("任务已取消")
+                {
+                    was_cancelled = true;
+                    break;
+                }
+                errors.push(format!(
+                    "OpenList 下载元数据 '{}' 失败: {}",
+                    item.rel_path, e
+                ));
+            }
+        }
+        if let Some(jid) = req.job_id {
+            coord.update_job_progress(
+                jid,
+                format!("正在下载 OpenList 元数据 ({}/{})", idx + 1, total),
+                idx + 1,
+                Some(total),
+            );
+        }
+    }
+
+    MetaDownloadBatchOutcome {
+        was_cancelled,
+        downloaded,
+        events,
+        errors,
+    }
+}
 
 /// Shared bounded concurrent SA-pooled metadata download runner used by both
 /// full sync and incremental sync (auto-adaptive streams, LocalMount limits,
@@ -27,6 +127,12 @@ pub(in crate::engine::full_sync) async fn run_concurrent_meta_downloads(
 ) -> MetaDownloadBatchOutcome {
     if pending_meta_dls.is_empty() {
         return empty_batch_outcome();
+    }
+
+    if let Ok(Some(drive)) = coord.db.get_drive(req.drive_id).await {
+        if drive.is_openlist() {
+            return run_openlist_meta_downloads(coord, &drive, pending_meta_dls, &req).await;
+        }
     }
 
     let conc_plan = compute_download_concurrency(&pending_meta_dls, &req);

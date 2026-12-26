@@ -58,7 +58,11 @@ fn load_full_sync_snapshot_blocking(
         None
     };
     let maybe_acc = if let Some(ref d) = maybe_drive {
-        db.get_account(&d.account_id)?
+        if d.provider_type == crate::models::CloudProviderType::GoogleDrive {
+            db.get_account(&d.account_id)?
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -67,19 +71,32 @@ fn load_full_sync_snapshot_blocking(
     if !is_full_local {
         let drive = maybe_drive
             .as_ref()
-            .ok_or_else(|| anyhow!("该任务未绑定 Google 网盘"))?;
-        let _acc = maybe_acc
-            .as_ref()
-            .ok_or_else(|| anyhow!("该网盘绑定的 Google 账号不存在"))?;
+            .ok_or_else(|| anyhow!("该任务未绑定云端网盘"))?;
+        if drive.provider_type == crate::models::CloudProviderType::GoogleDrive {
+            let _acc = maybe_acc
+                .as_ref()
+                .ok_or_else(|| anyhow!("该网盘绑定的 Google 账号不存在"))?;
+        }
         if drive.total_nodes == 0 {
             bail!(
                 "网盘 '{}' 本地尚未建立目录树，请先执行全量拉取目录树",
                 drive.drive_name
             );
         }
-        snapshot_start_page_token = Some(drive.start_page_token.clone());
+        if drive
+            .provider_type
+            .capabilities()
+            .supports_incremental_cursor
+        {
+            snapshot_start_page_token = Some(drive.start_page_token.clone());
+        }
         let active_overlay = window_overlay.and_then(|(exp_tok, ov)| {
-            if drive.start_page_token == *exp_tok {
+            if drive
+                .provider_type
+                .capabilities()
+                .supports_incremental_cursor
+                && drive.start_page_token == *exp_tok
+            {
                 Some(ov)
             } else {
                 None

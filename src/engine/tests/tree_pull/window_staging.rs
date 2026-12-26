@@ -30,6 +30,8 @@ fn test_apply_window_changes_to_db_handles_create_rename_and_unresolved_delete()
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.blocking().upsert_drive(&drive).unwrap();
     let initial_nodes = vec![
@@ -246,6 +248,8 @@ async fn test_stage_window_changes_is_read_only_and_cas_prevents_backwards_token
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let initial_nodes = vec![
         CloudNode {
@@ -439,6 +443,8 @@ async fn test_resolve_drive_read_pool_uses_o1_sqlite_queries_and_preserves_order
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
 
     db.reset_query_stats();

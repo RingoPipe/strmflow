@@ -60,11 +60,13 @@ pub(super) async fn reconcile_full_sync_mappings(
             let drive = snapshot
                 .maybe_drive
                 .as_ref()
-                .ok_or_else(|| anyhow!("该任务未绑定 Google 网盘"))?;
-            let _acc = snapshot
-                .maybe_acc
-                .as_ref()
-                .ok_or_else(|| anyhow!("该网盘绑定的 Google 账号不存在"))?;
+                .ok_or_else(|| anyhow!("该任务未绑定云端网盘"))?;
+            if drive.provider_type == crate::models::CloudProviderType::GoogleDrive {
+                let _acc = snapshot
+                    .maybe_acc
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("该网盘绑定的 Google 账号不存在"))?;
+            }
             let preloaded = snapshot
                 .preloaded_subtrees
                 .get_mut(m_idx)

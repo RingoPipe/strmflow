@@ -35,12 +35,19 @@ pub(super) async fn run_drive_dedupe(
     AxumPath(id): AxumPath<String>,
     Json(opts): Json<DriveDedupeOptions>,
 ) -> ApiResult<DriveDedupeReport> {
-    st.coord
+    let drive = st
+        .coord
         .db
         .get_drive(&id)
         .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
+    if !drive.provider_type.capabilities().supports_cloud_dedupe {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "当前网盘来源不支持云端整合去重",
+        ));
+    }
     let report = st
         .coord
         .reconcile_drive_duplicates(&id, &opts)
@@ -54,12 +61,19 @@ pub(super) async fn start_drive_dedupe(
     AxumPath(id): AxumPath<String>,
     Json(opts): Json<DriveDedupeOptions>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord
+    let drive = st
+        .coord
         .db
         .get_drive(&id)
         .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
+    if !drive.provider_type.capabilities().supports_cloud_dedupe {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "当前网盘来源不支持云端整合去重",
+        ));
+    }
     let started = st
         .coord
         .spawn_reconcile_drive_duplicates(&id, opts)
