@@ -31,6 +31,10 @@ pub(crate) struct ServerExit {
     pub(crate) reason: ShutdownReason,
 }
 
+fn parse_listen_addr(listen: &str) -> Result<SocketAddr> {
+    Ok(listen.parse()?)
+}
+
 pub(crate) async fn run_server(
     args: CliArgs,
     canonical_exe: Option<PathBuf>,
@@ -38,6 +42,7 @@ pub(crate) async fn run_server(
     let (startup_log_level_override, log_filter_reloader) =
         init_startup_logging(args.log_format, args.log_level.as_deref());
 
+    let listen_addr = parse_listen_addr(&args.listen)?;
     let metrics_handle = strmflow::metrics::install_prometheus_recorder()?;
 
     std::fs::create_dir_all(&args.data_dir)?;
@@ -80,7 +85,6 @@ pub(crate) async fn run_server(
         budgets.background_drain_budget(),
     );
 
-    let listen_addr: SocketAddr = args.listen.parse()?;
     let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
     let api_state = build_api_state(
         &coord,
@@ -109,7 +113,14 @@ pub(crate) async fn run_server(
     let mut shutdown_rx_http = shutdown_rx.clone();
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
 
-    let listener = tokio::net::TcpListener::bind(listen_addr).await?;
+    let listener = match tokio::net::TcpListener::bind(listen_addr).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            let _ = shutdown_tx.send(true);
+            scheduler_handle.abort();
+            return Err(err.into());
+        }
+    };
     if let Some(exe_path) = canonical_exe.or_else(|| std::env::current_exe().ok()) {
         strmflow::updater::binary::spawn_stale_backup_cleanup(exe_path);
     }
@@ -155,4 +166,47 @@ pub(crate) async fn run_server(
         report,
         reason,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_listen_addr;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    #[test]
+    fn parse_listen_addr_accepts_ipv4_ipv6_and_ephemeral_ports() {
+        assert_eq!(
+            parse_listen_addr("0.0.0.0:8686").unwrap(),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8686)
+        );
+        assert_eq!(
+            parse_listen_addr("127.0.0.1:0").unwrap(),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
+        );
+        assert_eq!(
+            parse_listen_addr("[::]:8686").unwrap(),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 8686)
+        );
+        assert_eq!(
+            parse_listen_addr("[::1]:9090").unwrap(),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 9090)
+        );
+    }
+
+    #[test]
+    fn parse_listen_addr_rejects_malformed_addresses() {
+        for bad in [
+            "",
+            "localhost:8686",
+            "0.0.0.0",
+            "127.0.0.1:99999",
+            "::1:8686",
+            " 127.0.0.1:8686 ",
+        ] {
+            assert!(
+                parse_listen_addr(bad).is_err(),
+                "expected invalid listen address {bad:?} to fail"
+            );
+        }
+    }
 }

@@ -65,3 +65,47 @@ pub(crate) fn spawn_background_schedulers(
         .await;
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::spawn_background_schedulers;
+    use std::time::Duration;
+    use strmflow::db::Database;
+    use strmflow::engine::SyncCoordinator;
+    use strmflow::gdrive::GoogleDriveHub;
+    use strmflow::integrations::IntegrationDispatcher;
+
+    fn make_coord(tmp: &tempfile::TempDir, name: &str) -> SyncCoordinator {
+        let db = Database::open(&tmp.path().join(name)).unwrap();
+        SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled()
+    }
+
+    #[tokio::test]
+    async fn spawn_background_schedulers_exits_when_pre_signalled_or_sender_dropped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+
+        // Already-signalled shutdown channel exits immediately without running a tick.
+        let coord1 = make_coord(&tmp, "sched_presignalled.db");
+        let (_tx1, rx1) = tokio::sync::watch::channel(true);
+        let h1 = spawn_background_schedulers(coord1, rx1, Duration::from_secs(2));
+        tokio::time::timeout(Duration::from_secs(2), h1)
+            .await
+            .expect("pre-signalled scheduler should exit promptly")
+            .expect("scheduler task should not panic");
+
+        // Dropping the shutdown sender also terminates the scheduler loop cleanly.
+        let coord2 = make_coord(&tmp, "sched_dropped_tx.db");
+        let (tx2, rx2) = tokio::sync::watch::channel(false);
+        let h2 = spawn_background_schedulers(coord2, rx2, Duration::from_secs(2));
+        drop(tx2);
+        tokio::time::timeout(Duration::from_secs(2), h2)
+            .await
+            .expect("scheduler should exit when shutdown sender is dropped")
+            .expect("scheduler task should not panic");
+    }
+}

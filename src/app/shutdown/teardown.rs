@@ -3,11 +3,18 @@ use std::time::Duration;
 use strmflow::db::Database;
 use tokio::time::Instant;
 
+const MAX_SAFE_TIMER_BUDGET: Duration = Duration::from_secs(365 * 24 * 3600);
+
+fn clamp_timer_budget(budget: Duration) -> Duration {
+    budget.min(MAX_SAFE_TIMER_BUDGET)
+}
+
 pub(crate) async fn checkpoint_wal_for_shutdown(
     db: &Database,
     timeout: Duration,
 ) -> (bool, Option<(i64, i64, i64)>) {
-    let deadline = Instant::now() + timeout;
+    let timeout = clamp_timer_budget(timeout);
+    let deadline = Instant::now().checked_add(timeout);
     let reader_drain_budget = timeout / 2;
     let readers_drained = db.drain_and_close_readers(reader_drain_budget).await;
     if !readers_drained {
@@ -17,7 +24,8 @@ pub(crate) async fn checkpoint_wal_for_shutdown(
         );
     }
 
-    let checkpoint_budget = deadline.saturating_duration_since(Instant::now());
+    let checkpoint_budget =
+        deadline.map_or(timeout, |d| d.saturating_duration_since(Instant::now()));
     match db.checkpoint_wal_with_timeout(checkpoint_budget).await {
         Ok((busy, log_frames, checkpointed_frames)) => {
             if busy != 0 {
@@ -49,11 +57,16 @@ pub(crate) async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> Shutd
     // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
     let _ = ctx.shutdown_tx.send(true);
     let started_at = ctx.shutdown_started_at.unwrap_or_else(Instant::now);
-    let drain_deadline = started_at + ctx.budgets.total;
-    let bg_deadline = drain_deadline
-        .checked_sub(ctx.budgets.finalization_reserve())
-        .unwrap_or(started_at);
-    let bg_budget = bg_deadline.saturating_duration_since(Instant::now());
+    let total_budget = clamp_timer_budget(ctx.budgets.total);
+    let drain_deadline = started_at.checked_add(total_budget);
+    let bg_deadline = drain_deadline.map(|d| {
+        d.checked_sub(ctx.budgets.finalization_reserve())
+            .unwrap_or(started_at)
+    });
+    let bg_budget = bg_deadline.map_or_else(
+        || clamp_timer_budget(ctx.budgets.background_drain_budget()),
+        |d| d.saturating_duration_since(Instant::now()),
+    );
 
     let mut scheduler_handle = ctx.scheduler_handle;
     let mut pending_webhook_tasks = std::mem::take(&mut *ctx.webhook_tasks.lock());
@@ -93,11 +106,18 @@ pub(crate) async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> Shutd
 
     // Flush buffered Emby batches, close the notification queue, and drain queued deliveries
     // within the remaining pre-finalization budget before flushing logs and checkpointing WAL.
-    let notify_budget = bg_deadline.saturating_duration_since(Instant::now());
+    let notify_budget = bg_deadline.map_or_else(
+        || ctx.budgets.background_drain_budget(),
+        |d| d.saturating_duration_since(Instant::now()),
+    );
     let notify_drained = ctx.coord.dispatcher.shutdown_drain(notify_budget).await;
 
     // Reserve finalization budget for buffered log writer and SQLite WAL checkpoint.
-    let remaining = || drain_deadline.saturating_duration_since(Instant::now());
+    let remaining = || {
+        drain_deadline.map_or(ctx.budgets.total, |d| {
+            d.saturating_duration_since(Instant::now())
+        })
+    };
     let log_budget = ctx.budgets.log_flush_timeout.min(remaining());
     let log_writer_drained = ctx.coord.shutdown_log_writer_with_timeout(log_budget).await;
 
@@ -285,5 +305,42 @@ mod tests {
 
         let _ = release_tx.send(());
         reader_handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_shutdown_teardown_handles_duration_max_budget_and_panicking_scheduler() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("teardown_max_budget.db")).unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let coord = make_test_coord(db.clone(), shutdown_rx);
+
+        let scheduler_handle = tokio::spawn(async {
+            panic!("simulated scheduler panic during shutdown");
+        });
+
+        let report = run_shutdown_teardown(ShutdownTeardownContext {
+            shutdown_tx,
+            coord,
+            db,
+            scheduler_handle,
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            shutdown_started_at: Some(Instant::now()),
+            budgets: ShutdownBudgets {
+                total: Duration::MAX,
+                http_drain_cap: Duration::from_secs(1),
+                log_flush_timeout: Duration::from_secs(1),
+                wal_checkpoint_timeout: Duration::from_secs(2),
+            },
+        })
+        .await;
+
+        // Panicking scheduler is reaped within budget without crashing teardown.
+        assert!(report.scheduler_drained);
+        assert!(report.webhooks_drained);
+        assert!(report.background_tasks_drained);
+        assert!(report.coord_drained);
+        assert!(report.notify_drained);
+        assert!(report.log_writer_drained);
+        assert!(report.wal_checkpoint_ok);
     }
 }

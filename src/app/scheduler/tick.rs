@@ -63,7 +63,7 @@ impl SchedulerRuntimeState {
         let coord_bg = coord.clone();
         let mut shutdown_bg = shutdown_rx.clone();
         self.in_flight.spawn_if_idle_on(
-            "pool_error_drain".to_string(),
+            "pool_error_drain",
             &mut self.scheduled_tasks,
             async move {
                 tokio::select! {
@@ -230,7 +230,7 @@ pub(super) async fn run_scheduler_tick(
         let cfg_bg = snapshot.cfg;
         let mut shutdown_bg = shutdown_rx.clone();
         state.in_flight.spawn_if_idle_on(
-            "pool_health_recovery".to_string(),
+            "pool_health_recovery",
             &mut state.scheduled_tasks,
             async move {
                 tokio::select! {
@@ -286,5 +286,91 @@ pub(super) fn schedule_mount_health_probes(
                 .report_mount_probe_result(&cfg_bg, &rule, res)
                 .await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::schedule_mount_health_probes;
+    use crate::app::scheduler::in_flight::InFlightJobTracker;
+    use std::time::Duration;
+    use strmflow::db::Database;
+    use strmflow::engine::SyncCoordinator;
+    use strmflow::gdrive::GoogleDriveHub;
+    use strmflow::integrations::IntegrationDispatcher;
+    use strmflow::models::{AppConfig, CloudStatusRule};
+    use tokio::time::Instant;
+
+    fn make_coord(tmp: &tempfile::TempDir) -> SyncCoordinator {
+        let db = Database::open(&tmp.path().join("tick_mount_probe.db")).unwrap();
+        SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled()
+    }
+
+    #[tokio::test]
+    async fn schedule_mount_health_probes_handles_empty_disabled_and_interval_clamping() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let coord = make_coord(&tmp);
+        let in_flight = InFlightJobTracker::default();
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut last_probe = None;
+        let t0 = Instant::now();
+
+        // Empty or all-disabled rules skip scheduling and leave last_probe unset.
+        let mut cfg = AppConfig::default();
+        cfg.mount_checks.push(CloudStatusRule {
+            id: "r-disabled".to_string(),
+            name: "Disabled".to_string(),
+            enabled: false,
+            sign_file: String::new(),
+            sign_file_url: String::new(),
+        });
+        schedule_mount_health_probes(&coord, &cfg, &in_flight, &mut tasks, t0, &mut last_probe);
+        assert!(last_probe.is_none());
+        assert!(tasks.is_empty());
+
+        // Enabled rule with 0s interval clamps to 1s and fires immediately on first tick.
+        cfg.health_monitor.mount_probe_interval_secs = 0;
+        cfg.mount_checks.push(CloudStatusRule {
+            id: "r-enabled".to_string(),
+            name: "Enabled".to_string(),
+            enabled: true,
+            sign_file: tmp
+                .path()
+                .join("missing.sign")
+                .to_string_lossy()
+                .to_string(),
+            sign_file_url: String::new(),
+        });
+        schedule_mount_health_probes(&coord, &cfg, &in_flight, &mut tasks, t0, &mut last_probe);
+        assert_eq!(last_probe, Some(t0));
+        assert_eq!(tasks.len(), 1);
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+
+        // Before 1s clamped interval elapses, no new probe is spawned.
+        let t_early = t0 + Duration::from_millis(500);
+        schedule_mount_health_probes(
+            &coord,
+            &cfg,
+            &in_flight,
+            &mut tasks,
+            t_early,
+            &mut last_probe,
+        );
+        assert_eq!(last_probe, Some(t0));
+        assert!(tasks.is_empty());
+
+        // Once 1s elapses, probe fires again and advances last_probe.
+        let t_due = t0 + Duration::from_secs(1);
+        schedule_mount_health_probes(&coord, &cfg, &in_flight, &mut tasks, t_due, &mut last_probe);
+        assert_eq!(last_probe, Some(t_due));
+        assert_eq!(tasks.len(), 1);
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
     }
 }

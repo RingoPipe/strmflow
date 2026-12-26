@@ -142,4 +142,29 @@ mod tests {
             .unwrap();
         assert!(!shutdown_runtime_bounded(rt, Duration::ZERO, None));
     }
+
+    #[test]
+    fn shutdown_runtime_bounded_idle_runtime_completes_within_grace() {
+        use super::super::budgets::ShutdownTeardownReport;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let report = ShutdownTeardownReport {
+            scheduler_drained: true,
+            webhooks_drained: true,
+            background_tasks_drained: true,
+            coord_drained: true,
+            notify_drained: true,
+            log_writer_drained: true,
+            wal_checkpoint_ok: true,
+            wal_checkpoint: Some((0, 0, 0)),
+        };
+        assert!(shutdown_runtime_bounded(
+            rt,
+            Duration::from_secs(2),
+            Some(report)
+        ));
+    }
 }

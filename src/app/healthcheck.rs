@@ -8,24 +8,24 @@ const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) fn build_healthcheck_url(listen: &str) -> Result<String> {
     let addr: SocketAddr = listen.parse()?;
-    let host = if addr.ip().is_unspecified() {
+    let port = addr.port();
+    if addr.ip().is_unspecified() {
         if addr.is_ipv6() {
-            "[::1]".to_string()
+            Ok(format!("http://[::1]:{port}/readyz"))
         } else {
-            "127.0.0.1".to_string()
+            Ok(format!("http://127.0.0.1:{port}/readyz"))
         }
     } else if addr.is_ipv6() {
-        format!("[{}]", addr.ip())
+        Ok(format!("http://[{}]:{port}/readyz", addr.ip()))
     } else {
-        addr.ip().to_string()
-    };
-    Ok(format!("http://{}:{}/readyz", host, addr.port()))
+        Ok(format!("http://{}:{port}/readyz", addr.ip()))
+    }
 }
 
-pub(crate) async fn run_healthcheck(listen: &str) -> Result<()> {
+pub(crate) async fn run_healthcheck_with_timeout(listen: &str, timeout: Duration) -> Result<()> {
     let url = build_healthcheck_url(listen)?;
     let client = reqwest::Client::builder()
-        .timeout(HEALTHCHECK_TIMEOUT)
+        .timeout(timeout)
         .no_proxy()
         .build()?;
     let resp = client.get(&url).send().await?;
@@ -34,6 +34,10 @@ pub(crate) async fn run_healthcheck(listen: &str) -> Result<()> {
     } else {
         anyhow::bail!("{} returned HTTP {}", url, resp.status().as_u16())
     }
+}
+
+pub(crate) async fn run_healthcheck(listen: &str) -> Result<()> {
+    run_healthcheck_with_timeout(listen, HEALTHCHECK_TIMEOUT).await
 }
 
 pub(crate) fn execute_healthcheck_mode(
@@ -51,8 +55,11 @@ pub(crate) fn execute_healthcheck_mode(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_healthcheck_url, run_healthcheck};
+    use super::{build_healthcheck_url, run_healthcheck, run_healthcheck_with_timeout};
     use axum::{http::StatusCode, routing::get, Router};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Notify;
 
     #[test]
     fn build_healthcheck_url_handles_ipv4_ipv6_and_port_boundaries() {
@@ -147,5 +154,74 @@ mod tests {
             .expect("200 OK /readyz must pass healthcheck");
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn run_healthcheck_maps_unspecified_ipv4_to_loopback() {
+        let app = Router::new().route("/readyz", get(|| async { StatusCode::OK }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let unspecified = format!("0.0.0.0:{port}");
+        run_healthcheck(&unspecified)
+            .await
+            .expect("0.0.0.0:<port> should probe 127.0.0.1:<port>/readyz");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn run_healthcheck_with_timeout_fails_on_stalled_handler_and_closed_port() {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let entered_c = Arc::clone(&entered);
+        let release_c = Arc::clone(&release);
+        let app = Router::new().route(
+            "/readyz",
+            get(move || {
+                let entered = Arc::clone(&entered_c);
+                let release = Arc::clone(&release_c);
+                async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let err = run_healthcheck_with_timeout(&addr.to_string(), Duration::from_millis(250))
+            .await
+            .expect_err("stalled /readyz handler should time out");
+        assert!(
+            err.to_string().to_lowercase().contains("timed out")
+                || err.to_string().to_lowercase().contains("timeout")
+                || err
+                    .to_string()
+                    .to_lowercase()
+                    .contains("error sending request"),
+            "unexpected timeout error message: {err}"
+        );
+
+        release.notify_one();
+        server.abort();
+
+        // Bind and immediately drop a listener to obtain a closed loopback port.
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        assert!(
+            run_healthcheck_with_timeout(&closed_addr.to_string(), Duration::from_millis(250))
+                .await
+                .is_err(),
+            "closed loopback port must fail healthcheck"
+        );
     }
 }

@@ -25,13 +25,21 @@ pub(super) fn schedule_task_syncs(
     now: Instant,
     state: &mut SyncScheduleState,
 ) {
+    let existing_task_ids: HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    state
+        .last_task_poll
+        .retain(|id, _| existing_task_ids.contains(id.as_str()));
+    state
+        .last_task_full
+        .retain(|id, _| existing_task_ids.contains(id.as_str()));
+
     let drive_supports_incremental = |drive_id: &str| {
         drives.iter().any(|d| {
             d.drive_id == drive_id && d.provider_type.capabilities().supports_incremental_cursor
         })
     };
     // Per-task interval incremental polling and periodic full tree sync
-    let mut drives_to_poll_now = Vec::new();
+    let mut drives_to_poll_now: Vec<(String, Vec<String>)> = Vec::new();
     for t in tasks.iter().filter(|t| t.enabled) {
         if t.poll_interval_seconds >= 30
             && !t.drive_id.is_empty()
@@ -40,20 +48,29 @@ pub(super) fn schedule_task_syncs(
             let due = state
                 .last_task_poll
                 .get(&t.id)
-                .map(|ts| ts.elapsed() >= Duration::from_secs(t.poll_interval_seconds))
+                .map(|ts| {
+                    now.saturating_duration_since(*ts)
+                        >= Duration::from_secs(t.poll_interval_seconds)
+                })
                 .unwrap_or(true);
             if due {
-                state.last_task_poll.insert(t.id.clone(), now);
-                if !drives_to_poll_now.contains(&t.drive_id) {
-                    drives_to_poll_now.push(t.drive_id.clone());
+                if let Some((_, due_tasks)) = drives_to_poll_now
+                    .iter_mut()
+                    .find(|(did, _)| did == &t.drive_id)
+                {
+                    due_tasks.push(t.id.clone());
+                } else {
+                    drives_to_poll_now.push((t.drive_id.clone(), vec![t.id.clone()]));
                 }
             }
         }
         if t.full_sync_interval_hours > 0 {
+            let full_interval =
+                Duration::from_secs(t.full_sync_interval_hours.saturating_mul(3600));
             let due = state
                 .last_task_full
                 .get(&t.id)
-                .map(|ts| ts.elapsed() >= Duration::from_secs(t.full_sync_interval_hours * 3600))
+                .map(|ts| now.saturating_duration_since(*ts) >= full_interval)
                 .unwrap_or(false); // Don't auto-fire full sync immediately on boot
             state.last_task_full.entry(t.id.clone()).or_insert(now);
             if due {
@@ -91,10 +108,10 @@ pub(super) fn schedule_task_syncs(
         }
     }
 
-    for did in drives_to_poll_now {
+    for (did, due_task_ids) in drives_to_poll_now {
         let coord_bg = coord.clone();
         let key = format!("inc_poll:{}", did);
-        in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
+        if in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
             let shutdown_ctrl = coord_bg.shutdown_linked_control();
             if let Err(err) = coord_bg
                 .run_drive_incremental_sync_with_control(
@@ -121,7 +138,11 @@ pub(super) fn schedule_task_syncs(
                     );
                 }
             }
-        });
+        }) {
+            for task_id in due_task_ids {
+                state.last_task_poll.insert(task_id, now);
+            }
+        }
     }
 }
 
@@ -142,6 +163,7 @@ pub(super) fn schedule_watch_drive_maintenance(
         .filter(|d| !d.watch_channel_id.is_empty())
         .map(|d| d.drive_id.clone())
         .collect();
+    last_drive_fallback.retain(|drive_id, _| active_watch_ids.contains(drive_id));
     prune_watch_renewal_throttles(coord, active_watch_ids.iter().map(String::as_str));
     coord.prune_watch_failures(&active_watch_ids);
 
@@ -153,7 +175,7 @@ pub(super) fn schedule_watch_drive_maintenance(
         if fallback_secs >= 60 {
             let due = last_drive_fallback
                 .get(&d.drive_id)
-                .map(|ts| ts.elapsed() >= Duration::from_secs(fallback_secs))
+                .map(|ts| now.saturating_duration_since(*ts) >= Duration::from_secs(fallback_secs))
                 .unwrap_or(false);
             last_drive_fallback.entry(d.drive_id.clone()).or_insert(now);
             if due {
@@ -228,5 +250,207 @@ pub(super) fn schedule_watch_drive_maintenance(
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{schedule_task_syncs, schedule_watch_drive_maintenance, SyncScheduleState};
+    use crate::app::scheduler::in_flight::InFlightJobTracker;
+    use std::collections::HashMap;
+    use std::time::Duration;
+    use strmflow::db::Database;
+    use strmflow::engine::SyncCoordinator;
+    use strmflow::gdrive::GoogleDriveHub;
+    use strmflow::integrations::IntegrationDispatcher;
+    use strmflow::models::{AppConfig, DriveRecord, SyncTask};
+    use tokio::time::Instant;
+
+    fn make_coord(tmp: &tempfile::TempDir, name: &str) -> SyncCoordinator {
+        let db = Database::open(&tmp.path().join(name)).unwrap();
+        SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled()
+    }
+
+    fn make_drive(
+        drive_id: &str,
+        watch_channel_id: &str,
+        watch_expiration: Option<i64>,
+    ) -> DriveRecord {
+        DriveRecord {
+            drive_id: drive_id.to_string(),
+            account_id: "acc1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: format!("Drive {drive_id}"),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok1".to_string(),
+            watch_channel_id: watch_channel_id.to_string(),
+            watch_resource_id: if watch_channel_id.is_empty() {
+                String::new()
+            } else {
+                "res1".to_string()
+            },
+            watch_expiration,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
+        }
+    }
+
+    fn make_task(id: &str, drive_id: &str, poll_secs: u64, full_hours: u64) -> SyncTask {
+        SyncTask {
+            id: id.to_string(),
+            name: format!("Task {id}"),
+            enabled: true,
+            drive_id: drive_id.to_string(),
+            poll_interval_seconds: poll_secs,
+            full_sync_interval_hours: full_hours,
+            ..SyncTask::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn schedule_task_syncs_deduplicates_polls_defers_boot_full_sync_and_prunes_deleted() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let coord = make_coord(&tmp, "sync_jobs_tasks.db");
+        let in_flight = InFlightJobTracker::default();
+        let mut tasks_set = tokio::task::JoinSet::new();
+        let mut state = SyncScheduleState::default();
+        let t0 = Instant::now();
+
+        // Seed stale entries for a deleted task to verify pruning.
+        state.last_task_poll.insert("deleted-task".to_string(), t0);
+        state.last_task_full.insert("deleted-task".to_string(), t0);
+
+        let drives = vec![make_drive("drv1", "", None)];
+        let mut disabled = make_task("t-disabled", "drv1", 60, 1);
+        disabled.enabled = false;
+        let short_poll = make_task("t-short", "drv1", 29, 0);
+        let t1 = make_task("t1", "drv1", 60, 2);
+        let t2 = make_task("t2", "drv1", 60, u64::MAX);
+        let tasks = vec![disabled, short_poll, t1, t2];
+
+        // First tick: t1 and t2 share drv1 -> single inc_poll spawned; full sync deferred on boot.
+        schedule_task_syncs(
+            &coord,
+            &tasks,
+            &drives,
+            &in_flight,
+            &mut tasks_set,
+            t0,
+            &mut state,
+        );
+        assert!(!state.last_task_poll.contains_key("deleted-task"));
+        assert!(!state.last_task_full.contains_key("deleted-task"));
+        assert!(!state.last_task_poll.contains_key("t-disabled"));
+        assert!(!state.last_task_poll.contains_key("t-short"));
+        assert_eq!(state.last_task_poll.get("t1"), Some(&t0));
+        assert_eq!(state.last_task_poll.get("t2"), Some(&t0));
+        assert_eq!(state.last_task_full.get("t1"), Some(&t0));
+        assert_eq!(state.last_task_full.get("t2"), Some(&t0));
+        assert_eq!(tasks_set.len(), 1);
+
+        // Second tick at t0 + 60s while inc_poll:drv1 is still held in-flight does not advance last_task_poll.
+        let t1_tick = t0 + Duration::from_secs(60);
+        in_flight.active.lock().insert("inc_poll:drv1".to_string());
+        schedule_task_syncs(
+            &coord,
+            &tasks,
+            &drives,
+            &in_flight,
+            &mut tasks_set,
+            t1_tick,
+            &mut state,
+        );
+        assert_eq!(state.last_task_poll.get("t1"), Some(&t0));
+        in_flight.active.lock().remove("inc_poll:drv1");
+
+        // Abort initial poll and advance 2h -> full sync for t1 fires, u64::MAX for t2 does not overflow.
+        tasks_set.abort_all();
+        while tasks_set.join_next().await.is_some() {}
+        let t_two_hours = t0 + Duration::from_secs(2 * 3600);
+        schedule_task_syncs(
+            &coord,
+            &tasks,
+            &drives,
+            &in_flight,
+            &mut tasks_set,
+            t_two_hours,
+            &mut state,
+        );
+        assert_eq!(state.last_task_full.get("t1"), Some(&t_two_hours));
+        assert_eq!(state.last_task_full.get("t2"), Some(&t0));
+        assert_eq!(tasks_set.len(), 2);
+
+        tasks_set.abort_all();
+        while tasks_set.join_next().await.is_some() {}
+    }
+
+    #[tokio::test]
+    async fn schedule_watch_drive_maintenance_prunes_and_respects_fallback_and_https_guard() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let coord = make_coord(&tmp, "sync_jobs_watch.db");
+        let in_flight = InFlightJobTracker::default();
+        let mut tasks_set = tokio::task::JoinSet::new();
+        let mut last_fallback = HashMap::new();
+        let t0 = Instant::now();
+        last_fallback.insert("stale-drv".to_string(), t0);
+
+        let now_ms = chrono::Utc::now().timestamp() * 1000;
+        let expiring_drive = make_drive("drv-watch", "ch-1", Some(now_ms + 3600 * 1000));
+        let unwatched_drive = make_drive("drv-plain", "", None);
+
+        let mut cfg = AppConfig::default();
+        cfg.server.fallback_poll_minutes = 5;
+        cfg.server.public_url = "http://insecure.example.com".to_string();
+
+        // First tick seeds fallback timestamp without firing fallback, prunes stale-drv,
+        // and schedules non-HTTPS watch skip notice for the expiring channel.
+        schedule_watch_drive_maintenance(
+            &coord,
+            &cfg,
+            vec![expiring_drive.clone(), unwatched_drive.clone()],
+            &in_flight,
+            &mut tasks_set,
+            t0,
+            &mut last_fallback,
+        );
+        assert!(!last_fallback.contains_key("stale-drv"));
+        assert!(!last_fallback.contains_key("drv-plain"));
+        assert_eq!(last_fallback.get("drv-watch"), Some(&t0));
+        assert_eq!(tasks_set.len(), 1);
+
+        tasks_set.abort_all();
+        while tasks_set.join_next().await.is_some() {}
+
+        // After 5 minutes with non-expiring watch, fallback poll fires and advances timestamp.
+        let healthy_watch = make_drive("drv-watch", "ch-1", Some(now_ms + 5 * 24 * 3600 * 1000));
+        let t_due = t0 + Duration::from_secs(5 * 60);
+        schedule_watch_drive_maintenance(
+            &coord,
+            &cfg,
+            vec![healthy_watch],
+            &in_flight,
+            &mut tasks_set,
+            t_due,
+            &mut last_fallback,
+        );
+        assert_eq!(last_fallback.get("drv-watch"), Some(&t_due));
+        assert_eq!(tasks_set.len(), 1);
+
+        tasks_set.abort_all();
+        while tasks_set.join_next().await.is_some() {}
     }
 }
