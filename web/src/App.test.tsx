@@ -1589,4 +1589,166 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
       realtime_webhook_enabled: false,
     });
   }, 20000);
+
+  it('opens and closes CommandPalette via header trigger and selects system theme mode', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () =>
+          makeConfig({
+            auth: { enabled: false, username: 'admin', password: '', api_token: '' },
+          }),
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+
+    // Open CommandPalette from header button and select system theme
+    await user.click(screen.getByRole('button', { name: /跳转或执行命令/ }));
+    const searchInput = await screen.findByRole(
+      'combobox',
+      { name: '搜索命令' },
+      { timeout: 5000 }
+    );
+    await user.type(searchInput, '跟随系统');
+    const systemOption = await screen.findByRole('option', {
+      name: /跟随系统/,
+    });
+    await user.click(systemOption);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('combobox', { name: '搜索命令' })).not.toBeInTheDocument();
+    });
+    expect(localStorage.getItem('strmflow_theme')).toBe('system');
+
+    // Re-open with Meta+K and close with Escape
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    expect(
+      await screen.findByRole('combobox', { name: '搜索命令' }, { timeout: 5000 })
+    ).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('combobox', { name: '搜索命令' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('navigates from TasksPanel to Drives duplicates and Emby library audit presets cleanly', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/tasks');
+
+    const drive = makeDrive({ drive_id: 'drv-dup-1', drive_name: 'Movies TD' });
+    const task = makeTask({
+      id: 'task-audit-1',
+      name: 'Movies Audit Sync',
+      drive_id: 'drv-dup-1',
+    });
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () =>
+          makeConfig({
+            auth: { enabled: false, username: 'admin', password: '', api_token: '' },
+          }),
+        'GET /api/drives': () => [drive],
+        'GET /api/tasks': () => [task],
+        'POST /api/tasks/task-audit-1/run/start': () => ({
+          started: true,
+          job_id: 'job-audit-1',
+          message: '已启动后台同步',
+        }),
+        'GET /api/tasks/runs/job-audit-1': () => ({
+          job_id: 'job-audit-1',
+          task_id: 'task-audit-1',
+          task_name: 'Movies Audit Sync',
+          status: 'completed',
+          stats: {
+            task_id: 'task-audit-1',
+            task_name: 'Movies Audit Sync',
+            mode: 'full_tree',
+            dry_run: false,
+            scanned_media: 10,
+            strm_created: 2,
+            strm_updated: 0,
+            strm_unchanged: 8,
+            strm_deleted: 0,
+            metadata_copied: 0,
+            duplicate_conflicts_skipped: 1,
+            duplicate_conflicts: [
+              {
+                rel_path: 'Movies/Dup.mkv',
+                file_ids: ['f1', 'f2'],
+                reason: '同名目录冲突',
+                skipped: true,
+              },
+            ],
+            circuit_breaker_tripped: false,
+            pending_approval_id: null,
+            duration_ms: 120,
+            sample_actions: [],
+            errors: [],
+          },
+          error: null,
+          finished_at: '2026-01-01T00:01:00Z',
+        }),
+        'GET /api/drives/drv-dup-1/duplicates': () => ({
+          drive_id: 'drv-dup-1',
+          groups: [],
+          total_groups: 0,
+          total_extra_files: 0,
+        }),
+        'GET /api/emby/servers': () => [],
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '同步任务' }, { timeout: 5000 })
+    ).toBeInTheDocument();
+
+    // Open row action menu and jump to Emby library audit for this task
+    const rowMenuBtn = await screen.findByRole(
+      'button',
+      { name: '更多任务操作：Movies Audit Sync' },
+      { timeout: 5000 }
+    );
+    await user.click(rowMenuBtn);
+    const auditMenuItem = await screen.findByRole('menuitem', { name: '媒体库体检' });
+    await user.click(auditMenuItem);
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '媒体服务器' }, { timeout: 5000 })
+    ).toBeInTheDocument();
+
+    // Return to Tasks, run sync to open report modal, and jump to Drives duplicate-file cleanup
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    await user.click(within(nav).getByRole('button', { name: /同步任务/ }));
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '同步任务' }, { timeout: 5000 })
+    ).toBeInTheDocument();
+
+    await user.click(await screen.findByRole('button', { name: '树同步' }, { timeout: 5000 }));
+    const dupJumpBtn = await screen.findByRole(
+      'button',
+      { name: /去合并同名文件夹/ },
+      { timeout: 5000 }
+    );
+    await user.click(dupJumpBtn);
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '网盘与目录树' }, { timeout: 5000 })
+    ).toBeInTheDocument();
+  }, 20000);
 });

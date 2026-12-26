@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeRun } from '../types/workflows';
 import { WorkflowCanvas } from './WorkflowCanvas';
@@ -431,5 +432,65 @@ describe('WorkflowCanvas', () => {
     fireEvent(region, metaWheel);
     expect(metaWheel.defaultPrevented).toBe(true);
     expect(screen.getByText('99%')).toBeInTheDocument();
+  });
+
+  it('handles empty canvas state safely across fit-view and auto-layout controls', async () => {
+    const user = userEvent.setup();
+    const { onAutoLayout } = renderCanvas({ nodes: [], edges: [] });
+
+    expect(screen.getByRole('region', { name: '工作流画布' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /节点：/ })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '适配画布视野' }));
+    await user.click(screen.getByRole('button', { name: '自动排版' }));
+    expect(onAutoLayout).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the pending connection banner if the source node is removed while wiring', async () => {
+    const user = userEvent.setup();
+    const { rerender, ...callbacks } = renderCanvas();
+
+    await user.click(screen.getByRole('button', { name: '从 变更判断 的 False 分支连线' }));
+    expect(screen.getByText(/正在从「变更判断」/)).toBeInTheDocument();
+
+    rerender(
+      <WorkflowCanvas
+        nodes={SAMPLE_NODES.filter((n) => n.id !== 'n2')}
+        edges={[]}
+        selectedNodeId={null}
+        selectedEdgeId={null}
+        nodeRunMap={{}}
+        driveNameById={{ 'drv-1': 'Media Team Drive' }}
+        taskNameById={{ 'task-1': 'Movies Sync' }}
+        {...callbacks}
+      />
+    );
+
+    expect(screen.queryByText(/正在从「变更判断」/)).not.toBeInTheDocument();
+  });
+
+  it('supports background pointer drag panning and passes axe accessibility checks', async () => {
+    const user = userEvent.setup();
+    const { container } = renderCanvas({ selectedNodeId: 'n1', selectedEdgeId: 'e1' });
+
+    const transformLayer = screen.getByTestId('workflow-canvas-transform');
+    expect(transformLayer.style.transform).toBe('translate(48px, 48px) scale(1)');
+
+    fireEvent(
+      transformLayer,
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 100, clientY: 100 })
+    );
+    fireEvent(window, new MouseEvent('pointermove', { bubbles: true, clientX: 160, clientY: 145 }));
+    fireEvent(window, new MouseEvent('pointerup', { bubbles: true, clientX: 160, clientY: 145 }));
+
+    expect(transformLayer.style.transform).toBe('translate(108px, 93px) scale(1)');
+
+    await user.click(screen.getByRole('button', { name: '从 变更判断 的 False 分支连线' }));
+    expect(screen.getByText(/正在从「变更判断」/)).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

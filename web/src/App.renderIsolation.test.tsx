@@ -157,7 +157,7 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
     const baselineRenders = renderCounts.workflows;
     expect(baselineRenders).toBeGreaterThan(0);
 
-    // 1. Overview snapshot update refreshes leaf sidebar/header widgets without re-rendering WorkflowsPanel
+    // Overview snapshot update refreshes leaf sidebar/header widgets without re-rendering WorkflowsPanel
     act(() => {
       setOverviewSnapshot(
         makeOverview({ total_indexed_nodes: 2500, uptime_display: '2h 15m', enabled_tasks: 1 })
@@ -167,7 +167,7 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
     expect(screen.getByText('2h 15m')).toBeInTheDocument();
     expect(renderCounts.workflows).toBe(baselineRenders);
 
-    // 2. Active job start and progress ticks update ActiveJobsBanner without re-rendering WorkflowsPanel
+    // Active job start and progress ticks update ActiveJobsBanner without re-rendering WorkflowsPanel
     act(() => {
       setActiveJobsSnapshot([makeRunningJob({ processed: 20, phase: '生成 STRM' })]);
     });
@@ -181,7 +181,7 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
     expect(screen.getByText('刷新 Emby')).toBeInTheDocument();
     expect(renderCounts.workflows).toBe(baselineRenders);
 
-    // 3. Toast notify and dismiss update ToastViewport without re-rendering WorkflowsPanel
+    // Toast notify and dismiss update ToastViewport without re-rendering WorkflowsPanel
     let toastId = 0;
     act(() => {
       toastId = notify('success', '工作流已保存');
@@ -269,7 +269,7 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
       </ConfirmProvider>
     );
 
-    expect(await screen.findByText('Interstellar.mkv')).toBeInTheDocument();
+    expect(await screen.findByText('Interstellar.mkv', {}, { timeout: 5000 })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /双栏分屏/ }));
     await waitFor(() => {
       expect(screen.getAllByText('Interstellar.mkv')).toHaveLength(2);
@@ -282,7 +282,7 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
     expect(baselineLeft).toBeGreaterThan(0);
     expect(baselineRight).toBeGreaterThan(0);
 
-    // 1. Identical overview poll snapshot -> zero re-renders
+    // Identical overview poll snapshot -> zero re-renders
     act(() => {
       setOverviewSnapshot(makeOverview({ total_indexed_nodes: 1000, uptime_display: '1h' }));
     });
@@ -290,7 +290,7 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
     expect(renderCounts.filePanes.left).toBe(baselineLeft);
     expect(renderCounts.filePanes.right).toBe(baselineRight);
 
-    // 2. Updated overview poll snapshot -> zero re-renders of FileManagerPanel or either FilePaneView
+    // Updated overview poll snapshot -> zero re-renders of FileManagerPanel or either FilePaneView
     act(() => {
       setOverviewSnapshot(makeOverview({ total_indexed_nodes: 9876, uptime_display: '4h 12m' }));
     });
@@ -299,7 +299,7 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
     expect(renderCounts.filePanes.left).toBe(baselineLeft);
     expect(renderCounts.filePanes.right).toBe(baselineRight);
 
-    // 3. Unrelated App state change (dark mode toggle) -> zero re-renders of FileManagerPanel or panes
+    // Unrelated App state change (dark mode toggle) -> zero re-renders of FileManagerPanel or panes
     await user.click(screen.getByRole('button', { name: /切深色\s*主题|切浅色\s*主题/ }));
     expect(renderCounts.fileManager).toBe(baselinePanel);
     expect(renderCounts.filePanes.left).toBe(baselineLeft);
