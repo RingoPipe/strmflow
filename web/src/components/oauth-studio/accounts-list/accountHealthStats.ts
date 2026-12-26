@@ -48,7 +48,7 @@ export function buildHealthCapsuleSegments(
   stats: AccountHealthStats,
   totalAccounts: number
 ): CapsuleSegment[] {
-  if (totalAccounts === 0) {
+  if (totalAccounts <= 0) {
     return [{ key: 'empty', percent: 100, tone: 'neutral' }];
   }
   return [

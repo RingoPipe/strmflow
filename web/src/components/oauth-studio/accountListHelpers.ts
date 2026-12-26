@@ -47,14 +47,16 @@ export function buildVisiblePageNumbers(
   totalPages: number,
   currentPage: number
 ): AccountPageItem[] {
+  if (totalPages <= 0) return [];
   const items: AccountPageItem[] = [];
   if (totalPages <= 7) {
     for (let i = 1; i <= totalPages; i++) items.push(i);
     return items;
   }
+  const safeCurrent = Math.min(Math.max(1, currentPage), totalPages);
   items.push(1);
-  const left = Math.max(2, currentPage - 1);
-  const right = Math.min(totalPages - 1, currentPage + 1);
+  const left = Math.max(2, safeCurrent - 1);
+  const right = Math.min(totalPages - 1, safeCurrent + 1);
   if (left > 2) items.push('ellipsis');
   for (let i = left; i <= right; i++) items.push(i);
   if (right < totalPages - 1) items.push('ellipsis');

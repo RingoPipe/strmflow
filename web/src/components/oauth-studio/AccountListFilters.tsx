@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Search, X } from 'lucide-react';
 import type { AccountPool } from '../../types/accounts';
 import { FilterSelect } from '../ui/FormControls';
@@ -33,6 +34,7 @@ export function AccountListFilters({
   onPoolFilterChange,
   onSearchChange,
 }: AccountListFiltersProps) {
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const statusMessage =
     filteredCount === undefined
       ? ''
@@ -103,10 +105,17 @@ export function AccountListFilters({
           aria-hidden="true"
         />
         <input
+          ref={searchInputRef}
           type="text"
           aria-label="搜索备注、邮箱或 GCP 项目"
           value={search}
           onChange={(e) => onSearchChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && search) {
+              e.preventDefault();
+              onSearchChange('');
+            }
+          }}
           placeholder="搜索备注 / 邮箱 / GCP 项目..."
           className={`${inputCls} lg:h-8 pl-8 ${search ? 'pr-11 lg:pr-8' : 'pr-3'} py-1 lg:text-xs`}
         />
@@ -114,7 +123,10 @@ export function AccountListFilters({
           <button
             type="button"
             aria-label="清空搜索"
-            onClick={() => onSearchChange('')}
+            onClick={() => {
+              onSearchChange('');
+              searchInputRef.current?.focus();
+            }}
             title="清空搜索"
             className="absolute right-0 lg:right-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-ink-muted hover:text-ink-primary"
           >

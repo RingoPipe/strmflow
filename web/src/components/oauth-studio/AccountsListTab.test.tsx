@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../api/accounts';
 import { drivesApi } from '../../api/drives';
@@ -495,5 +496,39 @@ describe('AccountsListTab', () => {
         expect.objectContaining({ type: 'error', text: '移除失败' })
       );
     });
+  });
+
+  it('sets indeterminate/mixed state on header SA select-all for partial selection and passes axe audit', async () => {
+    const user = userEvent.setup();
+    const sa1 = makeAccount({
+      id: 'sa-1',
+      name: 'sf-sa-01',
+      email: 'sf-sa-01@proj.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+      sa_project_id: 'proj',
+    });
+    const sa2 = makeAccount({
+      id: 'sa-2',
+      name: 'sf-sa-02',
+      email: 'sf-sa-02@proj.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+      sa_project_id: 'proj',
+    });
+
+    const { container } = render(<AccountsListTabHarness accounts={[sa1, sa2]} />);
+
+    const selectAll = screen.getByLabelText('全选本页 SA 账号') as HTMLInputElement;
+    expect(selectAll.indeterminate).toBe(false);
+    expect(selectAll).not.toHaveAttribute('aria-checked', 'mixed');
+
+    await user.click(screen.getByLabelText('选择 Service Account sf-sa-01'));
+    expect(selectAll.indeterminate).toBe(true);
+    expect(selectAll).toHaveAttribute('aria-checked', 'mixed');
+    expect(screen.getByText('已选 1 个 SA')).toHaveAttribute('aria-live', 'polite');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

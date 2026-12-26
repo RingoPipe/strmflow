@@ -226,4 +226,43 @@ describe('useAccountListState', () => {
     expect(result.current.selectedSaIds).toEqual([]);
     expect(result.current.liveSelectedSas).toEqual([]);
   });
+
+  it('clamps non-positive pages/pageSizes and computes somePagedSasChecked for partial selection', () => {
+    const accounts = [makeSa(1), makeSa(2)];
+    const { result } = renderHook(() => useAccountListState(accounts, []));
+
+    act(() => {
+      result.current.setPage(0);
+    });
+    expect(result.current.safeAccPage).toBe(1);
+
+    act(() => {
+      result.current.setPage(-10);
+    });
+    expect(result.current.safeAccPage).toBe(1);
+
+    act(() => {
+      result.current.setPageSize(0);
+    });
+    expect(result.current.accPageSize).toBe(1);
+    expect(result.current.totalPages).toBe(2);
+
+    act(() => {
+      result.current.setPageSize(Number.NaN);
+    });
+    expect(result.current.accPageSize).toBe(15);
+
+    expect(result.current.somePagedSasChecked).toBe(false);
+    act(() => {
+      result.current.toggleSaSelection('sa-1', true);
+    });
+    expect(result.current.allPagedSasChecked).toBe(false);
+    expect(result.current.somePagedSasChecked).toBe(true);
+
+    act(() => {
+      result.current.toggleSaSelection('sa-2', true);
+    });
+    expect(result.current.allPagedSasChecked).toBe(true);
+    expect(result.current.somePagedSasChecked).toBe(false);
+  });
 });

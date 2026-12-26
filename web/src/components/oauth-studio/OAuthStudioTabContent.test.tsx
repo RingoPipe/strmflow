@@ -140,4 +140,27 @@ describe('OAuthStudioTabContent', () => {
     expect(refreshSpy).toHaveBeenCalledTimes(1);
     expect(onSectionTabChange).toHaveBeenCalledWith('pools');
   });
+
+  it('does not switch tabs after unmount if refreshAccountsDomain resolves late', async () => {
+    const user = userEvent.setup();
+    const onSectionTabChange = vi.fn();
+    let resolveRefresh!: () => void;
+    const refreshPromise = new Promise<void>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    vi.spyOn(appDomainsStore, 'refreshAccountsDomain').mockReturnValueOnce(refreshPromise);
+
+    const { unmount } = render(
+      <TabContentHarness sectionTab="import_sa" onSectionTabChange={onSectionTabChange} />
+    );
+
+    expect(await screen.findByTestId('mock-import-sa-tab')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'trigger-imported' }));
+    unmount();
+
+    resolveRefresh();
+    await refreshPromise;
+
+    expect(onSectionTabChange).not.toHaveBeenCalled();
+  });
 });
