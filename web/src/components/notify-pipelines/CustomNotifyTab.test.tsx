@@ -23,6 +23,10 @@ describe('CustomNotifyTab', () => {
     await user.click(screen.getAllByRole('switch')[0]);
     await user.type(screen.getByLabelText('名称'), 'Bark Push');
     await user.type(screen.getByLabelText(/请求 URL/), 'https://api.day.app/push');
+    await user.click(screen.getByRole('switch', { name: '增量变更' }));
+    await user.click(screen.getByRole('switch', { name: '全量任务' }));
+    await user.click(screen.getByRole('switch', { name: '异常告警' }));
+    await user.click(screen.getByRole('switch', { name: 'Emby 入库' }));
     await user.click(screen.getByRole('switch', { name: '系统健康告警' }));
 
     // Add a header
@@ -38,6 +42,10 @@ describe('CustomNotifyTab', () => {
       name: 'Bark Push',
       method: 'POST',
       url: 'https://api.day.app/push',
+      notify_realtime_strm: false,
+      notify_sync_task: false,
+      notify_circuit_breaker: false,
+      notify_emby_event: false,
       notify_system_health: false,
       headers: { 'X-Header-1': 'Bearer abc' },
     });

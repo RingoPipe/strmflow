@@ -88,12 +88,12 @@ export function TelegramWorkbenchSourcePanel({
               onClick={onResetEventTemplates}
               className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-ink-muted hover:bg-surface-subtle hover:text-ink-primary transition-colors"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               恢复预设
             </button>
           )}
           <button type="button" onClick={onOpenStudioForCurrent} className={btnPrimaryCls}>
-            <Code2 className="h-3.5 w-3.5" />
+            <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
             打开模板工作台
           </button>
         </div>

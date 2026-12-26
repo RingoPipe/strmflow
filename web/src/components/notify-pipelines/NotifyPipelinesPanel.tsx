@@ -22,25 +22,27 @@ function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
   const tabsPrefix = useId();
   const state = useNotifyPipelinesState(config);
 
+  const activeTab = state.tab;
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="消息与 Webhook"
         description="通知通道、消息模板工作台与下游业务 Webhook 投递管理"
         actions={
-          state.tab === 'webhook' ? (
+          activeTab === 'webhook' ? (
             <button type="button" onClick={state.openAddWebhook} className={btnPrimaryCls}>
-              <Plus className="h-3.5 w-3.5" /> 添加 Webhook
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加 Webhook
             </button>
           ) : (
             <div className="flex gap-2">
               <button
                 type="button"
                 disabled={state.testing !== ''}
-                onClick={() => state.testChannel(state.tab as 'telegram' | 'wechat' | 'custom')}
+                onClick={() => state.testChannel(activeTab)}
                 className={btnSecondaryCls}
               >
-                <Send className="h-3.5 w-3.5" /> 测试发送
+                <Send className="h-3.5 w-3.5" aria-hidden="true" /> 测试发送
               </button>
               <button
                 type="button"
@@ -48,7 +50,8 @@ function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
                 onClick={state.saveAll}
                 className={btnPrimaryCls}
               >
-                <Save className="h-3.5 w-3.5" /> {state.saving ? '保存中...' : '保存配置'}
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />{' '}
+                {state.saving ? '保存中...' : '保存配置'}
               </button>
             </div>
           )

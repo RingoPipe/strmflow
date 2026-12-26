@@ -30,7 +30,10 @@ export function TelegramPreviewInlineKeyboard({
                 className={`relative truncate rounded-[11px] px-3 py-1.5 pr-6 text-center text-[11.5px] font-medium backdrop-blur-xs transition-colors ${colorCls}`}
               >
                 <span className="truncate">{btn.text}</span>
-                <ArrowUpRight className="absolute right-2 top-2 h-3 w-3 opacity-65" />
+                <ArrowUpRight
+                  className="absolute right-2 top-2 h-3 w-3 opacity-65"
+                  aria-hidden="true"
+                />
               </div>
             );
           })}

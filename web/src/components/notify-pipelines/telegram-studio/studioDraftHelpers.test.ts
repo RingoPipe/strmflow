@@ -163,4 +163,75 @@ describe('studioDraftHelpers draft state and editor text helpers', () => {
       ['媒体', [{ key: 'b', group: '媒体' }]],
     ]);
   });
+
+  it('hydrates buildInitialDraft from editingTemplate with fallback defaults and custom_inline_buttons', () => {
+    const baseCfg = baseConfig;
+    const defaultButtons = [[{ text: 'Default', url: '{{emby_url}}', style: '' }]];
+
+    const fromSaved = buildInitialDraft({
+      event: 'emby_event',
+      eventLabel: 'Emby 入库',
+      editingTemplate: {
+        id: 'tpl-saved',
+        name: '我的收藏',
+        event: 'emby_event',
+        standard_template: '<b>{{title}}</b>',
+        rich_html: '<section>{{title}}</section>',
+        inline_buttons: [[{ text: 'Play', url: '{{emby_url}}', style: 'primary' }]],
+      },
+      startBlank: false,
+      defaultStd: 'default-std',
+      defaultRich: 'default-rich',
+      defaultButtons,
+      telegramConfig: baseCfg,
+    });
+    expect(fromSaved).toMatchObject({
+      stdDraft: '<b>{{title}}</b>',
+      richDraft: '<section>{{title}}</section>',
+      templateName: '我的收藏',
+      showSaveAsBar: true,
+      detachedNew: false,
+    });
+    expect(fromSaved.buttonsDraft).toEqual([
+      [{ text: 'Play', url: '{{emby_url}}', style: 'primary' }],
+    ]);
+
+    const fromSavedEmptyFields = buildInitialDraft({
+      event: 'emby_event',
+      eventLabel: 'Emby 入库',
+      editingTemplate: {
+        id: 'tpl-empty',
+        name: '空字段模板',
+        event: 'emby_event',
+        standard_template: '',
+        rich_html: '',
+      },
+      startBlank: false,
+      defaultStd: 'default-std',
+      defaultRich: 'default-rich',
+      defaultButtons,
+      telegramConfig: baseCfg,
+    });
+    expect(fromSavedEmptyFields.stdDraft).toBe('default-std');
+    expect(fromSavedEmptyFields.richDraft).toBe('default-rich');
+    expect(fromSavedEmptyFields.buttonsDraft).toEqual(defaultButtons);
+
+    const fromCustomButtons = buildInitialDraft({
+      event: 'emby_event',
+      eventLabel: 'Emby 入库',
+      startBlank: false,
+      defaultStd: 'default-std',
+      defaultRich: 'default-rich',
+      defaultButtons,
+      telegramConfig: {
+        ...baseCfg,
+        custom_inline_buttons: {
+          emby_event: [[{ text: 'TMDB', url: '{{tmdb_url}}', style: 'success' }]],
+        },
+      },
+    });
+    expect(fromCustomButtons.buttonsDraft).toEqual([
+      [{ text: 'TMDB', url: '{{tmdb_url}}', style: 'success' }],
+    ]);
+  });
 });

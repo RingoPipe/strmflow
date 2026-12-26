@@ -59,7 +59,7 @@ export function TelegramSavedTemplatesList({
                         : 'border-border-subtle'
                     }`}
                   >
-                    {isActive && <Check className="h-2.5 w-2.5" />}
+                    {isActive && <Check className="h-2.5 w-2.5" aria-hidden="true" />}
                   </span>
                   <span className="truncate font-medium text-ink-primary">{tpl.name}</span>
                   {isActive && (
@@ -76,7 +76,7 @@ export function TelegramSavedTemplatesList({
                     aria-label={`编辑模板 ${tpl.name}`}
                     className="inline-flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-subtle hover:text-ink-primary"
                   >
-                    <Edit3 className="h-3.5 w-3.5" />
+                    <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -85,7 +85,7 @@ export function TelegramSavedTemplatesList({
                     aria-label={`复制模板 ${tpl.name}`}
                     className="inline-flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-subtle hover:text-ink-primary"
                   >
-                    <Copy className="h-3.5 w-3.5" />
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -94,7 +94,7 @@ export function TelegramSavedTemplatesList({
                     aria-label={`删除模板 ${tpl.name}`}
                     className="inline-flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-danger hover:text-ink-danger transition-colors"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>

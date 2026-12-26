@@ -102,7 +102,7 @@ export function startBlankTemplate(params: StartBlankParams): void {
   notify('info', '已切换为空白模板骨架，可自由编写并另存为我的模板');
 }
 
-export function rejectInvalidDraft(params: ValidationParams, switchTab: boolean): boolean {
+function rejectInvalidDraft(params: ValidationParams, switchTab: boolean): boolean {
   const { validation, activeTab, handleSelectTab } = params;
   if (!validation || validation.valid) return false;
   const total = validation.standard_errors.length + validation.rich_errors.length;
@@ -116,7 +116,7 @@ export function rejectInvalidDraft(params: ValidationParams, switchTab: boolean)
   return true;
 }
 
-export function getCustomButtonsValue(
+function getCustomButtonsValue(
   buttonsDraft: TelegramInlineButtonTemplate[][],
   defaultButtons: TelegramInlineButtonTemplate[][]
 ): TelegramInlineButtonTemplate[][] | null {

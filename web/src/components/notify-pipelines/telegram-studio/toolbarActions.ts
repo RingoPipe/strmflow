@@ -7,7 +7,7 @@ export interface ToolbarAction {
   richOnly?: boolean;
 }
 
-export const TOOLBAR_ACTIONS: ToolbarAction[] = [
+const TOOLBAR_ACTIONS: ToolbarAction[] = [
   { key: 'b', label: 'B', title: '加粗 <b>...</b>', wrap: ['<b>', '</b>'] },
   { key: 'i', label: 'I', title: '斜体 <i>...</i>', wrap: ['<i>', '</i>'] },
   { key: 'u', label: 'U', title: '下划线 <u>...</u>', wrap: ['<u>', '</u>'] },
