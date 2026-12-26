@@ -26,8 +26,6 @@ interface AccountsListTabProps {
   accountHealth: AccountHealthSnapshot[];
   drives: DriveRecord[];
   listState: AccountListState;
-  onOpenAddModal: () => void;
-  onOpenAuditModal: () => void;
   onEditAccount: (account: GoogleAccount) => void;
   onOpenDirectCleanup: (targets: GoogleAccount[]) => void;
   onDiscoveredDrives: (data: DiscoveredDrivesData) => void;
@@ -40,8 +38,6 @@ export function AccountsListTab({
   accountHealth,
   drives,
   listState,
-  onOpenAddModal: _onOpenAddModal,
-  onOpenAuditModal: _onOpenAuditModal,
   onEditAccount,
   onOpenDirectCleanup,
   onDiscoveredDrives,

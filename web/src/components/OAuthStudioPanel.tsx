@@ -81,7 +81,6 @@ export function OAuthStudioPanel({ activeJobs: activeJobsProp }: OAuthStudioPane
         listState={listState}
         onSectionTabChange={studio.setSectionTab}
         onOpenAddModal={studio.openAddModal}
-        onOpenAuditModal={studio.openAuditModal}
         onEditAccount={studio.openEditAccount}
         onOpenDirectCleanup={studio.setDirectCleanupSas}
         onDiscoveredDrives={studio.setDiscovered}

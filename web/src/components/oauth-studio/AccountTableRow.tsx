@@ -30,7 +30,9 @@ export function AccountTableRow(props: AccountTableRowProps) {
             onChange={(e) => onToggleSa(account.id, e.target.checked)}
           />
         ) : (
-          <span className="text-[11px] text-ink-subtle select-none">—</span>
+          <span aria-hidden="true" className="text-[11px] text-ink-subtle select-none">
+            —
+          </span>
         )}
       </td>
       <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>

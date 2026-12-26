@@ -36,7 +36,9 @@ export function AccountMobileCard(props: AccountTableRowProps) {
               <span className="font-mono text-xs text-ink-secondary break-all">
                 {account.email || '-'}
               </span>
-              {account.email && <CopyButton text={account.email} label="复制" />}
+              {account.email && (
+                <CopyButton text={account.email} label={`复制 ${account.name} 邮箱`} />
+              )}
             </div>
             {isSa && account.sa_project_id && (
               <div className="font-mono text-[11px] text-ink-muted break-all">
@@ -63,7 +65,7 @@ export function AccountMobileCard(props: AccountTableRowProps) {
         <button
           type="button"
           onClick={() => onEdit(account)}
-          className="inline-flex items-center justify-center min-h-[36px] px-3 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary"
+          className="inline-flex items-center justify-center min-h-[44px] px-3 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary"
         >
           编辑
         </button>
