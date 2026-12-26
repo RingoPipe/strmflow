@@ -1,9 +1,11 @@
 use super::emby_notify::notify_migration_downstream;
-use super::fs_move::{move_local_folder_tree, move_single_video_paired_local_files};
+use super::fs_move::{
+    move_local_folder_tree, move_single_video_paired_local_files, LocalMoveOptions,
+};
 use super::plan::{
     collect_allowed_roots_for_migration, match_cloud_path_to_task, resolve_confined_local_dir,
 };
-use super::stash::record_claimed_move_receipt;
+use super::stash::{record_claimed_move_receipt, ClaimedMoveReceipt};
 use super::strm_rewrite::{
     regenerate_strm_for_task_file, scoped_task_for_mapping, should_generate_strm_for_file,
     task_exclude_keywords, task_video_ext_set,
@@ -136,19 +138,27 @@ pub(super) fn regenerate_single_file_strm_sync(
     )
 }
 
-pub(super) async fn load_move_context(
-    coord: &SyncCoordinator,
-) -> Result<(AppConfig, Vec<SyncTask>, HashMap<String, DriveRecord>)> {
+pub(super) struct MoveContext {
+    pub cfg: AppConfig,
+    pub tasks: Vec<SyncTask>,
+    pub drives_map: HashMap<String, DriveRecord>,
+}
+
+pub(super) async fn load_move_context(coord: &SyncCoordinator) -> Result<MoveContext> {
     coord
         .db
         .run_blocking(|db| {
             let cfg = db.load_config()?;
             let tasks = db.list_tasks()?;
-            let mut map = HashMap::new();
+            let mut drives_map = HashMap::new();
             for d in db.list_drives()? {
-                map.insert(d.drive_id.clone(), d);
+                drives_map.insert(d.drive_id.clone(), d);
             }
-            Ok((cfg, tasks, map))
+            Ok(MoveContext {
+                cfg,
+                tasks,
+                drives_map,
+            })
         })
         .await
 }
@@ -164,19 +174,16 @@ struct PreparedFmMoveItem {
     subtree_files: Vec<(CloudNode, String)>,
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn prepare_fm_move_items(
     coord: &SyncCoordinator,
     src_drive_id: &str,
     dst_drive_id: &str,
     opts: &FmMoveMigrationOpts,
     moved_items: &[CloudMovedItem],
-    cfg: &AppConfig,
-    tasks: &[SyncTask],
-    drives_map: &HashMap<String, DriveRecord>,
+    ctx: &MoveContext,
     summary: &mut FmMoveMigrationSummary,
 ) -> Result<(Vec<PreparedFmMoveItem>, Vec<PathBuf>)> {
-    let allowed_roots = collect_allowed_roots_for_migration(cfg, tasks);
+    let allowed_roots = collect_allowed_roots_for_migration(&ctx.cfg, &ctx.tasks);
     let custom_src = (!opts.custom_src_local_dir.trim().is_empty())
         .then(|| {
             resolve_confined_local_dir(
@@ -198,16 +205,16 @@ async fn prepare_fm_move_items(
         })
         .transpose()?;
 
-    let src_drive = drives_map.get(src_drive_id);
-    let dst_drive = drives_map.get(dst_drive_id);
+    let src_drive = ctx.drives_map.get(src_drive_id);
+    let dst_drive = ctx.drives_map.get(dst_drive_id);
     let mut lock_roots = Vec::new();
     let mut prepared = Vec::new();
 
     for item in moved_items {
-        let src_b =
-            src_drive.and_then(|d| match_cloud_path_to_task(d, tasks, &item.src_cloud_path, false));
-        let dst_b =
-            dst_drive.and_then(|d| match_cloud_path_to_task(d, tasks, &item.dst_cloud_path, false));
+        let src_b = src_drive
+            .and_then(|d| match_cloud_path_to_task(d, &ctx.tasks, &item.src_cloud_path, false));
+        let dst_b = dst_drive
+            .and_then(|d| match_cloud_path_to_task(d, &ctx.tasks, &item.dst_cloud_path, false));
         let src_local = custom_src
             .as_ref()
             .and_then(|p| SyncCoordinator::join_rel(p, &item.item_name).ok())
@@ -290,29 +297,14 @@ async fn apply_single_prepared_fm_item(
     let subtree = entry.subtree_files.clone();
 
     tokio::task::spawn_blocking(move || -> Result<_> {
+        let move_opts =
+            LocalMoveOptions::new(policy, effective_strm_mode, &rewrite_from, &rewrite_to);
         let counts = if is_dir {
-            move_local_folder_tree(
-                &src_l,
-                &dst_l,
-                &src_root,
-                policy,
-                effective_strm_mode,
-                &rewrite_from,
-                &rewrite_to,
-            )?
+            move_local_folder_tree(&src_l, &dst_l, &src_root, move_opts)?
         } else {
             let sp = src_l.parent().unwrap_or(&src_root);
             let dp = dst_l.parent().unwrap_or(&dst_l);
-            move_single_video_paired_local_files(
-                sp,
-                dp,
-                &item_name,
-                &src_root,
-                policy,
-                effective_strm_mode,
-                &rewrite_from,
-                &rewrite_to,
-            )?
+            move_single_video_paired_local_files(sp, dp, &item_name, &src_root, move_opts)?
         };
         let regen = match dst_b.as_ref() {
             Some(db) if is_dir => regenerate_folder_strms_sync(db, &subtree),
@@ -339,16 +331,14 @@ pub async fn execute_fm_move_migration(
         return Ok(summary);
     }
 
-    let (cfg, tasks, drives_map) = load_move_context(coord).await?;
+    let ctx = load_move_context(coord).await?;
     let (prepared, lock_roots) = prepare_fm_move_items(
         coord,
         src_drive_id,
         dst_drive_id,
         opts,
         moved_items,
-        &cfg,
-        &tasks,
-        &drives_map,
+        &ctx,
         &mut summary,
     )
     .await?;
@@ -375,13 +365,15 @@ pub async fn execute_fm_move_migration(
         if let Some(sb) = &entry.src_b {
             record_claimed_move_receipt(
                 coord,
-                src_drive_id,
-                &sb.task.id,
-                &entry.item.file_id,
-                entry.item.is_dir,
-                &entry.item.item_name,
-                &sb.rel_path,
-                dst_drive_id,
+                ClaimedMoveReceipt {
+                    src_drive_id,
+                    src_task_id: &sb.task.id,
+                    file_id: &entry.item.file_id,
+                    is_dir: entry.item.is_dir,
+                    item_name: &entry.item.item_name,
+                    src_rel_path: &sb.rel_path,
+                    dst_drive_id,
+                },
             )
             .await;
         }
@@ -409,7 +401,7 @@ pub async fn execute_fm_move_migration(
 
     let (emby_notified, notify_logs) = notify_migration_downstream(
         coord,
-        &cfg,
+        &ctx.cfg,
         &emby_events,
         &protected_roots,
         &rclone_hints,

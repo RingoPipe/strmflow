@@ -1,6 +1,6 @@
 use super::super::strm_rewrite::rewrite_strm_file_with_prefix;
 use super::super::types::{LocalMoveConflictPolicy, NonTaskStrmMode, MOVE_STASH_DIR_NAME};
-use super::LocalMoveCounts;
+use super::{LocalMoveCounts, LocalMoveOptions};
 use crate::path_utils::{
     atomic_copy_file, create_dir_all_inheriting_perms, path_eq, path_strictly_within,
     sync_file_path_perms_from_parent, to_windows_io_path,
@@ -92,13 +92,10 @@ pub(in crate::engine::media_migrate) fn prune_empty_dirs_up_to(start_dir: &Path,
 pub(super) fn handle_strm_file(
     src: &Path,
     dst: &Path,
-    policy: LocalMoveConflictPolicy,
-    strm_mode: NonTaskStrmMode,
-    rewrite_from: &str,
-    rewrite_to: &str,
+    opts: LocalMoveOptions<'_>,
     counts: &mut LocalMoveCounts,
 ) -> Result<()> {
-    match strm_mode {
+    match opts.strm_mode {
         NonTaskStrmMode::RegenerateByTask => {
             if !path_eq(src, dst) {
                 let _ = std::fs::remove_file(to_windows_io_path(src));
@@ -108,10 +105,10 @@ pub(super) fn handle_strm_file(
         NonTaskStrmMode::MetaOnly => {}
         NonTaskStrmMode::RewritePrefix => {
             if path_eq(src, dst) {
-                rewrite_strm_file_with_prefix(src, dst, rewrite_from, rewrite_to)?;
+                rewrite_strm_file_with_prefix(src, dst, opts.rewrite_from, opts.rewrite_to)?;
                 counts.rewritten_strms += 1;
-            } else if should_overwrite_target(src, dst, policy)? {
-                rewrite_strm_file_with_prefix(src, dst, rewrite_from, rewrite_to)?;
+            } else if should_overwrite_target(src, dst, opts.policy)? {
+                rewrite_strm_file_with_prefix(src, dst, opts.rewrite_from, opts.rewrite_to)?;
                 let _ = std::fs::remove_file(to_windows_io_path(src));
                 counts.rewritten_strms += 1;
             } else {
