@@ -114,6 +114,11 @@ async fn workflow_routes_reject_blank_path_ids_with_400() {
     let app = build_router(state.clone());
 
     let cases = [
+        (
+            "PUT",
+            "/api/workflows/%20",
+            Body::from(serde_json::to_string(&minimal_workflow("wf-1", "tok", true)).unwrap()),
+        ),
         ("DELETE", "/api/workflows/%20%20", Body::empty()),
         ("POST", "/api/workflows/%20/rotate-token", Body::empty()),
         ("POST", "/api/workflows/%20/run", Body::empty()),

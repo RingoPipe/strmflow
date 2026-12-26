@@ -89,6 +89,15 @@ async fn upsert_account_rejects_auth_type_switch_without_required_credentials() 
     cfg.auth.enabled = true;
     cfg.auth.api_token = "test-admin-token".into();
     let state = build_test_api_state(tmp.path(), &cfg);
+    // Point token endpoint at an unused loopback port so OAuth email lookup fails fast locally.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unused_addr = listener.local_addr().unwrap();
+    drop(listener);
+    state
+        .coord
+        .gdrive
+        .set_test_token_uri_override(format!("http://{}/token", unused_addr));
+    state.coord.gdrive.set_test_retry_backoff_ms(1);
     state
         .coord
         .db

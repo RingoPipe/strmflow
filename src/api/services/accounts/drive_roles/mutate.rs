@@ -109,6 +109,22 @@ pub(super) async fn update_single_drive_role(
         }
     }
 
+    if coord.is_shutting_down() {
+        return AccountDriveRoleUpdateItem {
+            drive_id: drv.drive_id.clone(),
+            drive_name: drv.drive_name.clone(),
+            ok: true,
+            action,
+            effective_role: String::new(),
+            note: if note.is_empty() {
+                "服务正在关闭，已跳过变更后的云端角色回查".into()
+            } else {
+                note
+            },
+            error: String::new(),
+        };
+    }
+
     let probed = coord
         .gdrive
         .drive()
