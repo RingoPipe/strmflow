@@ -12,7 +12,7 @@ pub(super) fn normalize_task_mount_paths(task: &mut SyncTask) {
     }
 }
 
-fn validate_task_mount_check_group_against_rules(
+pub(super) fn validate_task_mount_check_group_against_rules(
     mount_checks: &[CloudStatusRule],
     task: &SyncTask,
 ) -> Result<(), String> {

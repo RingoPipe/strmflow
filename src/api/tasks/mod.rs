@@ -34,3 +34,6 @@ pub(super) fn router() -> Router<ApiState> {
 #[allow(clippy::too_many_lines)]
 #[path = "../tests/tasks.rs"]
 mod tests;
+
+#[cfg(test)]
+mod edge_case_tests;
