@@ -97,4 +97,76 @@ describe('RcloneTargetsTab', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('renders mobile card layout for empty and populated Rclone targets', async () => {
+    const user = userEvent.setup();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const onToggle = vi.fn(async () => {});
+      const onTest = vi.fn(async () => {});
+      const onEdit = vi.fn();
+      const onDelete = vi.fn(async () => {});
+      const targets = [
+        makeRclone(),
+        makeRclone({
+          id: 'rc-2',
+          name: 'Async Rclone',
+          enabled: false,
+          wait_sync: false,
+          mappings: [],
+          regex_mappings: [],
+        }),
+      ];
+
+      const { container, rerender } = render(
+        <RcloneTargetsTab
+          targets={[]}
+          onToggle={onToggle}
+          onTest={onTest}
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
+      );
+      expect(screen.getByText('暂无 Rclone RC 实例')).toBeInTheDocument();
+
+      rerender(
+        <RcloneTargetsTab
+          targets={targets}
+          onToggle={onToggle}
+          onTest={onTest}
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
+      );
+      expect(screen.getByText(/等待同步 是 · 2 条规则/)).toBeInTheDocument();
+      expect(screen.getByText(/等待同步 否 · 0 条规则/)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('switch', { name: '启用 Rclone Main Rclone' }));
+      expect(onToggle).toHaveBeenCalledWith(0, false);
+      await user.click(screen.getAllByRole('button', { name: '测试' })[1]);
+      expect(onTest).toHaveBeenCalledWith(targets[1]);
+      await user.click(screen.getAllByRole('button', { name: '编辑' })[0]);
+      expect(onEdit).toHaveBeenCalledWith(0, targets[0]);
+      await user.click(screen.getByRole('button', { name: '删除 Rclone Async Rclone' }));
+      expect(onDelete).toHaveBeenCalledWith(1, targets[1]);
+
+      const axeResults = await axe.run(container, {
+        rules: { 'color-contrast': { enabled: false } },
+      });
+      expect(axeResults.violations).toEqual([]);
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });

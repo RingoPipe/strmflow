@@ -78,4 +78,65 @@ describe('AlistTargetsTab', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('renders mobile card layout for empty and populated Alist targets', async () => {
+    const user = userEvent.setup();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const onToggle = vi.fn(async () => {});
+      const onTest = vi.fn(async () => {});
+      const onEdit = vi.fn();
+      const onDelete = vi.fn(async () => {});
+      const target = makeAlist();
+
+      const { container, rerender } = render(
+        <AlistTargetsTab
+          targets={[]}
+          onToggle={onToggle}
+          onTest={onTest}
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
+      );
+      expect(screen.getByText('暂无 Alist 实例')).toBeInTheDocument();
+
+      rerender(
+        <AlistTargetsTab
+          targets={[target]}
+          onToggle={onToggle}
+          onTest={onTest}
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
+      );
+      expect(screen.getByText('路径规则数：1')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('switch', { name: '启用 Alist Main Alist' }));
+      expect(onToggle).toHaveBeenCalledWith(0, false);
+      await user.click(screen.getByRole('button', { name: '测试' }));
+      expect(onTest).toHaveBeenCalledWith(target);
+      await user.click(screen.getByRole('button', { name: '编辑' }));
+      expect(onEdit).toHaveBeenCalledWith(0, target);
+      await user.click(screen.getByRole('button', { name: '删除 Alist Main Alist' }));
+      expect(onDelete).toHaveBeenCalledWith(0, target);
+
+      const axeResults = await axe.run(container, {
+        rules: { 'color-contrast': { enabled: false } },
+      });
+      expect(axeResults.violations).toEqual([]);
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });

@@ -2,7 +2,6 @@ import type { AlistTarget, CloudStatusRule, RcloneTarget } from '../../types/con
 import type { SyncTask } from '../../types/tasks';
 
 export type StorageTabKey = 'rclone' | 'shared_regex' | 'alist' | 'mount';
-export type StorageNotify = (type: 'success' | 'error' | 'info', msg: string) => void;
 
 export const DEFAULT_RCLONE_ENDPOINT = '/vfs/refresh';
 export const RCLONE_ENDPOINTS = ['/vfs/refresh', '/rc/vfs/refresh'] as const;
@@ -47,7 +46,7 @@ export function createDefaultMountCheck(now: number = Date.now()): CloudStatusRu
 }
 
 export function countRcloneRules(
-  target: Pick<RcloneTarget, 'mappings' | 'regex_mappings'>
+  target: Pick<RcloneTarget, 'mappings'> & { regex_mappings?: RcloneTarget['regex_mappings'] }
 ): number {
   return target.mappings.length + (target.regex_mappings?.length || 0);
 }

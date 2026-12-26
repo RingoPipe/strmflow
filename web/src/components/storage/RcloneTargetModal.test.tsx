@@ -124,4 +124,52 @@ describe('RcloneTargetModal', () => {
     expect(latest!.item.clear_password).toBe(false);
     expect(within(dialog).getByRole('button', { name: '清除密码' })).toBeInTheDocument();
   });
+
+  it('handles default endpoint fallback, username and regex edits, and saving busy state', async () => {
+    const user = userEvent.setup();
+    let latest: ConfigArrayModalState<RcloneTarget> | null = null;
+
+    function Harness({ saving = false }: { saving?: boolean }) {
+      const [editing, setEditing] = useState<ConfigArrayModalState<RcloneTarget>>({
+        idx: -1,
+        item: makeRclone({
+          endpoint: '',
+          username: '',
+          regex_mappings: undefined as unknown as RcloneTarget['regex_mappings'],
+        }),
+      });
+      latest = editing;
+      return (
+        <RcloneTargetModal
+          editing={editing}
+          saving={saving}
+          fieldErrors={{ name: '请填写实例名称', host: '请填写 RC 地址' }}
+          sharedRegexMappings={[]}
+          onChange={setEditing}
+          onClose={vi.fn()}
+          onTest={vi.fn(async () => {})}
+          onSave={vi.fn(async () => true)}
+        />
+      );
+    }
+
+    const { rerender } = render(<Harness />);
+    const dialog = screen.getByRole('dialog', { name: '添加 Rclone 实例' });
+    expect(within(dialog).getByLabelText('刷新端点')).toHaveValue('/vfs/refresh');
+    expect(within(dialog).getByText('请填写实例名称')).toBeInTheDocument();
+    expect(within(dialog).getByText('请填写 RC 地址')).toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText('用户名'), 'rclone-user');
+    await user.click(within(dialog).getByRole('button', { name: /添加正则规则/ }));
+    await user.type(within(dialog).getByLabelText('正则表达式 1'), '^/src/(.*)$');
+    await user.type(within(dialog).getByLabelText('替换值 1'), '/dst/$1');
+
+    expect(latest!.item.username).toBe('rclone-user');
+    expect(latest!.item.regex_mappings).toEqual([{ regex: '^/src/(.*)$', replacement: '/dst/$1' }]);
+
+    rerender(<Harness saving={true} />);
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '测试连接' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '保存中...' })).toBeDisabled();
+  });
 });

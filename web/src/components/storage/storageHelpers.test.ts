@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { makeTask } from '../../test/fixtures';
 import {
   DEFAULT_RCLONE_ENDPOINT,
   RCLONE_ENDPOINTS,
@@ -8,6 +9,7 @@ import {
   createDefaultRcloneTarget,
   getAlistTokenPlaceholder,
   getAlistTokenTip,
+  getBoundMountTaskNames,
   getRclonePasswordPlaceholder,
   getRclonePasswordTip,
   parseTimeoutSeconds,
@@ -66,7 +68,7 @@ describe('storageHelpers', () => {
     expect(
       countRcloneRules({
         mappings: [{ from_prefix: '/a', to_prefix: '/b' }],
-        regex_mappings: undefined as unknown as [],
+        regex_mappings: undefined,
       })
     ).toBe(1);
   });
@@ -110,5 +112,18 @@ describe('storageHelpers', () => {
     expect(getAlistTokenTip(true)).toContain('已保存的 Token 不会回显');
     expect(getAlistTokenPlaceholder(false)).toBe('');
     expect(getAlistTokenPlaceholder(true)).toBe('留空保持不变');
+  });
+
+  it('finds bound mount task names with trimming and id fallback', () => {
+    const tasks = [
+      makeTask({ id: 'task-1', name: '  电影同步  ', mount_check_group_id: ' mnt-1 ' }),
+      makeTask({ id: 'task-2', name: '   ', mount_check_group_id: 'mnt-1' }),
+      makeTask({ id: 'task-3', name: '其他任务', mount_check_group_id: 'mnt-2' }),
+      makeTask({ id: 'task-4', name: '未绑定任务', mount_check_group_id: '' }),
+    ];
+
+    expect(getBoundMountTaskNames(tasks, '   ')).toEqual([]);
+    expect(getBoundMountTaskNames(tasks, 'mnt-1')).toEqual(['电影同步', 'task-2']);
+    expect(getBoundMountTaskNames(tasks, 'mnt-missing')).toEqual([]);
   });
 });
