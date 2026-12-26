@@ -41,7 +41,7 @@ export function LiveStatus({
 
     if (message === lastMessageRef.current) return;
 
-    if (debounceMs <= 0) {
+    if (!Number.isFinite(debounceMs) || debounceMs <= 0) {
       lastMessageRef.current = message;
       setAnnouncedMessage(message);
       return;

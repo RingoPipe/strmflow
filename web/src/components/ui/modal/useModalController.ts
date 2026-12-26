@@ -28,6 +28,8 @@ export function useModalController({
   const confirmDialog = useOptionalConfirm();
   const confirmingRef = useRef(false);
   const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  const onCloseRef = useRef(onClose);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const prevOpenRef = useRef(false);
@@ -44,7 +46,12 @@ export function useModalController({
 
   useLayoutEffect(() => {
     prevOpenRef.current = open;
+    openRef.current = open;
   }, [open]);
+
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -65,7 +72,7 @@ export function useModalController({
   const requestClose = useCallback(() => {
     if (busy || confirmingRef.current) return;
     if (!dirty || !confirmDialog) {
-      onClose();
+      onCloseRef.current();
       return;
     }
     confirmingRef.current = true;
@@ -78,9 +85,9 @@ export function useModalController({
     }).then(
       (confirmed) => {
         confirmingRef.current = false;
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || !openRef.current) return;
         if (confirmed) {
-          onClose();
+          onCloseRef.current();
         } else if (contentRef.current && !contentRef.current.contains(document.activeElement)) {
           contentRef.current.focus();
         }
@@ -89,7 +96,7 @@ export function useModalController({
         confirmingRef.current = false;
       }
     );
-  }, [busy, confirmDialog, dirty, dirtyConfirm, onClose]);
+  }, [busy, confirmDialog, dirty, dirtyConfirm]);
 
   const handleOpenAutoFocus = useCallback(() => {
     const active = document.activeElement;

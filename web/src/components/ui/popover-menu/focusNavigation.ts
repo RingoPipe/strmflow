@@ -1,4 +1,4 @@
-export const TABBABLE_SELECTOR = [
+const TABBABLE_SELECTOR = [
   'a[href]',
   'area[href]',
   'button:not([disabled])',

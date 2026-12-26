@@ -1,12 +1,10 @@
 import { Fragment, Suspense, useCallback, useState } from 'react';
-import type { ComponentType } from 'react';
 import { DelayedModalLoadingShell } from './DelayedModalLoadingShell';
 import { DEFAULT_CONTEXT_DESCRIPTION, DEFAULT_LOADING_DELAY_MS } from './lazyModalSlotHelpers';
 import { LocalModalErrorBoundary } from './LocalModalErrorBoundary';
-import type { LazyModalSlotProps } from './types';
+import type { LazyModalComponentConstraint, LazyModalSlotProps } from './types';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function LazyModalSlot<T extends ComponentType<any>>({
+export function LazyModalSlot<T extends LazyModalComponentConstraint>({
   loader,
   open,
   label,

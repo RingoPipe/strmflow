@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { findAdjacentTabbable, findInitialFocusMenuItem } from './focusNavigation';
 
 interface UsePopoverMenuFocusParams {
@@ -19,6 +19,18 @@ export function usePopoverMenuFocus({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const tabDirectionRef = useRef<1 | -1 | null>(null);
+
+  useEffect(() => {
+    if (resolvedOpen) {
+      tabDirectionRef.current = null;
+    }
+  }, [resolvedOpen]);
+
+  useEffect(() => {
+    return () => {
+      tabDirectionRef.current = null;
+    };
+  }, []);
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {

@@ -1,11 +1,16 @@
 import React, { Fragment, Suspense, useCallback, useId, useState } from 'react';
-import type { ComponentType, LazyExoticComponent } from 'react';
+import type { LazyExoticComponent, lazy } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import type { RetryableLazyComponent } from '../shell/retryableLazy';
 import { btnPrimaryCls } from './styles';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export interface LazyChunkBoundaryProps<T extends ComponentType<any>> {
+type LazyComponentConstraint = Parameters<typeof lazy>[0] extends () => Promise<{
+  default: infer C;
+}>
+  ? C
+  : never;
+
+export interface LazyChunkBoundaryProps<T extends LazyComponentConstraint> {
   loader: RetryableLazyComponent<T>;
   label: string;
   fallback: React.ReactNode;
@@ -118,8 +123,7 @@ class LocalChunkErrorBoundary extends React.Component<
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function LazyChunkBoundary<T extends ComponentType<any>>({
+export function LazyChunkBoundary<T extends LazyComponentConstraint>({
   loader,
   label,
   fallback,

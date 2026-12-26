@@ -585,4 +585,76 @@ describe('PrecisionPrimitives', () => {
       document.documentElement.style.removeProperty('--scroll-pad-floating-dock');
     }
   });
+
+  it('renders RowActionMenu direct menu children without wrapper divs and passes axe when open', async () => {
+    const user = userEvent.setup();
+    render(
+      <RowActionMenu
+        ariaLabel="任务行操作"
+        items={[
+          { key: 'edit', label: '编辑', icon: <span>E</span>, onSelect: vi.fn() },
+          {
+            key: 'remove',
+            label: '移除',
+            danger: true,
+            separatorBefore: true,
+            onSelect: vi.fn(),
+          },
+        ]}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: '任务行操作' }));
+    const menu = await screen.findByRole('menu', { name: '任务行操作' });
+    const directChildRoles = Array.from(menu.children).map((el) => el.getAttribute('role'));
+    expect(directChildRoles).toEqual(['menuitem', 'separator', 'menuitem']);
+
+    const iconWrapper = screen.getByText('E').parentElement;
+    expect(iconWrapper).toHaveAttribute('aria-hidden', 'true');
+
+    const results = await axe.run(menu, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('supports ArrowRight, ArrowLeft, Home, and End keyboard navigation on SegmentedControl', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+
+    render(
+      <SegmentedControl
+        ariaLabel="时间范围"
+        value="day"
+        onChange={onChange}
+        options={[
+          { value: 'day', label: '按天' },
+          { value: 'week', label: '按周' },
+          { value: 'month', label: '按月' },
+        ]}
+      />
+    );
+
+    const dayBtn = screen.getByRole('button', { name: '按天' });
+    const weekBtn = screen.getByRole('button', { name: '按周' });
+    const monthBtn = screen.getByRole('button', { name: '按月' });
+
+    dayBtn.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(weekBtn).toHaveFocus();
+    expect(onChange).toHaveBeenLastCalledWith('week');
+
+    await user.keyboard('{End}');
+    expect(monthBtn).toHaveFocus();
+    expect(onChange).toHaveBeenLastCalledWith('month');
+
+    await user.keyboard('{ArrowRight}');
+    expect(dayBtn).toHaveFocus();
+
+    await user.keyboard('{ArrowLeft}');
+    expect(monthBtn).toHaveFocus();
+
+    await user.keyboard('{Home}');
+    expect(dayBtn).toHaveFocus();
+  });
 });

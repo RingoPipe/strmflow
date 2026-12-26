@@ -1,4 +1,4 @@
-import React, { forwardRef } from 'react';
+import React, { forwardRef, useRef } from 'react';
 import { Search, X } from 'lucide-react';
 import { inputCls, inputCompactCls, textareaCls } from '../styles';
 import { useFormField } from '../formFieldContext';
@@ -94,6 +94,7 @@ export function SearchField({
   clearLabel = '清空搜索',
   onClear,
 }: SearchFieldProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const baseInputCls = size === 'compact' ? inputCompactCls : inputCls;
   const leftPadCls = size === 'compact' ? 'pl-7' : 'pl-8';
   const defaultInputCls = `${baseInputCls} ${leftPadCls}${value ? ' pr-11 lg:pr-8' : ''}`;
@@ -108,6 +109,7 @@ export function SearchField({
         className="h-3.5 w-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
       />
       <input
+        ref={inputRef}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
@@ -125,10 +127,11 @@ export function SearchField({
             } else {
               onChange('');
             }
+            inputRef.current?.focus();
           }}
           className="absolute right-0 lg:right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-0.5 text-ink-muted hover:text-ink-primary"
         >
-          <X className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
+          <X className="h-3.5 w-3.5 lg:h-3 lg:w-3" aria-hidden="true" />
         </button>
       )}
     </div>

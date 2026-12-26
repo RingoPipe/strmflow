@@ -101,6 +101,25 @@ describe('LiveStatus', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('announces immediately when debounceMs is non-finite and clears pending timers on unmount', () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+
+    const { rerender, unmount } = render(
+      <LiveStatus debounceMs={Number.NaN} message="初始 1 条" />
+    );
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('');
+
+    rerender(<LiveStatus debounceMs={Number.NaN} message="更新为 2 条" />);
+    expect(status).toHaveTextContent('更新为 2 条');
+
+    rerender(<LiveStatus debounceMs={300} message="待防抖 3 条" />);
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
+  });
 });
 
 describe('StatusDot', () => {

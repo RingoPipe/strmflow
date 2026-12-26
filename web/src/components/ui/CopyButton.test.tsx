@@ -106,4 +106,45 @@ describe('CopyButton', () => {
 
     document.execCommand = originalExecCommand;
   });
+
+  it('ignores stale clipboard resolution when a newer copy request settles first', async () => {
+    const originalExecCommand = document.execCommand;
+    document.execCommand = vi.fn().mockReturnValue(false);
+
+    let rejectFirst!: (reason?: unknown) => void;
+    let resolveSecond!: () => void;
+    clipboardWriteTextMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    render(<CopyButton text="https://strm.example.com" />);
+    const btn = screen.getByRole('button', { name: '复制' });
+
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+
+    await act(async () => {
+      resolveSecond();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
+
+    await act(async () => {
+      rejectFirst(new Error('stale failure'));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
+
+    document.execCommand = originalExecCommand;
+  });
 });

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  Checkbox,
   FieldGroup,
   FieldInput,
   FieldSelect,
@@ -436,5 +437,50 @@ describe('FormControls', () => {
     );
     expect(input.className).not.toContain('border-border-default');
     expect(input.className).not.toContain('hover:border-border-strong');
+  });
+
+  it('restores focus to SearchField input after clicking Clear and hides decorative clear icon', async () => {
+    const user = userEvent.setup();
+
+    function ClearFocusHarness() {
+      const [query, setQuery] = useState('initial');
+      return <SearchField value={query} onChange={setQuery} label="搜索规则" />;
+    }
+
+    render(<ClearFocusHarness />);
+    const input = screen.getByRole('textbox', { name: '搜索规则' });
+    const clearBtn = screen.getByRole('button', { name: '清空搜索' });
+    expect(clearBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+    await user.click(clearBtn);
+    expect(input).toHaveValue('');
+    expect(input).toHaveFocus();
+  });
+
+  it('binds Checkbox to FormField accessibility attributes and respects group isolation', async () => {
+    const { container } = render(
+      <div>
+        <FormField label="同意条款" required extra="必须勾选后才能继续" error="请先勾选同意条款">
+          <Checkbox />
+        </FormField>
+        <FormRow label="通知渠道" group extra="可多选">
+          <Checkbox label="邮件" />
+        </FormRow>
+      </div>
+    );
+
+    const singleCheckbox = screen.getByLabelText(/^同意条款/);
+    expect(singleCheckbox).toHaveAttribute('aria-required', 'true');
+    expect(singleCheckbox).toHaveAttribute('aria-invalid', 'true');
+    expect(singleCheckbox).toHaveAccessibleDescription('请先勾选同意条款 必须勾选后才能继续');
+
+    const groupCheckbox = screen.getByRole('checkbox', { name: '邮件' });
+    expect(groupCheckbox).not.toHaveAttribute('id');
+    expect(groupCheckbox).not.toHaveAttribute('aria-required');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });
