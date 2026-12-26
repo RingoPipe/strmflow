@@ -1,4 +1,4 @@
-use super::AuditInvalidStrm;
+use super::{AuditInvalidStrm, ScopedAuditRoot};
 use crate::path_confinement::{check_symlink_confined_for_data_dir, path_to_display_slash};
 use crate::strm::file_ext_lower;
 use anyhow::Result;
@@ -67,7 +67,7 @@ fn classify_strm_content(raw: &str) -> StrmValidation {
 }
 
 pub fn scan_local_strms_sync<F>(
-    roots: &[PathBuf],
+    roots: &[ScopedAuditRoot],
     data_dir: Option<&Path>,
     allowed_roots: &[PathBuf],
     mut check_cancelled: F,
@@ -79,10 +79,14 @@ where
     let mut invalid_strms = Vec::new();
 
     for root in roots {
-        if !root.exists() {
+        if !root.canonical_root.exists() {
             continue;
         }
-        for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
+        for entry in WalkDir::new(&root.canonical_root)
+            .follow_links(false)
+            .into_iter()
+            .flatten()
+        {
             check_cancelled()?;
             let p = entry.path();
             if check_symlink_confined_for_data_dir(data_dir, p, allowed_roots).is_err()
@@ -91,7 +95,11 @@ where
             {
                 continue;
             }
-            let display_path = path_to_display_slash(p);
+            let projected_path = match p.strip_prefix(&root.canonical_root) {
+                Ok(rel) if !rel.as_os_str().is_empty() => root.logical_root.join(rel),
+                _ => p.to_path_buf(),
+            };
+            let display_path = path_to_display_slash(&projected_path);
             match read_bounded_strm_text(p) {
                 Ok(raw) => match classify_strm_content(&raw) {
                     StrmValidation::ValidHttp(url) => valid_strms.push(LocalStrmEntry {

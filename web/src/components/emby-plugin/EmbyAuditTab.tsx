@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { RefreshCw, SearchCheck, Trash2 } from 'lucide-react';
 import type { EmbyServerConfig } from '../../types/config';
 import type { SyncTask } from '../../types/tasks';
@@ -12,7 +12,7 @@ import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { Panel } from '../ui/Layout';
 import { MetaTag, MetricStrip, MetricStripCell, StatusDotLabel } from '../ui/PrecisionPrimitives';
 import { ScrollableTable } from '../ui/ScrollableTable';
-import { UnderlineTabs } from '../ui/UnderlineTabs';
+import { TabPanel, UnderlineTabs } from '../ui/UnderlineTabs';
 import {
   btnDangerCls,
   btnGhostCls,
@@ -58,6 +58,17 @@ export function EmbyAuditTab({
   const [pruning, setPruning] = useState<boolean>(false);
 
   const { loading: auditing, run: runAuditReq } = useAbortableRequest();
+  const mountedRef = useRef(true);
+  const batchRefreshAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      batchRefreshAbortRef.current?.abort();
+      batchRefreshAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!serverId && servers.length > 0) {
@@ -131,15 +142,20 @@ export function EmbyAuditTab({
         replace_all_metadata: false,
         replace_all_images: false,
       });
-      if (res.partial_failure) {
+      if (!mountedRef.current) return;
+      if (res.partial_failure || (res.failed_count ?? 0) > 0) {
         notify('error', res.results.join('；') || '部分刷新失败');
       } else {
         notify('success', `已触发定向扫库：${targetPath}`);
       }
     } catch (err) {
-      notify('error', getErrorMessage(err));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(err));
+      }
     } finally {
-      setRefreshingPath(null);
+      if (mountedRef.current) {
+        setRefreshingPath(null);
+      }
     }
   };
 
@@ -148,24 +164,60 @@ export function EmbyAuditTab({
     const uniqueDirs = Array.from(
       new Set(report.unindexed_local_strms.map((item) => parentDirOfPath(item.local_path)))
     ).slice(0, 20);
+    batchRefreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    batchRefreshAbortRef.current = controller;
     setRefreshingPath('__batch__');
     try {
       let okCount = 0;
+      let failedCount = 0;
+      let firstError = '';
       for (const dir of uniqueDirs) {
-        await integrationsApi.embyForceRefresh({
-          server_id: report.server_id,
-          target_path: dir,
-          refresh_mode: 'scan_files',
-          replace_all_metadata: false,
-          replace_all_images: false,
-        });
-        okCount += 1;
+        if (controller.signal.aborted || !mountedRef.current) return;
+        const res = await integrationsApi.embyForceRefresh(
+          {
+            server_id: report.server_id,
+            target_path: dir,
+            refresh_mode: 'scan_files',
+            replace_all_metadata: false,
+            replace_all_images: false,
+          },
+          { signal: controller.signal }
+        );
+        if (controller.signal.aborted || !mountedRef.current) return;
+        if (res.partial_failure || (res.failed_count ?? 0) > 0) {
+          failedCount += 1;
+          if (!firstError) {
+            firstError = res.results.join('；') || `目录刷新失败：${dir}`;
+          }
+        } else {
+          okCount += 1;
+        }
       }
-      notify('success', `已对 ${okCount} 个未入库目录触发定向扫库`);
+      if (controller.signal.aborted || !mountedRef.current) return;
+      if (failedCount > 0 && okCount > 0) {
+        notify(
+          'error',
+          `已刷新 ${okCount} 个目录，${failedCount} 个失败${firstError ? `：${firstError}` : ''}`
+        );
+      } else if (failedCount > 0) {
+        notify('error', firstError || `${failedCount} 个未入库目录定向扫库失败`);
+      } else {
+        notify('success', `已对 ${okCount} 个未入库目录触发定向扫库`);
+      }
     } catch (err) {
-      notify('error', getErrorMessage(err));
+      const isAbort =
+        controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError');
+      if (!isAbort && mountedRef.current) {
+        notify('error', getErrorMessage(err));
+      }
     } finally {
-      setRefreshingPath(null);
+      if (batchRefreshAbortRef.current === controller) {
+        batchRefreshAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setRefreshingPath(null);
+      }
     }
   };
 
@@ -176,21 +228,28 @@ export function EmbyAuditTab({
       message: `确认从本地磁盘永久删除这 ${paths.length} 个 .strm 文件？该操作仅删除受限根目录内的本地 .strm 文件，不影响网盘源文件。`,
       confirmLabel: '确认清理',
     });
-    if (!confirmed) return;
+    if (!confirmed || !mountedRef.current) return;
     setPruning(true);
     try {
       const res = await fileManagerApi.fmDelete({
         medium: 'local',
         item_ids: paths,
       });
-      if (res.failed > 0 && res.errors.length > 0) {
-        notify('error', res.errors[0]);
-      } else {
+      if (!mountedRef.current) return;
+      if (res.failed > 0) {
+        const detail = res.errors[0] || '部分文件清理失败';
         notify(
-          'success',
-          res.messages[0] || `已清理 ${res.succeeded || paths.length} 个本地 .strm 文件`
+          'error',
+          res.succeeded > 0
+            ? `已清理 ${res.succeeded} 个，失败 ${res.failed} 个（请重新体检同步列表）：${detail}`
+            : detail
         );
+        return;
       }
+      notify(
+        'success',
+        res.messages[0] || `已清理 ${res.succeeded || paths.length} 个本地 .strm 文件`
+      );
       const deletedSet = new Set(paths);
       setReport((prev) =>
         prev
@@ -206,9 +265,13 @@ export function EmbyAuditTab({
           : prev
       );
     } catch (err) {
-      notify('error', getErrorMessage(err));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(err));
+      }
     } finally {
-      setPruning(false);
+      if (mountedRef.current) {
+        setPruning(false);
+      }
     }
   };
 
@@ -462,7 +525,11 @@ export function EmbyAuditTab({
               />
             </div>
 
-            {resultTab === 'unindexed' && (
+            <TabPanel
+              id={`${subTabsPrefix}-panel-unindexed`}
+              labelledBy={`${subTabsPrefix}-tab-unindexed`}
+              hidden={resultTab !== 'unindexed'}
+            >
               <ScrollableTable label="未入库本地 STRM 列表">
                 <thead>
                   <tr>
@@ -520,9 +587,13 @@ export function EmbyAuditTab({
                   )}
                 </tbody>
               </ScrollableTable>
-            )}
+            </TabPanel>
 
-            {resultTab === 'ghost' && (
+            <TabPanel
+              id={`${subTabsPrefix}-panel-ghost`}
+              labelledBy={`${subTabsPrefix}-tab-ghost`}
+              hidden={resultTab !== 'ghost'}
+            >
               <ScrollableTable label="服务端幽灵条目列表">
                 <thead>
                   <tr>
@@ -562,9 +633,13 @@ export function EmbyAuditTab({
                   )}
                 </tbody>
               </ScrollableTable>
-            )}
+            </TabPanel>
 
-            {resultTab === 'invalid' && (
+            <TabPanel
+              id={`${subTabsPrefix}-panel-invalid`}
+              labelledBy={`${subTabsPrefix}-tab-invalid`}
+              hidden={resultTab !== 'invalid'}
+            >
               <ScrollableTable label="无效 STRM 文件列表">
                 <thead>
                   <tr>
@@ -612,9 +687,13 @@ export function EmbyAuditTab({
                   )}
                 </tbody>
               </ScrollableTable>
-            )}
+            </TabPanel>
 
-            {resultTab === 'dead302' && (
+            <TabPanel
+              id={`${subTabsPrefix}-panel-dead302`}
+              labelledBy={`${subTabsPrefix}-tab-dead302`}
+              hidden={resultTab !== 'dead302'}
+            >
               <>
                 {report.probe_summary.aborted_due_to_429 && (
                   <div className="mx-4 mt-3 rounded-lg border border-border-default bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
@@ -664,7 +743,7 @@ export function EmbyAuditTab({
                   </tbody>
                 </ScrollableTable>
               </>
-            )}
+            </TabPanel>
           </Panel>
         </>
       )}

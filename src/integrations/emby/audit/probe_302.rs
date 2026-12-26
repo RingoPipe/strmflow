@@ -1,6 +1,7 @@
 use super::{
-    AuditProbeCategory, AuditProbeSample, AuditProbeSummary, AUDIT_CONSECUTIVE_429_ABORT,
-    AUDIT_MAX_CONCURRENCY, AUDIT_MAX_SAMPLE_LIMIT, AUDIT_MAX_TIMEOUT_MS, AUDIT_MIN_TIMEOUT_MS,
+    sanitize_audit_target_url, AuditProbeCategory, AuditProbeSample, AuditProbeSummary,
+    AUDIT_CONSECUTIVE_429_ABORT, AUDIT_MAX_CONCURRENCY, AUDIT_MAX_SAMPLE_LIMIT,
+    AUDIT_MAX_TIMEOUT_MS, AUDIT_MIN_TIMEOUT_MS,
 };
 use crate::integrations::IntegrationDispatcher;
 use crate::outbound::ValidatingDnsResolver;
@@ -37,11 +38,12 @@ async fn probe_single_target(
     if aborted.load(Ordering::Acquire) {
         return None;
     }
+    let sanitized_url = sanitize_audit_target_url(&target_url);
     if let Err(err) = dispatcher.validate_outbound_url(&target_url) {
         consecutive_429.store(0, Ordering::Release);
         return Some(AuditProbeSample {
             local_path,
-            target_url,
+            target_url: sanitized_url,
             status: None,
             category: AuditProbeCategory::TimeoutOrNetworkError,
             error: Some(format!("SSRF 校验拒绝: {}", err)),
@@ -72,7 +74,7 @@ async fn probe_single_target(
             };
             Some(AuditProbeSample {
                 local_path,
-                target_url,
+                target_url: sanitized_url,
                 status: Some(status_code),
                 category,
                 error,
@@ -87,7 +89,7 @@ async fn probe_single_target(
             };
             Some(AuditProbeSample {
                 local_path,
-                target_url,
+                target_url: sanitized_url,
                 status: None,
                 category: AuditProbeCategory::TimeoutOrNetworkError,
                 error: Some(reason),

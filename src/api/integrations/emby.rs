@@ -93,7 +93,7 @@ pub(super) async fn emby_library_audit(
             format!("未找到媒体服务器: {}", server_id),
         ));
     };
-    let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
+    let tasks = st.coord.db.list_tasks().await.map_err(internal_err)?;
     let raw_roots = collect_audit_candidate_roots(&cfg, &tasks, req.task_id.as_deref())
         .map_err(bad_request_err)?;
     let allowed_roots = collect_allowed_local_roots(&st.coord)

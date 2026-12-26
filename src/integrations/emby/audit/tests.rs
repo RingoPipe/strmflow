@@ -270,3 +270,69 @@ async fn jellyfin_subtitle_sync_skips_sync_media_info_without_error() {
 
     handle.abort();
 }
+
+#[test]
+fn path_within_any_root_returns_false_when_roots_empty() {
+    assert!(!super::path_within_any_root(
+        "/data/strm/Movies/A.strm",
+        &[]
+    ));
+}
+
+#[test]
+fn sanitize_audit_target_url_strips_userinfo_and_sensitive_query_params() {
+    let raw = "https://alice:s3cr3t@cdn.example.com/d/movie.mkv?sign=abc123&token=tok999&api_key=k1&id=42&format=mkv";
+    let sanitized = super::sanitize_audit_target_url(raw);
+    assert_eq!(
+        sanitized,
+        "https://cdn.example.com/d/movie.mkv?id=42&format=mkv"
+    );
+
+    let only_secret = "http://user:pass@127.0.0.1:5244/d/video.mkv?sign=xyz";
+    assert_eq!(
+        super::sanitize_audit_target_url(only_secret),
+        "http://127.0.0.1:5244/d/video.mkv"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_audit_root_preserves_logical_prefix_for_local_scan_and_mapping() {
+    use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let real_root = tmp.path().join("real_strm");
+    std::fs::create_dir_all(real_root.join("Movies")).expect("create real_strm");
+    std::fs::write(
+        real_root.join("Movies/Dune.strm"),
+        "https://user:pass@cdn.example.com/d/dune.mkv?sign=secret&v=1\n",
+    )
+    .expect("write strm");
+
+    let link_root = tmp.path().join("link_strm");
+    symlink(&real_root, &link_root).expect("create symlink");
+
+    let allowed = vec![tmp.path().to_path_buf()];
+    let scoped =
+        super::resolve_confined_audit_roots(std::slice::from_ref(&link_root), None, &allowed);
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].logical_root, link_root);
+
+    let scan =
+        super::scan_local_strms_sync(&scoped, None, &allowed, || Ok(())).expect("scan local strms");
+    assert_eq!(scan.valid_strms.len(), 1);
+    let expected_logical =
+        crate::path_confinement::path_to_display_slash(&link_root.join("Movies/Dune.strm"));
+    assert_eq!(scan.valid_strms[0].local_path, expected_logical);
+    assert!(super::path_within_any_root(&expected_logical, &scoped));
+
+    let canonical_item = crate::path_confinement::path_to_display_slash(
+        &scoped[0].canonical_root.join("Movies/Dune.strm"),
+    );
+    assert!(super::path_within_any_root(&canonical_item, &scoped));
+    assert_eq!(
+        super::normalize_to_logical_root(&canonical_item, &scoped),
+        crate::path_utils::norm_slash_path(&expected_logical)
+    );
+}

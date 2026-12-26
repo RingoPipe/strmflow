@@ -37,7 +37,7 @@ export function EmbyWebhookTab({
             <FieldInput
               readOnly
               value={webhookUrlInfo.inboundUrl}
-              className={`${inputCls} font-mono text-xs flex-1 bg-slate-50 dark:bg-surface-canvas`}
+              className={`${inputCls} font-mono text-xs flex-1 bg-surface-subtle dark:bg-surface-canvas`}
             />
             {webhookUrlInfo.hasVisibleSecret && <CopyButton text={webhookUrlInfo.inboundUrl} />}
             <button type="button" onClick={onResetSecret} className={btnSecondaryCls}>
@@ -54,7 +54,7 @@ export function EmbyWebhookTab({
             <FieldInput
               readOnly
               value={webhookUrlInfo.jellyfinInboundUrl}
-              className={`${inputCls} font-mono text-xs flex-1 bg-slate-50 dark:bg-surface-canvas`}
+              className={`${inputCls} font-mono text-xs flex-1 bg-surface-subtle dark:bg-surface-canvas`}
             />
             {webhookUrlInfo.hasVisibleSecret && (
               <CopyButton text={webhookUrlInfo.jellyfinInboundUrl} />

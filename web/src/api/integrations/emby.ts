@@ -110,16 +110,19 @@ export const embyIntegrationsApi = {
       body: JSON.stringify({ target_path: targetPath }),
       signal: opts?.signal,
     }),
-  embyForceRefresh: (payload: {
-    server_id?: string;
-    target_path: string;
-    refresh_mode?: EmbyManualRefreshMode;
-    cloud_meta_sync?: CloudMetaSyncPolicy;
-    replace_all_metadata: boolean;
-    replace_all_images: boolean;
-    sync_external_subtitles?: boolean;
-    extract_missing_media_info?: boolean;
-  }) =>
+  embyForceRefresh: (
+    payload: {
+      server_id?: string;
+      target_path: string;
+      refresh_mode?: EmbyManualRefreshMode;
+      cloud_meta_sync?: CloudMetaSyncPolicy;
+      replace_all_metadata: boolean;
+      replace_all_images: boolean;
+      sync_external_subtitles?: boolean;
+      extract_missing_media_info?: boolean;
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<{
       results: string[];
       resolved_path?: string;
@@ -130,5 +133,6 @@ export const embyIntegrationsApi = {
     }>('/api/emby/force-refresh', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal: opts?.signal,
     }),
 };

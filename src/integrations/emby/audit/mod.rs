@@ -118,49 +118,147 @@ pub struct EmbyAuditReport {
     pub dead_302_samples: Vec<AuditProbeSample>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ScopedAuditRoot {
+    pub logical_root: PathBuf,
+    pub canonical_root: PathBuf,
+}
+
+fn is_sensitive_query_key(key: &str) -> bool {
+    matches!(
+        key.trim().to_ascii_lowercase().as_str(),
+        "sign"
+            | "signature"
+            | "sig"
+            | "token"
+            | "access_token"
+            | "auth"
+            | "authorization"
+            | "api_key"
+            | "apikey"
+            | "key"
+            | "secret"
+            | "password"
+            | "passwd"
+            | "pwd"
+            | "credential"
+            | "x-amz-signature"
+            | "x-amz-credential"
+            | "x-amz-security-token"
+            | "x-oss-signature"
+    )
+}
+
+pub(super) fn sanitize_audit_target_url(raw: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(raw) else {
+        return raw.to_string();
+    };
+    if !parsed.username().is_empty() {
+        let _ = parsed.set_username("");
+    }
+    if parsed.password().is_some() {
+        let _ = parsed.set_password(None);
+    }
+    if parsed.query().is_some() {
+        let kept: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| !is_sensitive_query_key(k))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if kept.is_empty() {
+            parsed.set_query(None);
+        } else {
+            let mut pairs = parsed.query_pairs_mut();
+            pairs.clear();
+            for (k, v) in kept {
+                pairs.append_pair(&k, &v);
+            }
+        }
+    }
+    parsed.to_string()
+}
+
 pub fn resolve_confined_audit_roots(
     raw_roots: &[PathBuf],
     data_dir: Option<&Path>,
     allowed_roots: &[PathBuf],
-) -> Vec<PathBuf> {
-    let mut resolved: Vec<PathBuf> = Vec::new();
+) -> Vec<ScopedAuditRoot> {
+    let mut resolved: Vec<ScopedAuditRoot> = Vec::new();
     for raw in raw_roots {
         let raw_str = raw.to_string_lossy();
-        if raw_str.trim().is_empty() {
+        let trimmed = raw_str.trim();
+        if trimmed.is_empty() {
             continue;
         }
         if let Ok(canon) =
-            resolve_allowed_target_path_with_roots_for_data_dir(data_dir, &raw_str, allowed_roots)
+            resolve_allowed_target_path_with_roots_for_data_dir(data_dir, trimmed, allowed_roots)
         {
             if canon.is_dir()
                 && !resolved
                     .iter()
-                    .any(|r| crate::path_utils::path_eq(r, &canon))
+                    .any(|r| crate::path_utils::path_eq(&r.canonical_root, &canon))
             {
-                resolved.push(canon);
+                let logical_candidate = PathBuf::from(trimmed);
+                let logical_root = if logical_candidate.is_absolute() {
+                    logical_candidate
+                } else {
+                    canon.clone()
+                };
+                resolved.push(ScopedAuditRoot {
+                    logical_root,
+                    canonical_root: canon,
+                });
             }
         }
     }
     resolved
 }
 
-fn path_within_any_root(path_str: &str, roots: &[PathBuf]) -> bool {
+fn path_matches_root_norm(normalized: &str, root_norm: &str) -> bool {
+    crate::path_utils::is_strict_descendant_path(normalized, root_norm)
+        || normalized.eq_ignore_ascii_case(root_norm)
+}
+
+fn path_within_any_root(path_str: &str, roots: &[ScopedAuditRoot]) -> bool {
     if roots.is_empty() {
-        return true;
+        return false;
     }
     let normalized = norm_slash_path(path_str);
     roots.iter().any(|root| {
-        let root_norm = norm_slash_path(&path_to_display_slash(root));
-        crate::path_utils::is_strict_descendant_path(&normalized, &root_norm)
-            || normalized.eq_ignore_ascii_case(&root_norm)
+        let logical_norm = norm_slash_path(&path_to_display_slash(&root.logical_root));
+        if path_matches_root_norm(&normalized, &logical_norm) {
+            return true;
+        }
+        let canon_norm = norm_slash_path(&path_to_display_slash(&root.canonical_root));
+        canon_norm != logical_norm && path_matches_root_norm(&normalized, &canon_norm)
     })
+}
+
+fn normalize_to_logical_root(path_str: &str, roots: &[ScopedAuditRoot]) -> String {
+    let normalized = norm_slash_path(path_str);
+    for root in roots {
+        let logical_norm = norm_slash_path(&path_to_display_slash(&root.logical_root));
+        let canon_norm = norm_slash_path(&path_to_display_slash(&root.canonical_root));
+        if canon_norm == logical_norm {
+            continue;
+        }
+        if normalized.eq_ignore_ascii_case(&canon_norm) {
+            return logical_norm;
+        }
+        if crate::path_utils::is_strict_descendant_path(&normalized, &canon_norm)
+            && normalized.is_char_boundary(canon_norm.len())
+        {
+            return format!("{}{}", logical_norm, &normalized[canon_norm.len()..]);
+        }
+    }
+    normalized
 }
 
 pub async fn audit_emby_library(
     dispatcher: &IntegrationDispatcher,
     srv: &EmbyServerConfig,
     req: &EmbyAuditRequest,
-    scoped_roots: Vec<PathBuf>,
+    scoped_roots: Vec<ScopedAuditRoot>,
     local_scan_res: LocalStrmScanResult,
 ) -> Result<EmbyAuditReport> {
     let sample_limit = req.sample_limit.min(AUDIT_MAX_SAMPLE_LIMIT);
@@ -189,7 +287,7 @@ pub async fn audit_emby_library(
             continue;
         }
         scoped_server_count += 1;
-        let norm_mapped = norm_slash_path(&item.mapped_local_path);
+        let norm_mapped = normalize_to_logical_root(&item.mapped_local_path, &scoped_roots);
         server_local_set.insert(&norm_mapped);
         if !local_path_set.contains(&norm_mapped) && ghost_server_items.len() < MAX_REPORT_ITEMS {
             ghost_server_items.push(AuditGhostItem {
@@ -209,7 +307,10 @@ pub async fn audit_emby_library(
             unindexed_local_strms.push(AuditUnindexedStrm {
                 local_path: local_item.local_path.clone(),
                 mapped_server_path: apply_prefix_rules(&local_item.local_path, &srv.path_mappings),
-                target_url: local_item.http_target_url.clone(),
+                target_url: local_item
+                    .http_target_url
+                    .as_deref()
+                    .map(sanitize_audit_target_url),
             });
         }
     }
@@ -244,7 +345,7 @@ pub async fn audit_emby_library(
         server_type: srv.server_type,
         scanned_roots: scoped_roots
             .iter()
-            .map(|r| path_to_display_slash(r))
+            .map(|r| path_to_display_slash(&r.logical_root))
             .collect(),
         server_item_count: scoped_server_count,
         local_strm_count: local_scan_res.valid_strms.len() + local_scan_res.invalid_strms.len(),

@@ -18,8 +18,9 @@ pub(super) fn build_snapshot_cache_key(
     for s in servers {
         if s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty() {
             parts.push(format!(
-                "{}|{}|{}|{}",
+                "{}|{:?}|{}|{}|{}",
                 s.id,
+                s.server_type,
                 normalize_base_url(&s.host),
                 normalize_base_url(&s.public_host),
                 s.name
