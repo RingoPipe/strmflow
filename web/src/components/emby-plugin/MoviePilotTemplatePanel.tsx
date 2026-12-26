@@ -123,6 +123,7 @@ export function MoviePilotTemplatePanel({
             <button
               type="button"
               disabled={testingParse || !samplePath.trim()}
+              aria-busy={testingParse || undefined}
               onClick={() => onTestParse(samplePath, sampleKind)}
               className={`${btnSecondaryCls} shrink-0`}
             >

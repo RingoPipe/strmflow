@@ -216,4 +216,36 @@ describe('useEmbyRefreshPathPicker', () => {
     expect(result.current.selectedMediumId).toBe('gdrive:drv-1');
     expect(listSpy).toHaveBeenCalledTimes(3);
   });
+
+  it('aborts in-flight fmList request when picker closes', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let resolveList!: (val: FmListResp) => void;
+    vi.spyOn(fileManagerApi, 'fmListMedia').mockResolvedValue([LOCAL_MEDIUM]);
+    vi.spyOn(fileManagerApi, 'fmList').mockImplementation((_req, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise<FmListResp>((resolve) => {
+        resolveList = resolve;
+      });
+    });
+
+    const { result, rerender } = renderHook(({ open }) => useEmbyRefreshPathPicker(open), {
+      initialProps: { open: true },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    rerender({ open: false });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(result.current.listLoading).toBe(false);
+
+    resolveList(makeListing());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.listing).toBeNull();
+  });
 });

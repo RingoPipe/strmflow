@@ -19,6 +19,7 @@ interface RcloneTargetModalProps {
   editing: ConfigArrayModalState<RcloneTarget>;
   dirty?: boolean;
   saving?: boolean;
+  testing?: boolean;
   fieldErrors?: Record<string, string>;
   sharedRegexMappings: RegexMappingRule[];
   onChange: (next: ConfigArrayModalState<RcloneTarget>) => void;
@@ -32,6 +33,7 @@ export function RcloneTargetModal({
   editing,
   dirty = false,
   saving = false,
+  testing = false,
   fieldErrors = {},
   sharedRegexMappings,
   onChange,
@@ -65,13 +67,20 @@ export function RcloneTargetModal({
           </button>
           <button
             type="button"
-            disabled={saving}
-            onClick={() => onTest(item)}
+            disabled={saving || testing}
+            aria-busy={testing || undefined}
+            onClick={() => void onTest(item)}
             className={btnSecondaryCls}
           >
-            测试连接
+            {testing ? '测试中...' : '测试连接'}
           </button>
-          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+          <button
+            type="button"
+            disabled={saving}
+            aria-busy={saving || undefined}
+            onClick={onSave}
+            className={btnPrimaryCls}
+          >
             {saving ? '保存中...' : '保存'}
           </button>
         </>
@@ -124,6 +133,7 @@ export function RcloneTargetModal({
           {isEditing && (
             <button
               type="button"
+              aria-pressed={Boolean(item.clear_password)}
               onClick={() => updateItem({ password: '', clear_password: !item.clear_password })}
               className={`${
                 item.clear_password ? btnDangerCls : btnSecondaryCls
@@ -137,6 +147,7 @@ export function RcloneTargetModal({
       <FormRow label="超时时间 (秒)">
         <FieldInput
           type="number"
+          min={1}
           value={item.timeout_seconds}
           onChange={(e) => updateItem({ timeout_seconds: parseTimeoutSeconds(e.target.value) })}
           className={`${inputCls} font-mono text-xs w-32`}

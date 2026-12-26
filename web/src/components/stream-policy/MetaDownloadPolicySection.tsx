@@ -52,7 +52,7 @@ export function MetaDownloadPolicySection({
         />
 
         {isAuto ? (
-          <div className="text-[13px] text-slate-700 dark:text-zinc-200">
+          <div className="text-[13px] text-ink-primary">
             当前自动 <span className="font-mono font-medium">{autoEff}</span> 流
             {!isLocalMount && (
               <>

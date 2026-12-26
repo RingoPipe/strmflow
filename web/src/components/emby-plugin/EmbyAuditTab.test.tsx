@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EmbyAuditReport } from '../../api/integrations';
 import type { EmbyServerConfig } from '../../types/config';
@@ -555,5 +556,41 @@ describe('EmbyAuditTab', () => {
       expect(notifyMock).toHaveBeenCalledWith('success', '已清理 1 个本地 .strm 文件');
     });
     expect(screen.queryByText('/data/strm/Movies/Empty.strm')).not.toBeInTheDocument();
+  });
+
+  it('guards prune against rapid double-clicks and passes axe-core audit', async () => {
+    const user = userEvent.setup();
+    let resolveConfirm!: (val: boolean) => void;
+    confirmDialogMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve;
+        })
+    );
+
+    const { container } = render(
+      <EmbyAuditTab
+        servers={[makeServer()]}
+        tasks={[makeTask({ id: 't1', name: '电影同步', strm_output_dir: '/data/strm/Movies' })]}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: '开始媒体库体检' }));
+    expect(await screen.findByText('/data/strm/Movies/Orphan.strm')).toBeInTheDocument();
+
+    const pruneBtn = screen.getByRole('button', { name: '清理' });
+    await user.click(pruneBtn);
+    await user.click(pruneBtn);
+    expect(confirmDialogMock).toHaveBeenCalledTimes(1);
+
+    resolveConfirm(false);
+    await waitFor(() => {
+      expect(fmDeleteMock).not.toHaveBeenCalled();
+    });
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

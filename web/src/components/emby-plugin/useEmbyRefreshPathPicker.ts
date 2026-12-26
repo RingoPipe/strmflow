@@ -75,6 +75,10 @@ export function useEmbyRefreshPathPicker(open: boolean) {
   activeMediumRef.current = activeMedium;
 
   useEffect(() => {
+    if (!open) {
+      cancelList();
+      return;
+    }
     const medium = activeMediumRef.current;
     if (activeMediumId && medium && medium.id === activeMediumId) {
       void loadDir(medium);
@@ -82,7 +86,7 @@ export function useEmbyRefreshPathPicker(open: boolean) {
       cancelList();
       setListing(null);
     }
-  }, [activeMediumId, cancelList, loadDir]);
+  }, [open, activeMediumId, cancelList, loadDir]);
 
   const listingMatchesMedium = isListingForMedium(activeMedium, listing);
   const currentPath = listingMatchesMedium && listing ? listing.current_path : '';

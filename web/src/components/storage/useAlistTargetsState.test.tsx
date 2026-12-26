@@ -144,4 +144,38 @@ describe('useAlistTargetsState', () => {
     expect(onSaveConfig).toHaveBeenCalledTimes(2);
     expect(onSaveConfig.mock.calls[1][0].alist_targets).toEqual([]);
   });
+
+  it('guards testAlist against double submission and tracks testingAlist busy state safely on unmount', async () => {
+    let resolveTest!: (val: { message: string }) => void;
+    const calls = installFetchRouter({
+      'POST /api/test/alist': () =>
+        new Promise<{ message: string }>((resolve) => {
+          resolveTest = resolve;
+        }),
+    });
+
+    const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
+    const target = makeAlist();
+    const config = makeConfig({ alist_targets: [target] });
+
+    const { result, unmount } = renderHook(() => useAlistTargetsState({ config, onSaveConfig }), {
+      wrapper,
+    });
+
+    expect(result.current.testingAlist).toBe(false);
+    let t1: Promise<void> | undefined;
+    let t2: Promise<void> | undefined;
+    act(() => {
+      t1 = result.current.testAlist(target);
+      t2 = result.current.testAlist(target);
+    });
+    expect(result.current.testingAlist).toBe(true);
+    expect(calls.filter((c) => c.url.includes('/api/test/alist'))).toHaveLength(1);
+
+    unmount();
+    resolveTest({ message: 'Alist OK' });
+    await act(async () => {
+      await Promise.all([t1, t2]);
+    });
+  });
 });

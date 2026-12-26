@@ -58,7 +58,7 @@ export function MetaUploadPolicySection({
         />
 
         {isAuto ? (
-          <div className="text-[13px] text-slate-700 dark:text-zinc-200">
+          <div className="text-[13px] text-ink-primary">
             当前自动 <span className="font-mono font-medium">{autoEff}</span> 流 · 均摊{' '}
             <span className="font-mono font-medium">
               {formatPerAccountLoad(activeStreams, effN)}

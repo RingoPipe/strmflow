@@ -46,12 +46,19 @@ export function EmbyServerModal({
           <button
             type="button"
             disabled={saving || testing}
+            aria-busy={testing || undefined}
             onClick={onTestConnection}
             className={btnSecondaryCls}
           >
             {testing ? '测试中...' : '测试连接并获取媒体库'}
           </button>
-          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+          <button
+            type="button"
+            disabled={saving}
+            aria-busy={saving || undefined}
+            onClick={onSave}
+            className={btnPrimaryCls}
+          >
             {saving ? '保存中...' : '保存'}
           </button>
         </>
