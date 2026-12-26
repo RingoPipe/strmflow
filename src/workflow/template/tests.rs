@@ -308,4 +308,84 @@ fn test_upstream_context_aggregate_and_is_trigger_kind() {
     assert_eq!(agg.changed_count, 7);
     assert_eq!(agg.dedupe_found, 7);
     assert_eq!(agg.summaries, vec!["SyncA: created 3".to_string()]);
+
+    // Duplicate active edges from the same source must not double-count counters or summaries.
+    let e_ok_dup = WorkflowEdge {
+        id: "e1_dup".into(),
+        source: "s1".into(),
+        source_port: "true".into(),
+        target: "m".into(),
+    };
+    let dedup_agg = UpstreamContext::aggregate(&[&e_ok, &e_ok_dup], &results, &payload);
+    assert!(dedup_agg.ok);
+    assert_eq!(dedup_agg.strm_created, 3);
+    assert_eq!(dedup_agg.strm_deleted, 1);
+    assert_eq!(dedup_agg.changed_count, 4);
+    assert_eq!(dedup_agg.dedupe_found, 2);
+    assert_eq!(dedup_agg.summaries, vec!["SyncA: created 3".to_string()]);
+}
+
+#[test]
+fn test_render_template_prevents_double_expansion_and_handles_brace_edge_cases() {
+    let ctx = UpstreamContext {
+        ok: true,
+        strm_created: 9,
+        summaries: vec!["NodeA: literal {{payload}} and {{strm_created}}".into()],
+        trigger_payload: json!({"secret": "top-secret-token"}),
+        ..Default::default()
+    };
+
+    // Placeholder syntax inside substituted values must remain literal rather than expanding again.
+    let rendered = render_template(
+        "name={{workflow_name}}|src={{trigger_source}}|sum={{summary}}",
+        "WF {{payload}} {{summary}}",
+        "Hook {{strm_created}}",
+        &ctx,
+    );
+    assert_eq!(
+        rendered,
+        "name=WF {{payload}} {{summary}}|src=Hook {{strm_created}}|sum=NodeA: literal {{payload}} and {{strm_created}}"
+    );
+
+    // Nested braces, unclosed delimiters, and repeated placeholders render deterministically.
+    assert_eq!(
+        render_template("{{{workflow_name}}}", "Alpha", "Manual", &ctx),
+        "{Alpha}"
+    );
+    assert_eq!(
+        render_template("{{outer {{workflow_name}}}}", "Alpha", "Manual", &ctx),
+        "{{outer Alpha}}"
+    );
+    assert_eq!(
+        render_template("prefix {{workflow_name", "Alpha", "Manual", &ctx),
+        "prefix {{workflow_name"
+    );
+    assert_eq!(
+        render_template("no placeholders at all", "Alpha", "Manual", &ctx),
+        "no placeholders at all"
+    );
+}
+
+#[test]
+fn test_eval_condition_null_payload_and_huge_threshold() {
+    let null_ctx = UpstreamContext {
+        ok: true,
+        strm_created: 1,
+        trigger_payload: serde_json::Value::Null,
+        ..Default::default()
+    };
+    assert!(
+        !eval_condition(
+            &json!({"rule": "payload_contains", "keyword": "null"}),
+            &null_ctx
+        )
+        .0
+    );
+    assert!(
+        !eval_condition(
+            &json!({"rule": "prev_strm_created_gte", "threshold": u64::MAX}),
+            &null_ctx
+        )
+        .0
+    );
 }

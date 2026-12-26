@@ -37,7 +37,8 @@ pub(crate) fn matches_event_trigger(
         .config
         .get("event_type")
         .and_then(|v| v.as_str())
-        .unwrap_or("");
+        .unwrap_or("")
+        .trim();
     cfg_et == event_type
         && matches_optional_filter(&node.config, "drive_id", drive_id)
         && matches_optional_filter(&node.config, "task_id", task_id)
@@ -324,6 +325,24 @@ mod tests {
             None,
             Some("task-1"),
             &json!({"account_id": 123})
+        ));
+
+        // Surrounding whitespace in configured event_type is trimmed before comparison.
+        let padded_event = make_trigger_node(json!({"event_type": "  task_done  "}));
+        assert!(matches_event_trigger(
+            &padded_event,
+            "task_done",
+            None,
+            None,
+            &json!({})
+        ));
+        let empty_event = make_trigger_node(json!({"event_type": "   "}));
+        assert!(!matches_event_trigger(
+            &empty_event,
+            "task_done",
+            None,
+            None,
+            &json!({})
         ));
     }
 }

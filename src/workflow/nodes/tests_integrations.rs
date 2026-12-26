@@ -865,3 +865,62 @@ async fn test_action_notify_message_propagates_channel_failures_and_partial_broa
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_action_http_request_trims_method_and_defaults_blank_to_post() {
+    let (tmp_dir, coord) = make_test_coord("http_method_trim");
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let (addr, server) = spawn_http_stub(captured.clone()).await;
+
+    let url = format!("http://127.0.0.1:{}/probe", addr.port());
+    let blank_method = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "h_blank",
+            "http_request",
+            json!({"url": url, "method": "   "}),
+        ),
+        UpstreamContext::default(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(
+        blank_method.run.status, "success",
+        "error: {:?}",
+        blank_method.run.error
+    );
+    assert!(blank_method.run.summary.contains("HTTP POST"));
+
+    let padded_get = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "h_padded",
+            "http_request",
+            json!({"url": url, "method": "  get  "}),
+        ),
+        UpstreamContext::default(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(
+        padded_get.run.status, "success",
+        "error: {:?}",
+        padded_get.run.error
+    );
+    assert!(padded_get.run.summary.contains("HTTP GET"));
+
+    {
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].starts_with("POST /probe"));
+        assert!(reqs[1].starts_with("GET /probe"));
+    }
+
+    server.abort();
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

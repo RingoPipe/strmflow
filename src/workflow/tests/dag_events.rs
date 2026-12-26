@@ -367,3 +367,79 @@ async fn test_event_driven_parallel_branches_and_merge_barrier() {
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_parallel_branch_stop_failure_allows_surviving_branch_to_reach_merge() {
+    let (tmp_dir, db, coord) = make_test_coord("partial_merge");
+
+    let mut failing_branch = mk_node("bad_branch", "nonexistent_kind", "Bad Branch", json!({}));
+    failing_branch.on_error = WorkflowErrorPolicy::Stop;
+
+    let wf = WorkflowDefinition {
+        id: "wf_partial_merge".into(),
+        name: "WF {{payload}}".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            failing_branch,
+            mk_node("bad_after", "delay", "Bad After", json!({"seconds": 0})),
+            mk_node("good_branch", "delay", "Good Branch", json!({"seconds": 0})),
+            mk_node("mrg", "merge", "Merge", json!({})),
+            mk_node(
+                "nt",
+                "notify_message",
+                "Notify",
+                json!({"title": "{{workflow_name}}", "body": "{{summary}}"}),
+            ),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "bad_branch"),
+            mk_edge("e2", "bad_branch", "out", "bad_after"),
+            mk_edge("e3", "bad_after", "out", "mrg"),
+            mk_edge("e4", "trig", "out", "good_branch"),
+            mk_edge("e5", "good_branch", "out", "mrg"),
+            mk_edge("e6", "mrg", "out", "nt"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    let rec = execute_workflow(
+        &coord,
+        &wf,
+        "Manual",
+        vec!["trig".into()],
+        json!({"secret": "do-not-expand"}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(rec.status, "partial");
+    let st_of = |id: &str| {
+        rec.node_runs
+            .iter()
+            .find(|r| r.node_id == id)
+            .map(|r| r.status.as_str())
+            .unwrap()
+    };
+    assert_eq!(st_of("trig"), "success");
+    assert_eq!(st_of("bad_branch"), "failed");
+    assert_eq!(st_of("bad_after"), "skipped");
+    assert_eq!(st_of("good_branch"), "success");
+    assert_eq!(st_of("mrg"), "success");
+    let nt_run = rec.node_runs.iter().find(|r| r.node_id == "nt").unwrap();
+    assert_eq!(nt_run.status, "success");
+    assert!(
+        nt_run.summary.contains("WF {{payload}}") && !nt_run.summary.contains("do-not-expand"),
+        "workflow name placeholder must not double-expand payload: {}",
+        nt_run.summary
+    );
+
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

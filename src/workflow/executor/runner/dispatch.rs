@@ -59,7 +59,9 @@ impl<'a> RunLoop<'a> {
             let Ok(permit) = Arc::clone(&self.node_sem).try_acquire_owned() else {
                 break;
             };
-            let (node, ctx) = self.ready_queue.pop_front().unwrap();
+            let Some((node, ctx)) = self.ready_queue.pop_front() else {
+                break;
+            };
             let node_meta = node.clone();
             let node_started = Instant::now();
             let nid = node.id.clone();

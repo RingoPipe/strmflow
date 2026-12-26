@@ -21,7 +21,8 @@ impl<'a> RunLoop<'a> {
 
     pub(super) fn update_active_progress(&self) {
         if !self.active_labels.is_empty() {
-            let labels: Vec<&str> = self.active_labels.values().map(String::as_str).collect();
+            let mut labels: Vec<&str> = self.active_labels.values().map(String::as_str).collect();
+            labels.sort_unstable();
             self.coord.update_job_progress(
                 self.job_id,
                 format!("正在执行：{}", labels.join(" / ")),

@@ -292,3 +292,64 @@ fn test_workflow_graph_zero_indegree_root_fallback() {
     assert_eq!(states.get("e1"), Some(&EdgeState::Pending));
     assert_eq!(states.get("e2"), Some(&EdgeState::Pending));
 }
+
+#[test]
+fn test_dag_validation_rejects_blank_or_duplicate_edge_ids_and_non_string_cron() {
+    let blank_edge_id = make_workflow(
+        vec![make_node("a", "delay"), make_node("b", "delay")],
+        vec![make_edge("   ", "a", "out", "b")],
+    );
+    assert!(validate_workflow_dag(&blank_edge_id)
+        .unwrap_err()
+        .to_string()
+        .contains("连线 ID 不能为空"));
+
+    let dup_edge_id = make_workflow(
+        vec![
+            make_node("a", "condition"),
+            make_node("b", "delay"),
+            make_node("c", "delay"),
+        ],
+        vec![
+            make_edge("dup_e", "a", "true", "b"),
+            make_edge("dup_e", "a", "false", "c"),
+        ],
+    );
+    assert!(validate_workflow_dag(&dup_edge_id)
+        .unwrap_err()
+        .to_string()
+        .contains("重复连线 ID"));
+
+    let mut non_string_cron = make_node("c_num", "trigger_cron");
+    non_string_cron.config = json!({"cron": 12345});
+    assert!(
+        validate_workflow_dag(&make_workflow(vec![non_string_cron], vec![]))
+            .unwrap_err()
+            .to_string()
+            .contains("必须是字符串")
+    );
+
+    // Explicit null cron config is treated as unset for JSON backward compatibility.
+    let mut null_cron = make_node("c_null", "trigger_cron");
+    null_cron.config = json!({"cron": null});
+    assert!(validate_workflow_dag(&make_workflow(vec![null_cron], vec![])).is_ok());
+
+    // Disconnected component containing a cycle must still be rejected even when main path is acyclic.
+    let disconnected_cycle = make_workflow(
+        vec![
+            make_node("start", "trigger_manual"),
+            make_node("ok", "delay"),
+            make_node("x", "delay"),
+            make_node("y", "delay"),
+        ],
+        vec![
+            make_edge("e1", "start", "out", "ok"),
+            make_edge("e2", "x", "out", "y"),
+            make_edge("e3", "y", "out", "x"),
+        ],
+    );
+    assert!(validate_workflow_dag(&disconnected_cycle)
+        .unwrap_err()
+        .to_string()
+        .contains("循环连线"));
+}

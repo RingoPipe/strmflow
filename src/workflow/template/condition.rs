@@ -6,7 +6,11 @@ pub(crate) fn eval_condition(cfg: &Value, ctx: &UpstreamContext) -> (bool, Strin
         .get("rule")
         .and_then(|v| v.as_str())
         .unwrap_or("prev_has_changes");
-    let threshold = cfg.get("threshold").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+    let threshold = cfg
+        .get("threshold")
+        .and_then(|v| v.as_u64())
+        .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+        .unwrap_or(1);
     let keyword = cfg
         .get("keyword")
         .and_then(|v| v.as_str())
@@ -59,8 +63,12 @@ pub(crate) fn eval_condition(cfg: &Value, ctx: &UpstreamContext) -> (bool, Strin
             )
         }
         "payload_contains" => {
-            let raw = serde_json::to_string(&ctx.trigger_payload).unwrap_or_default();
-            let hit = !keyword.is_empty() && raw.to_lowercase().contains(&keyword.to_lowercase());
+            let hit = if keyword.is_empty() || ctx.trigger_payload.is_null() {
+                false
+            } else {
+                let raw = serde_json::to_string(&ctx.trigger_payload).unwrap_or_default();
+                raw.to_lowercase().contains(&keyword.to_lowercase())
+            };
             (
                 hit,
                 format!(

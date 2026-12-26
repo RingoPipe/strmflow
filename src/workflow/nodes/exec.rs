@@ -49,10 +49,10 @@ fn build_node_exec_result(node: WorkflowNode, dur: u128, outcome: NodeOutcome) -
             dedupe_found: 0,
         },
         NodeOutcome::TimedOut(limit) => {
+            let formatted_limit = format_timeout_secs(limit);
             let msg = format!(
                 "节点 '{}' 执行超时（timeout {}）",
-                node.label,
-                format_timeout_secs(limit)
+                node.label, formatted_limit
             );
             NodeExecResult {
                 run: WorkflowNodeRun {
@@ -61,7 +61,7 @@ fn build_node_exec_result(node: WorkflowNode, dur: u128, outcome: NodeOutcome) -
                     kind: node.kind,
                     status: "failed".to_string(),
                     duration_ms: dur,
-                    summary: format!("执行超时: {}", format_timeout_secs(limit)),
+                    summary: format!("执行超时: {}", formatted_limit),
                     error: Some(msg),
                     branch_taken: None,
                     strm_created: 0,

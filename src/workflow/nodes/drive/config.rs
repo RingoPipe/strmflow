@@ -24,6 +24,7 @@ pub(super) fn parse_task_sync_mode(cfg: &Value) -> SyncTriggerMode {
     let mode_str = cfg
         .get("mode")
         .and_then(|v| v.as_str())
+        .map(str::trim)
         .unwrap_or("full_tree");
     match mode_str {
         "full_local" => SyncTriggerMode::FullLocal,
@@ -36,6 +37,7 @@ pub(super) fn parse_duplicate_policy(cfg: &Value) -> DuplicateStrmPolicy {
     match cfg
         .get("duplicate_policy")
         .and_then(|v| v.as_str())
+        .map(str::trim)
         .unwrap_or("skip")
     {
         "force_generate" => DuplicateStrmPolicy::ForceGenerate,
@@ -47,6 +49,7 @@ pub(in crate::workflow::nodes) fn parse_dedupe_options(cfg: &Value) -> DriveDedu
     let policy = match cfg
         .get("size_mismatch_policy")
         .and_then(|v| v.as_str())
+        .map(str::trim)
         .unwrap_or("keep_largest")
     {
         "keep_newest_valid" => SizeMismatchPolicy::KeepNewestValid,
@@ -84,7 +87,11 @@ pub(in crate::workflow::nodes) fn parse_dedupe_options(cfg: &Value) -> DriveDedu
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-        concurrency: cfg.get("concurrency").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+        concurrency: cfg
+            .get("concurrency")
+            .and_then(|v| v.as_u64())
+            .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+            .unwrap_or(0),
         allow_over_cap: cfg
             .get("allow_over_cap")
             .and_then(|v| v.as_bool())
