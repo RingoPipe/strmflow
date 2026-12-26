@@ -336,3 +336,142 @@ fn symlinked_audit_root_preserves_logical_prefix_for_local_scan_and_mapping() {
         crate::path_utils::norm_slash_path(&expected_logical)
     );
 }
+
+#[test]
+fn local_scan_classifies_strm_variants_ignores_non_strm_and_honors_cancellation() {
+    use tempfile::TempDir;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let root_dir = tmp.path().join("media");
+    std::fs::create_dir_all(&root_dir).expect("create root");
+    std::fs::write(
+        root_dir.join("http.strm"),
+        "\n  https://example.com/v.mkv \n",
+    )
+    .unwrap();
+    std::fs::write(root_dir.join("local.strm"), "/mnt/video/movie.mkv\n").unwrap();
+    std::fs::write(root_dir.join("win.strm"), "D:\\Movies\\film.mkv\n").unwrap();
+    std::fs::write(root_dir.join("smb.strm"), "smb://nas.local/share/a.mkv\n").unwrap();
+    std::fs::write(root_dir.join("empty.strm"), "   \n\t  ").unwrap();
+    std::fs::write(root_dir.join("bad_http.strm"), "http://:bad-url\n").unwrap();
+    std::fs::write(root_dir.join("bad_rel.strm"), "relative/no-root.mkv\n").unwrap();
+    std::fs::write(root_dir.join("bad_utf8.strm"), [0xFFu8, 0xFE, 0xFD]).unwrap();
+    std::fs::write(root_dir.join("ignore.nfo"), "<movie/>").unwrap();
+
+    let allowed = vec![tmp.path().to_path_buf()];
+    let file_path = root_dir.join("ignore.nfo");
+    let scoped = super::resolve_confined_audit_roots(
+        &[
+            std::path::PathBuf::from("   "),
+            file_path,
+            root_dir.clone(),
+            root_dir.clone(),
+        ],
+        None,
+        &allowed,
+    );
+    assert_eq!(
+        scoped.len(),
+        1,
+        "must skip empty, non-dir, and duplicate roots"
+    );
+
+    let scan =
+        super::scan_local_strms_sync(&scoped, None, &allowed, || Ok(())).expect("scan local strms");
+    assert_eq!(scan.valid_strms.len(), 4);
+    assert_eq!(scan.invalid_strms.len(), 4);
+    assert!(scan
+        .valid_strms
+        .iter()
+        .any(|e| e.http_target_url.as_deref() == Some("https://example.com/v.mkv")));
+    assert!(scan.invalid_strms.iter().any(|e| e.reason.contains("为空")));
+    assert!(scan
+        .invalid_strms
+        .iter()
+        .any(|e| e.reason.contains("UTF-8")));
+
+    let cancel_err = super::scan_local_strms_sync(&scoped, None, &allowed, || {
+        anyhow::bail!("cancelled by user")
+    });
+    assert!(cancel_err.is_err());
+
+    // Unparseable URL passes through sanitize_audit_target_url unchanged.
+    assert_eq!(
+        super::sanitize_audit_target_url("not a valid url"),
+        "not a valid url"
+    );
+}
+
+#[tokio::test]
+async fn probe_302_enforces_outbound_ssrf_policy_and_handles_status_categories_and_429_abort() {
+    use super::probe_302::run_302_probes;
+    use super::{AuditProbeCategory, AUDIT_MAX_SAMPLE_LIMIT, AUDIT_MIN_TIMEOUT_MS};
+    use axum::routing::head;
+
+    let app = Router::new()
+        .route("/ok", head(|| async { StatusCode::FOUND }))
+        .route("/broken", head(|| async { StatusCode::NOT_FOUND }))
+        .route("/rl", head(|| async { StatusCode::TOO_MANY_REQUESTS }));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Strict outbound policy blocks loopback SSRF targets and clamps limit/timeout.
+    let strict_disp = IntegrationDispatcher::new().unwrap();
+    *strict_disp.outbound_policy.write() = crate::outbound::OutboundPolicy::from_options(true, &[]);
+    let (ssrf_summary, ssrf_dead) = run_302_probes(
+        &strict_disp,
+        vec![("/m/a.strm".to_string(), format!("http://{}/ok", addr))],
+        999,
+        10,
+    )
+    .await
+    .expect("run probes with strict policy");
+    assert_eq!(ssrf_summary.sample_limit, AUDIT_MAX_SAMPLE_LIMIT);
+    assert_eq!(ssrf_summary.timeout_ms, AUDIT_MIN_TIMEOUT_MS);
+    assert_eq!(ssrf_summary.timeout_or_network_error, 1);
+    assert_eq!(ssrf_dead.len(), 1);
+    assert!(ssrf_dead[0]
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("SSRF"));
+
+    // With loopback permitted, 302 succeeds, 404 is broken, and consecutive 429s trigger abort.
+    let open_disp = IntegrationDispatcher::new().unwrap();
+    *open_disp.outbound_policy.write() = crate::outbound::OutboundPolicy::from_options(false, &[]);
+    let (summary, dead) = run_302_probes(
+        &open_disp,
+        vec![
+            ("/m/ok.strm".to_string(), format!("http://{}/ok", addr)),
+            (
+                "/m/broken.strm".to_string(),
+                format!("http://{}/broken", addr),
+            ),
+        ],
+        10,
+        2000,
+    )
+    .await
+    .expect("run probes with open policy");
+    assert_eq!(summary.sampled_count, 2);
+    assert_eq!(summary.ok_2xx_3xx, 1);
+    assert_eq!(summary.broken_4xx_5xx, 1);
+    assert!(!summary.aborted_due_to_429);
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0].category, AuditProbeCategory::Broken4xx5xx);
+    assert_eq!(dead[0].status, Some(404));
+
+    let rl_candidates: Vec<(String, String)> = (0..6)
+        .map(|i| (format!("/m/rl{i}.strm"), format!("http://{}/rl", addr)))
+        .collect();
+    let (rl_summary, _) = run_302_probes(&open_disp, rl_candidates, 10, 2000)
+        .await
+        .expect("run 429 probes");
+    assert!(rl_summary.aborted_due_to_429);
+
+    handle.abort();
+}

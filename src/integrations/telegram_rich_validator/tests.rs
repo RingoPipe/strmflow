@@ -227,3 +227,120 @@ fn test_template_syntax_edge_cases_and_unicode_positions() {
     assert_eq!(errs[0].column, 3);
     assert_eq!(errs[0].target, "standard");
 }
+
+#[test]
+fn test_rules_extract_attr_value_and_is_safe_href_edge_cases() {
+    use super::rules::{extract_attr_value, is_safe_href};
+
+    assert_eq!(
+        extract_attr_value(r#"HREF = "https://example.com/a""#, "href").as_deref(),
+        Some("https://example.com/a")
+    );
+    assert_eq!(
+        extract_attr_value(r#"disabled class='tg-spoiler' data-x=123"#, "class").as_deref(),
+        Some("tg-spoiler")
+    );
+    assert_eq!(
+        extract_attr_value(r#"disabled data-x=unquoted_val"#, "data-x").as_deref(),
+        Some("unquoted_val")
+    );
+    assert_eq!(extract_attr_value(r#"disabled readonly"#, "disabled"), None);
+    assert_eq!(
+        extract_attr_value(r#"href="unclosed"#, "href").as_deref(),
+        Some("unclosed")
+    );
+    assert_eq!(extract_attr_value("", "href"), None);
+
+    for safe in [
+        "",
+        "   ",
+        "{{item_url}}",
+        "  HTTP://example.com  ",
+        "HTTPS://example.com/path",
+        "TG://resolve?domain=test",
+        "MAILTO:ops@example.com",
+    ] {
+        assert!(is_safe_href(safe), "expected safe href: {safe}");
+    }
+    for unsafe_url in [
+        "ftp://example.com/file",
+        "javascript:alert(1)",
+        "vbscript:msgbox(1)",
+        "/relative/path",
+    ] {
+        assert!(
+            !is_safe_href(unsafe_url),
+            "expected unsafe href: {unsafe_url}"
+        );
+    }
+}
+
+#[test]
+fn test_diagnostic_clamping_serialization_and_offset_boundaries() {
+    let err = TemplateDiagnostic::error(0, 0, "msg", "");
+    assert_eq!(err.line, 1);
+    assert_eq!(err.column, 1);
+    assert_eq!(err.severity, "error");
+    let json = serde_json::to_value(&err).expect("serialize diagnostic");
+    assert!(json.get("target").is_none());
+
+    let warn = TemplateDiagnostic::warning(0, 3, "warn", "rich");
+    assert_eq!(warn.line, 1);
+    assert_eq!(warn.column, 3);
+    assert_eq!(warn.severity, "warning");
+    assert_eq!(warn.target, "rich");
+
+    assert_eq!(offset_to_line_col("abc", 0), (1, 1));
+    assert_eq!(offset_to_line_col("a\n中🎬b", usize::MAX), (2, 4));
+}
+
+#[test]
+fn test_validator_quoted_gt_th_block_disallowed_tags_and_multiline_template_offsets() {
+    // Quoted `>` inside attribute value must not prematurely close the tag.
+    let (errs_gt, _) = validate_telegram_rich_html(
+        r#"<p><a href="https://example.com/?q=a>b">ok</a></p>"#,
+        false,
+        false,
+    );
+    assert!(errs_gt.is_empty(), "unexpected errors: {:?}", errs_gt);
+
+    // Block element inside <th> is rejected in rich mode.
+    let (errs_th, _) = validate_telegram_rich_html(
+        "<table><tr><th><ul><li>bad</li></ul></th></tr></table>",
+        false,
+        false,
+    );
+    assert!(errs_th
+        .iter()
+        .any(|e| e.message.contains("<th>") && e.message.contains("<ul>")));
+
+    // Disallowed container tag reports only the disallowed tag error, not an unclosed-tag error.
+    let (errs_disallowed, _) = validate_telegram_rich_html("<script>alert(1)", false, false);
+    assert_eq!(errs_disallowed.len(), 1);
+    assert!(errs_disallowed[0].message.contains("<script>"));
+
+    // Standard mode rejects <span> without a class attribute.
+    let (errs_span, _) = validate_telegram_standard_html(
+        "<span>plain</span>",
+        false,
+        false,
+        TELEGRAM_STANDARD_HTML_MAX_CHARS,
+    );
+    assert_eq!(errs_span.len(), 1);
+    assert!(errs_span[0].message.contains("tg-spoiler"));
+
+    // <tg-button> without url attribute is accepted without error.
+    let (errs_btn, _) = validate_telegram_rich_html(
+        "<tg-button-row><tg-button type=\"copy\">Copy</tg-button></tg-button-row>",
+        false,
+        false,
+    );
+    assert!(errs_btn.is_empty(), "unexpected errors: {:?}", errs_btn);
+
+    // Multiline template draft preserves line and column of HTML errors after stripped tokens.
+    let tpl = "{{#if ok}}\n<p>第一行</p>\n{{/if}}\n<p><a href=\"ftp://bad\">x</a></p>";
+    let (errs_tpl, _) = validate_telegram_rich_html(tpl, true, false);
+    assert_eq!(errs_tpl.len(), 1);
+    assert_eq!(errs_tpl[0].line, 4);
+    assert_eq!(errs_tpl[0].column, 4);
+}
