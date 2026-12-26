@@ -1,18 +1,20 @@
 import type { StatusTone } from './PrecisionPrimitives';
 
+export interface RingGaugeProps {
+  percent: number;
+  size?: number;
+  strokeWidth?: number;
+  tone?: StatusTone;
+  title?: string;
+}
+
 export function RingGauge({
   percent,
   size = 18,
   strokeWidth = 2.1,
   tone = 'good',
   title,
-}: {
-  percent: number;
-  size?: number;
-  strokeWidth?: number;
-  tone?: StatusTone;
-  title?: string;
-}) {
+}: RingGaugeProps) {
   const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
   const half = size / 2;
   const radius = half - strokeWidth;

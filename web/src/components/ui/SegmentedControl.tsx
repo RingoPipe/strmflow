@@ -6,6 +6,15 @@ export interface SegmentedOption<T extends string> {
   badge?: number | string;
 }
 
+export interface SegmentedControlProps<T extends string> {
+  value: T;
+  onChange: (next: T) => void;
+  options: ReadonlyArray<SegmentedOption<T>>;
+  ariaLabel: string;
+  size?: 'xs' | 'sm';
+  className?: string;
+}
+
 export function SegmentedControl<T extends string>({
   value,
   onChange,
@@ -13,14 +22,7 @@ export function SegmentedControl<T extends string>({
   ariaLabel,
   size = 'sm',
   className = '',
-}: {
-  value: T;
-  onChange: (next: T) => void;
-  options: ReadonlyArray<SegmentedOption<T>>;
-  ariaLabel: string;
-  size?: 'xs' | 'sm';
-  className?: string;
-}) {
+}: SegmentedControlProps<T>) {
   const padCls = size === 'xs' ? 'px-2 py-1 text-[11.5px]' : 'px-2.5 py-1 text-xs';
   return (
     <div

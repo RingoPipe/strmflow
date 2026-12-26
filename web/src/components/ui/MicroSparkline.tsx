@@ -1,20 +1,20 @@
-export function MicroSparkline({
-  values,
-  active = true,
-  label,
-}: {
+export interface MicroSparklineProps {
   values: number[];
   active?: boolean;
   label?: string;
-}) {
+}
+
+export function MicroSparkline({ values, active = true, label }: MicroSparklineProps) {
   const width = 54;
   const height = 18;
-  if (!active || values.length < 2) {
+  const finiteValues = values.filter(Number.isFinite);
+  if (!active || finiteValues.length < 2) {
     return (
       <svg
         width={width}
         height={height}
         viewBox={`0 0 ${width} ${height}`}
+        role={label ? 'img' : undefined}
         aria-label={label}
         aria-hidden={label ? undefined : true}
         className="shrink-0 overflow-visible"
@@ -32,11 +32,11 @@ export function MicroSparkline({
     );
   }
 
-  const maxVal = Math.max(...values, 1);
-  const minVal = Math.min(...values, 0);
+  const maxVal = Math.max(...finiteValues, 1);
+  const minVal = Math.min(...finiteValues, 0);
   const span = Math.max(maxVal - minVal, 1);
-  const stepX = (width - 4) / (values.length - 1);
-  const pts = values.map((v, idx) => ({
+  const stepX = (width - 4) / (finiteValues.length - 1);
+  const pts = finiteValues.map((v, idx) => ({
     x: Number((2 + idx * stepX).toFixed(2)),
     y: Number((height - 3 - ((v - minVal) / span) * (height - 6)).toFixed(2)),
   }));
@@ -55,6 +55,7 @@ export function MicroSparkline({
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
+      role={label ? 'img' : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
       className="shrink-0 overflow-visible"
