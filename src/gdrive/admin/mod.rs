@@ -22,35 +22,32 @@ pub struct GdriveAdminClient<'a> {
 
 /// Sanitizes an arbitrary SA prefix into a valid GCP account_id prefix (`[a-z][a-z0-9-]*`, max 22 chars).
 pub fn sanitize_sa_prefix(prefix: &str) -> String {
-    let mut s: String = prefix
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    while s.contains("--") {
-        s = s.replace("--", "-");
+    let mut s = String::with_capacity(prefix.len().min(22));
+    let mut prev_dash = false;
+    for ch in prefix.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            s.push(lower);
+            prev_dash = false;
+        } else if !prev_dash && !s.is_empty() {
+            s.push('-');
+            prev_dash = true;
+        }
     }
-    s = s.trim_matches('-').to_string();
-    if s.is_empty()
-        || !s
-            .chars()
-            .next()
-            .map(|c| c.is_ascii_lowercase())
-            .unwrap_or(false)
-    {
+    while s.ends_with('-') {
+        s.pop();
+    }
+    if !s.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
         s = format!("sf-{}", s.trim_matches('-'));
-        s = s.trim_matches('-').to_string();
+        while s.ends_with('-') {
+            s.pop();
+        }
     }
     if s.len() > 22 {
         s.truncate(22);
-        s = s.trim_end_matches('-').to_string();
+        while s.ends_with('-') {
+            s.pop();
+        }
     }
     if s.len() < 3 {
         s = "strmflow-sa".to_string();
@@ -121,4 +118,82 @@ pub fn match_permissions_for_revoke(
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sanitize_sa_prefix_handles_special_chars_digits_and_bounds() {
+        assert_eq!(sanitize_sa_prefix("  My__SA--Pool  "), "my-sa-pool");
+        assert_eq!(sanitize_sa_prefix("123-bot"), "sf-123-bot");
+        assert_eq!(sanitize_sa_prefix("!!!"), "strmflow-sa");
+        assert_eq!(sanitize_sa_prefix("a"), "strmflow-sa");
+        assert_eq!(sanitize_sa_prefix("ab"), "strmflow-sa");
+        assert_eq!(sanitize_sa_prefix("abc"), "abc");
+
+        let long = sanitize_sa_prefix("abcdefghijklmnopqrstuvwxyz-extra");
+        assert!(long.len() <= 22);
+        assert!(!long.ends_with('-'));
+        assert!(long.starts_with('a'));
+    }
+
+    #[test]
+    fn test_plan_next_sa_ids_skips_existing_case_insensitively() {
+        let existing: HashSet<String> = [
+            "MY-POOL-01@proj.iam.gserviceaccount.com".to_string(),
+            "my-pool-03@other.iam.gserviceaccount.com".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let planned = plan_next_sa_ids("My_Pool", 3, &existing);
+        assert_eq!(planned, vec!["my-pool-02", "my-pool-04", "my-pool-05"]);
+        assert!(planned.iter().all(|id| (6..=30).contains(&id.len())));
+    }
+
+    #[test]
+    fn test_check_drive_member_headroom_boundaries_and_overflow() {
+        assert_eq!(check_drive_member_headroom(100, 50, 580).unwrap(), 430);
+        assert_eq!(check_drive_member_headroom(580, 0, 580).unwrap(), 0);
+        assert!(check_drive_member_headroom(580, 1, 580).is_err());
+        assert!(check_drive_member_headroom(usize::MAX, 10, 580).is_err());
+    }
+
+    #[test]
+    fn test_match_permissions_for_revoke_matches_case_insensitively_and_ignores_blanks() {
+        let perms = vec![
+            DrivePermissionBrief {
+                id: "p1".to_string(),
+                perm_type: "user".to_string(),
+                role: "reader".to_string(),
+                email_address: "  SA-1@proj.iam.gserviceaccount.com ".to_string(),
+                display_name: "SA 1".to_string(),
+            },
+            DrivePermissionBrief {
+                id: "p2".to_string(),
+                perm_type: "user".to_string(),
+                role: "reader".to_string(),
+                email_address: String::new(),
+                display_name: "Anyone".to_string(),
+            },
+            DrivePermissionBrief {
+                id: "p3".to_string(),
+                perm_type: "user".to_string(),
+                role: "writer".to_string(),
+                email_address: "keep@example.com".to_string(),
+                display_name: "Keep".to_string(),
+            },
+        ];
+        let targets: HashSet<String> = [
+            "sa-1@proj.iam.gserviceaccount.com".to_string(),
+            "   ".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        let matched = match_permissions_for_revoke(&perms, &targets);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, "p1");
+    }
 }

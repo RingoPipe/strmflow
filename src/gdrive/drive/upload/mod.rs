@@ -125,6 +125,9 @@ impl GdriveDriveClient<'_> {
 
         let eff_chunk = req.chunk_size.max(1);
         while session.offset < session.total_size {
+            if req.control.is_some_and(|c| c.is_cancelled()) {
+                bail!("任务已取消");
+            }
             let to_read = (session.total_size - session.offset).min(eff_chunk as u64) as usize;
             let mut chunk = vec![0u8; to_read];
             let mut filled = 0usize;

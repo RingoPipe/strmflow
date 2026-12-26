@@ -80,3 +80,52 @@ impl GdriveAdminClient<'_> {
             .await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_encode_path_segment_and_extract_next_page_token() {
+        assert_eq!(
+            encode_path_segment("team+sa@example.com"),
+            "team%2Bsa%40example.com"
+        );
+        assert_eq!(
+            extract_next_page_token(&json!({ "nextPageToken": "tok-123" })),
+            "tok-123"
+        );
+        assert_eq!(extract_next_page_token(&json!({})), "");
+    }
+
+    #[test]
+    fn test_parse_org_group_brief_variants() {
+        assert!(parse_org_group_brief(&json!({})).is_none());
+        assert!(parse_org_group_brief(&json!({ "email": "" })).is_none());
+
+        let from_str = parse_org_group_brief(&json!({
+            "email": "media@org.test",
+            "name": "Media Pool",
+            "directMembersCount": "42"
+        }))
+        .unwrap();
+        assert_eq!(from_str.email, "media@org.test");
+        assert_eq!(from_str.name, "Media Pool");
+        assert_eq!(from_str.direct_members_count, Some(42));
+
+        let from_num = parse_org_group_brief(&json!({
+            "email": "fallback@org.test",
+            "directMembersCount": 7
+        }))
+        .unwrap();
+        assert_eq!(from_num.name, "fallback@org.test");
+        assert_eq!(from_num.direct_members_count, Some(7));
+
+        let invalid_count = parse_org_group_brief(&json!({
+            "email": "bad@org.test",
+            "directMembersCount": "not-a-num"
+        }))
+        .unwrap();
+        assert_eq!(invalid_count.direct_members_count, None);
+    }
+}

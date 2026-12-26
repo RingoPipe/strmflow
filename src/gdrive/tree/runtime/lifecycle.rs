@@ -63,11 +63,7 @@ impl ShardedPullRuntime {
         pull_started: Instant,
     ) -> Result<Option<PooledPullResult>> {
         if self.cancelled_flag.load(Ordering::Relaxed)
-            || self
-                .control
-                .as_deref()
-                .map(|c| c.is_cancelled())
-                .unwrap_or(false)
+            || self.control.as_deref().is_some_and(|c| c.is_cancelled())
         {
             return Ok(None);
         }

@@ -16,7 +16,7 @@ pub(in crate::gdrive) use download::MAX_DOWNLOAD_FILE_BYTES;
 pub(in crate::gdrive) use download::{StreamDownloadOptions, StreamDownloadRetryPolicy};
 pub(in crate::gdrive) use files::parse_file_json;
 pub use files::{classify_drive_capabilities, MetadataUploadSpec};
-use transfer_policy::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
+use transfer_policy::{is_retryable_transfer_status, transfer_retry_reason, TRANSFER_MAX_RETRIES};
 pub(super) use transfer_policy::{TransferRetryCtx, TransferSuccessOutcome};
 #[cfg(test)]
 pub(in crate::gdrive) use upload::ResumableUploadRequest;

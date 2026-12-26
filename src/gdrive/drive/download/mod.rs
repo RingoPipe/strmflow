@@ -56,3 +56,28 @@ pub(in crate::gdrive) struct StreamDownloadOptions<'a> {
     pub policy: StreamDownloadRetryPolicy,
     pub control: Option<&'a JobControl>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::StreamDownloadRetryPolicy;
+
+    #[test]
+    fn test_stream_download_retry_policy_for_pool_size() {
+        assert_eq!(
+            StreamDownloadRetryPolicy::for_pool_size(0),
+            StreamDownloadRetryPolicy::full()
+        );
+        assert_eq!(
+            StreamDownloadRetryPolicy::for_pool_size(1),
+            StreamDownloadRetryPolicy::full()
+        );
+        assert_eq!(
+            StreamDownloadRetryPolicy::for_pool_size(2),
+            StreamDownloadRetryPolicy::fail_fast()
+        );
+        assert_eq!(
+            StreamDownloadRetryPolicy::for_pool_size(16),
+            StreamDownloadRetryPolicy::fail_fast()
+        );
+    }
+}

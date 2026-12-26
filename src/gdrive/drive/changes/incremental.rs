@@ -108,11 +108,15 @@ impl GdriveDriveClient<'_> {
             }
             on_page(pages, changes.len());
 
-            if let Some(nst) = val.get("newStartPageToken").and_then(|v| v.as_str()) {
+            if let Some(nst) = val
+                .get("newStartPageToken")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
                 new_start_token = nst.to_string();
             }
             if let Some(npt) = val.get("nextPageToken").and_then(|v| v.as_str()) {
-                if !npt.is_empty() {
+                if !npt.is_empty() && npt != page_token {
                     if let Some(limit) = max_pages {
                         if pages >= limit {
                             bail!(

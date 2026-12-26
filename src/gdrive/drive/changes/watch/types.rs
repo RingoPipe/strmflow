@@ -69,7 +69,7 @@ pub(super) fn parse_watch_registration(
         .get("expiration")
         .and_then(|v| {
             v.as_str()
-                .and_then(|s| s.parse::<i64>().ok())
+                .and_then(|s| s.trim().parse::<i64>().ok())
                 .or_else(|| v.as_i64())
         })
         .unwrap_or(default_exp_ms);
