@@ -1362,3 +1362,256 @@ fn test_extract_media_specs_detects_combined_simplified_and_traditional_subtitle
         "日语"
     );
 }
+
+#[tokio::test]
+async fn test_emby_client_normalize_path_and_test_emby_server_error_paths() {
+    use super::client::{test_emby_server, EmbyClient};
+    use crate::models::MediaServerType;
+    use axum::{http::StatusCode, routing::get, Router};
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let empty_srv = EmbyServerConfig {
+        id: "empty".into(),
+        name: "Empty".into(),
+        server_type: MediaServerType::Emby,
+        enabled: true,
+        host: "   ".into(),
+        public_host: String::new(),
+        api_key: String::new(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    };
+    let err_empty = test_emby_server(&dispatcher, &empty_srv)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err_empty.contains("API Key"));
+
+    let mut jf_srv = empty_srv.clone();
+    jf_srv.server_type = MediaServerType::Jellyfin;
+    jf_srv.host = "http://127.0.0.1:8096".into();
+    jf_srv.api_key = "k".into();
+    let jf_client = EmbyClient::from_server(&dispatcher, &jf_srv);
+    assert_eq!(jf_client.normalize_path("/emby/Items"), "/Items");
+    assert_eq!(jf_client.normalize_path("/emby"), "/");
+    assert_eq!(jf_client.normalize_path("/System/Info"), "/System/Info");
+
+    let app = Router::new().route(
+        "/emby/System/Info",
+        get(|| async { StatusCode::UNAUTHORIZED }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut failing_srv = empty_srv;
+    failing_srv.host = format!("http://{}", addr);
+    failing_srv.api_key = "bad-key".into();
+    let err_401 = test_emby_server(&dispatcher, &failing_srv)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err_401.contains("HTTP 401"));
+
+    handle.abort();
+}
+
+#[test]
+fn test_library_item_id_validation_and_specs_consensus_and_episode_helpers() {
+    use super::library::is_valid_emby_item_id;
+    use super::specs::{apply_specs_to_card, specs_from_card, SpecsConsensus};
+    use crate::integrations::notifications::EmbyMediaNotifyCard;
+    use crate::models::ParsedMediaSpecs;
+
+    assert!(!is_valid_emby_item_id(""));
+    assert!(!is_valid_emby_item_id("   "));
+    assert!(is_valid_emby_item_id("item_123-ABC"));
+    assert!(is_valid_emby_item_id(&"a".repeat(128)));
+    assert!(!is_valid_emby_item_id(&"a".repeat(129)));
+    assert!(!is_valid_emby_item_id("../etc"));
+
+    let mut consensus = SpecsConsensus::default();
+    let s1 = ParsedMediaSpecs {
+        resolution: "2160p".into(),
+        source: "WEB-DL".into(),
+        video_codec: "HEVC".into(),
+        hdr_range: "HDR10".into(),
+        bit_depth: "10bit".into(),
+        audio_codec: "Atmos".into(),
+        release_group: "GroupA".into(),
+        language: "简中字幕".into(),
+    };
+    let mut s2 = s1.clone();
+    s2.resolution = "2160P".into();
+    s2.audio_codec = "AAC".into();
+    consensus.fold(&s1);
+    consensus.fold(&s2);
+    assert!(!consensus.has_resolution_conflict());
+    assert!(!consensus.has_release_group_conflict());
+    assert!(consensus.has_any_conflict());
+    let resolved = consensus.resolved_specs();
+    assert_eq!(resolved.resolution, "2160p");
+    assert_eq!(resolved.audio_codec, "");
+    assert_eq!(resolved.release_group, "GroupA");
+
+    // Resolution conflict clears all video/audio specs while keeping non-conflicting release_group.
+    let mut s3 = s1.clone();
+    s3.resolution = "1080p".into();
+    consensus.fold(&s3);
+    assert!(consensus.has_resolution_conflict());
+    let after_res_conflict = consensus.resolved_specs();
+    assert!(after_res_conflict.resolution.is_empty());
+    assert!(after_res_conflict.source.is_empty());
+    assert!(after_res_conflict.video_codec.is_empty());
+    assert_eq!(after_res_conflict.release_group, "GroupA");
+
+    let mut card = EmbyMediaNotifyCard::default();
+    apply_specs_to_card(&mut card, s1.clone());
+    assert_eq!(specs_from_card(&card).resolution, "2160p");
+    assert_eq!(specs_from_card(&card).release_group, "GroupA");
+
+    // Episode matching with season mismatch, empty targets, and multi-episode IndexNumberEnd span.
+    let ep = serde_json::json!({
+        "ParentIndexNumber": 2,
+        "IndexNumber": 5,
+        "IndexNumberEnd": 7
+    });
+    assert!(super::specs::episode_matches_target(&ep, Some(2), &[]));
+    assert!(!super::specs::episode_matches_target(&ep, Some(1), &[5]));
+    assert!(super::specs::episode_matches_target(&ep, Some(2), &[6]));
+    assert!(!super::specs::episode_matches_target(&ep, Some(2), &[8]));
+    let no_index = serde_json::json!({ "ParentIndexNumber": 2 });
+    assert!(!super::specs::episode_matches_target(
+        &no_index,
+        Some(2),
+        &[1]
+    ));
+}
+
+#[tokio::test]
+async fn test_subtitles_matching_and_strm_assistant_batch_outcomes() {
+    use super::client::EmbyClient;
+    use super::subtitles::{
+        find_paired_strm_paths_for_subtitle, is_external_subtitle_path, parse_emby_video_target,
+        run_strm_assistant_subtitle_batch,
+    };
+    use crate::models::MediaServerType;
+    use axum::{
+        extract::Query, http::StatusCode, response::IntoResponse, routing::post, Json, Router,
+    };
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    assert!(parse_emby_video_target(&json!({})).is_none());
+    assert!(parse_emby_video_target(&json!({ "Id": "   " })).is_none());
+
+    for ext in [
+        "a.ass", "a.SRT", "a.ssa", "a.sup", "a.vtt", "a.sub", "a.idx",
+    ] {
+        assert!(is_external_subtitle_path(ext), "expected subtitle: {ext}");
+    }
+    for non_sub in ["a.strm", "a.mkv", "a.nfo", "no_extension"] {
+        assert!(!is_external_subtitle_path(non_sub));
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ep1_strm = tmp.path().join("Show.S01E01.strm");
+    let ep10_strm = tmp.path().join("Show.S01E010.strm");
+    let sub_zh = tmp.path().join("Show.S01E01.zh.ass");
+    let sub_exact = tmp.path().join("Show.S01E01.srt");
+    std::fs::write(&ep1_strm, "http://example/1").unwrap();
+    std::fs::write(&ep10_strm, "http://example/10").unwrap();
+    std::fs::write(&sub_zh, "sub").unwrap();
+    std::fs::write(&sub_exact, "sub").unwrap();
+
+    let paired_zh = find_paired_strm_paths_for_subtitle(&sub_zh.to_string_lossy());
+    assert_eq!(paired_zh.len(), 1);
+    assert!(paired_zh[0].ends_with("Show.S01E01.strm"));
+    let paired_exact = find_paired_strm_paths_for_subtitle(&sub_exact.to_string_lossy());
+    assert_eq!(paired_exact.len(), 1);
+    assert!(find_paired_strm_paths_for_subtitle("/nonexistent/dir/a.ass").is_empty());
+
+    let app = Router::new().route(
+        "/emby/Items/SyncMediaInfo",
+        post(|Query(q): Query<HashMap<String, String>>, Json(body): Json<serde_json::Value>| async move {
+            match q.get("Id").map(String::as_str) {
+                Some("ok-update") => {
+                    if body.as_array().is_some_and(|a| a.is_empty()) {
+                        (StatusCode::OK, Json(json!([{ "MediaSourceId": "ms1" }]))).into_response()
+                    } else {
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                }
+                Some("ok-extract") => StatusCode::NO_CONTENT.into_response(),
+                Some("not-found") => StatusCode::NOT_FOUND.into_response(),
+                Some("err-500") => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                _ => (StatusCode::OK, Json(json!([]))).into_response(),
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let srv = EmbyServerConfig {
+        id: "srv-sub".into(),
+        name: "SubEmby".into(),
+        server_type: MediaServerType::Emby,
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "key".into(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: true,
+        path_mappings: vec![],
+    };
+    let client = EmbyClient::from_server(&dispatcher, &srv);
+
+    let make_target = |id: &str, with_stream: bool| {
+        let streams = if with_stream {
+            json!([
+                { "Type": "Video" },
+                { "Type": "Subtitle", "IsExternal": true, "Path": r"\media\show\ep01.zh.ass" }
+            ])
+        } else {
+            json!([])
+        };
+        parse_emby_video_target(&json!({
+            "Id": id,
+            "MediaSources": [{ "MediaStreams": streams }]
+        }))
+        .expect("valid target")
+    };
+
+    let targets = vec![
+        make_target("ok-update", true),
+        make_target("skip-no-media", false),
+        make_target("not-found", true),
+        make_target("err-500", true),
+    ];
+    let summary = run_strm_assistant_subtitle_batch(&client, targets, false).await;
+    assert_eq!(summary.updated, 1);
+    assert_eq!(summary.skipped_no_media, 1);
+    assert!(summary.unsupported_404);
+    assert_eq!(summary.errors, 1);
+
+    let extract_summary =
+        run_strm_assistant_subtitle_batch(&client, vec![make_target("ok-extract", false)], true)
+            .await;
+    assert_eq!(extract_summary.extracted, 1);
+
+    handle.abort();
+}

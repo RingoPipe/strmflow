@@ -13,7 +13,9 @@ pub(in crate::integrations::emby) struct EmbyVideoTarget {
     pub(super) ext_sub_paths: HashSet<String>,
 }
 
-pub(super) fn parse_emby_video_target(it: &serde_json::Value) -> Option<EmbyVideoTarget> {
+pub(in crate::integrations::emby) fn parse_emby_video_target(
+    it: &serde_json::Value,
+) -> Option<EmbyVideoTarget> {
     let id = it
         .get("Id")
         .and_then(|v| v.as_str())
