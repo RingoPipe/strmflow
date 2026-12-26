@@ -5,7 +5,9 @@ import { MediaMigrationPanel, PosterWallCard } from './index';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
 import { tasksApi } from '../../api/tasks';
 import { resetMediaCatalogStore } from '../../stores/mediaCatalogStore';
+import { notify } from '../../stores/toastStore';
 import type { MediaCatalogCard, MediaCatalogEntryDetail } from '../../types/mediaCatalog';
+import type { SyncTask } from '../../types/tasks';
 
 vi.mock('../../stores/toastStore', () => ({
   notify: vi.fn(),
@@ -14,7 +16,7 @@ vi.mock('../../stores/toastStore', () => ({
 const MOCK_TASKS = [
   { id: 't-air', name: '追新动漫' },
   { id: 't-done', name: '完结动漫' },
-] as never[];
+] as SyncTask[];
 
 const MOCK_CARD: MediaCatalogCard = {
   series_key: 'drv1:f-show1',
@@ -422,5 +424,144 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
     expect(screen.getByText('电影版本文件（1 个版本）')).toBeInTheDocument();
     expect(screen.getByText('迁移整部电影')).toBeInTheDocument();
     expect(screen.queryByLabelText('集数编集基准')).not.toBeInTheDocument();
+  });
+
+  it('filters by status and search query, switches tasks, toggles select-all, and renders empty state', async () => {
+    const airingCard: MediaCatalogCard = {
+      ...MOCK_CARD,
+      folder_id: 'f-airing',
+      folder_name: 'Airing_Dir',
+      title: '连载番剧',
+      original_title: 'Ongoing Anime',
+      series_ended: false,
+      any_season_ended: false,
+      ready_for_archive: false,
+    };
+    const seasonEndedCard: MediaCatalogCard = {
+      ...MOCK_CARD,
+      folder_id: 'f-season-ended',
+      folder_name: 'SeasonEnded_Dir',
+      title: '单季完结番',
+      original_title: 'Season Done Show',
+      series_ended: false,
+      any_season_ended: true,
+      ready_for_archive: false,
+    };
+
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockResolvedValue({
+      task_id: 't-air',
+      task_name: '追新动漫',
+      drive_id: 'drv1',
+      has_tmdb_key: true,
+      tmdb_source: 'telegram_fallback',
+      bangumi_enabled: true,
+      enriching: true,
+      pending_enrich_count: 0,
+      items: [MOCK_CARD, airingCard, seasonEndedCard],
+    });
+
+    render(<MediaMigrationPanel />);
+    expect(await screen.findByText('TMDB 已联动（复用 Telegram Key）')).toBeInTheDocument();
+    expect(screen.getByText('后台补全官方数据中')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '可归档完结' }));
+    expect(screen.getByRole('button', { name: '可归档完结' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByText('世界最强的魔女')).toBeInTheDocument();
+    expect(screen.queryByText('连载番剧')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '本季完结' }));
+    expect(screen.getByText('单季完结番')).toBeInTheDocument();
+    expect(screen.queryByText('连载番剧')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '全剧完结' }));
+    expect(screen.getByText('世界最强的魔女')).toBeInTheDocument();
+    expect(screen.queryByText('单季完结番')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '连载中' }));
+    expect(screen.getByText('连载番剧')).toBeInTheDocument();
+    expect(screen.queryByText('世界最强的魔女')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '全部条目' }));
+    const searchInput = screen.getByLabelText('搜索媒体条目');
+    fireEvent.change(searchInput, { target: { value: 'Ongoing Anime' } });
+    expect(screen.getByText('连载番剧')).toBeInTheDocument();
+    expect(screen.queryByText('世界最强的魔女')).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: 'SeasonEnded_Dir' } });
+    expect(screen.getByText('单季完结番')).toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: '不存在的剧集' } });
+    expect(screen.getByText('暂无匹配的媒体条目')).toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: '' } });
+    const selectAllBtn = screen.getByRole('button', { name: /全选 \(3\)/ });
+    fireEvent.click(selectAllBtn);
+    expect(screen.getByText('已选中 3 部条目')).toBeInTheDocument();
+    fireEvent.click(selectAllBtn);
+    expect(screen.queryByText(/已选中/)).not.toBeInTheDocument();
+
+    fireEvent.click(selectAllBtn);
+    fireEvent.click(screen.getByRole('button', { name: '清空' }));
+    expect(screen.queryByText(/已选中/)).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('选择目标同步任务'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('选择源同步任务'), { target: { value: 't-done' } });
+    await waitFor(() =>
+      expect(mediaCatalogApi.listEntries).toHaveBeenCalledWith(
+        't-done',
+        false,
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+    );
+  });
+
+  it('shows loading state, local-only TMDB badge, and handles batch migration warnings and errors', async () => {
+    vi.mocked(notify).mockClear();
+    let resolveEntries: (
+      value: Awaited<ReturnType<typeof mediaCatalogApi.listEntries>>
+    ) => void = () => {};
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveEntries = resolve;
+        })
+    );
+
+    render(<MediaMigrationPanel />);
+    expect(await screen.findByText('正在扫描目录树并聚合多版本进度...')).toBeInTheDocument();
+
+    resolveEntries({
+      task_id: 't-air',
+      task_name: '追新动漫',
+      drive_id: 'drv1',
+      has_tmdb_key: false,
+      tmdb_source: 'none',
+      bangumi_enabled: false,
+      items: [MOCK_CARD],
+    });
+    expect(
+      await screen.findByText('纯本地多版本模式（配置 TMDB Key 可解锁官方完结基准）')
+    ).toBeInTheDocument();
+
+    vi.spyOn(mediaCatalogApi, 'migrate').mockResolvedValueOnce({
+      migrated_items: 1,
+      moved_meta_files: 0,
+      regenerated_strms: 1,
+      skipped_conflicts: 0,
+      errors: ['目标目录权限不足'],
+    });
+    fireEvent.click(screen.getByLabelText('选择 世界最强的魔女'));
+    fireEvent.click(screen.getByText('一键批量无损迁移'));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith('error', '批量迁移完成，有 1 项警告：目标目录权限不足')
+    );
+
+    vi.spyOn(mediaCatalogApi, 'migrate').mockRejectedValueOnce(new Error('batch failed'));
+    fireEvent.click(screen.getByLabelText('选择 世界最强的魔女'));
+    fireEvent.click(screen.getByText('一键批量无损迁移'));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'batch failed'));
   });
 });

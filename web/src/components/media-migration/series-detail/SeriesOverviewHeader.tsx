@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Clapperboard, ExternalLink, Layers, Loader2, RefreshCw } from 'lucide-react';
 import type { MediaCatalogEntryDetail } from '../../../types/mediaCatalog';
 import { cn } from '../cn';
@@ -27,6 +28,8 @@ export function SeriesOverviewHeader({
   onRefresh,
   onGroupingChange,
 }: SeriesOverviewHeaderProps) {
+  const groupingSelectId = useId();
+
   return (
     <div className="flex flex-col sm:flex-row gap-4 rounded-xl border border-border-default bg-surface-subtle/50 p-3.5">
       <div className="w-24 sm:w-28 shrink-0 aspect-[2/3] overflow-hidden rounded-lg bg-surface-subtle border border-border-subtle">
@@ -109,11 +112,15 @@ export function SeriesOverviewHeader({
 
         {!isMovie && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <label className="text-xs font-medium text-ink-muted flex items-center gap-1.5">
+            <label
+              htmlFor={groupingSelectId}
+              className="text-xs font-medium text-ink-muted flex items-center gap-1.5"
+            >
               <Layers className="w-3.5 h-3.5" />
               集数编集基准:
             </label>
             <select
+              id={groupingSelectId}
               aria-label="集数编集基准"
               value={selectedGroupingValue}
               disabled={savingGrouping}

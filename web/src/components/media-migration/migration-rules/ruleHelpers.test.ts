@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { SyncTask } from '../../../types/tasks';
 import {
   emptyDraft,
   formatCompletionScopeLabel,
@@ -13,7 +14,7 @@ describe('ruleHelpers', () => {
     const twoTasks = [
       { id: 't1', name: 'Source' },
       { id: 't2', name: 'Dest' },
-    ] as never[];
+    ] as SyncTask[];
     expect(emptyDraft(twoTasks)).toMatchObject({
       id: '',
       name: '',
@@ -27,7 +28,7 @@ describe('ruleHelpers', () => {
       execution_mode: 'approval',
     });
 
-    const singleTask = [{ id: 'only', name: 'Only' }] as never[];
+    const singleTask = [{ id: 'only', name: 'Only' }] as SyncTask[];
     expect(emptyDraft(singleTask)).toMatchObject({
       src_task_id: 'only',
       dst_task_id: 'only',

@@ -78,6 +78,7 @@ export function MigrationSettingsPanel({
         <div className="inline-flex rounded-lg border border-border-default bg-surface-card p-0.5 text-xs">
           <button
             type="button"
+            aria-pressed={granularity === 'series'}
             onClick={() => onGranularityChange('series')}
             className={cn(
               'rounded-md px-2.5 py-1 font-medium transition-colors',
@@ -91,6 +92,7 @@ export function MigrationSettingsPanel({
           {!isMovie && (
             <button
               type="button"
+              aria-pressed={granularity === 'season'}
               disabled={!canMigrateSeason}
               onClick={() => onGranularityChange('season')}
               className={cn(
@@ -105,6 +107,7 @@ export function MigrationSettingsPanel({
           )}
           <button
             type="button"
+            aria-pressed={granularity === 'version'}
             disabled={!canMigrateVersion}
             onClick={() => onGranularityChange('version')}
             className={cn(

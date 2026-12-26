@@ -197,6 +197,12 @@ describe('seriesDetailUtils', () => {
   it('resolves initial season, poster url, grouping values, and labels', () => {
     expect(resolveInitialSeason(TV_DETAIL.seasons, 2)).toBe(2);
     expect(resolveInitialSeason(TV_DETAIL.seasons, 99)).toBe(1);
+    expect(
+      resolveInitialSeason(
+        [{ ...TV_DETAIL.seasons[0], season_number: 0, season_name: 'Specials' }],
+        5
+      )
+    ).toBe(0);
     expect(resolveInitialSeason([], 5)).toBe(1);
 
     expect(buildPosterSrc('', 123)).toBe('');
@@ -240,6 +246,11 @@ describe('seriesDetailUtils', () => {
       grouping_mode: 'tmdb_episode_group',
       episode_group_id: 'eg-1',
       episode_group_name: 'TV 分季',
+    });
+    expect(parseGroupingOverride('eg:missing-id', TV_DETAIL)).toEqual({
+      grouping_mode: 'tmdb_episode_group',
+      episode_group_id: 'missing-id',
+      episode_group_name: '',
     });
     expect(parseGroupingOverride('auto', TV_DETAIL)).toEqual({
       grouping_mode: 'auto',
@@ -394,5 +405,171 @@ describe('SeriesDetailDrawer', () => {
       );
     });
     expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('partial warning'));
+  });
+
+  it('shows loading state, falls back to airing status, unchecks cluster members, and reports API errors', async () => {
+    vi.mocked(notify).mockClear();
+    let resolveDetail: (value: MediaCatalogEntryDetail) => void = () => {};
+    vi.spyOn(mediaCatalogApi, 'getEntryDetail').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDetail = resolve;
+        })
+    );
+
+    const airingNoStatusDetail: MediaCatalogEntryDetail = {
+      ...TV_DETAIL,
+      card: {
+        ...TV_CARD,
+        status: '',
+        series_ended: false,
+      },
+    };
+
+    render(
+      <SeriesDetailDrawer
+        open
+        card={TV_CARD}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('正在解析多版本分集进度与官方编集信息...')).toBeInTheDocument();
+    resolveDetail(airingNoStatusDetail);
+    expect(await screen.findByText('连载中')).toBeInTheDocument();
+
+    vi.spyOn(mediaCatalogApi, 'saveOverride').mockRejectedValueOnce(new Error('override failed'));
+    fireEvent.change(screen.getByLabelText('集数编集基准'), { target: { value: 'tmdb_default' } });
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'override failed'));
+
+    vi.spyOn(mediaCatalogApi, 'mergeVersions').mockResolvedValueOnce({
+      renamed_cloud_files: 1,
+      renamed_local_strms: 1,
+      renamed_local_meta_files: 0,
+      skipped: 0,
+      errors: ['merge warn'],
+    });
+    vi.spyOn(mediaCatalogApi, 'getEntryDetail').mockResolvedValue(airingNoStatusDetail);
+    fireEvent.click(screen.getByText('就地规范合并'));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith('error', '合并完成但有 1 项警告：merge warn')
+    );
+
+    vi.spyOn(mediaCatalogApi, 'mergeVersions').mockRejectedValueOnce(new Error('merge failed'));
+    fireEvent.click(screen.getByText('就地规范合并'));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'merge failed'));
+
+    fireEvent.click(screen.getByText('仅迁移单一版本'));
+    fireEvent.click(screen.getByRole('button', { name: '迁移整部剧集' }));
+    expect(screen.getByRole('button', { name: '迁移整部剧集' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    fireEvent.click(screen.getByText('仅迁移单一版本'));
+    fireEvent.click(screen.getByLabelText(/一并迁移同源互补版本/));
+    expect(screen.queryByLabelText('迁移后命名合并方式')).not.toBeInTheDocument();
+
+    const migrateSpy = vi
+      .spyOn(mediaCatalogApi, 'migrate')
+      .mockRejectedValueOnce(new Error('migrate failed'));
+    fireEvent.click(screen.getByText('无损迁移 GrpA'));
+    await waitFor(() =>
+      expect(migrateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          items: [
+            expect.objectContaining({
+              granularity: 'version',
+              file_ids: ['vf-1'],
+              merge_target_group: '',
+              merge_source_groups: [],
+            }),
+          ],
+        })
+      )
+    );
+    expect(notify).toHaveBeenCalledWith('error', 'migrate failed');
+  });
+
+  it('handles detail load error, empty version file_ids validation, and no-season fallback', async () => {
+    vi.mocked(notify).mockClear();
+    vi.spyOn(mediaCatalogApi, 'getEntryDetail').mockRejectedValueOnce(new Error('detail failed'));
+
+    const { rerender } = render(
+      <SeriesDetailDrawer
+        open
+        card={TV_CARD}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'detail failed'));
+
+    const noFilesDetail: MediaCatalogEntryDetail = {
+      ...TV_DETAIL,
+      card: { ...TV_CARD, folder_id: 'f-no-files' },
+      seasons: [
+        {
+          ...TV_DETAIL.seasons[0],
+          mergeable_clusters: [],
+          versions: [
+            {
+              ...TV_DETAIL.seasons[0].versions[0],
+              file_ids: undefined,
+              cells: [
+                {
+                  episode: 1,
+                  state: 'aired_missing',
+                  file_name: '',
+                  file_size: 0,
+                  air_date: '',
+                  ep_title: '',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    vi.spyOn(mediaCatalogApi, 'getEntryDetail').mockResolvedValueOnce(noFilesDetail);
+    rerender(
+      <SeriesDetailDrawer
+        open
+        card={{ ...TV_CARD, folder_id: 'f-no-files' }}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('仅迁移单一版本')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('仅迁移单一版本'));
+    fireEvent.click(screen.getByText('无损迁移 GrpA'));
+    expect(notify).toHaveBeenCalledWith('error', '当前所选版本未找到可迁移的视频文件');
+
+    const noSeasonDetail: MediaCatalogEntryDetail = {
+      ...TV_DETAIL,
+      card: { ...TV_CARD, folder_id: 'f-no-season' },
+      seasons: [],
+    };
+    vi.spyOn(mediaCatalogApi, 'getEntryDetail').mockResolvedValueOnce(noSeasonDetail);
+    rerender(
+      <SeriesDetailDrawer
+        open
+        card={{ ...TV_CARD, folder_id: 'f-no-season' }}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+    expect(await screen.findByRole('button', { name: '仅迁移 当前季' })).toBeDisabled();
   });
 });

@@ -61,6 +61,7 @@ export function PosterWallCard({
       <div
         role="button"
         tabIndex={0}
+        aria-label={`查看 ${card.title} 详情`}
         onClick={() => onOpenDetail(card)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -102,6 +103,7 @@ export function PosterWallCard({
 
         <button
           type="button"
+          aria-pressed={selected}
           aria-label={selected ? `取消选择 ${card.title}` : `选择 ${card.title}`}
           onClick={(e) => {
             e.stopPropagation();
