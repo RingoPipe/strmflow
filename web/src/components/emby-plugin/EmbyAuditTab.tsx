@@ -39,8 +39,10 @@ function parentDirOfPath(p: string): string {
 }
 
 function clampAuditNumber(raw: string, min: number, max: number, fallback: number): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
@@ -81,8 +83,8 @@ export function EmbyAuditTab({
   const [taskId, setTaskId] = useState<string>(presetTaskId ?? '');
   const [libraryId, setLibraryId] = useState<string>('');
   const [check302, setCheck302] = useState<boolean>(true);
-  const [sampleLimit, setSampleLimit] = useState<number>(50);
-  const [timeoutMs, setTimeoutMs] = useState<number>(5000);
+  const [sampleLimit, setSampleLimit] = useState<string>('50');
+  const [timeoutMs, setTimeoutMs] = useState<string>('5000');
   const [report, setReport] = useState<EmbyAuditReport | null>(null);
   const [resultTab, setResultTab] = useState<AuditResultTab>('unindexed');
   const [refreshingPath, setRefreshingPath] = useState<string | null>(null);
@@ -125,8 +127,10 @@ export function EmbyAuditTab({
       notify('error', '请先添加并选择一个 Emby / Jellyfin 服务器');
       return;
     }
-    const clampedSample = Math.max(0, Math.min(200, Number(sampleLimit) || 0));
-    const clampedTimeout = Math.max(100, Math.min(5000, Number(timeoutMs) || 5000));
+    const clampedSample = clampAuditNumber(sampleLimit, 1, 200, 50);
+    const clampedTimeout = clampAuditNumber(timeoutMs, 100, 5000, 5000);
+    setSampleLimit(String(clampedSample));
+    setTimeoutMs(String(clampedTimeout));
     await runAuditReq(
       (signal) =>
         integrationsApi.auditEmbyServer(
@@ -397,7 +401,10 @@ export function EmbyAuditTab({
                       min={1}
                       max={200}
                       value={sampleLimit}
-                      onChange={(e) => setSampleLimit(clampAuditNumber(e.target.value, 1, 200, 50))}
+                      onChange={(e) => setSampleLimit(e.target.value)}
+                      onBlur={() =>
+                        setSampleLimit(String(clampAuditNumber(sampleLimit, 1, 200, 50)))
+                      }
                       className={`${inputCls} font-mono text-xs w-20`}
                     />
                   </label>
@@ -409,8 +416,9 @@ export function EmbyAuditTab({
                       max={5000}
                       step={100}
                       value={timeoutMs}
-                      onChange={(e) =>
-                        setTimeoutMs(clampAuditNumber(e.target.value, 100, 5000, 5000))
+                      onChange={(e) => setTimeoutMs(e.target.value)}
+                      onBlur={() =>
+                        setTimeoutMs(String(clampAuditNumber(timeoutMs, 100, 5000, 5000)))
                       }
                       className={`${inputCls} font-mono text-xs w-24`}
                     />
