@@ -85,3 +85,174 @@ fn test_resolve_nonexistent_path_from_ancestor_and_policy_denials() {
         !LocalConfinementPolicy::new(None, vec![PathBuf::from("   ")]).has_operator_restrictions()
     );
 }
+
+#[test]
+fn test_resolve_operator_allowed_local_bases_filters_and_deduplicates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let media_a = tmp.path().join("media_a");
+    let media_b = tmp.path().join("media_b");
+    let regular_file = tmp.path().join("not_a_dir.txt");
+    let missing_dir = tmp.path().join("does_not_exist");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&media_a).unwrap();
+    std::fs::create_dir_all(&media_b).unwrap();
+    std::fs::write(&regular_file, b"file").unwrap();
+
+    let policy = LocalConfinementPolicy::new(
+        Some(data_dir.clone()),
+        vec![
+            PathBuf::from(""),
+            PathBuf::from("   "),
+            missing_dir,
+            regular_file,
+            data_dir.clone(),
+            tmp.path().to_path_buf(), // Ancestor of data_dir overlaps data_dir and must be filtered.
+            PathBuf::from("/etc"),
+            media_a.clone(),
+            media_a.clone(), // Duplicate canonical root must be deduplicated.
+            media_b.clone(),
+        ],
+    );
+
+    let bases = policy.resolve_operator_allowed_local_bases();
+    assert_eq!(bases.len(), 2);
+    assert_eq!(bases[0], canonicalize_clean(&media_a).unwrap());
+    assert_eq!(bases[1], canonicalize_clean(&media_b).unwrap());
+}
+
+#[test]
+fn test_validate_local_root_and_log_dir_edge_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    let regular_file = allowed.join("plain.txt");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(&regular_file, b"ok").unwrap();
+
+    let policy = LocalConfinementPolicy::new(Some(data_dir.clone()), vec![allowed.clone()]);
+
+    // Empty, NUL, and protected system paths are rejected.
+    for bad in ["", "   ", "bad\0path", "/etc", "/"] {
+        let err = validate_local_root_with_policy(&policy, bad, false)
+            .expect_err("invalid or protected local root must fail");
+        assert!(is_access_denied_error(&err.to_string()));
+    }
+
+    // Existing regular file is rejected as not a directory.
+    let file_err = validate_local_root_with_policy(&policy, &regular_file.to_string_lossy(), true)
+        .expect_err("regular file must not be accepted as local root");
+    assert!(file_err.to_string().contains("不是文件夹"));
+
+    // Non-existent path fails when require_existing=true, succeeds when false under allowlist.
+    let future_allowed = allowed.join("future_sub");
+    assert!(
+        validate_local_root_with_policy(&policy, &future_allowed.to_string_lossy(), true).is_err()
+    );
+    let resolved_future =
+        validate_local_root_with_policy(&policy, &future_allowed.to_string_lossy(), false)
+            .expect("non-existent subdir under allowlist must succeed when require_existing=false");
+    assert_eq!(
+        resolved_future,
+        canonicalize_clean(&allowed).unwrap().join("future_sub")
+    );
+
+    // Non-existent path outside allowlist or inside data_dir fails closed.
+    let future_outside = outside.join("sub");
+    let out_err =
+        validate_local_root_with_policy(&policy, &future_outside.to_string_lossy(), false)
+            .expect_err("non-existent path outside allowlist must fail");
+    assert!(is_access_denied_error(&out_err.to_string()));
+
+    let future_in_data = data_dir.join("sub");
+    let data_err =
+        validate_local_root_with_policy(&policy, &future_in_data.to_string_lossy(), false)
+            .expect_err("non-existent path under data_dir must fail");
+    assert!(is_access_denied_error(&data_err.to_string()));
+
+    // Fail closed when operator restrictions contain only invalid/non-existent roots.
+    let empty_resolved_policy =
+        LocalConfinementPolicy::new(Some(data_dir.clone()), vec![tmp.path().join("missing")]);
+    assert!(empty_resolved_policy.has_operator_restrictions());
+    let closed_err =
+        validate_local_root_with_policy(&empty_resolved_policy, &allowed.to_string_lossy(), true)
+            .expect_err("allowlist with zero valid dirs must fail closed");
+    assert!(is_access_denied_error(&closed_err.to_string()));
+
+    // Unrestricted policy accepts non-existent subdirs outside data_dir.
+    let unrestricted = LocalConfinementPolicy::new(Some(data_dir.clone()), Vec::new());
+    assert!(validate_local_root_with_policy(
+        &unrestricted,
+        &future_outside.to_string_lossy(),
+        false
+    )
+    .is_ok());
+
+    // Log dir rejects NUL byte.
+    let nul_log_err = validate_log_dir_with_policy(&policy, "logs\0bad", None)
+        .expect_err("log dir with NUL byte must be rejected");
+    assert!(is_access_denied_error(&nul_log_err.to_string()));
+
+    // Mount sign file under unrestricted policy passes for existing and non-existent paths.
+    let open_sign_policy = MountSignFilePolicy::new(Some(data_dir), None, Vec::new());
+    assert!(validate_mount_sign_file_with_policy(
+        &open_sign_policy,
+        &regular_file.to_string_lossy()
+    )
+    .is_ok());
+    assert!(validate_mount_sign_file_with_policy(
+        &open_sign_policy,
+        &future_outside.join("mount.sign").to_string_lossy(),
+    )
+    .is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_policy_rejects_symlinks_for_log_dir_and_escaping_mount_sign_file() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    let real_log = allowed.join("real_logs");
+    let outside_sign = outside.join("secret.sign");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&real_log).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(&outside_sign, b"secret").unwrap();
+
+    let symlink_log = allowed.join("log_link");
+    symlink(&real_log, &symlink_log).unwrap();
+
+    let policy = LocalConfinementPolicy::new(Some(data_dir.clone()), vec![allowed.clone()]);
+    let err = validate_log_dir_with_policy(&policy, &symlink_log.to_string_lossy(), None)
+        .expect_err("direct symlink must be rejected as log dir");
+    assert!(is_access_denied_error(&err.to_string()));
+
+    let trailing_slash = format!("{}/", symlink_log.display());
+    let err_trailing = validate_log_dir_with_policy(&policy, &trailing_slash, None)
+        .expect_err("direct symlink with trailing slash must be rejected as log dir");
+    assert!(is_access_denied_error(&err_trailing.to_string()));
+
+    // Escaping and dangling symlinks for mount sign files are rejected.
+    let escape_link = allowed.join("escape.sign");
+    let dangling_link = allowed.join("dangling.sign");
+    symlink(&outside_sign, &escape_link).unwrap();
+    symlink(allowed.join("missing_target"), &dangling_link).unwrap();
+
+    let sign_policy = MountSignFilePolicy::new(Some(data_dir), None, vec![allowed]);
+    let esc_err =
+        validate_mount_sign_file_with_policy(&sign_policy, &escape_link.to_string_lossy())
+            .expect_err("escaping sign file symlink must be rejected");
+    assert!(is_access_denied_error(&esc_err.to_string()));
+
+    let dang_err =
+        validate_mount_sign_file_with_policy(&sign_policy, &dangling_link.to_string_lossy())
+            .expect_err("dangling sign file symlink must be rejected");
+    assert!(is_access_denied_error(&dang_err.to_string()));
+}
