@@ -1,4 +1,6 @@
+use super::redacted_secret_str;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoogleGlobalConfig {
@@ -33,7 +35,7 @@ impl Default for GoogleGlobalConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthAppDraft {
     #[serde(default)]
     pub account_remark: String,
@@ -53,6 +55,22 @@ pub struct OAuthAppDraft {
     pub custom_scopes: Vec<String>,
     #[serde(default)]
     pub login_hint: String,
+}
+
+impl fmt::Debug for OAuthAppDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthAppDraft")
+            .field("account_remark", &self.account_remark)
+            .field("reuse_account_id", &self.reuse_account_id)
+            .field("target_account_id", &self.target_account_id)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &redacted_secret_str(&self.client_secret))
+            .field("redirect_uri", &self.redirect_uri)
+            .field("scope_mode", &self.scope_mode)
+            .field("custom_scopes", &self.custom_scopes)
+            .field("login_hint", &self.login_hint)
+            .finish()
+    }
 }
 
 fn default_redirect_uri() -> String {

@@ -562,3 +562,50 @@ fn approval_dedupe_execution_and_media_migration_defaults_and_boundaries() {
     assert!(pending_mig.refresh_rclone);
     assert_eq!(pending_mig.shared_meta_mode, SharedMetaSyncMode::Copy);
 }
+
+#[test]
+fn drive_record_debug_redacts_openlist_secrets_and_overlapping_redaction() {
+    let overlapping = OpenListSourceConfig {
+        token: "abc".to_string(),
+        password: "abcdef-secret".to_string(),
+        ..OpenListSourceConfig::default()
+    };
+    let redacted = overlapping.redact_secrets_in("pwd=abcdef-secret tok=abc");
+    assert_eq!(redacted, "pwd=*** tok=***");
+    assert!(!redacted.contains("def-secret"));
+
+    let mut rec: DriveRecord = serde_json::from_str(
+        r#"{
+            "drive_id": "drv-ol-dbg",
+            "account_id": "acc-1",
+            "drive_name": "OpenList",
+            "is_team_drive": false,
+            "start_page_token": "",
+            "watch_channel_id": "",
+            "watch_resource_id": "",
+            "watch_expiration": null,
+            "total_nodes": 0,
+            "last_full_sync_at": null,
+            "last_inc_sync_at": null,
+            "provider_type": "openlist",
+            "provider_config_json": "{\"host\":\"https://alist.example.com\",\"token\":\"ol-tok-secret\",\"password\":\"ol-pwd-secret\"}"
+        }"#,
+    )
+    .expect("DriveRecord should deserialize");
+
+    let dbg = format!("{rec:?}");
+    assert!(!dbg.contains("ol-tok-secret"));
+    assert!(!dbg.contains("ol-pwd-secret"));
+    assert!(dbg.contains(OPENLIST_MASKED_SECRET));
+
+    // Malformed OpenList JSON must still be redacted in Debug output.
+    rec.provider_config_json = "{\"token\":\"leak-me-not".to_string();
+    let malformed_dbg = format!("{rec:?}");
+    assert!(!malformed_dbg.contains("leak-me-not"));
+    assert!(malformed_dbg.contains("[REDACTED]"));
+
+    // Empty OpenList config stays empty/unmasked in Debug output.
+    rec.provider_config_json = "{}".to_string();
+    let empty_dbg = format!("{rec:?}");
+    assert!(!empty_dbg.contains("[REDACTED]"));
+}

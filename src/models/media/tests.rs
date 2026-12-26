@@ -780,3 +780,96 @@ fn test_parse_media_specs_folder_fallback_and_release_group_edge_cases() {
         ""
     );
 }
+
+#[test]
+fn test_media_parsing_unicode_boundaries_combining_chars_and_multi_edition_tags() {
+    // Whitespace-only paths return empty tuples without keeping blank filenames.
+    assert_eq!(
+        parse_media_title_and_episode("   "),
+        (String::new(), String::new(), String::new())
+    );
+    assert_eq!(
+        parse_media_title_and_episode(" /   / \\  "),
+        (String::new(), String::new(), String::new())
+    );
+
+    // Single-letter "S" folder must not be misclassified as a season folder.
+    assert!(!path::is_season_folder("S"));
+    assert!(!path::is_season_folder("  S  "));
+    assert!(path::is_season_folder("  Season 2  "));
+    let (title, ep, _) = parse_media_title_and_episode("Movies/S/S01E02.1080p.mkv");
+    assert_eq!(title, "S");
+    assert_eq!(ep, "S01E02 · 1080p");
+
+    // CJK-adjacent HDR/DoVi tags and HDR10+ boundaries without false positives.
+    let cjk_hdr = parse_media_specs("葬送的芙莉莲HDR10+中字.2160p.mkv");
+    assert_eq!(cjk_hdr.hdr_range, "HDR10+");
+    assert_eq!(cjk_hdr.resolution, "2160p");
+
+    let cjk_dovi = parse_media_specs("中文DoVi特效.2160p.HEVC-WiKi.mkv");
+    assert_eq!(cjk_dovi.hdr_range, "DoVi");
+    assert_eq!(cjk_dovi.release_group, "WiKi");
+
+    let embedded_hdr = parse_specs_from_text("Show.XHDR10+Y.DVDRip.mkv", false);
+    assert_eq!(embedded_hdr.hdr_range, "");
+    assert_eq!(embedded_hdr.source, "DVDRip");
+
+    // Long CJK joint release group (>48 UTF-8 bytes, <=48 chars) stays valid.
+    let long_cjk_group = "漫猫字幕社&猫恋汉化组&极影字幕社联合";
+    assert!(long_cjk_group.len() > 48);
+    assert!(long_cjk_group.chars().count() <= 48);
+    assert!(!is_non_group_token(long_cjk_group));
+    let cjk_joint = parse_media_specs(&format!(
+        "[{long_cjk_group}] 葬送的芙莉莲 - 01 [1080p][HEVC].mkv"
+    ));
+    assert_eq!(cjk_joint.release_group, long_cjk_group);
+
+    // Multi-edition tags without a group do not masquerade as release groups,
+    // while Edition-Group splits cleanly.
+    for edition in [
+        "IMAX",
+        "Remastered",
+        "Extended",
+        "Unrated",
+        "Hybrid",
+        "Theatrical",
+        "v4",
+        "v5",
+        "FIXED",
+        "RERIP",
+        "INTERNAL",
+    ] {
+        let no_group = parse_media_specs(&format!("Movie.2024.2160p.BluRay.{edition}.mkv"));
+        assert_eq!(
+            no_group.release_group, "",
+            "edition tag {edition} must not be treated as release group"
+        );
+        let with_group = parse_media_specs(&format!("Movie.2024.2160p.BluRay.{edition}-WiKi.mkv"));
+        assert_eq!(with_group.release_group, "WiKi");
+    }
+
+    // Trailing CJK bracket annotations are stripped before group extraction.
+    let trailing_cjk_bracket = parse_media_specs("Movie.2024.1080p.HEVC-WiKi【10.5GB】.mkv");
+    assert_eq!(trailing_cjk_bracket.release_group, "WiKi");
+
+    // Combining marks, punctuation-only Unicode, control chars, and S20E01 are rejected.
+    for bad_group in [
+        "Show.1080p.——.mkv",
+        "Show.1080p.…….mkv",
+        "Show.1080p.\u{0301}\u{0302}.mkv",
+        "Show.1080p.Wi\x07Ki.mkv",
+        "Show.1080p.S20E01.mkv",
+    ] {
+        let parsed = parse_media_specs(bad_group);
+        assert_eq!(
+            parsed.release_group, "",
+            "invalid candidate in {bad_group:?} must be rejected"
+        );
+    }
+
+    // Combining characters attached to real letters never panic on UTF-8 boundaries.
+    let combining_title =
+        parse_media_specs("Cafe\u{0301}.2024.1080p.WEB-DL.HEVC-TeamE\u{0301}.mkv");
+    assert_eq!(combining_title.resolution, "1080p");
+    assert_eq!(combining_title.release_group, "TeamE\u{0301}");
+}

@@ -1,7 +1,9 @@
+use super::common::{redacted_secret_str, RedactedHeaders};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeChatChannelConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -37,6 +39,33 @@ pub struct WeChatChannelConfig {
     pub default_pic_url: String,
     #[serde(default)]
     pub default_link_url: String,
+}
+
+impl fmt::Debug for WeChatChannelConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WeChatChannelConfig")
+            .field("enabled", &self.enabled)
+            .field("mode", &self.mode)
+            .field("corpid", &self.corpid)
+            .field("appsecret", &redacted_secret_str(&self.appsecret))
+            .field("agentid", &self.agentid)
+            .field("touser", &self.touser)
+            .field("proxy_url", &self.proxy_url)
+            .field(
+                "bot_webhook_key",
+                &redacted_secret_str(&self.bot_webhook_key),
+            )
+            .field("notify_realtime_strm", &self.notify_realtime_strm)
+            .field("notify_sync_task", &self.notify_sync_task)
+            .field("notify_circuit_breaker", &self.notify_circuit_breaker)
+            .field("notify_emby_event", &self.notify_emby_event)
+            .field("notify_system_health", &self.notify_system_health)
+            .field("filter_words", &self.filter_words)
+            .field("msg_type", &self.msg_type)
+            .field("default_pic_url", &self.default_pic_url)
+            .field("default_link_url", &self.default_link_url)
+            .finish()
+    }
 }
 
 fn default_wechat_mode() -> String {
@@ -79,7 +108,7 @@ impl Default for WeChatChannelConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomMessageNotifyConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -103,6 +132,24 @@ pub struct CustomMessageNotifyConfig {
     pub notify_emby_event: bool,
     #[serde(default = "crate::models::default_true")]
     pub notify_system_health: bool,
+}
+
+impl fmt::Debug for CustomMessageNotifyConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CustomMessageNotifyConfig")
+            .field("enabled", &self.enabled)
+            .field("name", &self.name)
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &RedactedHeaders(&self.headers))
+            .field("body_template", &self.body_template)
+            .field("notify_realtime_strm", &self.notify_realtime_strm)
+            .field("notify_sync_task", &self.notify_sync_task)
+            .field("notify_circuit_breaker", &self.notify_circuit_breaker)
+            .field("notify_emby_event", &self.notify_emby_event)
+            .field("notify_system_health", &self.notify_system_health)
+            .finish()
+    }
 }
 
 fn default_custom_notify_name() -> String {

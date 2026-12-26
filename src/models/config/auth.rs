@@ -1,4 +1,6 @@
+use super::redacted_secret_str;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use uuid::Uuid;
 
 pub const PASSWORD_HASH_PREFIX: &str = "pbkdf2_sha256$";
@@ -6,6 +8,8 @@ pub const PASSWORD_HASH_PREFIX: &str = "pbkdf2_sha256$";
 const PBKDF2_ITERATIONS: u32 = 100_000;
 #[cfg(test)]
 const PBKDF2_ITERATIONS: u32 = 1_000;
+const MAX_PBKDF2_ITERATIONS: u32 = 1_000_000;
+const MAX_PBKDF2_SALT_LEN: usize = 256;
 const INITIAL_PASSWORD_LEN: usize = 24;
 const INITIAL_PASSWORD_ALPHABET: &[u8] =
     b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
@@ -127,12 +131,15 @@ pub fn verify_password(candidate: &str, stored: &str) -> bool {
         let Ok(iterations) = iter_str.parse::<u32>() else {
             return false;
         };
-        if iterations == 0 {
+        if iterations == 0 || iterations > MAX_PBKDF2_ITERATIONS {
             return false;
         }
         let Ok(salt) = STANDARD_NO_PAD.decode(salt_b64) else {
             return false;
         };
+        if salt.is_empty() || salt.len() > MAX_PBKDF2_SALT_LEN {
+            return false;
+        }
         let Ok(expected_dk) = STANDARD_NO_PAD.decode(dk_b64) else {
             return false;
         };
@@ -147,7 +154,7 @@ pub fn verify_password(candidate: &str, stored: &str) -> bool {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthConfig {
     #[serde(default = "crate::models::default_true")]
     pub enabled: bool,
@@ -157,6 +164,17 @@ pub struct AuthConfig {
     pub password: String,
     #[serde(default)]
     pub api_token: String,
+}
+
+impl fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("enabled", &self.enabled)
+            .field("username", &self.username)
+            .field("password", &redacted_secret_str(&self.password))
+            .field("api_token", &redacted_secret_str(&self.api_token))
+            .finish()
+    }
 }
 
 fn default_auth_username() -> String {

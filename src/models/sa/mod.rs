@@ -444,4 +444,24 @@ mod tests {
         assert_eq!(group_roundtrip.direct_members_count, Some(0));
         assert!(serde_json::from_str::<OrgGroupBrief>(r#"{"email":"g@example.com"}"#).is_err());
     }
+
+    #[test]
+    fn test_sa_requests_reject_invalid_numeric_and_type_boundaries() {
+        assert!(serde_json::from_str::<SaProvisionRunReq>(r#"{"qps_limit":"fast"}"#).is_err());
+        assert!(
+            serde_json::from_str::<SaProvisionRunReq>(r#"{"account_ids":"not-a-list"}"#).is_err()
+        );
+        assert!(serde_json::from_str::<SaProvisionRevokeReq>(
+            r#"{"drive_admin_account_id":"acc-1","drive_ids":"not-a-list"}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<SaCleanupReq>(r#"{"drive_ids":123}"#).is_err());
+
+        let zero_sa: SaProvisionRunReq =
+            serde_json::from_str(r#"{"sa_count":0,"qps_limit":0.0,"drive_ids":[]}"#)
+                .expect("zero boundary values should deserialize");
+        assert_eq!(zero_sa.sa_count, 0);
+        assert_eq!(zero_sa.qps_limit, Some(0.0));
+        assert!(zero_sa.drive_ids.is_empty());
+    }
 }

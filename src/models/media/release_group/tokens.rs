@@ -80,10 +80,21 @@ const NON_GROUP_EXACT_TOKENS: &[&str] = &[
     "specials",
     "v2",
     "v3",
+    "v4",
+    "v5",
     "repack",
     "proper",
+    "fixed",
+    "rerip",
+    "internal",
     "complete",
     "uncensored",
+    "remastered",
+    "imax",
+    "extended",
+    "unrated",
+    "hybrid",
+    "theatrical",
     "thumb",
     "poster",
     "fanart",
@@ -130,10 +141,11 @@ const NON_GROUP_SUBSTRINGS: &[&str] = &[
 
 pub(crate) fn is_non_group_token(token: &str) -> bool {
     let low = token.trim().to_ascii_lowercase();
-    if low.is_empty() || low.len() > 48 || low.chars().all(|c| c.is_ascii_digit()) {
+    if low.is_empty() || low.chars().count() > 48 || low.chars().all(|c| c.is_ascii_digit()) {
         return true;
     }
     NON_GROUP_EXACT_TOKENS.contains(&low.as_str())
+        || is_season_episode_token(&low)
         || NON_GROUP_PREFIXES
             .iter()
             .any(|prefix| low.starts_with(prefix))
@@ -148,11 +160,11 @@ pub(super) fn is_valid_group_candidate(candidate: &str) -> bool {
     if !(2..=48).contains(&cand_chars) {
         return false;
     }
-    let has_letter_or_cjk = trimmed
-        .chars()
-        .any(|c| c.is_ascii_alphabetic() || (!c.is_ascii() && !c.is_whitespace()));
+    let has_letter_or_cjk = trimmed.chars().any(char::is_alphabetic);
     let valid_chars = trimmed.chars().all(|c| {
-        !c.is_whitespace() && !matches!(c, '/' | '\\' | '[' | ']' | '(' | ')' | '【' | '】')
+        !c.is_whitespace()
+            && !c.is_control()
+            && !matches!(c, '/' | '\\' | '[' | ']' | '(' | ')' | '【' | '】')
     });
     has_letter_or_cjk && valid_chars && !is_non_group_token(trimmed)
 }

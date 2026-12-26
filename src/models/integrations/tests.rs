@@ -226,3 +226,116 @@ fn telegram_nested_models_and_notify_partial_overrides() {
         Some("secret")
     );
 }
+
+#[test]
+fn integration_configs_redact_secrets_and_header_values_in_debug() {
+    use std::collections::HashMap;
+
+    let emby = EmbyServerConfig {
+        id: "em-1".to_string(),
+        name: "Emby".to_string(),
+        server_type: MediaServerType::Emby,
+        enabled: true,
+        host: "http://127.0.0.1:8096".to_string(),
+        public_host: String::new(),
+        api_key: "emby-secret-key".to_string(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: Vec::new(),
+    };
+    let plugin = EmbyWebhookPluginConfig {
+        callback_secret: "emby-callback-secret".to_string(),
+        ..EmbyWebhookPluginConfig::default()
+    };
+    let mp = MoviePilotConfig {
+        api_key: "mp-secret-key".to_string(),
+        ..MoviePilotConfig::default()
+    };
+    let wc = WeChatChannelConfig {
+        appsecret: "wechat-app-secret".to_string(),
+        bot_webhook_key: "wechat-bot-key".to_string(),
+        ..WeChatChannelConfig::default()
+    };
+    let mut custom_headers = HashMap::new();
+    custom_headers.insert("Authorization".to_string(), "Bearer custom-tok".to_string());
+    custom_headers.insert("X-Empty".to_string(), String::new());
+    let custom = CustomMessageNotifyConfig {
+        headers: custom_headers,
+        ..CustomMessageNotifyConfig::default()
+    };
+    let rclone = RcloneTarget {
+        id: "rc-1".to_string(),
+        name: "Rclone".to_string(),
+        enabled: true,
+        host: "http://127.0.0.1:5572".to_string(),
+        endpoint: "/vfs/refresh".to_string(),
+        username: "user".to_string(),
+        password: "rclone-secret-pwd".to_string(),
+        clear_password: false,
+        timeout_seconds: 60,
+        wait_sync: true,
+        mappings: Vec::new(),
+        regex_mappings: Vec::new(),
+    };
+    let alist = AlistTarget {
+        id: "al-1".to_string(),
+        name: "AList".to_string(),
+        enabled: true,
+        host: "http://127.0.0.1:5244".to_string(),
+        token: "alist-secret-tok".to_string(),
+        timeout_seconds: 60,
+        mappings: Vec::new(),
+        regex_mappings: Vec::new(),
+    };
+    let tg = TelegramChannelConfig {
+        bot_token: "123456:telegram-secret-bot-token".to_string(),
+        tmdb_api_key: "tg-tmdb-secret".to_string(),
+        ..TelegramChannelConfig::default()
+    };
+    let mut wh_headers = HashMap::new();
+    wh_headers.insert("X-Webhook-Auth".to_string(), "wh-header-secret".to_string());
+    let wh = OutboundWebhookConfig {
+        id: "wh-1".to_string(),
+        name: "Hook".to_string(),
+        enabled: true,
+        url: "https://example.com/hook".to_string(),
+        timeout_seconds: 60,
+        secret: "outbound-webhook-secret".to_string(),
+        clear_secret: false,
+        format: WebhookFormat::NativeJson,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        headers: wh_headers,
+        custom_body_template: String::new(),
+        path_mappings: Vec::new(),
+        regex_mappings: Vec::new(),
+    };
+
+    let combined =
+        format!("{emby:?} {plugin:?} {mp:?} {wc:?} {custom:?} {rclone:?} {alist:?} {tg:?} {wh:?}");
+    for secret in [
+        "emby-secret-key",
+        "emby-callback-secret",
+        "mp-secret-key",
+        "wechat-app-secret",
+        "wechat-bot-key",
+        "Bearer custom-tok",
+        "rclone-secret-pwd",
+        "alist-secret-tok",
+        "123456:telegram-secret-bot-token",
+        "tg-tmdb-secret",
+        "wh-header-secret",
+        "outbound-webhook-secret",
+    ] {
+        assert!(
+            !combined.contains(secret),
+            "Debug output must not leak secret {secret}"
+        );
+    }
+    assert!(combined.contains("Authorization"));
+    assert!(combined.contains("X-Webhook-Auth"));
+    assert!(combined.contains("[REDACTED]"));
+}
