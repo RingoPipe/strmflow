@@ -1,5 +1,6 @@
 use super::scan::LocalMediaTreeIndex;
 use crate::filemanager::blocking::check_blocking_fs_cancelled;
+use crate::filemanager::security::path_to_display_slash;
 use crate::filemanager::types::{FmLocalOrganizeItem, FmLocalOrganizeResp};
 use crate::strm::file_ext_lower;
 use anyhow::Result;
@@ -63,7 +64,7 @@ pub(super) fn clean_zero_byte_files(
         if resp.items.len() < 300 {
             resp.items.push(FmLocalOrganizeItem {
                 kind: "zero_file".into(),
-                path: f.to_string_lossy().replace('\\', "/"),
+                path: path_to_display_slash(f),
                 detail: "0 字节空文件".into(),
             });
         }
@@ -106,7 +107,7 @@ pub(super) fn clean_orphan_meta_files(
         if resp.items.len() < 300 {
             resp.items.push(FmLocalOrganizeItem {
                 kind: "orphan_meta".into(),
-                path: f.to_string_lossy().replace('\\', "/"),
+                path: path_to_display_slash(f),
                 detail: "所在目录无对应视频或 STRM".into(),
             });
         }
@@ -151,7 +152,7 @@ pub(super) fn clean_empty_directories(
         if resp.items.len() < 300 {
             resp.items.push(FmLocalOrganizeItem {
                 kind: "empty_dir".into(),
-                path: d.to_string_lossy().replace('\\', "/"),
+                path: path_to_display_slash(&d),
                 detail: "空文件夹".into(),
             });
         }

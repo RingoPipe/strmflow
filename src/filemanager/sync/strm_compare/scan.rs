@@ -1,5 +1,7 @@
 use crate::filemanager::blocking::check_blocking_fs_cancelled;
-use crate::filemanager::security::check_symlink_confined_for_data_dir;
+use crate::filemanager::security::{
+    check_symlink_confined_for_data_dir, path_to_display_slash, LocalConfinementContext,
+};
 use crate::filemanager::types::{FmCompareMissingItem, FmCompareOrphanItem};
 use crate::models::CloudNode;
 use crate::path_utils::PathLookupSet;
@@ -79,11 +81,20 @@ pub(super) fn scan_orphan_local_strms(
     if !local_strm_dir.exists() {
         return Ok(orphan_local);
     }
-    for entry in WalkDir::new(local_strm_dir)
+    let confinement = LocalConfinementContext::new(data_dir, allowed_roots.to_vec());
+    let walker = WalkDir::new(local_strm_dir)
         .follow_links(false)
         .into_iter()
-        .flatten()
-    {
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_symlink() {
+                return false;
+            }
+            confinement.is_canonical_path_allowed(entry.path())
+        });
+    for entry in walker.flatten() {
         check_blocking_fs_cancelled(cancel, "STRM 差异对比")?;
         let p = entry.path();
         if check_symlink_confined_for_data_dir(data_dir, p, allowed_roots).is_err()
@@ -96,7 +107,7 @@ pub(super) fn scan_orphan_local_strms(
             let rel_s = rel.to_string_lossy().replace('\\', "/");
             if !expected_rel_strms.contains(&rel_s) && orphan_local.len() < 500 {
                 orphan_local.push(FmCompareOrphanItem {
-                    local_path: p.to_string_lossy().replace('\\', "/"),
+                    local_path: path_to_display_slash(p),
                     rel_path: rel_s,
                 });
             }

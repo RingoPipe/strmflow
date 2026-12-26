@@ -9,7 +9,6 @@ use super::{
 use crate::engine::SyncCoordinator;
 use crate::path_utils::path_eq;
 use anyhow::{bail, Result};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use walkdir::WalkDir;
@@ -51,12 +50,11 @@ pub async fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<
             }
 
             let mut roots: Vec<PathBuf> = Vec::new();
-            let mut seen: HashSet<PathBuf> = HashSet::new();
             for raw in candidates {
                 let Ok(resolved) = validate_configured_local_root(&coord_c, &raw, false) else {
                     continue;
                 };
-                if seen.insert(resolved.clone()) {
+                if !roots.iter().any(|existing| path_eq(existing, &resolved)) {
                     roots.push(resolved);
                 }
             }

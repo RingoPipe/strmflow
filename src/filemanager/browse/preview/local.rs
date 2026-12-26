@@ -6,7 +6,7 @@ use crate::engine::SyncCoordinator;
 use crate::filemanager::blocking::{run_blocking_fs, BlockingFsTier};
 use crate::filemanager::rename::classify_media_kind;
 use crate::filemanager::security::{
-    collect_allowed_local_roots, is_protected_system_path,
+    collect_allowed_local_roots, is_protected_system_path, path_to_display_slash,
     resolve_allowed_existing_path_with_roots, resolve_allowed_target_path_with_roots,
     ACCESS_DENIED_PREFIX,
 };
@@ -82,7 +82,7 @@ pub(super) async fn preview_local_file(
                 .unwrap_or_default();
             let size = p.metadata().map(|m| m.len() as i64).unwrap_or(0);
             let (ext, media_kind) = classify_media_kind(&name, false);
-            let path_s = p.to_string_lossy().replace('\\', "/");
+            let path_s = path_to_display_slash(&p);
             Ok((p, name, size, ext, media_kind, path_s))
         },
     )

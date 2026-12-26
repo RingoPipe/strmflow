@@ -1611,3 +1611,231 @@ async fn test_stream_prepared_archive_head_and_shutdown_and_plan_validation() {
         "stream_prepared_archive must reject new streams during shutdown"
     );
 }
+
+#[test]
+fn test_range_parsers_reject_signed_and_malformed_digits_and_base_name_truncation() {
+    for bad in [
+        "bytes=+0-10",
+        "bytes=0-+10",
+        "bytes=-+5",
+        "bytes=+0-",
+        "bytes=0-10,20-30",
+        "bytes=abc-def",
+        "items=0-10",
+    ] {
+        assert_eq!(
+            parse_single_byte_range(bad, 100),
+            None,
+            "parse_single_byte_range must reject '{}'",
+            bad
+        );
+        assert_eq!(
+            sanitize_passthrough_range(bad),
+            None,
+            "sanitize_passthrough_range must reject '{}'",
+            bad
+        );
+    }
+
+    let trailing_dot_at_80 = format!("{}..ext", "a".repeat(79));
+    let sanitized = sanitize_archive_base_name(&trailing_dot_at_80);
+    assert_eq!(sanitized.len(), 79);
+    assert!(!sanitized.ends_with('.'));
+    assert!(!sanitized.ends_with(' '));
+}
+
+#[tokio::test]
+async fn test_open_download_stream_local_ranges_empty_file_and_confinement() {
+    use crate::db::Database;
+    use crate::filemanager::types::FmDownloadQuery;
+    use crate::models::FileManagerRoot;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let media_dir = tmp.path().join("media");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&media_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let sample_file = media_dir.join("sample.txt");
+    let empty_file = media_dir.join("empty.bin");
+    let outside_file = outside_dir.join("secret.txt");
+    std::fs::write(&sample_file, b"0123456789abcdef").unwrap();
+    std::fs::write(&empty_file, b"").unwrap();
+    std::fs::write(&outside_file, b"secret").unwrap();
+
+    let db = Database::open(&data_dir.join("dl_single.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r1".into(),
+        name: "Media".into(),
+        path: media_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    )
+    .with_disk_logging_disabled();
+
+    let mk_query = |p: &std::path::Path| FmDownloadQuery {
+        medium: "local".into(),
+        drive_id: String::new(),
+        item_id: p.to_string_lossy().to_string(),
+    };
+
+    let full = open_download_stream(&coord, &mk_query(&sample_file), None)
+        .await
+        .unwrap();
+    assert_eq!(full.status, StatusCode::OK);
+    assert_eq!(full.content_length, Some(16));
+    assert!(full.accept_ranges);
+    let full_bytes = axum::body::to_bytes(full.body, 1024).await.unwrap();
+    assert_eq!(&full_bytes[..], b"0123456789abcdef");
+
+    let partial = open_download_stream(&coord, &mk_query(&sample_file), Some("bytes=2-5"))
+        .await
+        .unwrap();
+    assert_eq!(partial.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(partial.content_length, Some(4));
+    assert_eq!(partial.content_range.as_deref(), Some("bytes 2-5/16"));
+    let partial_bytes = axum::body::to_bytes(partial.body, 1024).await.unwrap();
+    assert_eq!(&partial_bytes[..], b"2345");
+
+    let suffix = open_download_stream(&coord, &mk_query(&sample_file), Some("bytes=-4"))
+        .await
+        .unwrap();
+    assert_eq!(suffix.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(suffix.content_range.as_deref(), Some("bytes 12-15/16"));
+    let suffix_bytes = axum::body::to_bytes(suffix.body, 1024).await.unwrap();
+    assert_eq!(&suffix_bytes[..], b"cdef");
+
+    let oob = open_download_stream(&coord, &mk_query(&sample_file), Some("bytes=100-200"))
+        .await
+        .unwrap();
+    assert_eq!(oob.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(oob.content_range.as_deref(), Some("bytes */16"));
+
+    let signed_bad = open_download_stream(&coord, &mk_query(&sample_file), Some("bytes=+0-5"))
+        .await
+        .unwrap();
+    assert_eq!(signed_bad.status, StatusCode::RANGE_NOT_SATISFIABLE);
+
+    let empty_ok = open_download_stream(&coord, &mk_query(&empty_file), None)
+        .await
+        .unwrap();
+    assert_eq!(empty_ok.status, StatusCode::OK);
+    assert_eq!(empty_ok.content_length, Some(0));
+
+    let empty_range = open_download_stream(&coord, &mk_query(&empty_file), Some("bytes=0-0"))
+        .await
+        .unwrap();
+    assert_eq!(empty_range.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(empty_range.content_range.as_deref(), Some("bytes */0"));
+
+    assert!(open_download_stream(&coord, &mk_query(&media_dir), None)
+        .await
+        .is_err());
+    assert!(open_download_stream(&coord, &mk_query(&outside_file), None)
+        .await
+        .is_err());
+
+    #[cfg(unix)]
+    {
+        let escape_link = media_dir.join("escape.txt");
+        std::os::unix::fs::symlink(&outside_file, &escape_link).unwrap();
+        assert!(open_download_stream(&coord, &mk_query(&escape_link), None)
+            .await
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn test_prepare_archive_plan_rejects_ancestor_of_data_dir_and_skips_symlinks() {
+    use crate::db::Database;
+    use crate::filemanager::types::FmDownloadArchiveReq;
+    use crate::models::FileManagerRoot;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let media_dir = tmp.path().join("media");
+    let nested_data_dir = media_dir.join(".strmflow-data");
+    let sibling_data_dir = tmp.path().join("data");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&nested_data_dir).unwrap();
+    std::fs::create_dir_all(&sibling_data_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    std::fs::write(media_dir.join("movie.mkv"), b"video-data").unwrap();
+    std::fs::write(outside_dir.join("secret.txt"), b"top-secret").unwrap();
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        outside_dir.join("secret.txt"),
+        media_dir.join("leak_link.txt"),
+    )
+    .unwrap();
+
+    // A configured root that contains data_dir must be denied by root validation.
+    let nested_db = Database::open(&nested_data_dir.join("strmflow.db")).unwrap();
+    let mut nested_cfg = nested_db.load_config().unwrap();
+    nested_cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r-nested".into(),
+        name: "NestedMedia".into(),
+        path: media_dir.to_string_lossy().to_string(),
+    });
+    nested_db.save_config(&nested_cfg).await.unwrap();
+    let nested_coord = SyncCoordinator::new(
+        nested_db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    )
+    .with_disk_logging_disabled();
+    let denied = prepare_archive_plan(
+        &nested_coord,
+        &FmDownloadArchiveReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_ids: vec![media_dir.to_string_lossy().to_string()],
+            format: "tar".into(),
+            archive_name: None,
+        },
+    )
+    .await;
+    assert!(denied.is_err());
+
+    // With a normal sibling data_dir, archiving skips symlinks and packs only real files.
+    let db = Database::open(&sibling_data_dir.join("strmflow.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r1".into(),
+        name: "Media".into(),
+        path: media_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    )
+    .with_disk_logging_disabled();
+
+    let plan = prepare_archive_plan(
+        &coord,
+        &FmDownloadArchiveReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_ids: vec![media_dir.to_string_lossy().to_string()],
+            format: "tar".into(),
+            archive_name: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let paths: Vec<&str> = plan.entries.iter().map(|e| e.archive_path()).collect();
+    assert!(paths.contains(&"media/movie.mkv"));
+    assert!(!paths.iter().any(|p| p.contains("leak_link")));
+}

@@ -36,7 +36,7 @@ pub fn stream_prepared_archive(
                 .filter(|s| s.starts_with("bytes=") && !s.contains(','))
             {
                 if let Some((start, end)) = parse_single_byte_range(raw_range, total_size) {
-                    let chunk_len = end - start + 1;
+                    let chunk_len = end.saturating_sub(start).saturating_add(1);
                     if head_only {
                         return Some(FmDownloadStream {
                             body: Body::empty(),

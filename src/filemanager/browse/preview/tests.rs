@@ -481,5 +481,10 @@ async fn test_preview_and_stream_cloud_file_validation_and_kinds() {
         .unwrap_err();
     assert!(raw_err.to_string().contains("32MB"));
 
+    let raw_dir_err = open_cloud_raw_stream(&coord, "drv_pc", "dir_1")
+        .await
+        .unwrap_err();
+    assert!(raw_dir_err.to_string().contains("文件夹"));
+
     coord.shutdown_log_writer().await;
 }

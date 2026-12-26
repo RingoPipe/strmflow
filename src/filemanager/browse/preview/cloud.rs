@@ -171,6 +171,9 @@ pub(super) async fn open_cloud_raw_stream(
                 .get_node(&clean_id)?
                 .ok_or_else(|| anyhow!("云端文件不存在"))?;
             ensure_cloud_node_belongs_to_drive(&node, &drive.drive_id)?;
+            if node.is_dir {
+                bail!("云端目标是文件夹，无法预览原始流");
+            }
             Ok((drive, acc, node))
         })
         .await?;

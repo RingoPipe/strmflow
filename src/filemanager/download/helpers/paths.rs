@@ -12,11 +12,12 @@ pub(in crate::filemanager::download) fn sanitize_archive_base_name(raw: &str) ->
             }
         })
         .collect();
-    let trimmed = cleaned.trim_matches(|c| c == '.' || c == ' ');
+    let truncated: String = cleaned.trim_matches(['.', ' ']).chars().take(80).collect();
+    let trimmed = truncated.trim_end_matches(['.', ' ']);
     if trimmed.is_empty() {
         "strmflow-download".to_string()
     } else {
-        trimmed.chars().take(80).collect()
+        trimmed.to_string()
     }
 }
 

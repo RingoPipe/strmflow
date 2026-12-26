@@ -1,3 +1,10 @@
+fn parse_ascii_u64(raw: &str) -> Option<u64> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
 pub(in crate::filemanager::download) fn parse_single_byte_range(
     raw: &str,
     total_size: u64,
@@ -13,21 +20,21 @@ pub(in crate::filemanager::download) fn parse_single_byte_range(
     let start_s = start_s.trim();
     let end_s = end_s.trim();
     if start_s.is_empty() {
-        let suffix: u64 = end_s.parse().ok()?;
+        let suffix = parse_ascii_u64(end_s)?;
         if suffix == 0 {
             return None;
         }
         let start = total_size.saturating_sub(suffix);
         return Some((start, total_size - 1));
     }
-    let start: u64 = start_s.parse().ok()?;
+    let start = parse_ascii_u64(start_s)?;
     if start >= total_size {
         return None;
     }
     let end = if end_s.is_empty() {
         total_size - 1
     } else {
-        let parsed: u64 = end_s.parse().ok()?;
+        let parsed = parse_ascii_u64(end_s)?;
         parsed.min(total_size - 1)
     };
     if end < start {
@@ -47,15 +54,15 @@ pub(in crate::filemanager::download) fn sanitize_passthrough_range(raw: &str) ->
         return None;
     }
     if start_str.is_empty() {
-        let suffix: u64 = end_str.parse().ok()?;
+        let suffix = parse_ascii_u64(end_str)?;
         if suffix == 0 {
             return None;
         }
         return Some(trimmed);
     }
-    let start: u64 = start_str.parse().ok()?;
+    let start = parse_ascii_u64(start_str)?;
     if !end_str.is_empty() {
-        let end: u64 = end_str.parse().ok()?;
+        let end = parse_ascii_u64(end_str)?;
         if end < start {
             return None;
         }

@@ -6,6 +6,7 @@ use crate::filemanager::blocking::{
 };
 use crate::filemanager::security::{
     collect_allowed_local_roots, is_direct_symlink, resolve_allowed_existing_path_with_roots,
+    LocalConfinementContext,
 };
 use anyhow::{bail, Result};
 use std::collections::HashSet;
@@ -23,10 +24,13 @@ pub(super) async fn collect_local_archive_entries(
         BlockingFsTier::Bulk,
         "扫描本地打包文件",
         move |cancel| -> Result<(Vec<ArchiveSourceEntry>, u64, String)> {
+            let confinement =
+                LocalConfinementContext::new(coord_c.db.data_dir(), allowed_roots.clone());
             let mut out: Vec<ArchiveSourceEntry> = Vec::new();
             let mut used: HashSet<String> = HashSet::new();
             let mut sum_bytes: u64 = 0;
             let mut first_name = String::new();
+            let mut visited_dirs: usize = 0;
 
             for raw_id in &item_ids {
                 check_blocking_fs_cancelled(&cancel, "扫描本地打包文件")?;
@@ -58,12 +62,19 @@ pub(super) async fn collect_local_archive_entries(
                         size,
                     });
                 } else if target.is_dir() {
-                    let mut visited_dirs: usize = 0;
-                    for entry in WalkDir::new(&target)
+                    let walker = WalkDir::new(&target)
                         .follow_links(false)
                         .into_iter()
-                        .flatten()
-                    {
+                        .filter_entry(|entry| {
+                            if entry.depth() == 0 {
+                                return true;
+                            }
+                            if entry.file_type().is_symlink() {
+                                return false;
+                            }
+                            confinement.is_canonical_path_allowed(entry.path())
+                        });
+                    for entry in walker.flatten() {
                         check_blocking_fs_cancelled(&cancel, "扫描本地打包文件")?;
                         let p = entry.path();
                         if is_direct_symlink(p) {

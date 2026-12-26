@@ -57,7 +57,11 @@ pub(super) fn resolve_compare_target(
     req: &FmCompareStrmReq,
 ) -> Result<(PathBuf, HashSet<String>, i64)> {
     if let Some(t) = maybe_task {
-        let m = t.effective_mappings().into_iter().next().unwrap();
+        let m = t
+            .effective_mappings()
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("同步任务缺少有效的目录映射"))?;
         let base_strm = SyncCoordinator::resolve_mapping_strm_root(
             Path::new(&t.strm_output_dir),
             &m.strm_sub_dir,
