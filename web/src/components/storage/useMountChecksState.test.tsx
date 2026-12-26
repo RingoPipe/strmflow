@@ -156,4 +156,53 @@ describe('useMountChecksState', () => {
     });
     expect(onSaveConfig).toHaveBeenCalledTimes(2);
   });
+
+  it('rejects invalid sign_file_url and guards concurrent mount probes with testingMountId', async () => {
+    let resolveProbe!: (val: { message: string }) => void;
+    const calls = installFetchRouter({
+      'POST /api/test/mount-check': () =>
+        new Promise<{ message: string }>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    });
+
+    const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
+    const rule = makeMount();
+    const config = makeConfig({ mount_checks: [rule] });
+    const { result } = renderHook(() => useMountChecksState({ config, tasks: [], onSaveConfig }), {
+      wrapper,
+    });
+
+    act(() => {
+      result.current.setEditMount({
+        idx: -1,
+        item: makeMount({ sign_file_url: 'javascript:alert(1)' }),
+      });
+    });
+
+    let saved = true;
+    await act(async () => {
+      saved = await result.current.saveMountItem();
+    });
+    expect(saved).toBe(false);
+    expect(result.current.mountFieldErrors.sign_file_url).toBe(
+      '请填写有效的 http:// 或 https:// 地址'
+    );
+    expect(onSaveConfig).not.toHaveBeenCalled();
+
+    let p1: Promise<void> | undefined;
+    let p2: Promise<void> | undefined;
+    act(() => {
+      p1 = result.current.testMount(rule);
+      p2 = result.current.testMount(rule);
+    });
+    expect(result.current.testingMountId).toBe(rule.id);
+    expect(calls.filter((c) => c.url.includes('/api/test/mount-check'))).toHaveLength(1);
+
+    resolveProbe({ message: '探活正常' });
+    await act(async () => {
+      await Promise.all([p1, p2]);
+    });
+    expect(result.current.testingMountId).toBeNull();
+  });
 });

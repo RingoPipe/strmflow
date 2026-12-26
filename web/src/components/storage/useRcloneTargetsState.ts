@@ -6,7 +6,12 @@ import { notify } from '../../stores/toastStore';
 import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
-import { createDefaultRcloneTarget, removeItemAt, toggleItemEnabledAt } from './storageHelpers';
+import {
+  createDefaultRcloneTarget,
+  isValidHttpUrl,
+  removeItemAt,
+  toggleItemEnabledAt,
+} from './storageHelpers';
 
 interface UseRcloneTargetsStateArgs {
   config: AppConfig;
@@ -17,16 +22,35 @@ export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargets
   const confirmDialog = useConfirm();
   const [refreshingRclone, setRefreshingRclone] = useState(false);
   const [testingRclone, setTestingRclone] = useState(false);
+  const [testingRcloneId, setTestingRcloneId] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const refreshingRef = useRef(false);
   const testingRef = useRef(false);
+  const deletingRef = useRef(false);
+  const togglingRef = useRef(false);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const testAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
+      testAbortRef.current?.abort();
+      testAbortRef.current = null;
     };
   }, []);
+
+  const cancelTestRclone = () => {
+    testAbortRef.current?.abort();
+    testAbortRef.current = null;
+    testingRef.current = false;
+    if (mountedRef.current) {
+      setTestingRclone(false);
+      setTestingRcloneId(null);
+    }
+  };
 
   const {
     editing: editRc,
@@ -40,7 +64,11 @@ export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargets
     onSaveList: (list) => onSaveConfig({ ...config, rclone_targets: list }),
     validateFields: (item) => ({
       name: !item.name.trim() ? '请填写实例名称' : undefined,
-      host: !item.host.trim() ? '请填写 RC 地址' : undefined,
+      host: !item.host.trim()
+        ? '请填写 RC 地址'
+        : !isValidHttpUrl(item.host)
+          ? '请填写有效的 http:// 或 https:// 地址'
+          : undefined,
     }),
     onSuccess: (msg) => notify('success', msg),
     onError: (msg) => notify('error', msg),
@@ -49,18 +77,26 @@ export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargets
 
   const refreshAllRclone = async () => {
     if (refreshingRef.current) return;
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
     refreshingRef.current = true;
     setRefreshingRclone(true);
     try {
-      const res = await integrationsApi.actionRcloneFullRefresh();
-      if (mountedRef.current) {
-        notify('success', res.results.join(' | '));
+      const res = await integrationsApi.actionRcloneFullRefresh({ signal: controller.signal });
+      if (mountedRef.current && !controller.signal.aborted) {
+        const results = Array.isArray(res?.results) ? res.results : [];
+        notify('success', results.join(' | ') || 'Rclone 缓存刷新完成');
       }
     } catch (e: unknown) {
-      if (mountedRef.current) {
+      const isAbort =
+        controller.signal.aborted || (e instanceof DOMException && e.name === 'AbortError');
+      if (!isAbort && mountedRef.current) {
         notify('error', getErrorMessage(e));
       }
     } finally {
+      if (refreshAbortRef.current === controller) {
+        refreshAbortRef.current = null;
+      }
       refreshingRef.current = false;
       if (mountedRef.current) {
         setRefreshingRclone(false);
@@ -69,64 +105,92 @@ export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargets
   };
 
   const openAddRclone = () => {
+    cancelTestRclone();
     setEditRc({ idx: -1, item: createDefaultRcloneTarget() });
   };
 
   const openEditRclone = (idx: number, rc: RcloneTarget) => {
+    cancelTestRclone();
     setEditRc({ idx, item: structuredClone(rc) });
   };
 
+  const closeRcloneModal = () => {
+    cancelTestRclone();
+    setEditRc(null);
+  };
+
   const toggleRclone = async (idx: number, enabled: boolean) => {
-    await runMutation(
-      () =>
-        onSaveConfig({
-          ...config,
-          rclone_targets: toggleItemEnabledAt(config.rclone_targets, idx, enabled),
-        }),
-      notify
-    );
+    if (togglingRef.current) return;
+    togglingRef.current = true;
+    try {
+      await runMutation(
+        () =>
+          onSaveConfig({
+            ...config,
+            rclone_targets: toggleItemEnabledAt(config.rclone_targets, idx, enabled),
+          }),
+        notify
+      );
+    } finally {
+      togglingRef.current = false;
+    }
   };
 
   const testRclone = async (rc: RcloneTarget) => {
     if (testingRef.current) return;
+    const controller = new AbortController();
+    testAbortRef.current = controller;
     testingRef.current = true;
     setTestingRclone(true);
+    setTestingRcloneId(rc.id);
     try {
-      const res = await integrationsApi.testRclone(rc);
-      if (mountedRef.current) {
-        notify('success', res.message);
+      const res = await integrationsApi.testRclone(rc, { signal: controller.signal });
+      if (mountedRef.current && !controller.signal.aborted) {
+        notify('success', res?.message || 'Rclone 连接正常');
       }
     } catch (e: unknown) {
-      if (mountedRef.current) {
+      const isAbort =
+        controller.signal.aborted || (e instanceof DOMException && e.name === 'AbortError');
+      if (!isAbort && mountedRef.current) {
         notify('error', getErrorMessage(e));
       }
     } finally {
-      testingRef.current = false;
-      if (mountedRef.current) {
-        setTestingRclone(false);
+      if (testAbortRef.current === controller) {
+        testAbortRef.current = null;
+        testingRef.current = false;
+        if (mountedRef.current) {
+          setTestingRclone(false);
+          setTestingRcloneId(null);
+        }
       }
     }
   };
 
   const deleteRclone = async (idx: number, rc: RcloneTarget) => {
-    if (
-      !(await confirmDialog({
-        title: '删除 Rclone 实例',
-        message: `删除 Rclone「${rc.name}」？`,
-        confirmLabel: '确认删除',
-      })) ||
-      !mountedRef.current
-    ) {
-      return;
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    try {
+      if (
+        !(await confirmDialog({
+          title: '删除 Rclone 实例',
+          message: `删除 Rclone「${rc.name}」？`,
+          confirmLabel: '确认删除',
+        })) ||
+        !mountedRef.current
+      ) {
+        return;
+      }
+      await runMutation(
+        () =>
+          onSaveConfig({
+            ...config,
+            rclone_targets: removeItemAt(config.rclone_targets, idx),
+          }),
+        notify
+      );
+    } finally {
+      deletingRef.current = false;
     }
-    await runMutation(
-      () =>
-        onSaveConfig({
-          ...config,
-          rclone_targets: removeItemAt(config.rclone_targets, idx),
-        }),
-      notify
-    );
   };
 
   return {
@@ -135,10 +199,12 @@ export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargets
     editRcDirty,
     savingRc,
     testingRclone,
+    testingRcloneId,
     rcFieldErrors,
     saveRcloneItem,
     openAddRclone,
     openEditRclone,
+    closeRcloneModal,
     toggleRclone,
     testRclone,
     deleteRclone,

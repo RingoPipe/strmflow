@@ -8,6 +8,7 @@ import { btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../ui/styles'
 
 interface MountChecksTabProps {
   checks: CloudStatusRule[];
+  testingId?: string | null;
   onToggle: (idx: number, enabled: boolean) => Promise<void>;
   onTest: (check: CloudStatusRule) => Promise<void>;
   onEdit: (idx: number, check: CloudStatusRule) => void;
@@ -16,6 +17,7 @@ interface MountChecksTabProps {
 
 export function MountChecksTab({
   checks,
+  testingId = null,
   onToggle,
   onTest,
   onEdit,
@@ -53,8 +55,14 @@ export function MountChecksTab({
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-border-subtle">
-                  <button type="button" onClick={() => onTest(m)} className={btnGhostCls}>
-                    探活测试
+                  <button
+                    type="button"
+                    disabled={testingId === m.id}
+                    aria-busy={testingId === m.id || undefined}
+                    onClick={() => onTest(m)}
+                    className={btnGhostCls}
+                  >
+                    {testingId === m.id ? '探活中...' : '探活测试'}
                   </button>
                   <button type="button" onClick={() => onEdit(idx, m)} className={btnGhostCls}>
                     编辑
@@ -124,8 +132,14 @@ export function MountChecksTab({
                   </td>
                   <td className={`${tableTdCls} border-b-0 text-right whitespace-nowrap`}>
                     <div className="inline-flex items-center justify-end gap-1.5">
-                      <button type="button" onClick={() => onTest(m)} className={btnGhostCls}>
-                        探活测试
+                      <button
+                        type="button"
+                        disabled={testingId === m.id}
+                        aria-busy={testingId === m.id || undefined}
+                        onClick={() => onTest(m)}
+                        className={btnGhostCls}
+                      >
+                        {testingId === m.id ? '探活中...' : '探活测试'}
                       </button>
                       <button type="button" onClick={() => onEdit(idx, m)} className={btnGhostCls}>
                         编辑

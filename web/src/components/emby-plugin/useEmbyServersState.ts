@@ -45,6 +45,8 @@ export function useEmbyServersState({
   const [testInfo, setTestInfo] = useState<EmbyTestResult | null>(null);
   const [testingServerId, setTestingServerId] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const deletingRef = useRef(false);
+  const togglingRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -91,16 +93,23 @@ export function useEmbyServersState({
   };
 
   const toggleServerEnabled = async (idx: number, srv: EmbyServerConfig, enabled: boolean) => {
-    const list = [...config.emby_servers];
-    list[idx] = { ...srv, enabled };
-    await runMutation(() => onSaveConfig({ ...config, emby_servers: list }), notify);
+    if (togglingRef.current) return;
+    togglingRef.current = true;
+    try {
+      const list = [...config.emby_servers];
+      list[idx] = { ...srv, enabled };
+      await runMutation(() => onSaveConfig({ ...config, emby_servers: list }), notify);
+    } finally {
+      togglingRef.current = false;
+    }
   };
 
   const testServerInline = async (srv: EmbyServerConfig) => {
     setTestingServerId(srv.id);
     await runInlineServerTest((signal) => integrationsApi.testEmbyServer(srv, { signal }), {
       onSuccess: (res) => {
-        notify('success', `${res.server_name} v${res.version} (${res.libraries.length} 个媒体库)`);
+        const libCount = Array.isArray(res?.libraries) ? res.libraries.length : 0;
+        notify('success', `${res.server_name} v${res.version} (${libCount} 个媒体库)`);
       },
       onError: (e) => {
         notify('error', getErrorMessage(e));
@@ -126,25 +135,31 @@ export function useEmbyServersState({
   };
 
   const deleteServer = async (idx: number, srv: EmbyServerConfig) => {
-    if (
-      !(await confirmDialog({
-        title: '删除服务器',
-        message: `删除服务器「${srv.name}」？`,
-        confirmLabel: '确认删除',
-      })) ||
-      !mountedRef.current
-    ) {
-      return;
-    }
-    const deleted = await runMutation(async () => {
-      await onSaveConfig({
-        ...config,
-        emby_servers: config.emby_servers.filter((_, i) => i !== idx),
-      });
-      return true;
-    }, notify);
-    if (deleted) {
-      onServerDeleted(srv.id);
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    try {
+      if (
+        !(await confirmDialog({
+          title: '删除服务器',
+          message: `删除服务器「${srv.name}」？`,
+          confirmLabel: '确认删除',
+        })) ||
+        !mountedRef.current
+      ) {
+        return;
+      }
+      const deleted = await runMutation(async () => {
+        await onSaveConfig({
+          ...config,
+          emby_servers: config.emby_servers.filter((_, i) => i !== idx),
+        });
+        return true;
+      }, notify);
+      if (deleted && mountedRef.current) {
+        onServerDeleted(srv.id);
+      }
+    } finally {
+      deletingRef.current = false;
     }
   };
 

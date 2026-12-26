@@ -46,9 +46,34 @@ export function createDefaultEmbyServer(
   };
 }
 
+export function isValidHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeEmbyTimeDelay(raw: string | number): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(3600, Math.floor(n));
+}
+
 export function validateEmbyServer(item: EmbyServerConfig, isEditing: boolean): string | null {
   if (!item.name.trim() || !item.host.trim() || (!isEditing && !item.api_key.trim())) {
     return isEditing ? '请填写名称与内网地址' : '请填写名称、内网地址与 API Key';
+  }
+  if (!isValidHttpUrl(item.host)) {
+    return '内网地址需为有效的 http:// 或 https:// URL';
+  }
+  if (item.public_host.trim() && !isValidHttpUrl(item.public_host)) {
+    return '公网地址需为有效的 http:// 或 https:// URL';
   }
   return null;
 }
@@ -56,13 +81,18 @@ export function validateEmbyServer(item: EmbyServerConfig, isEditing: boolean): 
 export function validateEmbyServerFields(
   item: EmbyServerConfig,
   isEditing: boolean
-): Partial<Record<'name' | 'host' | 'api_key', string>> {
-  const errors: Partial<Record<'name' | 'host' | 'api_key', string>> = {};
+): Partial<Record<'name' | 'host' | 'public_host' | 'api_key', string>> {
+  const errors: Partial<Record<'name' | 'host' | 'public_host' | 'api_key', string>> = {};
   if (!item.name.trim()) {
     errors.name = '请填写名称';
   }
   if (!item.host.trim()) {
     errors.host = '请填写内网地址';
+  } else if (!isValidHttpUrl(item.host)) {
+    errors.host = '请填写有效的 http:// 或 https:// 地址';
+  }
+  if (item.public_host.trim() && !isValidHttpUrl(item.public_host)) {
+    errors.public_host = '请填写有效的 http:// 或 https:// 地址';
   }
   if (!isEditing && !item.api_key.trim()) {
     errors.api_key = '请填写 API Key';

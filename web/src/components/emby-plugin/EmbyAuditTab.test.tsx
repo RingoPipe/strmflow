@@ -155,7 +155,8 @@ describe('EmbyAuditTab', () => {
         expect.objectContaining({
           server_id: 'jf-1',
           target_path: '/data/strm/Movies/Orphan.strm',
-        })
+        }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
 
@@ -592,5 +593,34 @@ describe('EmbyAuditTab', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('normalizes malformed audit reports safely and announces summary in polite live status region', async () => {
+    const user = userEvent.setup();
+    auditEmbyServerMock.mockResolvedValueOnce({
+      server_id: 'jf-1',
+      server_name: '主 Jellyfin',
+      server_type: 'jellyfin',
+      local_strm_total: Number.NaN,
+      server_item_total: -5,
+      matched_total: Number.POSITIVE_INFINITY,
+      unindexed_local_strms: null,
+      ghost_server_items: undefined,
+      invalid_strm_files: null,
+      probe_302_results: undefined,
+      duration_ms: -10,
+    } as unknown as EmbyAuditReport);
+
+    render(
+      <EmbyAuditTab
+        servers={[makeServer()]}
+        tasks={[makeTask({ id: 't1', name: '电影同步', strm_output_dir: '/data/strm/Movies' })]}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: '开始媒体库体检' }));
+    const statusRegion = await screen.findByRole('status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(statusRegion).toHaveTextContent('体检完成：幽灵 0 条，未入库 0 条，302 死链 0 条');
   });
 });

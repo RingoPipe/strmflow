@@ -262,7 +262,8 @@ describe('useEmbyPluginState', () => {
         refresh_mode: 'scan_files',
         replace_all_metadata: false,
         replace_all_images: false,
-      })
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
     expect(result.current.forcing).toBe(false);
     expect(result.current.forceLogs).toEqual(['[OK] refreshed /mnt/strm/Movies']);
@@ -307,7 +308,8 @@ describe('useEmbyPluginState', () => {
         cloud_meta_sync: 'missing_only',
         replace_all_metadata: true,
         replace_all_images: true,
-      })
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
   });
 

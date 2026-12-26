@@ -11,14 +11,23 @@ export function computeTreePullPolicy({
   TreePullStreamPolicyProps,
   'carrier' | 'concurrencyMode' | 'concurrency' | 'streamCap' | 'calibratedAt'
 >): TreePullPolicyMetrics {
-  const recCap = recommendedTreeStreamCap(carrier.accountCount, carrier.projectCount);
-  const hardCap = hardTreeStreamCap(carrier.accountCount);
-  const hasCustomCap = streamCap > 0;
-  const effCap = hasCustomCap ? Math.max(1, Math.min(streamCap, hardCap)) : recCap;
+  const safeAccountCount = Number.isFinite(carrier.accountCount)
+    ? Math.max(1, Math.floor(carrier.accountCount))
+    : 1;
+  const safeProjectCount = Number.isFinite(carrier.projectCount)
+    ? Math.max(1, Math.floor(carrier.projectCount))
+    : 1;
+  const safeConcurrency =
+    Number.isFinite(concurrency) && concurrency > 0 ? Math.floor(concurrency) : 0;
+  const safeStreamCap = Number.isFinite(streamCap) && streamCap > 0 ? Math.floor(streamCap) : 0;
+  const recCap = recommendedTreeStreamCap(safeAccountCount, safeProjectCount);
+  const hardCap = hardTreeStreamCap(safeAccountCount);
+  const hasCustomCap = safeStreamCap > 0;
+  const effCap = hasCustomCap ? Math.max(1, Math.min(safeStreamCap, hardCap)) : recCap;
   const isOverCap = effCap > recCap;
   const isManual = concurrencyMode === 'manual';
-  const lockedVal = concurrency || 0;
-  const manualVal = Math.max(1, concurrency || 1);
+  const lockedVal = safeConcurrency;
+  const manualVal = Math.max(1, safeConcurrency || 1);
   const parsedCalibratedAt = calibratedAt ? new Date(calibratedAt) : null;
   const calAt =
     parsedCalibratedAt && !Number.isNaN(parsedCalibratedAt.getTime())
@@ -26,9 +35,9 @@ export function computeTreePullPolicy({
       : '';
   const isFinalized = Boolean(calAt) || lockedVal >= effCap;
   const recommendedManual =
-    concurrency > 0
-      ? Math.min(concurrency, effCap)
-      : Math.min(effCap, carrier.accountCount <= 1 ? 8 : Math.max(16, carrier.accountCount * 2));
+    safeConcurrency > 0
+      ? Math.min(safeConcurrency, effCap)
+      : Math.min(effCap, safeAccountCount <= 1 ? 8 : Math.max(16, safeAccountCount * 2));
 
   let warningText = '';
   if (isManual && manualVal > effCap) {

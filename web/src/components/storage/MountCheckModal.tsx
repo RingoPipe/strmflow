@@ -49,7 +49,13 @@ export function MountCheckModal({
           >
             取消
           </button>
-          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+          <button
+            type="button"
+            disabled={saving}
+            aria-busy={saving || undefined}
+            onClick={onSave}
+            className={btnPrimaryCls}
+          >
             {saving ? '保存中...' : '保存'}
           </button>
         </>
@@ -74,7 +80,11 @@ export function MountCheckModal({
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow label="远程探活 URL" tip="直链服务健康检查 HTTP 地址">
+      <FormRow
+        label="远程探活 URL"
+        error={fieldErrors.sign_file_url}
+        tip="直链服务健康检查 HTTP 地址"
+      >
         <FieldInput
           value={item.sign_file_url}
           onChange={(e) => updateItem({ sign_file_url: e.target.value })}

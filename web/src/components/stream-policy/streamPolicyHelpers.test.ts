@@ -453,4 +453,49 @@ describe('streamPolicyHelpers', () => {
       expect(allowedOverRecCap.warningText).toContain('高于推荐上限 6 流');
     });
   });
+
+  it('sanitizes non-finite, negative, and fractional inputs across policy helpers', () => {
+    expect(parsePositiveStreamInput('Infinity')).toBe(1);
+    expect(parsePositiveStreamInput('-Infinity')).toBe(1);
+    expect(parsePositiveStreamInput('12.9')).toBe(12);
+    expect(clampCustomStreamCap('Infinity', 36)).toBe(1);
+    expect(clampCustomStreamCap('20', Number.NaN)).toBe(1);
+    expect(clampCustomStreamCap('12.7', 36)).toBe(12);
+
+    const treeMetrics = computeTreePullPolicy({
+      carrier: singleCarrier,
+      concurrencyMode: 'manual',
+      concurrency: Number.NaN,
+      streamCap: Number.POSITIVE_INFINITY,
+    });
+    expect(treeMetrics.manualVal).toBe(1);
+    expect(treeMetrics.hasCustomCap).toBe(false);
+    expect(treeMetrics.effCap).toBe(16);
+
+    const dlMetrics = computeMetaDownloadPolicy({
+      carrier: singleCarrier,
+      isLocalMount: false,
+      streams: Number.POSITIVE_INFINITY,
+      streamCap: Number.NaN,
+    });
+    expect(dlMetrics.isAuto).toBe(true);
+    expect(dlMetrics.hasCustomCap).toBe(false);
+
+    const ulMetrics = computeMetaUploadPolicy({
+      writableCount: Number.NaN,
+      streams: 3.9,
+      streamCap: Number.POSITIVE_INFINITY,
+    });
+    expect(ulMetrics.effN).toBe(1);
+    expect(ulMetrics.activeStreams).toBe(3);
+    expect(ulMetrics.hasCustomCap).toBe(false);
+
+    const dedupeMetrics = computeDedupeWritePolicy({
+      writableCount: Number.POSITIVE_INFINITY,
+      concurrency: Number.NaN,
+      allowOverCap: false,
+    });
+    expect(dedupeMetrics.effN).toBe(1);
+    expect(dedupeMetrics.isAuto).toBe(true);
+  });
 });

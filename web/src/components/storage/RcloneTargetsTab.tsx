@@ -9,6 +9,7 @@ import { countRcloneRules } from './storageHelpers';
 
 interface RcloneTargetsTabProps {
   targets: RcloneTarget[];
+  testingId?: string | null;
   onToggle: (idx: number, enabled: boolean) => Promise<void>;
   onTest: (target: RcloneTarget) => Promise<void>;
   onEdit: (idx: number, target: RcloneTarget) => void;
@@ -17,6 +18,7 @@ interface RcloneTargetsTabProps {
 
 export function RcloneTargetsTab({
   targets,
+  testingId = null,
   onToggle,
   onTest,
   onEdit,
@@ -53,8 +55,14 @@ export function RcloneTargetsTab({
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-border-subtle">
-                  <button type="button" onClick={() => onTest(rc)} className={btnGhostCls}>
-                    测试
+                  <button
+                    type="button"
+                    disabled={testingId === rc.id}
+                    aria-busy={testingId === rc.id || undefined}
+                    onClick={() => onTest(rc)}
+                    className={btnGhostCls}
+                  >
+                    {testingId === rc.id ? '测试中...' : '测试'}
                   </button>
                   <button type="button" onClick={() => onEdit(idx, rc)} className={btnGhostCls}>
                     编辑
@@ -134,8 +142,14 @@ export function RcloneTargetsTab({
                   </td>
                   <td className={`${tableTdCls} border-b-0 text-right whitespace-nowrap`}>
                     <div className="inline-flex items-center justify-end gap-1.5">
-                      <button type="button" onClick={() => onTest(rc)} className={btnGhostCls}>
-                        测试
+                      <button
+                        type="button"
+                        disabled={testingId === rc.id}
+                        aria-busy={testingId === rc.id || undefined}
+                        onClick={() => onTest(rc)}
+                        className={btnGhostCls}
+                      >
+                        {testingId === rc.id ? '测试中...' : '测试'}
                       </button>
                       <button type="button" onClick={() => onEdit(idx, rc)} className={btnGhostCls}>
                         编辑

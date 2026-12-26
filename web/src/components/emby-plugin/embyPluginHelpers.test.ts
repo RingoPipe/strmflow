@@ -10,6 +10,8 @@ import {
   createDefaultEmbyServer,
   formatRefreshTriggers,
   generateRandomSecretHex,
+  isValidHttpUrl,
+  sanitizeEmbyTimeDelay,
   validateEmbyServer,
   validateEmbyServerFields,
   validateForceRefreshPath,
@@ -279,5 +281,40 @@ describe('embyPluginHelpers', () => {
         inboundUrl: 'https://strm.example.com/api/webhook/jellyfin?token=tok&server_id=jf-1',
       },
     ]);
+  });
+
+  it('validates HTTP/HTTPS URLs and rejects non-HTTP schemes or malformed hosts', () => {
+    expect(isValidHttpUrl('http://127.0.0.1:8096')).toBe(true);
+    expect(isValidHttpUrl('https://emby.example.com/emby')).toBe(true);
+    expect(isValidHttpUrl('ftp://127.0.0.1:21')).toBe(false);
+    expect(isValidHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(isValidHttpUrl('127.0.0.1:8096')).toBe(false);
+    expect(isValidHttpUrl('   ')).toBe(false);
+  });
+
+  it('rejects invalid host and public_host URLs in validateEmbyServer and validateEmbyServerFields', () => {
+    expect(validateEmbyServer(makeServer({ host: 'ftp://emby.lan' }), false)).toBe(
+      '内网地址需为有效的 http:// 或 https:// URL'
+    );
+    expect(validateEmbyServer(makeServer({ public_host: 'javascript:alert(1)' }), false)).toBe(
+      '公网地址需为有效的 http:// 或 https:// URL'
+    );
+    expect(
+      validateEmbyServerFields(
+        makeServer({ host: 'not-a-url', public_host: 'ftp://public.lan' }),
+        true
+      )
+    ).toEqual({
+      host: '请填写有效的 http:// 或 https:// 地址',
+      public_host: '请填写有效的 http:// 或 https:// 地址',
+    });
+  });
+
+  it('sanitizes Emby time_delay within [0, 3600] integer bounds', () => {
+    expect(sanitizeEmbyTimeDelay(-5)).toBe(0);
+    expect(sanitizeEmbyTimeDelay(Number.NaN)).toBe(0);
+    expect(sanitizeEmbyTimeDelay(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(sanitizeEmbyTimeDelay(12.9)).toBe(12);
+    expect(sanitizeEmbyTimeDelay(99999)).toBe(3600);
   });
 });

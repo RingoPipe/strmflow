@@ -18,10 +18,12 @@ function makeController(overrides: Partial<StoragePanelController> = {}): Storag
     editRcDirty: false,
     savingRc: false,
     testingRclone: false,
+    testingRcloneId: null,
     rcFieldErrors: {},
     saveRcloneItem: vi.fn(async () => true),
     openAddRclone: vi.fn(),
     openEditRclone: vi.fn(),
+    closeRcloneModal: vi.fn(),
     toggleRclone: vi.fn(async () => {}),
     testRclone: vi.fn(async () => {}),
     deleteRclone: vi.fn(async () => {}),
@@ -32,10 +34,12 @@ function makeController(overrides: Partial<StoragePanelController> = {}): Storag
     editAlDirty: false,
     savingAl: false,
     testingAlist: false,
+    testingAlistId: null,
     alFieldErrors: {},
     saveAlistItem: vi.fn(async () => true),
     openAddAlist: vi.fn(),
     openEditAlist: vi.fn(),
+    closeAlistModal: vi.fn(),
     toggleAlist: vi.fn(async () => {}),
     testAlist: vi.fn(async () => {}),
     deleteAlist: vi.fn(async () => {}),
@@ -43,6 +47,7 @@ function makeController(overrides: Partial<StoragePanelController> = {}): Storag
     setEditMount: vi.fn(),
     editMountDirty: false,
     savingMount: false,
+    testingMountId: null,
     mountFieldErrors: {},
     saveMountItem: vi.fn(async () => true),
     openAddMount: vi.fn(),
@@ -81,7 +86,7 @@ describe('StoragePanelModals', () => {
     await user.click(within(rcDialog).getByRole('button', { name: '保存' }));
     expect(rcCtrl.saveRcloneItem).toHaveBeenCalledTimes(1);
     await user.click(within(rcDialog).getByRole('button', { name: '取消' }));
-    expect(rcCtrl.setEditRc).toHaveBeenCalledWith(null);
+    expect(rcCtrl.closeRcloneModal).toHaveBeenCalledTimes(1);
 
     const alCtrl = makeController({ editAl: { idx: -1, item: alist } });
     rerender(<StoragePanelModals sharedRegexMappings={[]} ctrl={alCtrl} />);
@@ -92,7 +97,7 @@ describe('StoragePanelModals', () => {
     await user.click(within(alDialog).getByRole('button', { name: '保存' }));
     expect(alCtrl.saveAlistItem).toHaveBeenCalledTimes(1);
     await user.click(within(alDialog).getByRole('button', { name: '取消' }));
-    expect(alCtrl.setEditAl).toHaveBeenCalledWith(null);
+    expect(alCtrl.closeAlistModal).toHaveBeenCalledTimes(1);
 
     const mountCtrl = makeController({ editMount: { idx: -1, item: mount } });
     rerender(<StoragePanelModals sharedRegexMappings={[]} ctrl={mountCtrl} />);

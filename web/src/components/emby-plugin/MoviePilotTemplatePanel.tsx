@@ -155,8 +155,8 @@ export function MoviePilotTemplatePanel({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <MetaTag>{`质量: ${parseResult.quality || '未命中'}`}</MetaTag>
                   <MetaTag>{`规格: ${parseResult.media_specs || '无'}`}</MetaTag>
-                  <MetaTag>{`制作组: ${parseResult.specs.release_group || '未命中'}`}</MetaTag>
-                  <MetaTag>{`语言: ${parseResult.specs.language || '未命中'}`}</MetaTag>
+                  <MetaTag>{`制作组: ${parseResult.specs?.release_group || '未命中'}`}</MetaTag>
+                  <MetaTag>{`语言: ${parseResult.specs?.language || '未命中'}`}</MetaTag>
                 </div>
               </div>
             )}

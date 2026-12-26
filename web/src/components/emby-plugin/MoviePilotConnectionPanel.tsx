@@ -4,6 +4,7 @@ import type { MoviePilotConfig } from '../../types/config';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { Panel } from '../ui/Layout';
 import { btnDangerToolbarCls, btnSecondaryCls, inputCls } from '../ui/styles';
+import { isValidHttpUrl } from './embyPluginHelpers';
 import { parseTimeoutDraft, resolveTimeoutOnBlur } from './moviePilotHelpers';
 
 interface MoviePilotConnectionPanelProps {
@@ -24,6 +25,11 @@ export function MoviePilotConnectionPanel({
   onSyncTemplates,
 }: MoviePilotConnectionPanelProps) {
   const [timeoutText, setTimeoutText] = useState(() => String(mpCfg.timeout_seconds));
+  const hostError =
+    mpCfg.host.trim() && !isValidHttpUrl(mpCfg.host)
+      ? '请填写有效的 http:// 或 https:// 地址'
+      : undefined;
+  const timeoutInvalid = parseTimeoutDraft(timeoutText) === null;
 
   useEffect(() => {
     setTimeoutText(String(mpCfg.timeout_seconds));
@@ -41,7 +47,11 @@ export function MoviePilotConnectionPanel({
           </div>
         </FormRow>
 
-        <FormRow label="服务地址" tip="支持 MoviePilot v2 与 NEO，填写内网或反代地址">
+        <FormRow
+          label="服务地址"
+          error={hostError}
+          tip="支持 MoviePilot v2 与 NEO，填写内网或反代地址"
+        >
           <FieldInput
             value={mpCfg.host}
             onChange={(e) => onChangeMpCfg({ ...mpCfg, host: e.target.value })}
@@ -89,7 +99,7 @@ export function MoviePilotConnectionPanel({
             </button>
             <button
               type="button"
-              disabled={testingMp || !mpCfg.host.trim()}
+              disabled={testingMp || !mpCfg.host.trim() || Boolean(hostError)}
               aria-busy={testingMp || undefined}
               onClick={onTestConnection}
               className={btnSecondaryCls}
@@ -103,7 +113,7 @@ export function MoviePilotConnectionPanel({
             </button>
             <button
               type="button"
-              disabled={syncingMp || !mpCfg.host.trim()}
+              disabled={syncingMp || !mpCfg.host.trim() || Boolean(hostError)}
               aria-busy={syncingMp || undefined}
               onClick={onSyncTemplates}
               className={btnSecondaryCls}
@@ -132,7 +142,11 @@ export function MoviePilotConnectionPanel({
         </FormRow>
 
         {mpCfg.enable_recognize_fallback && (
-          <FormRow label="兜底超时 (秒)" tip="建议保持 2–5 秒，支持 1–15 秒，避免拖慢入库通知">
+          <FormRow
+            label="兜底超时 (秒)"
+            error={timeoutInvalid ? '请输入 1–15 之间的整数秒数' : undefined}
+            tip="建议保持 2–5 秒，支持 1–15 秒，避免拖慢入库通知"
+          >
             <FieldInput
               type="text"
               inputMode="numeric"

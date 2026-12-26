@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type {
   CloudMetaSyncPolicy,
   EmbyForceRefreshInspectResp,
@@ -55,6 +56,17 @@ export function EmbyForceRefreshOptionsSection({
     replaceAllImages
   );
   const pullUnavailable = isCloudMetaPullUnavailable(inspectResult);
+  const cloudMetaWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = cloudMetaWrapRef.current;
+    if (!el) return;
+    if (pullUnavailable) {
+      el.setAttribute('inert', '');
+    } else {
+      el.removeAttribute('inert');
+    }
+  }, [pullUnavailable]);
 
   return (
     <>
@@ -65,6 +77,7 @@ export function EmbyForceRefreshOptionsSection({
       >
         <div className="space-y-2 pt-0.5">
           <div
+            ref={cloudMetaWrapRef}
             aria-disabled={pullUnavailable || undefined}
             className={pullUnavailable ? 'opacity-60 pointer-events-none' : undefined}
           >

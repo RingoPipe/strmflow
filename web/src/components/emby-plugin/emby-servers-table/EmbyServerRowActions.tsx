@@ -16,6 +16,7 @@ export function EmbyServerRowActions({
       <button
         type="button"
         disabled={testing}
+        aria-busy={testing || undefined}
         onClick={() => onTestServer(server)}
         className={btnGhostCls}
       >

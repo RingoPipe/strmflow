@@ -116,4 +116,46 @@ describe('useMoviePilotState', () => {
     expect(result.current.mpCfg.movie_rename_format).toBe('existing-movie');
     expect(result.current.mpCfg.tv_rename_format).toBe('synced-tv-format');
   });
+
+  it('rejects invalid host URLs on save and clamps timeout_seconds to [1, 15]', async () => {
+    const config = makeConfig({
+      moviepilot: {
+        enabled: true,
+        host: 'ftp://invalid.lan',
+        api_key: '',
+        movie_rename_format: '',
+        tv_rename_format: '',
+        enable_recognize_fallback: false,
+        timeout_seconds: 99,
+      },
+    });
+    const onSaveConfig = vi.fn(async (_next: AppConfig) => {});
+    const { result } = renderHook(() => useMoviePilotState({ config, onSaveConfig }));
+
+    await act(async () => {
+      await result.current.saveMpConfig();
+    });
+    expect(onSaveConfig).not.toHaveBeenCalled();
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: 'MoviePilot 服务地址需为有效的 http:// 或 https:// URL',
+      })
+    );
+
+    resetToastStore();
+    act(() => {
+      result.current.setMpCfg((prev) => ({
+        ...prev,
+        host: 'https://mp.example.com:3000',
+        timeout_seconds: 42,
+      }));
+    });
+    await act(async () => {
+      await result.current.saveMpConfig();
+    });
+    expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    const saved = onSaveConfig.mock.calls[0][0];
+    expect(saved.moviepilot?.timeout_seconds).toBe(15);
+  });
 });
