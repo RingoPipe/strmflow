@@ -4,7 +4,7 @@ impl SyncCoordinator {
     pub fn should_emit_log_for_level(effective_level: &str, event_level_upper: &str) -> bool {
         let lvl = effective_level.trim().to_ascii_lowercase();
         let rank_from_token = |token: &str| -> Option<u8> {
-            match token.trim().to_ascii_lowercase().as_str() {
+            match token.trim() {
                 "off" => Some(0),
                 "error" => Some(1),
                 "quiet" | "warn" | "warning" => Some(2),

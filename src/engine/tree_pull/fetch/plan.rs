@@ -93,3 +93,99 @@ pub(super) fn build_pooled_pull_plan(
     };
     (pull_plan, eff_cap, is_manual, is_continue_round)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::build_pooled_pull_plan;
+    use crate::models::DriveRecord;
+
+    fn sample_drive(is_team_drive: bool, drive_id: &str) -> DriveRecord {
+        DriveRecord {
+            drive_id: drive_id.to_string(),
+            account_id: "acc-1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "TestDrive".to_string(),
+            remark: String::new(),
+            is_team_drive,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn build_pooled_pull_plan_forces_single_stream_for_personal_or_root_drives() {
+        let personal = sample_drive(false, "drv-personal");
+        let (plan, _, is_manual, is_continue) = build_pooled_pull_plan(&personal, 8, 2, true);
+        assert_eq!(plan.fixed_workers, 1);
+        assert_eq!(plan.max_streams, 1);
+        assert!(!plan.calibrate);
+        assert!(!is_manual);
+        assert!(!is_continue);
+
+        let root_drive = sample_drive(true, "root");
+        let (root_plan, _, _, _) = build_pooled_pull_plan(&root_drive, 8, 2, false);
+        assert_eq!(root_plan.fixed_workers, 1);
+        assert_eq!(root_plan.max_streams, 1);
+        assert!(!root_plan.calibrate);
+    }
+
+    #[test]
+    fn build_pooled_pull_plan_covers_manual_continue_fixed_and_auto_modes() {
+        // Manual mode clamps pull_concurrency to 1..=eff_cap and disables calibration.
+        let mut manual = sample_drive(true, "drv-team");
+        manual.pull_concurrency_mode = "manual".to_string();
+        manual.pull_stream_cap = 6;
+        manual.pull_concurrency = 99;
+        let (plan, eff_cap, is_manual, is_continue) = build_pooled_pull_plan(&manual, 4, 2, true);
+        assert_eq!(eff_cap, 6);
+        assert_eq!(plan.fixed_workers, 6);
+        assert_eq!(plan.max_streams, 6);
+        assert!(!plan.calibrate);
+        assert!(is_manual);
+        assert!(!is_continue);
+
+        // Continue-calibrate round re-enables calibrate starting from saved pull_concurrency.
+        let mut cont = sample_drive(true, "drv-team");
+        cont.pull_stream_cap = 10;
+        cont.pull_concurrency = 5;
+        let (plan, eff_cap, is_manual, is_continue) = build_pooled_pull_plan(&cont, 4, 2, true);
+        assert_eq!(eff_cap, 10);
+        assert_eq!(plan.fixed_workers, 5);
+        assert!(plan.calibrate);
+        assert!(!is_manual);
+        assert!(is_continue);
+
+        // Saved pull_concurrency without continue_calibrate runs fixed without calibration.
+        let (plan, _, _, is_continue) = build_pooled_pull_plan(&cont, 4, 2, false);
+        assert_eq!(plan.fixed_workers, 5);
+        assert!(!plan.calibrate);
+        assert!(!is_continue);
+
+        // Auto first-time with 1 account starts at 2 (clamped by eff_cap).
+        let mut auto_single = sample_drive(true, "drv-team");
+        auto_single.pull_stream_cap = 1;
+        let (plan, eff_cap, _, _) = build_pooled_pull_plan(&auto_single, 1, 1, false);
+        assert_eq!(eff_cap, 1);
+        assert_eq!(plan.fixed_workers, 1);
+        assert!(plan.calibrate);
+
+        // Auto first-time with many accounts uses (carrier_accounts / 2).clamp(4, 16).
+        let auto_many = sample_drive(true, "drv-team");
+        let (plan, eff_cap, _, _) = build_pooled_pull_plan(&auto_many, 40, 4, false);
+        assert_eq!(plan.fixed_workers, 16.min(eff_cap).max(1));
+        assert_eq!(plan.max_streams, eff_cap);
+        assert!(plan.calibrate);
+    }
+}

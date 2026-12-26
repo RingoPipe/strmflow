@@ -5,18 +5,16 @@ use super::super::{
     commit_deferred_window_changes_cas_locked, stage_window_changes, TreeRebuildOutcome,
 };
 use super::TreeWindowReconcileContext;
-use crate::gdrive::DriveChangeEntry;
 use crate::job_control::JobControl;
 use anyhow::Result;
 
 pub(super) async fn commit_deferred_window_unlocked(
     coord: &SyncCoordinator,
     drive_id: &str,
-    outcome: &TreeRebuildOutcome,
-    deferred_window_changes: Vec<DriveChangeEntry>,
+    outcome: TreeRebuildOutcome,
     ctrl: Option<&JobControl>,
 ) -> Result<()> {
-    if deferred_window_changes.is_empty() && outcome.pending_window_token.is_none() {
+    if outcome.deferred_window_changes.is_empty() && outcome.pending_window_token.is_none() {
         return Ok(());
     }
     let lock = coord.lock_for_drive(drive_id);
@@ -26,7 +24,7 @@ pub(super) async fn commit_deferred_window_unlocked(
         drive_id,
         &outcome.drive.drive_name,
         &outcome.token_before,
-        deferred_window_changes,
+        outcome.deferred_window_changes,
         outcome.pending_window_token.as_deref(),
     )
     .await?;

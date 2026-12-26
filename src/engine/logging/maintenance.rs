@@ -7,7 +7,11 @@ impl SyncCoordinator {
         self.log_writer.flush_and_close().await;
     }
 
-    pub async fn clear_file_logs(&self, log_dir: PathBuf) -> usize {
+    async fn validate_log_dir_async(
+        &self,
+        log_dir: PathBuf,
+        op_name: &'static str,
+    ) -> Option<PathBuf> {
         let raw = log_dir.to_string_lossy().into_owned();
         let coord = self.clone();
         let raw_bg = raw.clone();
@@ -18,59 +22,48 @@ impl SyncCoordinator {
                 Ok(res) => res,
                 Err(err) => {
                     tracing::warn!(
+                        operation = op_name,
                         log_dir = %raw,
                         error = %err,
-                        "Skipping clear_file_logs because log_dir validation task failed"
+                        "Skipping log maintenance because log_dir validation task failed"
                     );
-                    return 0;
+                    return None;
                 }
             };
         match validated {
-            Ok(validated_dir) => self.log_writer.clear_files(validated_dir).await,
+            Ok(validated_dir) => Some(validated_dir),
             Err(err) => {
                 tracing::warn!(
+                    operation = op_name,
                     log_dir = %raw,
                     error = %err,
-                    "Skipping clear_file_logs because logging.log_dir failed confinement validation"
+                    "Skipping log maintenance because logging.log_dir failed confinement validation"
                 );
-                0
+                None
             }
         }
     }
 
+    pub async fn clear_file_logs(&self, log_dir: PathBuf) -> usize {
+        let Some(validated_dir) = self
+            .validate_log_dir_async(log_dir, "clear_file_logs")
+            .await
+        else {
+            return 0;
+        };
+        self.log_writer.clear_files(validated_dir).await
+    }
+
     pub async fn cleanup_expired_logs(&self, log_dir: PathBuf, retention_days: u64) -> usize {
-        let raw = log_dir.to_string_lossy().into_owned();
-        let coord = self.clone();
-        let raw_bg = raw.clone();
-        let validated =
-            match tokio::task::spawn_blocking(move || coord.validate_log_dir_for_self(&raw_bg))
-                .await
-            {
-                Ok(res) => res,
-                Err(err) => {
-                    tracing::warn!(
-                        log_dir = %raw,
-                        error = %err,
-                        "Skipping cleanup_expired_logs because log_dir validation task failed"
-                    );
-                    return 0;
-                }
-            };
-        match validated {
-            Ok(validated_dir) => {
-                self.log_writer
-                    .cleanup_expired(validated_dir, retention_days)
-                    .await
-            }
-            Err(err) => {
-                tracing::warn!(
-                    log_dir = %raw,
-                    error = %err,
-                    "Skipping cleanup_expired_logs because logging.log_dir failed confinement validation"
-                );
-                0
-            }
-        }
+        let Some(validated_dir) = self
+            .validate_log_dir_async(log_dir, "cleanup_expired_logs")
+            .await
+        else {
+            return 0;
+        };
+        self.log_writer
+            .cleanup_expired(validated_dir, retention_days)
+            .await
     }
 
     pub async fn shutdown_log_writer(&self) {

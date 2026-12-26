@@ -149,3 +149,118 @@ async fn test_update_log_level_only_reloads_skips_and_preserves_log_dir_state() 
 
     coord.shutdown_log_writer().await;
 }
+
+#[test]
+fn test_should_emit_log_for_level_specificity_boundaries_and_fallbacks() {
+    // Most specific matching target wins regardless of order in directive list.
+    assert!(SyncCoordinator::should_emit_log_for_level(
+        "warn,strmflow=info,strmflow::engine::logging=trace",
+        "TRACE"
+    ));
+    assert!(!SyncCoordinator::should_emit_log_for_level(
+        "trace,strmflow::engine::logging=error,strmflow=debug",
+        "WARN"
+    ));
+    assert!(SyncCoordinator::should_emit_log_for_level(
+        "trace,strmflow::engine::logging=error,strmflow=debug",
+        "ERROR"
+    ));
+
+    // Partial segment prefix without `::` boundary must NOT match.
+    assert!(!SyncCoordinator::should_emit_log_for_level(
+        "warn,strmflow::engine::log=trace",
+        "DEBUG"
+    ));
+
+    // Invalid target rank is ignored and falls back to bare default; empty segments are skipped.
+    assert!(SyncCoordinator::should_emit_log_for_level(
+        " , warn , strmflow=not_a_level , ",
+        "WARNING"
+    ));
+    assert!(!SyncCoordinator::should_emit_log_for_level(
+        " , warn , strmflow=not_a_level , ",
+        "INFO"
+    ));
+
+    // Unknown bare level defaults to INFO (rank 3); SUCCESS and unknown event levels map to rank 3.
+    assert!(SyncCoordinator::should_emit_log_for_level(
+        "bogus_level",
+        "SUCCESS"
+    ));
+    assert!(SyncCoordinator::should_emit_log_for_level(
+        "bogus_level",
+        "CUSTOM"
+    ));
+    assert!(!SyncCoordinator::should_emit_log_for_level(
+        "bogus_level",
+        "DEBUG"
+    ));
+}
+
+#[tokio::test]
+async fn test_emit_log_ring_cap_level_filtering_and_dir_warning_reset() {
+    use std::sync::atomic::Ordering;
+
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let mut cfg = crate::models::AppConfig::default();
+    cfg.logging.log_level = "warn".to_string();
+    cfg.logging.log_save_enabled = true;
+    cfg.logging.log_dir = tmp.path().join("blocked").to_string_lossy().to_string();
+
+    let coord = build_logging_test_coordinator(tmp.path(), &cfg);
+    coord.update_logging_config_with_validated(
+        cfg.logging.clone(),
+        Err("simulated confinement rejection".to_string()),
+    );
+    let mut rx = coord.log_tx.subscribe();
+
+    // Filtered-out INFO log must not enter log_ring, broadcast, or set dir warning.
+    coord.emit_log("info", "TestScope", "filtered-out");
+    assert!(coord.get_buffered_logs().is_empty());
+    assert!(rx.try_recv().is_err());
+    assert!(!coord.log_dir_warning_emitted.load(Ordering::Relaxed));
+
+    // Emitting > 500 allowed logs caps ring buffer at 500 (FIFO eviction) and sets warning flag.
+    for i in 0..505 {
+        coord.emit_log("WARN", "TestScope", format!("msg-{}", i));
+    }
+    let buffered = coord.get_buffered_logs();
+    assert_eq!(buffered.len(), 500);
+    assert_eq!(buffered.first().unwrap().message, "msg-5");
+    assert_eq!(buffered.last().unwrap().message, "msg-504");
+    assert!(coord.log_dir_warning_emitted.load(Ordering::Relaxed));
+
+    coord.clear_buffered_logs();
+    assert!(coord.get_buffered_logs().is_empty());
+
+    // refresh_validated_log_dir clears log_dir_warning_emitted.
+    coord.refresh_validated_log_dir();
+    assert!(!coord.log_dir_warning_emitted.load(Ordering::Relaxed));
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_clear_and_cleanup_file_logs_reject_unconfined_dir() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_log = outside.join("strmflow-2020-01-01.log");
+    std::fs::write(&outside_log, "do not delete").unwrap();
+
+    let mut cfg = crate::models::AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    let coord =
+        build_logging_test_coordinator(tmp.path(), &cfg).with_allowed_local_roots(vec![allowed]);
+
+    assert_eq!(coord.clear_file_logs(outside.clone()).await, 0);
+    assert_eq!(coord.cleanup_expired_logs(outside, 1).await, 0);
+    assert!(
+        outside_log.exists(),
+        "unconfined log directory must not have files deleted"
+    );
+
+    coord.shutdown_log_writer().await;
+}
