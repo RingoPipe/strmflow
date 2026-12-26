@@ -27,3 +27,48 @@ impl SyncCoordinator {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_monitor_prefix_handles_slashes_backslashes_and_drive_prefix() {
+        assert_eq!(
+            SyncCoordinator::normalize_monitor_prefix("Media", ""),
+            "/Media"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_monitor_prefix("Media", "  ///  "),
+            "/Media"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_monitor_prefix("Media", "Media"),
+            "/Media"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_monitor_prefix("Media", r"\Media\Movies\4K\"),
+            "/Media/Movies/4K"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_monitor_prefix("Media", "Media2/Movies"),
+            "/Media/Media2/Movies"
+        );
+    }
+
+    #[test]
+    fn strip_monitor_scope_distinguishes_exact_child_and_sibling_prefixes() {
+        assert_eq!(
+            SyncCoordinator::strip_monitor_scope("/Media/Movies/", "/Media/Movies"),
+            Some(String::new())
+        );
+        assert_eq!(
+            SyncCoordinator::strip_monitor_scope("/Media/Movies/SciFi/Dune.mkv", "/Media/Movies/"),
+            Some("SciFi/Dune.mkv".to_string())
+        );
+        assert_eq!(
+            SyncCoordinator::strip_monitor_scope("/Media/Movies2/Dune.mkv", "/Media/Movies"),
+            None
+        );
+    }
+}

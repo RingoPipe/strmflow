@@ -143,3 +143,46 @@ pub(in super::super) fn plan_duplicate_file_ops(
     }
     (acc.planned_file_ops, acc.planned_removed_ids)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_file(id: &str, size: i64, md5: &str) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv1".to_string(),
+            parent_id: "p1".to_string(),
+            name: "ep1.mkv".to_string(),
+            mime_type: "video/x-matroska".to_string(),
+            is_dir: false,
+            size,
+            md5_checksum: md5.to_string(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn is_identical_normal_group_handles_size_and_optional_md5_matching() {
+        assert!(is_identical_normal_group(&[
+            make_file("a", 1024, "abc"),
+            make_file("b", 1024, "abc"),
+        ]));
+        // Empty md5 on one copy still treats same-size files as identical
+        assert!(is_identical_normal_group(&[
+            make_file("a", 1024, ""),
+            make_file("b", 1024, "abc"),
+        ]));
+        assert!(!is_identical_normal_group(&[
+            make_file("a", 1024, "abc"),
+            make_file("b", 1024, "def"),
+        ]));
+        assert!(!is_identical_normal_group(&[
+            make_file("a", 1024, "abc"),
+            make_file("b", 2048, "abc"),
+        ]));
+    }
+}

@@ -108,3 +108,105 @@ pub(in super::super) fn plan_standalone_zero_byte_ops(
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zero_file(id: &str, modified_time: i64) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv1".to_string(),
+            parent_id: "p1".to_string(),
+            name: "empty.mkv".to_string(),
+            mime_type: "video/x-matroska".to_string(),
+            is_dir: false,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn plan_duplicate_zero_byte_files_covers_all_policy_branches() {
+        let zeros = vec![zero_file("z_old", 10), zero_file("z_new", 20)];
+
+        // When normal files coexist, all zero-byte copies are trashed regardless of clean_zero_byte_files
+        let opts_off = DriveDedupeOptions {
+            clean_zero_byte_files: false,
+            dedupe_identical_files: false,
+            ..Default::default()
+        };
+        let mut ops = Vec::new();
+        let mut removed = HashSet::new();
+        plan_duplicate_zero_byte_files(
+            &opts_off,
+            "/Media/Sub",
+            "/Media/Sub/empty.mkv",
+            zeros.clone(),
+            true,
+            &mut ops,
+            &mut removed,
+        );
+        assert_eq!(ops.len(), 2);
+        assert!(removed.contains("z_old") && removed.contains("z_new"));
+
+        // All-zero group with clean_zero_byte_files=true trashes all copies
+        let opts_clean = DriveDedupeOptions {
+            clean_zero_byte_files: true,
+            dedupe_identical_files: false,
+            ..Default::default()
+        };
+        ops.clear();
+        removed.clear();
+        plan_duplicate_zero_byte_files(
+            &opts_clean,
+            "/Media/Sub",
+            "/Media/Sub/empty.mkv",
+            zeros.clone(),
+            false,
+            &mut ops,
+            &mut removed,
+        );
+        assert_eq!(ops.len(), 2);
+
+        // All-zero group with clean_zero_byte_files=false & dedupe_identical_files=true keeps newest
+        let opts_dedupe = DriveDedupeOptions {
+            clean_zero_byte_files: false,
+            dedupe_identical_files: true,
+            ..Default::default()
+        };
+        ops.clear();
+        removed.clear();
+        plan_duplicate_zero_byte_files(
+            &opts_dedupe,
+            "/Media/Sub",
+            "/Media/Sub/empty.mkv",
+            zeros.clone(),
+            false,
+            &mut ops,
+            &mut removed,
+        );
+        assert_eq!(ops.len(), 1);
+        assert!(removed.contains("z_old"));
+        assert!(!removed.contains("z_new"));
+
+        // All-zero group with both options disabled plans no ops
+        ops.clear();
+        removed.clear();
+        plan_duplicate_zero_byte_files(
+            &opts_off,
+            "/Media/Sub",
+            "/Media/Sub/empty.mkv",
+            zeros,
+            false,
+            &mut ops,
+            &mut removed,
+        );
+        assert!(ops.is_empty());
+        assert!(removed.is_empty());
+    }
+}

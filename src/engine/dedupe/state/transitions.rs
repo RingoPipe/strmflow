@@ -183,3 +183,172 @@ impl DedupeGraphState {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::{is_dedupe_cancelled, path_in_scope};
+    use super::*;
+    use crate::job_control::JobControl;
+    use crate::models::{CloudNode, DriveDedupeOptions, DriveRecord};
+
+    fn make_drive() -> DriveRecord {
+        DriveRecord {
+            drive_id: "drv1".to_string(),
+            account_id: "a1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Media".to_string(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
+        }
+    }
+
+    fn make_node(
+        id: &str,
+        parent_id: &str,
+        name: &str,
+        is_dir: bool,
+        modified_time: i64,
+    ) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv1".to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".to_string()
+            } else {
+                "video/x-matroska".to_string()
+            },
+            is_dir,
+            size: if is_dir { 0 } else { 100 },
+            md5_checksum: String::new(),
+            modified_time,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn scope_cancellation_and_action_cap_behave_as_expected() {
+        assert!(path_in_scope("/Media/TV", "/Media/TV/", "/Media/TV"));
+        assert!(path_in_scope(
+            "/Media/TV",
+            "/Media/TV/",
+            "/Media/TV/Show/E01.mkv"
+        ));
+        assert!(!path_in_scope("/Media/TV", "/Media/TV/", "/Media/TV2/Show"));
+
+        assert!(!is_dedupe_cancelled(None));
+        let ctrl = JobControl::new();
+        assert!(!is_dedupe_cancelled(Some(&ctrl)));
+        ctrl.cancel();
+        assert!(is_dedupe_cancelled(Some(&ctrl)));
+
+        let mut state =
+            DedupeGraphState::new(&make_drive(), vec![], &DriveDedupeOptions::default());
+        for i in 0..350 {
+            state.push_action("test", format!("/Media/{i}"), format!("id_{i}"), "d".into());
+        }
+        assert_eq!(state.report.actions.len(), 300);
+    }
+
+    #[test]
+    fn sort_dir_merge_candidates_breaks_ties_by_children_mtime_then_id() {
+        let nodes = vec![
+            make_node("drv1", "", "Media", true, 1),
+            make_node("d_a", "drv1", "Dup", true, 100),
+            make_node("d_b", "drv1", "Dup", true, 200),
+            make_node("d_c", "drv1", "Dup", true, 200),
+            make_node("d_most", "drv1", "Dup", true, 50),
+            make_node("child1", "d_most", "f1.mkv", false, 1),
+            make_node("child2", "d_most", "f2.mkv", false, 1),
+        ];
+        let state = DedupeGraphState::new(&make_drive(), nodes, &DriveDedupeOptions::default());
+        let mut ids = vec![
+            "d_a".to_string(),
+            "d_c".to_string(),
+            "d_b".to_string(),
+            "d_most".to_string(),
+        ];
+        state.sort_dir_merge_candidates(&mut ids);
+        assert_eq!(ids, vec!["d_most", "d_b", "d_c", "d_a"]);
+    }
+
+    #[test]
+    fn apply_pruned_empty_dir_cascades_only_to_prunable_scoped_parents() {
+        let opts = DriveDedupeOptions {
+            path_prefix: "/Media/Scope".to_string(),
+            ..Default::default()
+        };
+        let nodes = vec![
+            make_node("drv1", "", "Media", true, 1),
+            make_node("d_scope", "drv1", "Scope", true, 1),
+            make_node("d_parent", "d_scope", "Parent", true, 1),
+            make_node("d_leaf", "d_parent", "Leaf", true, 1),
+        ];
+        let mut state = DedupeGraphState::new(&make_drive(), nodes, &opts);
+        let mut empty_by_depth = BTreeMap::new();
+
+        // Pruning d_leaf makes d_parent empty and strictly under scope -> enqueued
+        state.apply_pruned_empty_dir(
+            "d_leaf".to_string(),
+            "/Media/Scope/Parent/Leaf".to_string(),
+            &mut empty_by_depth,
+        );
+        assert_eq!(state.report.empty_dirs_trashed, 1);
+        assert_eq!(
+            empty_by_depth
+                .get(&3)
+                .map(|s| s.contains(&("/Media/Scope/Parent".to_string(), "d_parent".to_string()))),
+            Some(true)
+        );
+
+        // Pruning d_parent makes d_scope empty, but d_scope == scope_prefix (not strictly under) -> NOT enqueued
+        empty_by_depth.clear();
+        state.apply_pruned_empty_dir(
+            "d_parent".to_string(),
+            "/Media/Scope/Parent".to_string(),
+            &mut empty_by_depth,
+        );
+        assert!(empty_by_depth.is_empty());
+    }
+
+    #[test]
+    fn count_remaining_duplicate_groups_respects_scope_and_file_vs_dir() {
+        let opts = DriveDedupeOptions {
+            path_prefix: "/Media/In".to_string(),
+            ..Default::default()
+        };
+        let nodes = vec![
+            make_node("drv1", "", "Media", true, 1),
+            make_node("d_in", "drv1", "In", true, 1),
+            make_node("d_out", "drv1", "Out", true, 1),
+            // Duplicate files in scope -> 1 group
+            make_node("f1", "d_in", "dup.mkv", false, 1),
+            make_node("f2", "d_in", "dup.mkv", false, 2),
+            // File + dir with same name in scope -> NOT a duplicate group
+            make_node("f_same", "d_in", "Same", false, 1),
+            make_node("d_same", "d_in", "Same", true, 1),
+            // Duplicate files out of scope -> ignored
+            make_node("o1", "d_out", "dup.mkv", false, 1),
+            make_node("o2", "d_out", "dup.mkv", false, 2),
+        ];
+        let mut state = DedupeGraphState::new(&make_drive(), nodes, &opts);
+        assert_eq!(state.count_remaining_duplicate_groups(), 1);
+    }
+}

@@ -158,3 +158,134 @@ impl StrmDirLockManager {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn paths_overlap_handles_roots_siblings_unc_and_relative_paths() {
+        assert!(StrmDirLockManager::paths_overlap("/media/a", "/media/a"));
+        assert!(StrmDirLockManager::paths_overlap("/", "/media"));
+        assert!(StrmDirLockManager::paths_overlap("/media", "/"));
+        assert!(StrmDirLockManager::paths_overlap("c:/", "c:/media"));
+        assert!(StrmDirLockManager::paths_overlap(
+            "/media/strm",
+            "/media/strm/sub"
+        ));
+        assert!(StrmDirLockManager::paths_overlap(
+            "/media/strm/sub",
+            "/media/strm"
+        ));
+        assert!(!StrmDirLockManager::paths_overlap(
+            "/media/strm",
+            "/media/strm2"
+        ));
+        assert!(StrmDirLockManager::paths_overlap(
+            "//server/share",
+            "//server/share/movies"
+        ));
+        assert!(!StrmDirLockManager::paths_overlap(
+            "//server/share",
+            "//server/share2"
+        ));
+        assert!(StrmDirLockManager::paths_overlap("rel/a", "rel/a/b"));
+        assert!(!StrmDirLockManager::paths_overlap("rel/a", "rel/ab"));
+    }
+
+    #[test]
+    fn canonical_lock_keys_dedups_filters_empty_and_collapses_descendants() {
+        let keys = StrmDirLockManager::canonical_lock_keys(&[
+            PathBuf::from("   "),
+            PathBuf::from("/media/strm/tv/season1"),
+            PathBuf::from("/media/strm2"),
+            PathBuf::from("/media/strm"),
+            PathBuf::from("/media/strm/movies"),
+            PathBuf::from("/media/strm2"),
+        ]);
+        assert_eq!(keys, vec!["/media/strm", "/media/strm2"]);
+    }
+
+    #[test]
+    fn try_lock_dirs_is_atomic_on_partial_overlap_and_releases_on_drop() {
+        let mgr = StrmDirLockManager::new();
+
+        let _empty_guard = mgr
+            .try_lock_dirs(&[])
+            .expect("empty dir list should acquire no-op guard");
+
+        let g1 = mgr
+            .try_lock_dirs(&[PathBuf::from("/media/a")])
+            .expect("initial lock should succeed");
+
+        assert!(
+            mgr.try_lock_dirs(&[PathBuf::from("/media/b"), PathBuf::from("/media/a/sub")])
+                .is_none(),
+            "overlapping multi-root attempt must fail atomically"
+        );
+
+        let g2 = mgr
+            .try_lock_dirs(&[PathBuf::from("/media/b")])
+            .expect("failed multi-root attempt must not leave /media/b locked");
+        drop(g1);
+        drop(g2);
+
+        let _g3 = mgr
+            .try_lock_dirs(&[PathBuf::from("/media/a/sub"), PathBuf::from("/media/b")])
+            .expect("locks must be reusable after guards drop");
+    }
+
+    #[tokio::test]
+    async fn lock_dirs_cancellable_handles_empty_cancel_wait_and_wakeup() {
+        let mgr = StrmDirLockManager::new();
+
+        let pre_cancelled = JobControl::new();
+        pre_cancelled.cancel();
+        let err = mgr
+            .lock_dirs_cancellable(&[], Some(&pre_cancelled))
+            .await
+            .err()
+            .expect("pre-cancelled empty dir lock must fail");
+        assert!(err.to_string().contains("任务已取消"));
+
+        let held = mgr
+            .lock_dirs_cancellable(&[PathBuf::from("/media/root")], None)
+            .await
+            .expect("initial parent lock should succeed");
+
+        let ctrl = Arc::new(JobControl::new());
+        let trigger = ctrl.clone();
+        let mgr_cancel = mgr.clone();
+        let waiter_ctrl = ctrl.clone();
+        let cancel_waiter = tokio::spawn(async move {
+            mgr_cancel
+                .lock_dirs_cancellable(
+                    &[PathBuf::from("/media/root/child")],
+                    Some(waiter_ctrl.as_ref()),
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        trigger.cancel();
+        let err = cancel_waiter
+            .await
+            .expect("cancel waiter should join")
+            .err()
+            .expect("contended dir lock must abort on cancellation");
+        assert!(err.to_string().contains("任务已取消"));
+
+        let mgr_wait = mgr.clone();
+        let wakeup_waiter = tokio::spawn(async move {
+            mgr_wait
+                .lock_dirs_cancellable(&[PathBuf::from("/media/root/child")], None)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        drop(held);
+        let _acquired = wakeup_waiter
+            .await
+            .expect("wakeup waiter should join")
+            .expect("child lock should acquire once parent guard drops");
+    }
+}

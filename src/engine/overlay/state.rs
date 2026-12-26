@@ -94,7 +94,7 @@ impl StagedTreeOverlay {
         let id = node.id.clone();
         let is_dir = node.is_dir;
         let prev = self.upserted.remove(&id);
-        let prev_was_dir = prev.as_ref().map(|p| p.is_dir).unwrap_or(false);
+        let prev_was_dir = prev.as_ref().is_some_and(|p| p.is_dir);
         if let Some(old) = prev {
             self.unindex_upserted_node(&old);
         }
@@ -191,5 +191,105 @@ impl StagedTreeOverlay {
         // Directories first so parent rows exist before children
         v.sort_by_key(|n| !n.is_dir);
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+
+    fn make_node(id: &str, parent_id: &str, name: &str, is_dir: bool, trashed: bool) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv1".to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".to_string()
+            } else {
+                "video/x-matroska".to_string()
+            },
+            is_dir,
+            size: if is_dir { 0 } else { 64 },
+            md5_checksum: String::new(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed,
+        }
+    }
+
+    #[test]
+    fn ordered_upserts_places_directories_before_files() {
+        let mut ov = StagedTreeOverlay::default();
+        ov.upsert(make_node("f1", "d1", "a.mkv", false, false));
+        ov.upsert(make_node("d1", "drv1", "Movies", true, false));
+        ov.upsert(make_node("f2", "d1", "b.mkv", false, false));
+        ov.upsert(make_node("drv1", "", "Root", true, false));
+
+        let ordered = ov.ordered_upserts();
+        let first_file_idx = ordered.iter().position(|n| !n.is_dir).unwrap();
+        assert!(ordered[..first_file_idx].iter().all(|n| n.is_dir));
+        assert!(ordered[first_file_idx..].iter().all(|n| !n.is_dir));
+    }
+
+    #[test]
+    fn upsert_and_backfill_invalidation_and_recursive_dir_delete() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("state.db")).unwrap();
+        let bdb = db.blocking();
+        let mut ov = StagedTreeOverlay::default();
+
+        ov.upsert(make_node("drv1", "", "Root", true, false));
+        ov.upsert(make_node("d1", "drv1", "Shows", true, false));
+        ov.upsert(make_node("d2", "d1", "S01", true, false));
+        ov.upsert(make_node("f1", "d2", "ep1.mkv", false, false));
+        ov.upsert(make_node("f_other", "drv1", "other.mkv", false, false));
+        ov.upsert(make_node(
+            "f_orphan",
+            "missing_dir",
+            "orphan.mkv",
+            false,
+            false,
+        ));
+
+        assert_eq!(
+            ov.resolve_node_path_cached(&bdb, "f1").unwrap(),
+            Some("/Root/Shows/S01/ep1.mkv".to_string())
+        );
+        assert_eq!(
+            ov.resolve_node_path_cached(&bdb, "f_other").unwrap(),
+            Some("/Root/other.mkv".to_string())
+        );
+        assert_eq!(ov.resolve_node_path_cached(&bdb, "f_orphan").unwrap(), None);
+        assert!(ov.has_resolved_path("f1"));
+        assert!(!ov.has_resolved_path("f_orphan"));
+
+        // File upsert only invalidates that file, preserving unrelated resolved paths
+        ov.upsert(make_node("f_other", "drv1", "renamed.mkv", false, false));
+        assert!(!ov.has_resolved_path("f_other"));
+        assert!(ov.has_resolved_path("f1"));
+
+        // Backfilling a missing ancestor clears only unresolved entries, preserving resolved ones
+        ov.upsert_backfilled_ancestor(make_node("missing_dir", "drv1", "Backfilled", true, false));
+        assert!(ov.has_resolved_path("f1"));
+        assert!(ov.unresolved_path_ids.is_empty());
+        assert_eq!(
+            ov.resolve_node_path_cached(&bdb, "f_orphan").unwrap(),
+            Some("/Root/Backfilled/orphan.mkv".to_string())
+        );
+
+        // Deleting a directory recursively evicts cached descendants
+        ov.mark_deleted_dir("d1".to_string());
+        assert!(!ov.has_resolved_path("d1"));
+        assert!(!ov.has_resolved_path("d2"));
+        assert!(!ov.has_resolved_path("f1"));
+        assert!(ov.has_resolved_path("f_orphan"));
+        assert!(ov.get_effective_node(&bdb, "d1").unwrap().is_none());
+
+        // Trashed upserted node returns None from get_effective_node
+        ov.upsert(make_node("f_trashed", "drv1", "t.mkv", false, true));
+        assert!(ov.get_effective_node(&bdb, "f_trashed").unwrap().is_none());
     }
 }

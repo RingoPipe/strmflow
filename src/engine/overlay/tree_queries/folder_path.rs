@@ -116,3 +116,80 @@ impl StagedTreeOverlay {
         Ok(Some(cur_id))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::CloudNode;
+
+    fn make_node(id: &str, parent_id: &str, name: &str, is_dir: bool) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv1".to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".to_string()
+            } else {
+                "video/x-matroska".to_string()
+            },
+            is_dir,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn find_folder_id_by_path_handles_empty_missing_root_and_file_vs_dir_collision() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("fp.db")).unwrap();
+        let bdb = db.blocking();
+        let mut ov = StagedTreeOverlay::default();
+
+        // Empty or slash-only path resolves directly to drive_id
+        assert_eq!(
+            ov.find_folder_id_by_path_with_mode(&bdb, "drv1", "  /// ", false)
+                .unwrap(),
+            Some("drv1".to_string())
+        );
+
+        // Non-empty path returns None when drive root node is absent
+        assert_eq!(
+            ov.find_folder_id_by_path_with_mode(&bdb, "drv1", "/Root/Movies", false)
+                .unwrap(),
+            None
+        );
+
+        ov.upsert(make_node("drv1", "", "Root", true));
+        ov.upsert(make_node("file_same", "drv1", "Movies", false));
+        assert_eq!(
+            ov.find_folder_id_by_path_with_mode(&bdb, "drv1", "/Root/Movies", false)
+                .unwrap(),
+            None
+        );
+
+        ov.upsert(make_node("dir_movies", "drv1", "Movies", true));
+        assert_eq!(
+            ov.find_folder_id_by_path_with_mode(&bdb, "drv1", "/Root/Movies", false)
+                .unwrap(),
+            Some("dir_movies".to_string())
+        );
+        // Works without leading root segment too
+        assert_eq!(
+            ov.find_folder_id_by_path_with_mode(&bdb, "drv1", "Movies", false)
+                .unwrap(),
+            Some("dir_movies".to_string())
+        );
+
+        ov.mark_deleted_dir("dir_movies".to_string());
+        assert_eq!(
+            ov.find_folder_id_by_path_with_mode(&bdb, "drv1", "/Root/Movies", false)
+                .unwrap(),
+            None
+        );
+    }
+}

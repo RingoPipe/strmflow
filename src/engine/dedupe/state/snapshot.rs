@@ -110,8 +110,8 @@ impl DedupeGraphState {
         ids.sort_by(|a, b| {
             let ca = self.children_by_parent.get(a).map_or(0, HashSet::len);
             let cb = self.children_by_parent.get(b).map_or(0, HashSet::len);
-            let ma = self.nodes_map.get(a).map(|n| n.modified_time).unwrap_or(0);
-            let mb = self.nodes_map.get(b).map(|n| n.modified_time).unwrap_or(0);
+            let ma = self.nodes_map.get(a).map_or(0, |n| n.modified_time);
+            let mb = self.nodes_map.get(b).map_or(0, |n| n.modified_time);
             cb.cmp(&ca).then_with(|| mb.cmp(&ma)).then_with(|| a.cmp(b))
         });
     }

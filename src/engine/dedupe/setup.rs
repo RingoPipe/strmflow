@@ -137,15 +137,16 @@ pub(super) async fn load_scoped_dedupe_nodes(
     } else {
         SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &opts.path_prefix)
     };
-    let rel_segments: Vec<String> =
-        SyncCoordinator::strip_monitor_scope(&scope_prefix, &drive_root_path)
-            .map(|rel| {
-                rel.split('/')
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+    let rel_segments: Vec<String> = SyncCoordinator::strip_monitor_scope(
+        &scope_prefix,
+        &drive_root_path,
+    )
+    .map_or_else(Vec::new, |rel| {
+        rel.split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    });
 
     if rel_segments.is_empty() {
         coord.db.list_all_drive_nodes(&drive.drive_id).await
@@ -154,5 +155,56 @@ pub(super) async fn load_scoped_dedupe_nodes(
             .db
             .list_drive_nodes_for_scope(&drive.drive_id, &rel_segments)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_account(name: &str) -> GoogleAccount {
+        GoogleAccount {
+            id: format!("acc_{name}"),
+            name: name.to_string(),
+            email: format!("{name}@example.com"),
+            auth_type: Default::default(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            oauth_scopes: String::new(),
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn explicit_write_pool_trims_and_ignores_blank() {
+        let mut opts = DriveDedupeOptions::default();
+        assert_eq!(explicit_write_pool(&opts), None);
+
+        opts.write_pool_id = "   \t  ".to_string();
+        assert_eq!(explicit_write_pool(&opts), None);
+
+        opts.write_pool_id = "  pool_writer_1  ".to_string();
+        assert_eq!(explicit_write_pool(&opts), Some("pool_writer_1"));
+    }
+
+    #[test]
+    fn validate_write_accounts_distinguishes_pool_and_account_errors() {
+        let primary = test_account("PrimaryDriveAccount");
+        assert!(validate_write_accounts(&primary, None, std::slice::from_ref(&primary)).is_ok());
+
+        let pool_err = validate_write_accounts(&primary, Some("pool_1"), &[])
+            .expect_err("empty explicit write pool must fail");
+        assert!(pool_err.to_string().contains("所选写入号池内没有可用"));
+
+        let acct_err = validate_write_accounts(&primary, None, &[])
+            .expect_err("empty default write accounts must fail");
+        assert!(acct_err.to_string().contains("PrimaryDriveAccount"));
     }
 }
