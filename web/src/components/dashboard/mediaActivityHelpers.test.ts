@@ -73,5 +73,25 @@ describe('getActivityRowPresentation', () => {
     );
     expect(emptyPath.fullPathLabel).toBe('');
     expect(emptyPath.canExpandPath).toBe(false);
+
+    const fileNameFallback = getActivityRowPresentation(
+      makeRecord({
+        rel_path: '',
+        file_name: 'Frieren.S01E01.1080p.mkv',
+        release_summary: '1080p',
+      }),
+      'added'
+    );
+    expect(fileNameFallback.fullPathLabel).toBe('Frieren.S01E01.1080p.mkv');
+    expect(fileNameFallback.canExpandPath).toBe(true);
+
+    const matchingReleaseSummary = getActivityRowPresentation(
+      makeRecord({
+        rel_path: 'Anime/Ep01.mkv',
+        release_summary: 'Anime/Ep01.mkv',
+      }),
+      'added'
+    );
+    expect(matchingReleaseSummary.canExpandPath).toBe(false);
   });
 });

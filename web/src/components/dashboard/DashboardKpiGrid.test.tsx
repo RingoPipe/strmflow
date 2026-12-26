@@ -292,4 +292,107 @@ describe('DashboardKpiGrid', () => {
     await user.click(screen.getByRole('button', { name: /账号存在网盘访问受限/ }));
     expect(onNavigate).toHaveBeenCalledWith('accounts');
   });
+
+  it('supports keyboard activation, exposes landmarks/lists/severity prefixes, and passes axe with attention items', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+
+    const { container } = render(
+      <DashboardKpiGrid
+        overview={makeOverview({
+          total_drives: 0,
+          recent_failed_workflows: 2,
+          failed_mounts: [
+            {
+              rule_id: 'mount-1',
+              rule_name: 'CloudA',
+              healthy: false,
+              error: 'timeout',
+              checked_at: '2026-05-01T10:00:00Z',
+            },
+          ],
+        })}
+        config={makeConfig()}
+        mediaData={CONNECTED_MEDIA}
+        drives={[]}
+        tasks={[makeTask()]}
+        totalSeries={3}
+        totalEpisodes={30}
+        totalMovies={5}
+        activeIntegrations={1}
+        onNavigate={onNavigate}
+      />
+    );
+
+    expect(screen.getByRole('region', { name: '运行状态与关键指标' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '需要处理' })).toBeInTheDocument();
+
+    const listItems = screen.getAllByRole('listitem');
+    expect(listItems).toHaveLength(3);
+
+    const mountBtn = screen.getByRole('button', { name: /异常：.*云盘挂载点掉盘异常/ });
+    const workflowBtn = screen.getByRole('button', { name: /待关注：.*工作流执行失败/ });
+    const drivesBtn = screen.getByRole('button', { name: /提示：.*尚未配置云盘目录树/ });
+
+    mountBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(onNavigate).toHaveBeenCalledWith('storage');
+
+    workflowBtn.focus();
+    await user.keyboard(' ');
+    expect(onNavigate).toHaveBeenCalledWith('workflows');
+
+    drivesBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(onNavigate).toHaveBeenCalledWith('drives');
+
+    const heroEmbyBtn = screen.getByRole('button', { name: /Emby 媒体库规模/ });
+    heroEmbyBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(onNavigate).toHaveBeenCalledWith('emby');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('renders partial skeletons independently for loadingMedia vs loadingOverview', () => {
+    const { rerender } = render(
+      <DashboardKpiGrid
+        overview={makeOverview({ active_watches: 2, total_drives: 3 })}
+        config={makeConfig()}
+        mediaData={null}
+        loadingMedia={true}
+        loadingOverview={false}
+        totalSeries={0}
+        totalEpisodes={0}
+        totalMovies={0}
+        activeIntegrations={1}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getAllByRole('status')).toHaveLength(2);
+    expect(screen.getByText('Push 通道与同步任务')).toBeInTheDocument();
+
+    rerender(
+      <DashboardKpiGrid
+        overview={null}
+        config={makeConfig()}
+        mediaData={CONNECTED_MEDIA}
+        loadingMedia={false}
+        loadingOverview={true}
+        totalSeries={10}
+        totalEpisodes={100}
+        totalMovies={5}
+        activeIntegrations={1}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(screen.getByText('Emby 媒体库规模')).toBeInTheDocument();
+    expect(screen.getByText('今日媒体变更')).toBeInTheDocument();
+  });
 });

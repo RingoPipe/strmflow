@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import type { AccountHealthSnapshot } from '../../types/accounts';
 import type { ModuleTabKey } from '../../types/common';
 import type { AppConfig } from '../../types/config';
@@ -27,14 +27,19 @@ interface DashboardKpiGridProps {
   onOpenApprovalsModal?: () => void;
 }
 
+const EMPTY_DRIVES: DriveRecord[] = [];
+const EMPTY_TASKS: SyncTask[] = [];
+const EMPTY_APPROVALS: PendingApprovalBatch[] = [];
+const EMPTY_ACCOUNT_HEALTH: AccountHealthSnapshot[] = [];
+
 export const DashboardKpiGrid = memo(function DashboardKpiGrid({
   overview,
   config,
   mediaData,
-  drives = [],
-  tasks = [],
-  approvals = [],
-  accountHealth = [],
+  drives = EMPTY_DRIVES,
+  tasks = EMPTY_TASKS,
+  approvals = EMPTY_APPROVALS,
+  accountHealth = EMPTY_ACCOUNT_HEALTH,
   loadingMedia = false,
   loadingOverview = false,
   totalSeries,
@@ -47,24 +52,40 @@ export const DashboardKpiGrid = memo(function DashboardKpiGrid({
   const showMediaSkeleton = loadingMedia && mediaData === null;
   const showOverviewSkeleton = loadingOverview && overview === null;
 
-  const attentionItems = buildAttentionItems({
-    overview,
-    config,
-    mediaData,
-    drives,
-    tasks,
-    approvals,
-    accountHealth,
-    loadingMedia,
-    loadingOverview,
-    onNavigate,
-    onOpenApprovalsModal,
-  });
+  const attentionItems = useMemo(
+    () =>
+      buildAttentionItems({
+        overview,
+        config,
+        mediaData,
+        drives,
+        tasks,
+        approvals,
+        accountHealth,
+        loadingMedia,
+        loadingOverview,
+        onNavigate,
+        onOpenApprovalsModal,
+      }),
+    [
+      overview,
+      config,
+      mediaData,
+      drives,
+      tasks,
+      approvals,
+      accountHealth,
+      loadingMedia,
+      loadingOverview,
+      onNavigate,
+      onOpenApprovalsModal,
+    ]
+  );
 
-  const statusMeta = getHeroStatusMeta(attentionItems);
+  const statusMeta = useMemo(() => getHeroStatusMeta(attentionItems), [attentionItems]);
 
   return (
-    <section className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+    <section aria-label="运行状态与关键指标" className="grid grid-cols-1 xl:grid-cols-12 gap-4">
       <DashboardHeroCard
         overview={overview}
         debounceSeconds={config.server.debounce_seconds}

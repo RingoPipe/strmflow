@@ -2,6 +2,8 @@ import { ExternalLink } from 'lucide-react';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 
 interface PosterWallHeaderProps {
+  headingId: string;
+  wallListId: string;
   embyConnected: boolean;
   publicHost?: string;
   allLibraries: string[];
@@ -25,6 +27,8 @@ function getFilterButtonCls(active: boolean) {
 }
 
 export function PosterWallHeader({
+  headingId,
+  wallListId,
   embyConnected,
   publicHost,
   allLibraries,
@@ -39,8 +43,9 @@ export function PosterWallHeader({
     <button
       type="button"
       aria-expanded={isExpanded}
+      aria-controls={wallListId}
       onClick={onToggleExpand}
-      className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-border-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors tabular-nums shrink-0"
+      className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-border-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary focus-visible:outline-offset-2 transition-colors tabular-nums shrink-0"
     >
       {isExpanded ? '收起为单行' : `展开全部 (${visibleCount})`}
     </button>
@@ -50,11 +55,17 @@ export function PosterWallHeader({
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <h2 className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink-primary">
+          <h2
+            id={headingId}
+            className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink-primary"
+          >
             媒体库海报墙
           </h2>
           {embyConnected && (
-            <span className="min-w-[26px] text-center rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums">
+            <span
+              aria-live="polite"
+              className="min-w-[26px] text-center rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums"
+            >
               {visibleCount}
             </span>
           )}
@@ -67,8 +78,8 @@ export function PosterWallHeader({
             <a
               href={publicHost}
               target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary hover:text-ink-primary transition-colors shrink-0"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-ink-secondary hover:text-ink-primary focus-visible:outline-offset-2 transition-colors shrink-0"
             >
               <span>打开 Emby</span>
               <ExternalLink className="h-3 w-3" aria-hidden="true" />

@@ -249,7 +249,7 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     expect(onNavigate).toHaveBeenCalledWith('emby');
   });
 
-  it('handles broken poster image fallback, public host link, and Movie metadata formatting', () => {
+  it('handles broken poster image fallback, public host link, and Movie metadata formatting', async () => {
     const mediaData = makeMediaResp();
     mediaData.emby_summaries = [
       {
@@ -273,9 +273,19 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
         child_count: 0,
         emby_web_url: '',
       },
+      {
+        ...mediaData.latest_items[1],
+        name: 'Year Non-Link Movie',
+        item_type: 'Movie',
+        year: 2024,
+        rating: 0,
+        child_count: 0,
+        library_name: 'Movies',
+        emby_web_url: '',
+      },
     ];
 
-    render(
+    const { container } = render(
       <MediaPosterWall
         mediaData={mediaData}
         loadingMedia={false}
@@ -287,8 +297,17 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     const embyLink = screen.getByRole('link', { name: '打开 Emby' });
     expect(embyLink).toHaveAttribute('href', 'https://emby.example.com');
     expect(screen.queryByRole('link', { name: /Broken Movie/ })).not.toBeInTheDocument();
-    expect(screen.getByText('-')).toBeInTheDocument();
-    expect(screen.getByText('电影')).toBeInTheDocument();
+    expect(screen.getByText('-')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByText('年份未知')).toHaveClass('sr-only');
+    expect(screen.getByText('2024')).toBeInTheDocument();
+    expect(screen.getByText('年')).toHaveClass('sr-only');
+    expect(screen.getAllByText('电影')).toHaveLength(2);
+    expect(container.querySelector('span[aria-label]')).toBeNull();
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
 
     const img = screen.getByRole('img', { name: 'Broken Movie' });
     fireEvent.error(img);
@@ -307,6 +326,172 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     );
 
     const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('isolates poster errors by server_id+item_id and recovers when poster_url updates', () => {
+    const mediaData = makeMediaResp();
+    mediaData.latest_items = [
+      {
+        ...mediaData.latest_items[0],
+        server_id: 'emby-1',
+        item_id: 'shared-id',
+        name: 'Server 1 Show',
+        poster_url: 'https://example.com/s1-broken.jpg',
+      },
+      {
+        ...mediaData.latest_items[0],
+        server_id: 'emby-2',
+        item_id: 'shared-id',
+        name: 'Server 2 Show',
+        poster_url: 'https://example.com/s2-ok.jpg',
+      },
+    ];
+
+    const { rerender } = render(
+      <MediaPosterWall
+        mediaData={mediaData}
+        loadingMedia={false}
+        allLibraries={['Anime']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const img1 = screen.getByRole('img', { name: 'Server 1 Show' });
+    fireEvent.error(img1);
+
+    expect(screen.queryByRole('img', { name: 'Server 1 Show' })).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Server 2 Show' })).toHaveAttribute(
+      'src',
+      'https://example.com/s2-ok.jpg'
+    );
+
+    const updatedData: DashboardMediaResp = {
+      ...mediaData,
+      latest_items: [
+        {
+          ...mediaData.latest_items[0],
+          poster_url: 'https://example.com/s1-recovered.jpg',
+        },
+        mediaData.latest_items[1],
+      ],
+    };
+
+    rerender(
+      <MediaPosterWall
+        mediaData={updatedData}
+        loadingMedia={false}
+        allLibraries={['Anime']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('img', { name: 'Server 1 Show' })).toHaveAttribute(
+      'src',
+      'https://example.com/s1-recovered.jpg'
+    );
+  });
+
+  it('treats whitespace-only poster_url as missing and attaches wheel listener after disconnected-to-connected transition', () => {
+    const disconnectedData: DashboardMediaResp = {
+      ...makeMediaResp(),
+      emby_connected: false,
+    };
+
+    const { container, rerender } = render(
+      <MediaPosterWall
+        mediaData={disconnectedData}
+        loadingMedia={false}
+        allLibraries={['Anime']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const connectedData = makeMediaResp();
+    connectedData.latest_items[0] = {
+      ...connectedData.latest_items[0],
+      name: 'Whitespace Poster',
+      poster_url: '   ',
+    };
+
+    rerender(
+      <MediaPosterWall
+        mediaData={connectedData}
+        loadingMedia={false}
+        allLibraries={['Anime']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('img', { name: 'Whitespace Poster' })).not.toBeInTheDocument();
+
+    const strip = container.querySelector<HTMLDivElement>('.sf-no-scrollbar');
+    expect(strip).not.toBeNull();
+    if (!strip) return;
+
+    Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 300 });
+    Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 1200 });
+    strip.scrollLeft = 0;
+
+    const wheelEv = new WheelEvent('wheel', { deltaY: 90, deltaX: 0, cancelable: true });
+    strip.dispatchEvent(wheelEv);
+    expect(wheelEv.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBe(90);
+  });
+
+  it('supports keyboard controls, exposes aria-controls and list semantics, and passes axe in expanded/disconnected/empty states', async () => {
+    const user = userEvent.setup();
+    const mediaData = makeMediaResp();
+    const { container, rerender } = render(
+      <MediaPosterWall
+        mediaData={mediaData}
+        loadingMedia={false}
+        allLibraries={['Anime', 'Music']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('region', { name: '媒体库海报墙' })).toBeInTheDocument();
+    const list = screen.getByRole('list', { name: '媒体库海报列表' });
+    expect(screen.getAllByRole('listitem')).toHaveLength(10);
+
+    const expandBtn = screen.getByRole('button', { name: '展开全部 (10)' });
+    expect(expandBtn).toHaveAttribute('aria-controls', list.id);
+
+    expandBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('button', { name: '收起为单行' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+
+    let results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    const musicBtn = screen.getByRole('button', { name: 'Music' });
+    musicBtn.focus();
+    await user.keyboard(' ');
+    expect(screen.getByText('该媒体库暂无入库项目')).toBeInTheDocument();
+
+    results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    rerender(
+      <MediaPosterWall
+        mediaData={{ ...mediaData, emby_connected: false }}
+        loadingMedia={false}
+        allLibraries={[]}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);

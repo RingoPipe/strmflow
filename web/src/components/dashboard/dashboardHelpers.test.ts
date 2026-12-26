@@ -370,5 +370,66 @@ describe('dashboardHelpers', () => {
         })
       )
     ).toBe('');
+
+    // Escapes regex metacharacters in episode_label safely
+    expect(
+      formatActivitySecondaryLabel(
+        baseRec({
+          media_title: 'Test',
+          episode_label: 'S01E01 [1080p] (x265+AAC)',
+          file_name: 'Test.S01E01.[1080p].(x265+AAC).SubGroup.mkv',
+          release_summary: null,
+        })
+      )
+    ).toBe('SubGroup');
+  });
+
+  it('handles non-finite/negative bytes and separates null-year vs dated poster wall entries', () => {
+    expect(formatDashboardBytes(-100)).toBe('');
+    expect(formatDashboardBytes(Number.NaN)).toBe('');
+    expect(formatDashboardBytes(Number.POSITIVE_INFINITY)).toBe('');
+
+    const media = makeMediaResp({
+      emby_summaries: [],
+      latest_items: [
+        {
+          server_id: 'emby-1',
+          server_name: 'Main Emby',
+          emby_server_uid: 'uid-1',
+          item_id: 'no-year',
+          name: 'Dune',
+          item_type: 'Movie',
+          year: null,
+          library_id: 'lib-1',
+          library_name: '电影',
+          date_created: '2026-05-01T10:00:00Z',
+          has_primary_image: true,
+        },
+        {
+          server_id: 'emby-2',
+          server_name: 'Backup Emby',
+          emby_server_uid: 'uid-2',
+          item_id: 'with-year',
+          name: 'Dune',
+          item_type: 'Movie',
+          year: 2021,
+          library_id: 'lib-1',
+          library_name: '电影',
+          date_created: '2026-05-01T09:00:00Z',
+          has_primary_image: true,
+        },
+      ],
+    });
+
+    expect(computeMediaMetrics(media)).toEqual({
+      totalSeries: 0,
+      totalEpisodes: 0,
+      totalMovies: 0,
+      allLibraries: [],
+    });
+    expect(filterVisibleWall(media, 'ALL').map((item) => item.item_id)).toEqual([
+      'no-year',
+      'with-year',
+    ]);
   });
 });
