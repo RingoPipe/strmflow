@@ -1,14 +1,24 @@
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Datelike, Local, Timelike};
 
+/// Maximum accepted byte length for a 5-field cron expression to bound parser work.
+pub const MAX_CRON_EXPR_LEN: usize = 512;
+
+/// Maximum comma-separated entries permitted in a single cron field.
+pub const MAX_CRON_FIELD_PARTS: usize = 64;
+
+fn parse_ascii_u32(raw: &str) -> Option<u32> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
 fn parse_cron_step(part: &str) -> Result<(&str, u32)> {
     let Some((l, r)) = part.split_once('/') else {
         return Ok((part, 1u32));
     };
-    let st: u32 = r
-        .trim()
-        .parse()
-        .map_err(|_| anyhow!("Cron 步长格式无效：'{}'", part))?;
+    let st = parse_ascii_u32(r.trim()).ok_or_else(|| anyhow!("Cron 步长格式无效：'{}'", part))?;
     if st == 0 {
         bail!("Cron 步长不能为 0：'{}'", part);
     }
@@ -39,14 +49,10 @@ fn parse_cron_range(
         return Ok((min_val, max_val));
     }
     if let Some((a_s, b_s)) = range_s.split_once('-') {
-        let raw_a: u32 = a_s
-            .trim()
-            .parse()
-            .map_err(|_| anyhow!("Cron 范围起始值无效：'{}'", part))?;
-        let raw_b: u32 = b_s
-            .trim()
-            .parse()
-            .map_err(|_| anyhow!("Cron 范围结束值无效：'{}'", part))?;
+        let raw_a = parse_ascii_u32(a_s.trim())
+            .ok_or_else(|| anyhow!("Cron 范围起始值无效：'{}'", part))?;
+        let raw_b = parse_ascii_u32(b_s.trim())
+            .ok_or_else(|| anyhow!("Cron 范围结束值无效：'{}'", part))?;
         let a = normalize_dow(raw_a, is_dow, false);
         let b = normalize_dow(raw_b, is_dow, true);
         if a < min_val || b > max_val || a > b {
@@ -59,9 +65,7 @@ fn parse_cron_range(
         }
         return Ok((a, b));
     }
-    let raw_v: u32 = range_s
-        .parse()
-        .map_err(|_| anyhow!("Cron 数值格式无效：'{}'", part))?;
+    let raw_v = parse_ascii_u32(range_s).ok_or_else(|| anyhow!("Cron 数值格式无效：'{}'", part))?;
     let v = normalize_dow(raw_v, is_dow, false);
     if v < min_val || v > max_val {
         bail!(
@@ -77,7 +81,16 @@ fn parse_cron_range(
 fn parse_cron_field_mask(expr: &str, min_val: u32, max_val: u32, is_dow: bool) -> Result<u64> {
     debug_assert!(max_val < u64::BITS);
     let mut mask = 0u64;
+    let mut part_count = 0usize;
     for raw_part in expr.split(',') {
+        part_count += 1;
+        if part_count > MAX_CRON_FIELD_PARTS {
+            bail!(
+                "Cron 字段项数超过上限（最多 {} 项）：'{}'",
+                MAX_CRON_FIELD_PARTS,
+                expr
+            );
+        }
         let part = raw_part.trim();
         if part.is_empty() {
             bail!("Cron 字段存在空项：'{}'", expr);
@@ -106,6 +119,9 @@ fn parse_cron_field(expr: &str, min_val: u32, max_val: u32, is_dow: bool) -> Res
 }
 
 fn parse_cron_fields(expr: &str) -> Result<[u64; 5]> {
+    if expr.len() > MAX_CRON_EXPR_LEN {
+        bail!("Cron 表达式长度超过上限（最多 {} 字节）", MAX_CRON_EXPR_LEN);
+    }
     let mut parts = expr.split_whitespace();
     let (Some(p0), Some(p1), Some(p2), Some(p3), Some(p4), None) = (
         parts.next(),
@@ -498,5 +514,43 @@ mod tests {
         let sec_last = Local.with_ymd_and_hms(2026, 6, 15, 3, 0, 59).unwrap();
         assert!(cron_matches_local("0 3 * * *", &sec_zero).unwrap());
         assert!(cron_matches_local("0 3 * * *", &sec_last).unwrap());
+    }
+
+    #[test]
+    fn test_cron_dos_bounds_and_strict_ascii_digits() {
+        // Leading '+' signs accepted by u32::from_str must be rejected.
+        for plus_expr in [
+            "+5 * * * *",
+            "*/+2 * * * *",
+            "+1-5 * * * *",
+            "1-+5 * * * *",
+            "1-5/+2 * * * *",
+        ] {
+            assert!(
+                validate_cron_expr(plus_expr).is_err(),
+                "expected leading '+' expression {plus_expr:?} to be rejected"
+            );
+        }
+
+        // All 60 minutes listed explicitly fits within both length and part bounds.
+        let all_minutes = (0..60).map(|m| m.to_string()).collect::<Vec<_>>().join(",");
+        let full_min_expr = format!("{all_minutes} * * * *");
+        assert!(full_min_expr.len() <= MAX_CRON_EXPR_LEN);
+        assert!(validate_cron_expr(&full_min_expr).is_ok());
+
+        // Exceeding MAX_CRON_FIELD_PARTS is rejected.
+        let too_many_parts = vec!["0"; MAX_CRON_FIELD_PARTS + 1].join(",");
+        let err = validate_cron_expr(&format!("{too_many_parts} * * * *"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("项数超过上限"), "unexpected error: {err}");
+
+        // Exceeding MAX_CRON_EXPR_LEN is rejected before splitting.
+        let padded = format!("{}0 3 * * *", " ".repeat(MAX_CRON_EXPR_LEN));
+        let len_err = validate_cron_expr(&padded).unwrap_err().to_string();
+        assert!(
+            len_err.contains("长度超过上限"),
+            "unexpected error: {len_err}"
+        );
     }
 }

@@ -1,7 +1,7 @@
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Waits until `rx` observes `true`. If all senders are dropped without sending `true`,
 /// this pends indefinitely so test harnesses that drop `_shutdown_tx` do not spuriously
@@ -19,7 +19,7 @@ pub struct JobControl {
     cancelled: AtomicBool,
     paused: AtomicBool,
     notify: tokio::sync::Notify,
-    timing: Mutex<(u64, Option<Instant>)>,
+    timing: Mutex<(Duration, Option<Instant>)>,
     children: Mutex<Vec<Weak<JobControl>>>,
 }
 
@@ -35,7 +35,7 @@ impl JobControl {
             cancelled: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             notify: tokio::sync::Notify::new(),
-            timing: Mutex::new((0, Some(Instant::now()))),
+            timing: Mutex::new((Duration::ZERO, Some(Instant::now()))),
             children: Mutex::new(Vec::new()),
         }
     }
@@ -43,16 +43,29 @@ impl JobControl {
     /// Registers a child `JobControl` so that cancelling `self` immediately cancels `child`.
     /// If `self` is already cancelled, `child` is cancelled immediately with no TOCTOU gap.
     pub fn link_child(&self, child: &Arc<JobControl>) {
+        if std::ptr::eq(self, Arc::as_ptr(child)) {
+            return;
+        }
         if self.is_cancelled() {
             child.cancel();
             return;
         }
-        {
+        let cancelled_while_locking = {
             let mut guard = self.children.lock();
-            guard.retain(|w| w.strong_count() > 0);
-            guard.push(Arc::downgrade(child));
-        }
-        if self.is_cancelled() {
+            if self.is_cancelled() {
+                // Leave pre-existing entries intact so an in-progress cancel() still drains
+                // and cancels them before returning.
+                true
+            } else {
+                guard.retain(|w| w.strong_count() > 0);
+                let weak = Arc::downgrade(child);
+                if !guard.iter().any(|w| w.ptr_eq(&weak)) {
+                    guard.push(weak);
+                }
+                false
+            }
+        };
+        if cancelled_while_locking {
             child.cancel();
         }
     }
@@ -66,41 +79,56 @@ impl JobControl {
     }
 
     pub fn pause(&self) {
+        if self.is_cancelled() {
+            return;
+        }
         self.paused.store(true, Ordering::SeqCst);
+        if self.is_cancelled() {
+            self.paused.store(false, Ordering::SeqCst);
+            self.notify.notify_waiters();
+            return;
+        }
         let mut t = self.timing.lock();
-        if let Some(since) = t.1.take() {
-            t.0 += since.elapsed().as_secs();
+        if self.paused.load(Ordering::SeqCst) {
+            if let Some(since) = t.1.take() {
+                t.0 = t.0.saturating_add(since.elapsed());
+            }
         }
     }
 
     pub fn resume(&self) {
         self.paused.store(false, Ordering::SeqCst);
-        let mut t = self.timing.lock();
-        if t.1.is_none() {
-            t.1 = Some(Instant::now());
+        if !self.is_cancelled() {
+            let mut t = self.timing.lock();
+            if !self.paused.load(Ordering::SeqCst) && !self.is_cancelled() && t.1.is_none() {
+                t.1 = Some(Instant::now());
+            }
         }
-        drop(t);
         self.notify.notify_waiters();
     }
 
-    pub fn cancel(&self) {
+    fn cancel_self_and_take_children(&self) -> Vec<Arc<JobControl>> {
         let was_cancelled = self.cancelled.swap(true, Ordering::SeqCst);
         self.paused.store(false, Ordering::SeqCst);
         self.notify.notify_waiters();
-        if !was_cancelled {
-            let children: Vec<Arc<JobControl>> = {
-                let mut guard = self.children.lock();
-                guard.drain(..).filter_map(|w| w.upgrade()).collect()
-            };
-            for child in children {
-                child.cancel();
-            }
+        if was_cancelled {
+            return Vec::new();
+        }
+        let mut guard = self.children.lock();
+        guard.drain(..).filter_map(|w| w.upgrade()).collect()
+    }
+
+    pub fn cancel(&self) {
+        let mut pending = self.cancel_self_and_take_children();
+        while let Some(child) = pending.pop() {
+            pending.extend(child.cancel_self_and_take_children());
         }
     }
 
     pub fn elapsed_seconds(&self) -> u64 {
         let t = self.timing.lock();
-        t.0 + t.1.map(|s| s.elapsed().as_secs()).unwrap_or(0)
+        let active = t.1.map(|s| s.elapsed()).unwrap_or_default();
+        t.0.saturating_add(active).as_secs()
     }
 
     /// Resolves as soon as this job is cancelled.
@@ -529,5 +557,106 @@ mod tests {
             timed_out,
             "wait_for_shutdown must remain pending when sender is dropped mid-await"
         );
+    }
+
+    #[test]
+    fn test_job_control_deep_chain_cancels_iteratively_without_stack_overflow() {
+        let root = Arc::new(JobControl::new());
+        let mut nodes = Vec::with_capacity(5_000);
+        let mut prev = Arc::clone(&root);
+        for _ in 0..5_000 {
+            let next = Arc::new(JobControl::new());
+            prev.link_child(&next);
+            nodes.push(Arc::clone(&next));
+            prev = next;
+        }
+
+        root.cancel();
+        assert!(root.is_cancelled());
+        assert!(nodes.last().unwrap().is_cancelled());
+        assert!(nodes.iter().all(|n| n.is_cancelled()));
+        assert!(root.children.lock().is_empty());
+    }
+
+    #[test]
+    fn test_job_control_self_link_dedup_and_terminal_cancel_state() {
+        let jc = Arc::new(JobControl::new());
+        let child = Arc::new(JobControl::new());
+
+        // Self-link is ignored and duplicate child links are deduplicated.
+        jc.link_child(&jc);
+        assert!(jc.children.lock().is_empty());
+        jc.link_child(&child);
+        jc.link_child(&child);
+        jc.link_child(&child);
+        assert_eq!(jc.children.lock().len(), 1);
+
+        // Once cancelled, pause() and resume() leave paused=false and cancelled=true.
+        jc.cancel();
+        assert!(jc.is_cancelled());
+        assert!(!jc.is_paused());
+        assert!(child.is_cancelled());
+        assert!(jc.children.lock().is_empty());
+
+        jc.pause();
+        assert!(jc.is_cancelled());
+        assert!(!jc.is_paused());
+
+        jc.resume();
+        assert!(jc.is_cancelled());
+        assert!(!jc.is_paused());
+    }
+
+    #[test]
+    fn test_job_control_link_child_race_with_cancel_preserves_existing_children() {
+        for _ in 0..16 {
+            let parent = Arc::new(JobControl::new());
+            let preexisting = Arc::new(JobControl::new());
+            let late_child = Arc::new(JobControl::new());
+            parent.link_child(&preexisting);
+
+            // Hold children.lock() so link_child passes the initial !is_cancelled() check
+            // and queues on the mutex before cancel() sets cancelled = true.
+            let guard = parent.children.lock();
+            let linker_ready = Arc::new(std::sync::Barrier::new(2));
+
+            let parent_for_link = Arc::clone(&parent);
+            let late_for_link = Arc::clone(&late_child);
+            let ready_for_link = Arc::clone(&linker_ready);
+            let linker = std::thread::spawn(move || {
+                ready_for_link.wait();
+                parent_for_link.link_child(&late_for_link);
+            });
+
+            linker_ready.wait();
+            std::thread::sleep(Duration::from_millis(1));
+
+            let parent_for_cancel = Arc::clone(&parent);
+            let canceller = std::thread::spawn(move || {
+                parent_for_cancel.cancel();
+            });
+
+            while !parent.is_cancelled() {
+                std::thread::yield_now();
+            }
+
+            drop(guard);
+            linker.join().expect("linker thread should not panic");
+            canceller.join().expect("canceller thread should not panic");
+
+            assert!(parent.is_cancelled());
+            assert!(
+                preexisting.is_cancelled(),
+                "pre-existing linked child must not lose cancellation during concurrent link_child"
+            );
+            assert!(
+                late_child.is_cancelled(),
+                "concurrently linked child must observe parent cancellation"
+            );
+            assert!(
+                parent.children.lock().is_empty(),
+                "cancel must still drain all registered weak children"
+            );
+        }
     }
 }
