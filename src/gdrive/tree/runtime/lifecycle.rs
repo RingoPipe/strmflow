@@ -11,6 +11,11 @@ use std::time::{Duration, Instant};
 impl ShardedPullRuntime {
     pub(in crate::gdrive::tree) fn abort_all_tasks(&self) {
         self.signal_done();
+        let abort_handles: Vec<tokio::task::AbortHandle> =
+            self.abort_handles.lock().drain(..).collect();
+        for ah in abort_handles {
+            ah.abort();
+        }
         let handles: Vec<tokio::task::JoinHandle<()>> = self.handles.lock().drain(..).collect();
         for jh in handles {
             jh.abort();
@@ -58,6 +63,7 @@ impl ShardedPullRuntime {
         for jh in leftovers {
             let _ = jh.await;
         }
+        self.abort_handles.lock().clear();
     }
 
     pub(in crate::gdrive) fn finalize_pull_result(
@@ -139,14 +145,28 @@ mod tests {
             let _tx = tx;
             futures::future::pending::<()>().await;
         });
-        rt.handles.lock().push(jh);
+        rt.register_worker_handle(jh);
+
+        let (sup_tx, mut sup_rx) = tokio::sync::oneshot::channel::<()>();
+        let sup_jh = tokio::spawn(async move {
+            let _tx = sup_tx;
+            futures::future::pending::<()>().await;
+        });
+        rt.register_abort_handle(sup_jh.abort_handle());
+
+        // Simulate drain_workers draining self.handles before awaiting them.
+        let _detached_batch: Vec<_> = rt.handles.lock().drain(..).collect();
+        drop(sup_jh);
 
         rt.abort_all_tasks();
 
         assert!(rt.is_stopping());
         assert!(rt.handles.lock().is_empty());
-        // Dropping the aborted task drops `tx`, closing the oneshot channel.
-        let closed = tokio::time::timeout(Duration::from_secs(1), &mut rx).await;
-        assert!(matches!(closed, Ok(Err(_))));
+        assert!(rt.abort_handles.lock().is_empty());
+        // Dropping the aborted tasks drops both oneshot senders, closing both channels.
+        let worker_closed = tokio::time::timeout(Duration::from_secs(1), &mut rx).await;
+        assert!(matches!(worker_closed, Ok(Err(_))));
+        let sup_closed = tokio::time::timeout(Duration::from_secs(1), &mut sup_rx).await;
+        assert!(matches!(sup_closed, Ok(Err(_))));
     }
 }

@@ -19,7 +19,7 @@ impl ShardedPullRuntime {
         let jh = tokio::spawn(async move {
             rt.run_worker_loop(worker_idx).await;
         });
-        self.handles.lock().push(jh);
+        self.register_worker_handle(jh);
     }
 
     async fn run_worker_loop(self: Arc<Self>, worker_idx: usize) {

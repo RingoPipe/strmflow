@@ -13,7 +13,7 @@ impl ShardedPullRuntime {
         effective_initial: usize,
     ) -> tokio::task::JoinHandle<()> {
         let rt = self.clone();
-        tokio::spawn(async move {
+        let jh = tokio::spawn(async move {
             let mut spawned_max = effective_initial;
             let mut prev_nodes = rt.nodes_counter.load(Ordering::Relaxed);
             let mut prev_pages = rt.pages_counter.load(Ordering::Relaxed);
@@ -74,7 +74,9 @@ impl ShardedPullRuntime {
                     break;
                 }
             }
-        })
+        });
+        self.register_abort_handle(jh.abort_handle());
+        jh
     }
 
     fn apply_ramp_decision(
