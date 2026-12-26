@@ -1648,3 +1648,149 @@ fn test_plan_rclone_refreshes_preserves_whitespace_folder_segments() {
         ]
     );
 }
+
+#[tokio::test]
+async fn test_rclone_and_alist_empty_disabled_and_partial_failure_fanout() {
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let rclone_hits = Arc::new(AtomicUsize::new(0));
+    let alist_ok_hits = Arc::new(AtomicUsize::new(0));
+    let alist_fail_hits = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/vfs/refresh",
+            post({
+                let h = Arc::clone(&rclone_hits);
+                move || {
+                    let h = Arc::clone(&h);
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }
+            }),
+        )
+        .route(
+            "/ok/api/fs/list",
+            post({
+                let h = Arc::clone(&alist_ok_hits);
+                move || {
+                    let h = Arc::clone(&h);
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }
+            }),
+        )
+        .route(
+            "/fail/api/fs/list",
+            post({
+                let h = Arc::clone(&alist_fail_hits);
+                move || {
+                    let h = Arc::clone(&h);
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::FORBIDDEN
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = super::AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    let active_rc = RcloneTarget {
+        id: "rc-active".into(),
+        name: "RC-Active".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 15,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    let disabled_rc = RcloneTarget {
+        id: "rc-disabled".into(),
+        name: "RC-Disabled".into(),
+        enabled: false,
+        ..active_rc.clone()
+    };
+    let hint = vec![RcloneRefreshHint {
+        path: "/Movies/Demo/ep1.mkv".into(),
+        is_dir: false,
+        is_deleted: false,
+    }];
+
+    // Empty hints and disabled Rclone targets must produce no network traffic
+    assert!(dispatcher
+        .notify_rclone(&[], std::slice::from_ref(&active_rc), &[], true)
+        .await
+        .is_empty());
+    assert!(dispatcher
+        .notify_rclone(&[], &[disabled_rc], &hint, true)
+        .await
+        .is_empty());
+    assert_eq!(rclone_hits.load(Ordering::SeqCst), 0);
+
+    let ok_alist = AlistTarget {
+        id: "al-ok".into(),
+        name: "AL-OK".into(),
+        enabled: true,
+        host: format!("http://{}/ok", addr),
+        token: "tok".into(),
+        timeout_seconds: 15,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    let fail_alist = AlistTarget {
+        id: "al-fail".into(),
+        name: "AL-Fail".into(),
+        enabled: true,
+        host: format!("http://{}/fail", addr),
+        token: "tok".into(),
+        timeout_seconds: 15,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    let disabled_alist = AlistTarget {
+        id: "al-disabled".into(),
+        name: "AL-Disabled".into(),
+        enabled: false,
+        ..ok_alist.clone()
+    };
+    let paths = vec![("/Movies/Demo/ep1.mkv".to_string(), false)];
+
+    // Empty paths and disabled Alist targets must produce no network traffic
+    assert!(dispatcher
+        .notify_alist(std::slice::from_ref(&ok_alist), &[])
+        .await
+        .is_empty());
+    assert!(dispatcher
+        .notify_alist(&[disabled_alist], &paths)
+        .await
+        .is_empty());
+    assert_eq!(alist_ok_hits.load(Ordering::SeqCst), 0);
+
+    // Partial failure fan-out isolates the failing Alist target and preserves target order
+    let logs = dispatcher
+        .notify_alist(&[fail_alist, ok_alist], &paths)
+        .await;
+    assert_eq!(logs.len(), 2);
+    assert!(logs[0].contains("AL-Fail") && logs[0].contains("403"));
+    assert!(logs[1].contains("AL-OK"));
+    assert_eq!(alist_fail_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(alist_ok_hits.load(Ordering::SeqCst), 1);
+}

@@ -754,3 +754,115 @@ async fn test_manual_force_refresh_preserves_partial_logs_and_errors_when_all_fa
     ok_handle.abort();
     fail_handle.abort();
 }
+
+#[tokio::test]
+async fn test_emby_refresh_disabled_flag_filtering_and_empty_events() {
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/emby/Library/Media/Updated",
+        post({
+            let h = Arc::clone(&hits);
+            move || {
+                let h = Arc::clone(&h);
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::NO_CONTENT
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = super::AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let base_srv = EmbyServerConfig {
+        id: "emby-filter".into(),
+        name: "FilterEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        time_delay: 0,
+        path_mappings: vec![],
+    };
+
+    let strm_event = vec![DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Movies/A/a.mkv".into(),
+        local_path: "/strm/Movies/A/a.strm".into(),
+        file_size: 100,
+    }];
+    let wash_event = vec![DownstreamChangeEvent {
+        action: "wash_upgrade".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Movies/B/b.mkv".into(),
+        local_path: "/strm/Movies/B/b.strm".into(),
+        file_size: 200,
+    }];
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    // Empty events slice must be a no-op
+    let empty_logs = dispatcher
+        .notify_emby_changes(std::slice::from_ref(&base_srv), &[], &[])
+        .await;
+    assert!(empty_logs.is_empty());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // Disabled server is skipped for notify_emby_changes and rejected for manual_force_refresh_emby
+    let disabled_srv = EmbyServerConfig {
+        enabled: false,
+        ..base_srv.clone()
+    };
+    let disabled_logs = dispatcher
+        .notify_emby_changes(std::slice::from_ref(&disabled_srv), &strm_event, &[])
+        .await;
+    assert!(disabled_logs.is_empty());
+    assert!(dispatcher
+        .manual_force_refresh_emby(
+            std::slice::from_ref(&disabled_srv),
+            None,
+            "/strm/Movies/A",
+            false,
+            false,
+        )
+        .await
+        .is_err());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // refresh_on_strm=false suppresses regular strm create events
+    let no_strm_srv = EmbyServerConfig {
+        refresh_on_strm: false,
+        ..base_srv.clone()
+    };
+    let no_strm_logs = dispatcher
+        .notify_emby_changes(std::slice::from_ref(&no_strm_srv), &strm_event, &[])
+        .await;
+    assert!(no_strm_logs.is_empty());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // refresh_on_wash=false suppresses wash_upgrade events
+    let no_wash_srv = EmbyServerConfig {
+        refresh_on_wash: false,
+        ..base_srv
+    };
+    let no_wash_logs = dispatcher
+        .notify_emby_changes(std::slice::from_ref(&no_wash_srv), &wash_event, &[])
+        .await;
+    assert!(no_wash_logs.is_empty());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}

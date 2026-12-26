@@ -30,6 +30,24 @@ impl CircuitBreakerRegistry {
         self.entries.lock().len()
     }
 
+    #[cfg(test)]
+    pub(in crate::integrations) fn expire_open_for_test(
+        &self,
+        target: IntegrationTarget,
+        host: &str,
+    ) {
+        let key = CircuitKey {
+            target,
+            host: host.to_string(),
+        };
+        let mut guard = self.entries.lock();
+        if let Some(entry) = guard.get_mut(&key) {
+            if let CircuitState::Open { cooldown, .. } = &mut entry.state {
+                *cooldown = Duration::ZERO;
+            }
+        }
+    }
+
     fn evict_oldest_if_full(guard: &mut HashMap<CircuitKey, CircuitEntry>) {
         while guard.len() >= CIRCUIT_BREAKER_MAX_ENTRIES {
             let Some(oldest_key) = guard

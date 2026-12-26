@@ -1,4 +1,5 @@
 use super::super::*;
+use super::AbortOnDrop;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +15,7 @@ async fn test_ssrf_loopback_and_metadata_blocked_before_connecting() {
     let hits = Arc::new(AtomicUsize::new(0));
     let hits_clone = hits.clone();
 
-    let server = tokio::spawn(async move {
+    let _server = AbortOnDrop(tokio::spawn(async move {
         loop {
             if let Ok((mut sock, _)) = listener.accept().await {
                 hits_clone.fetch_add(1, Ordering::SeqCst);
@@ -23,7 +24,7 @@ async fn test_ssrf_loopback_and_metadata_blocked_before_connecting() {
                     .await;
             }
         }
-    });
+    }));
 
     let strict_dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
     let default_dispatcher = IntegrationDispatcher::new().unwrap();
@@ -179,7 +180,6 @@ async fn test_ssrf_loopback_and_metadata_blocked_before_connecting() {
         0,
         "local listener must receive zero connections when SSRF URLs are rejected"
     );
-    server.abort();
 }
 
 #[tokio::test]
@@ -189,12 +189,12 @@ async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disa
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    // 1. Safe destination server (e.g. reverse-proxied media server)
+    // Safe destination server (e.g. reverse-proxied media server)
     let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ok_addr = ok_listener.local_addr().unwrap();
     let ok_hits = Arc::new(AtomicUsize::new(0));
     let ok_hits_clone = ok_hits.clone();
-    let ok_server = tokio::spawn(async move {
+    let _ok_server = AbortOnDrop(tokio::spawn(async move {
         loop {
             if let Ok((mut sock, _)) = ok_listener.accept().await {
                 ok_hits_clone.fetch_add(1, Ordering::SeqCst);
@@ -205,14 +205,14 @@ async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disa
                     .await;
             }
         }
-    });
+    }));
 
-    // 2. Redirector server handling /safe (308 -> ok_server), /ssrf (302 -> metadata), /loop (302 -> /loop)
+    // Redirector server handling /safe (308 -> ok_server), /ssrf (302 -> metadata), /loop (302 -> /loop)
     let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let redirect_addr = redirect_listener.local_addr().unwrap();
     let safe_location = format!("http://127.0.0.1:{}/final", ok_addr.port());
     let loop_location = format!("http://127.0.0.1:{}/loop", redirect_addr.port());
-    let redirect_server = tokio::spawn(async move {
+    let _redirect_server = AbortOnDrop(tokio::spawn(async move {
         loop {
             if let Ok((mut sock, _)) = redirect_listener.accept().await {
                 let mut buf = [0u8; 1024];
@@ -235,7 +235,7 @@ async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disa
                 let _ = sock.write_all(resp.as_bytes()).await;
             }
         }
-    });
+    }));
 
     // Default self-hosted dispatcher follows safe 308 redirect to local server
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -296,9 +296,6 @@ async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disa
         "unexpected loop redirect error: {}",
         loop_err
     );
-
-    redirect_server.abort();
-    ok_server.abort();
 }
 
 #[tokio::test]
@@ -308,7 +305,7 @@ async fn test_upstream_error_bodies_are_not_reflected_to_callers() {
 
     let err_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let err_addr = err_listener.local_addr().unwrap();
-    let err_server = tokio::spawn(async move {
+    let _err_server = AbortOnDrop(tokio::spawn(async move {
         loop {
             if let Ok((mut sock, _)) = err_listener.accept().await {
                 let mut buf = [0u8; 2048];
@@ -339,7 +336,7 @@ async fn test_upstream_error_bodies_are_not_reflected_to_callers() {
                 let _ = sock.write_all(resp.as_bytes()).await;
             }
         }
-    });
+    }));
 
     // Default self-hosted dispatcher connects to 127.0.0.1 out of the box
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -423,8 +420,6 @@ async fn test_upstream_error_bodies_are_not_reflected_to_callers() {
         .to_string();
     assert!(custom_err.contains("500"));
     assert!(!custom_err.contains("SENSITIVE_UPSTREAM_INTERNAL_BODY_9999"));
-
-    err_server.abort();
 }
 
 #[tokio::test]
@@ -658,13 +653,6 @@ async fn test_cross_origin_redirect_strips_sensitive_headers() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
     async fn read_http_headers(sock: &mut TcpStream) -> String {
         let mut raw = Vec::new();
         let mut chunk = [0u8; 1024];
@@ -741,5 +729,256 @@ async fn test_cross_origin_redirect_strips_sensitive_headers() {
         !lower_dest_req.contains("cookie:") && !raw_dest_req.contains("SECRET_REDIRECT_COOKIE"),
         "Cookie header leaked across cross-origin redirect:\n{}",
         raw_dest_req
+    );
+}
+
+#[tokio::test]
+async fn test_ssrf_disallowed_schemes_private_ipv6_and_allowlist_metadata_override() {
+    use axum::{http::StatusCode, routing::get, Router};
+
+    let app = Router::new().route("/ok", get(|| async { (StatusCode::OK, "allowed") }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let strict_dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
+    for bad_url in [
+        "",
+        "   ",
+        "file:///etc/passwd",
+        "ftp://example.com/file.mkv",
+        "gopher://127.0.0.1:6379/_INFO",
+        "javascript:alert(1)",
+        "http://127.0.0.1/ok\r\nX-Injected: 1",
+        "http://0.0.0.0:8080/health",
+        "http://10.0.0.1/internal",
+        "http://172.16.0.1/internal",
+        "http://192.168.1.1/internal",
+        "http://100.64.0.1/cgnat",
+        "http://[::1]:8080/loopback6",
+        "http://[::ffff:127.0.0.1]:8080/mapped-loopback",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+    ] {
+        let err = strict_dispatcher
+            .send_workflow_http_request("GET", bad_url, &[], None)
+            .await
+            .expect_err("disallowed scheme, malformed URL, or private IP must be blocked");
+        let chain = format!("{:#}", err);
+        assert!(
+            chain.contains("出站")
+                || chain.contains("URL")
+                || chain.contains("协议")
+                || chain.contains("禁止"),
+            "unexpected outbound rejection error for {:?}: {}",
+            bad_url,
+            chain
+        );
+    }
+
+    // Explicitly allowlisting 127.0.0.1 permits loopback under strict mode,
+    // while cloud metadata remains unconditionally blocked even if listed.
+    let allowlisted_dispatcher = IntegrationDispatcher::new_with_policy(
+        true,
+        &[
+            "127.0.0.1".to_string(),
+            "169.254.169.254".to_string(),
+            "metadata.google.internal".to_string(),
+        ],
+    )
+    .unwrap();
+    let (status, body) = allowlisted_dispatcher
+        .send_workflow_http_request("GET", &format!("http://{}/ok", addr), &[], None)
+        .await
+        .expect("explicitly allowlisted loopback host should be permitted");
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(body, "allowed");
+
+    for metadata_url in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+    ] {
+        let err = allowlisted_dispatcher
+            .send_workflow_http_request("GET", metadata_url, &[], None)
+            .await
+            .expect_err("cloud metadata must remain blocked even when allowlisted");
+        let chain = format!("{:#}", err);
+        assert!(
+            chain.contains("禁止") || chain.contains("出站") || chain.contains("元数据"),
+            "unexpected metadata block error for {:?}: {}",
+            metadata_url,
+            chain
+        );
+    }
+
+    // Removing the allowlist entry via update_outbound_policy blocks loopback immediately.
+    allowlisted_dispatcher.update_outbound_policy(true, &[]);
+    assert!(
+        allowlisted_dispatcher
+            .send_workflow_http_request("GET", &format!("http://{}/ok", addr), &[], None)
+            .await
+            .is_err(),
+        "loopback must be blocked after removing it from dynamic allowlist"
+    );
+}
+
+#[tokio::test]
+async fn test_redirect_scheme_block_hop_boundary_and_same_origin_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn read_request(sock: &mut TcpStream) -> String {
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !raw.windows(4).any(|w| w == b"\r\n\r\n") && raw.len() < 16 * 1024 {
+            match sock.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured_same_origin = Arc::new(parking_lot::Mutex::new(String::new()));
+    let captured_clone = Arc::clone(&captured_same_origin);
+
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let req = read_request(&mut sock).await;
+            let first_line = req.lines().next().unwrap_or_default();
+            let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+            let resp = if path == "/to-file" {
+                "HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\nContent-Length: 0\r\n\r\n"
+                    .to_string()
+            } else if path == "/same-start" {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{}/same-final\r\nContent-Length: 0\r\n\r\n",
+                    addr.port()
+                )
+            } else if path == "/same-final" {
+                *captured_clone.lock() = req;
+                "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nSAME_OK".to_string()
+            } else if let Some(rest) = path.strip_prefix("/hop/") {
+                let n: usize = rest.parse().unwrap_or(0);
+                if n == 0 {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nHOP_OK".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{}/hop/{}\r\nContent-Length: 0\r\n\r\n",
+                        addr.port(),
+                        n - 1
+                    )
+                }
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()
+            };
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+
+    // Redirect to disallowed file:// scheme must NOT be followed.
+    let (file_status, file_body) = dispatcher
+        .send_workflow_http_request("GET", &format!("{}/to-file", base), &[], None)
+        .await
+        .expect("non-http redirect must stop at 302 without following");
+    assert_eq!(file_status, reqwest::StatusCode::FOUND);
+    assert!(
+        file_body.is_empty(),
+        "file:// redirect must not read local files, got: {}",
+        file_body
+    );
+
+    // Exact MAX_REDIRECT_HOPS (5) boundary: 4 redirects succeed, 5th redirect fails.
+    let (status_4, body_4) = dispatcher
+        .send_workflow_http_request("GET", &format!("{}/hop/4", base), &[], None)
+        .await
+        .expect("4 redirect hops should be within MAX_REDIRECT_HOPS");
+    assert_eq!(status_4, reqwest::StatusCode::OK);
+    assert_eq!(body_4, "HOP_OK");
+
+    let hop5_err = dispatcher
+        .send_workflow_http_request("GET", &format!("{}/hop/5", base), &[], None)
+        .await
+        .expect_err("5th redirect hop must exceed MAX_REDIRECT_HOPS");
+    let hop5_chain = format!("{:#}", hop5_err);
+    assert!(
+        hop5_chain.contains("重定向次数超过上限") || hop5_chain.contains("redirect"),
+        "unexpected 5-hop redirect error: {}",
+        hop5_chain
+    );
+
+    // Same-origin redirect preserves Authorization and Cookie headers.
+    let (same_status, same_body) = dispatcher
+        .send_workflow_http_request(
+            "GET",
+            &format!("{}/same-start", base),
+            &[
+                ("Authorization", "Bearer SAME_ORIGIN_TOKEN"),
+                ("Cookie", "sid=SAME_ORIGIN_COOKIE"),
+            ],
+            None,
+        )
+        .await
+        .expect("same-origin redirect should succeed");
+    assert_eq!(same_status, reqwest::StatusCode::OK);
+    assert_eq!(same_body, "SAME_OK");
+    let raw_same = captured_same_origin.lock().clone();
+    assert!(
+        raw_same.contains("SAME_ORIGIN_TOKEN") && raw_same.contains("SAME_ORIGIN_COOKIE"),
+        "same-origin redirect should preserve sensitive headers, got:\n{}",
+        raw_same
+    );
+}
+
+#[tokio::test]
+async fn test_custom_headers_blank_keys_and_host_header_cannot_bypass_policy() {
+    let strict_dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
+
+    // Passing a public Host header must never bypass outbound URL validation for a private IP.
+    let err = strict_dispatcher
+        .send_workflow_http_request(
+            "GET",
+            "http://127.0.0.1:8080/internal",
+            &[("Host", "public.example.com")],
+            None,
+        )
+        .await
+        .expect_err("Host header override must not bypass outbound IP policy");
+    let chain = format!("{:#}", err);
+    assert!(
+        chain.contains("出站") || chain.contains("禁止"),
+        "expected outbound policy rejection, got: {}",
+        chain
+    );
+
+    // CRLF in custom header value fails request construction cleanly without panicking.
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let mut bad_headers = HashMap::new();
+    bad_headers.insert("X-Test".into(), "ok\r\nX-Injected: evil".into());
+    let custom = CustomMessageNotifyConfig {
+        enabled: true,
+        name: "bad-hdr".into(),
+        url: "http://127.0.0.1:9/notify".into(),
+        method: "POST".into(),
+        body_template: r#"{"t":"{{title}}"}"#.into(),
+        headers: bad_headers,
+        ..CustomMessageNotifyConfig::default()
+    };
+    assert!(
+        dispatcher
+            .send_custom_notify(&custom, "title", "body")
+            .await
+            .is_err(),
+        "CRLF header value must fail request cleanly"
     );
 }
