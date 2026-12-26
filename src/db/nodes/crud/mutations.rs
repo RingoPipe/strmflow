@@ -71,6 +71,9 @@ impl BlockingWriteDb {
     }
 
     pub fn delete_node_subtree(&self, folder_id: &str) -> Result<usize> {
+        if folder_id.is_empty() {
+            return Ok(0);
+        }
         let conn = self.lock_writer();
         let mut stmt = conn.prepare_cached(
             "WITH RECURSIVE sub(id, is_dir) AS (
@@ -88,7 +91,7 @@ impl BlockingWriteDb {
         let rows = stmt.query_map(params![folder_id], |r| r.get::<_, i64>(0))?;
         for is_dir in rows {
             if is_dir? == 0 {
-                file_count += 1;
+                file_count = file_count.saturating_add(1);
             }
         }
         Ok(file_count)

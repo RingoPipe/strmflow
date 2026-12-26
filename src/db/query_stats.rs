@@ -38,53 +38,53 @@ pub(super) struct QueryStatsInner {
 impl Database {
     pub fn reset_query_stats(&self) {
         let stats = &self.inner.query_stats;
-        stats.get_drive_calls.store(0, Ordering::Relaxed);
-        stats.list_drives_calls.store(0, Ordering::Relaxed);
-        stats.get_pool_calls.store(0, Ordering::Relaxed);
-        stats.get_account_calls.store(0, Ordering::Relaxed);
-        stats.get_accounts_by_ids_calls.store(0, Ordering::Relaxed);
-        stats.get_node_calls.store(0, Ordering::Relaxed);
+        stats.get_drive_calls.store(0, Ordering::Release);
+        stats.list_drives_calls.store(0, Ordering::Release);
+        stats.get_pool_calls.store(0, Ordering::Release);
+        stats.get_account_calls.store(0, Ordering::Release);
+        stats.get_accounts_by_ids_calls.store(0, Ordering::Release);
+        stats.get_node_calls.store(0, Ordering::Release);
         stats
             .get_nodes_with_paths_batch_calls
-            .store(0, Ordering::Relaxed);
+            .store(0, Ordering::Release);
         stats
             .list_direct_children_alive_calls
-            .store(0, Ordering::Relaxed);
+            .store(0, Ordering::Release);
         stats
             .list_active_descendants_for_dirs_calls
-            .store(0, Ordering::Relaxed);
-        stats.upsert_node_calls.store(0, Ordering::Relaxed);
-        stats.upsert_nodes_batch_calls.store(0, Ordering::Relaxed);
+            .store(0, Ordering::Release);
+        stats.upsert_node_calls.store(0, Ordering::Release);
+        stats.upsert_nodes_batch_calls.store(0, Ordering::Release);
         stats
             .commit_cloud_transfer_batch_calls
-            .store(0, Ordering::Relaxed);
-        stats.blocking_write_calls.store(0, Ordering::Relaxed);
+            .store(0, Ordering::Release);
+        stats.blocking_write_calls.store(0, Ordering::Release);
     }
 
     pub fn query_stats(&self) -> DatabaseQueryStats {
         let stats = &self.inner.query_stats;
         DatabaseQueryStats {
-            get_drive_calls: stats.get_drive_calls.load(Ordering::Relaxed),
-            list_drives_calls: stats.list_drives_calls.load(Ordering::Relaxed),
-            get_pool_calls: stats.get_pool_calls.load(Ordering::Relaxed),
-            get_account_calls: stats.get_account_calls.load(Ordering::Relaxed),
-            get_accounts_by_ids_calls: stats.get_accounts_by_ids_calls.load(Ordering::Relaxed),
-            get_node_calls: stats.get_node_calls.load(Ordering::Relaxed),
+            get_drive_calls: stats.get_drive_calls.load(Ordering::Acquire),
+            list_drives_calls: stats.list_drives_calls.load(Ordering::Acquire),
+            get_pool_calls: stats.get_pool_calls.load(Ordering::Acquire),
+            get_account_calls: stats.get_account_calls.load(Ordering::Acquire),
+            get_accounts_by_ids_calls: stats.get_accounts_by_ids_calls.load(Ordering::Acquire),
+            get_node_calls: stats.get_node_calls.load(Ordering::Acquire),
             get_nodes_with_paths_batch_calls: stats
                 .get_nodes_with_paths_batch_calls
-                .load(Ordering::Relaxed),
+                .load(Ordering::Acquire),
             list_direct_children_alive_calls: stats
                 .list_direct_children_alive_calls
-                .load(Ordering::Relaxed),
+                .load(Ordering::Acquire),
             list_active_descendants_for_dirs_calls: stats
                 .list_active_descendants_for_dirs_calls
-                .load(Ordering::Relaxed),
-            upsert_node_calls: stats.upsert_node_calls.load(Ordering::Relaxed),
-            upsert_nodes_batch_calls: stats.upsert_nodes_batch_calls.load(Ordering::Relaxed),
+                .load(Ordering::Acquire),
+            upsert_node_calls: stats.upsert_node_calls.load(Ordering::Acquire),
+            upsert_nodes_batch_calls: stats.upsert_nodes_batch_calls.load(Ordering::Acquire),
             commit_cloud_transfer_batch_calls: stats
                 .commit_cloud_transfer_batch_calls
-                .load(Ordering::Relaxed),
-            blocking_write_calls: stats.blocking_write_calls.load(Ordering::Relaxed),
+                .load(Ordering::Acquire),
+            blocking_write_calls: stats.blocking_write_calls.load(Ordering::Acquire),
         }
     }
 }

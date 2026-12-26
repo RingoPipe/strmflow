@@ -179,3 +179,32 @@ fn test_commit_incremental_batch_rolls_back_all_tables_atomically_on_error() {
         3
     );
 }
+
+#[test]
+fn test_delete_node_subtree_and_incremental_batch_skip_empty_and_duplicate_ids() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("crud_dedup.db"))
+        .unwrap()
+        .blocking();
+    let drive = sample_drive("drv_dedup", "tok_1");
+    db.upsert_drive(&drive).unwrap();
+    db.upsert_node(&sample_node("f1", "drv_dedup", "drv_dedup", "one.mkv"))
+        .unwrap();
+    db.upsert_node(&sample_node("f2", "drv_dedup", "drv_dedup", "two.mkv"))
+        .unwrap();
+
+    assert_eq!(db.delete_node_subtree("").unwrap(), 0);
+    assert!(db.get_node("f1").unwrap().is_some());
+
+    db.commit_incremental_batch(
+        "drv_dedup",
+        &[],
+        &[String::new(), "missing_dir".into(), "missing_dir".into()],
+        &[String::new(), "f1".into(), "f1".into()],
+        Some("tok_2"),
+        &IncrementalCommitSideEffects::default(),
+    )
+    .unwrap();
+    assert!(db.get_node("f1").unwrap().is_none());
+    assert!(db.get_node("f2").unwrap().is_some());
+}

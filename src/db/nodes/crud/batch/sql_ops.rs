@@ -53,6 +53,9 @@ pub(super) fn update_node_parents_on_tx(
     }
     let mut stmt = tx.prepare_cached("UPDATE gd_nodes SET parent_id = ?2 WHERE id = ?1")?;
     for (file_id, new_parent_id) in parent_updates {
+        if file_id.is_empty() {
+            continue;
+        }
         stmt.execute(params![file_id, new_parent_id])?;
     }
     Ok(())
@@ -65,8 +68,12 @@ pub(super) fn delete_node_subtrees_on_tx(
     if deleted_dir_ids.is_empty() {
         return Ok(());
     }
+    let mut seen = HashSet::with_capacity(deleted_dir_ids.len());
     let mut del_dir_stmt = tx.prepare_cached(DELETE_NODE_SUBTREE_SQL)?;
     for folder_id in deleted_dir_ids {
+        if folder_id.is_empty() || !seen.insert(folder_id.as_str()) {
+            continue;
+        }
         del_dir_stmt.execute(params![folder_id])?;
     }
     Ok(())
@@ -79,8 +86,12 @@ pub(super) fn delete_nodes_by_ids_on_tx(
     if deleted_file_ids.is_empty() {
         return Ok(());
     }
+    let mut seen = HashSet::with_capacity(deleted_file_ids.len());
     let mut del_stmt = tx.prepare_cached("DELETE FROM gd_nodes WHERE id = ?1")?;
     for fid in deleted_file_ids {
+        if fid.is_empty() || !seen.insert(fid.as_str()) {
+            continue;
+        }
         del_stmt.execute(params![fid])?;
     }
     Ok(())

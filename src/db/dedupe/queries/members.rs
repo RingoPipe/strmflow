@@ -2,7 +2,7 @@ use super::super::types::DuplicateMemberRow;
 use crate::db::SQLITE_IN_CHUNK_SIZE;
 use anyhow::Result;
 use rusqlite::{Connection, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 fn build_in_placeholders(count: usize) -> String {
@@ -51,8 +51,18 @@ pub(in super::super) fn load_duplicate_members_by_ids(
     if duplicate_ids.is_empty() {
         return Ok(HashMap::new());
     }
+    let mut unique_ids: Vec<&str> = Vec::with_capacity(duplicate_ids.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(duplicate_ids.len());
+    for id in duplicate_ids {
+        if !id.is_empty() && seen.insert(id.as_str()) {
+            unique_ids.push(id.as_str());
+        }
+    }
+    if unique_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
     let mut grouped: HashMap<(String, String, bool), Vec<DuplicateMemberRow>> = HashMap::new();
-    for chunk in duplicate_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+    for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
         let placeholders = build_in_placeholders(chunk.len());
         let sql = format!(
             "SELECT id, parent_id, name, mime_type, is_dir,
@@ -62,7 +72,7 @@ pub(in super::super) fn load_duplicate_members_by_ids(
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(
-            rusqlite::params_from_iter(chunk.iter()),
+            rusqlite::params_from_iter(chunk.iter().copied()),
             map_duplicate_member_row,
         )?;
         for row in rows {
@@ -124,8 +134,16 @@ mod tests {
 
         let mut query_ids: Vec<String> = (0..total_nodes).map(|i| format!("dup_{i}")).collect();
         query_ids.push("nonexistent_id".to_string());
+        query_ids.push(String::new());
+        // Repeat IDs from the first chunk after the chunk boundary to verify deduplication.
+        query_ids.push("dup_0".to_string());
+        query_ids.push("dup_1".to_string());
 
         let conn = db.lock_writer_raw();
+        let blank_only =
+            load_duplicate_members_by_ids(&conn, &[String::new(), String::new()]).expect("blanks");
+        assert!(blank_only.is_empty());
+
         let grouped = load_duplicate_members_by_ids(&conn, &query_ids).expect("load chunks");
         assert_eq!(grouped.len(), 1);
         let members = grouped

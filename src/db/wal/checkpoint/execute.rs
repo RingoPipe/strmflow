@@ -77,7 +77,18 @@ pub(super) fn run_cancellable_wal_checkpoint(
         true
     }))?;
     let _restore_busy_timeout = RestoreBusyTimeoutGuard(&conn);
-    let (busy, log_frames, checkpointed_frames) = run_pragma_wal_checkpoint_truncate(&conn)?;
+    let (busy, log_frames, checkpointed_frames) = match run_pragma_wal_checkpoint_truncate(&conn) {
+        Ok(res) => res,
+        Err(err) => {
+            if cancelled.load(Ordering::Acquire) {
+                anyhow::bail!("SQLite WAL checkpoint cancelled: {err}");
+            }
+            if busy_timed_out.load(Ordering::Acquire) {
+                anyhow::bail!("SQLite WAL checkpoint timed out after {timeout:?}: {err}");
+            }
+            return Err(err);
+        }
+    };
     if should_report_checkpoint_timeout(
         busy,
         busy_timed_out.load(Ordering::Acquire),
@@ -94,8 +105,16 @@ impl Database {
     }
 
     pub async fn checkpoint_wal_with_timeout(&self, timeout: Duration) -> Result<(i64, i64, i64)> {
+        if self.inner.writer_sem.is_closed() {
+            anyhow::bail!("SQLite writer semaphore closed");
+        }
         let effective_timeout = clamp_checkpoint_timeout(timeout);
-        let deadline = tokio::time::Instant::now() + effective_timeout;
+        if effective_timeout.is_zero() {
+            anyhow::bail!("SQLite WAL checkpoint timed out after {timeout:?}");
+        }
+        let deadline = tokio::time::Instant::now()
+            .checked_add(effective_timeout)
+            .ok_or_else(|| anyhow::anyhow!("SQLite WAL checkpoint deadline overflow"))?;
         let wait_start = Instant::now();
         let permit = match tokio::time::timeout(
             effective_timeout,
