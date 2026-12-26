@@ -461,3 +461,95 @@ async fn sync_md5_and_truth_table_local_only_and_reconcile_edge_cases() {
         AliveMetaDecision::OverwriteLocalFromCloud
     );
 }
+
+#[test]
+fn nfo_parse_str_prevents_double_unescape_and_bounds_size_and_genres() {
+    // Double-escaped entity `&amp;lt;` must decode to literal `&lt;`, not `<`.
+    let xml = "<movie><title>A &amp;lt;script&amp;gt; &amp;amp; B</title></movie>";
+    let parsed = parse_nfo_str(xml);
+    assert_eq!(parsed.title, "A &lt;script&gt; &amp; B");
+
+    // Direct parse_nfo_str enforces the 256 KiB cap on a valid UTF-8 boundary (including multi-byte chars).
+    let mut huge = String::from("<movie><title>WithinCap</title>");
+    huge.push_str(&"中".repeat(90 * 1024));
+    huge.push_str("<tmdbid>99999</tmdbid></movie>");
+    let parsed_huge = parse_nfo_str(&huge);
+    assert_eq!(parsed_huge.title, "WithinCap");
+    assert_eq!(parsed_huge.tmdb_id, None);
+
+    // Genre extraction is capped at 64 unique entries.
+    let mut many_genres = String::from("<movie>");
+    for i in 0..100 {
+        many_genres.push_str(&format!("<genre>Genre{i}</genre>"));
+    }
+    many_genres.push_str("</movie>");
+    let parsed_genres = parse_nfo_str(&many_genres);
+    assert_eq!(parsed_genres.genres.len(), 64);
+    assert_eq!(parsed_genres.genres[0], "Genre0");
+    assert_eq!(parsed_genres.genres[63], "Genre63");
+}
+
+#[test]
+fn smart_delete_rejects_parent_dir_traversal() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let victim = outside.join("keep.nfo");
+    std::fs::write(&victim, b"<movie/>").unwrap();
+
+    let traversal_target = root.join("..").join("outside");
+    let managed: HashSet<String> = [".nfo".to_string()].into_iter().collect();
+    let res =
+        smart_delete_local_folder_subtree(&root, &traversal_target, &managed, true, true, false)
+            .unwrap();
+    assert!(!res.used_direct_fastpath);
+    assert_eq!(res.deleted_meta_count, 0);
+    assert!(victim.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn smart_delete_and_gc_never_follow_symlinks_into_external_dirs() {
+    use std::os::unix::fs::symlink;
+    use strmflow::metadata::gc_after_strm_deleted;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("strm_root");
+    let external = tmp.path().join("external_important");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&external).unwrap();
+    let external_file = external.join("precious.mkv");
+    std::fs::write(&external_file, b"important").unwrap();
+
+    // Symlink target_folder must be ignored completely by smart_delete.
+    let link_target = root.join("LinkedShow");
+    symlink(&external, &link_target).unwrap();
+    let managed: HashSet<String> = [".nfo".to_string()].into_iter().collect();
+    let res = smart_delete_local_folder_subtree(&root, &link_target, &managed, true, true, false)
+        .unwrap();
+    assert!(!res.used_direct_fastpath);
+    assert!(external_file.exists());
+    assert!(std::fs::symlink_metadata(&link_target).is_ok());
+
+    // A folder containing a symlink child must not take the direct remove_dir_all fastpath.
+    let show_with_link = root.join("ShowWithLink");
+    std::fs::create_dir_all(&show_with_link).unwrap();
+    std::fs::write(show_with_link.join("ep1.strm"), b"http://example/ep1").unwrap();
+    symlink(&external, show_with_link.join("extrafanart")).unwrap();
+    let res_child =
+        smart_delete_local_folder_subtree(&root, &show_with_link, &managed, true, true, false)
+            .unwrap();
+    assert!(!res_child.used_direct_fastpath);
+    assert_eq!(res_child.spared_unmanaged_count, 1);
+    assert!(external_file.exists());
+
+    // GC removing a symlinked public subdir must never recurse into the external target.
+    let gc_show = root.join("GcShow");
+    std::fs::create_dir_all(&gc_show).unwrap();
+    let strm = gc_show.join("Movie.strm");
+    symlink(&external, gc_show.join("extrafanart")).unwrap();
+    let _ = gc_after_strm_deleted(&root, &strm, true, false, false).unwrap();
+    assert!(external_file.exists());
+}

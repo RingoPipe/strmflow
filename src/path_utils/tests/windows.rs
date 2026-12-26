@@ -448,3 +448,12 @@ fn test_sanitize_edge_cases_utf8_prefix_boundary_and_exact_utf16_threshold() {
         r"\\?\UNC\nas\share"
     );
 }
+
+#[test]
+fn test_sanitize_windows_local_segment_maps_ascii_control_chars_idempotently() {
+    let sanitized = sanitize_windows_local_segment("Ep\t01\nPart\x00A\x1f");
+    assert_eq!(sanitized, "Ep\u{2409}01\u{240A}Part\u{2400}A\u{241F}");
+    assert_eq!(sanitize_windows_local_segment(&sanitized), sanitized);
+    assert!(segment_needs_windows_sanitize_fallback(&sanitized));
+    assert!(!sanitized.chars().any(|c| c.is_control()));
+}

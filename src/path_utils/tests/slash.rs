@@ -429,4 +429,19 @@ fn test_slash_parent_descendant_and_ancestor_set_additional_edges() {
     bs_rel_root.insert(r"\\\");
     assert!(bs_rel_root.has_ancestor_or_self(""));
     assert!(bs_rel_root.has_strict_ancestor("Movies/A.mkv"));
+
+    // Repeated interior slashes do not leave trailing slashes in parent_slash_path.
+    assert_eq!(parent_slash_path("/a//b"), "/a");
+    assert_eq!(parent_slash_path("///a"), "/");
+    assert_eq!(parent_slash_path("C:/a//b"), "C:/a");
+    assert_eq!(parent_slash_path("C:///a"), "C:/");
+    assert_eq!(
+        parent_slash_path("//server/share//Movies"),
+        "//server/share"
+    );
+    assert_eq!(
+        parent_slash_path("//server/share/Movies//Anime"),
+        "//server/share/Movies"
+    );
+    assert_eq!(parent_slash_path("rel//leaf"), "rel");
 }

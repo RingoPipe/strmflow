@@ -1209,3 +1209,116 @@ async fn dns_resolver_live_policy_update_and_exact_redirect_hop_boundary() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn hardened_ssrf_boundaries_cover_alibaba_imds_ipv6_transitions_localhost_and_prelookup() {
+    use super::allowlist::parse_allowlist_entry;
+    use super::ip::{classify_ip, IpClass};
+    use reqwest::dns::Resolve;
+
+    let default_policy = OutboundPolicy::default();
+    let strict_policy = OutboundPolicy::from_options(true, &[]);
+
+    // Alibaba Cloud IMDS (100.100.100.200) is unconditionally blocked even in default mode.
+    assert_eq!(
+        classify_ip("100.100.100.200".parse().unwrap()),
+        IpClass::LinkLocalOrMetadata
+    );
+    assert!(default_policy
+        .validate_url("http://100.100.100.200/latest/meta-data/")
+        .is_err());
+    let cgnat_allow = OutboundPolicy::from_options(true, &["100.64.0.0/10".to_string()]);
+    assert!(cgnat_allow
+        .validate_url("http://100.100.100.200/latest/meta-data/")
+        .is_err());
+
+    // IPv4-embedding IPv6 transition prefixes (NAT64, IPv4-translated, 6to4) classify by embedded IPv4.
+    for (ip_str, expected) in [
+        ("64:ff9b::169.254.169.254", IpClass::LinkLocalOrMetadata),
+        ("64:ff9b::100.100.100.200", IpClass::LinkLocalOrMetadata),
+        ("64:ff9b::127.0.0.1", IpClass::Loopback),
+        ("64:ff9b::10.0.0.1", IpClass::PrivateOrLocal),
+        ("64:ff9b::93.184.216.34", IpClass::Public),
+        ("64:ff9b:1::1", IpClass::PrivateOrLocal),
+        ("::ffff:0:169.254.169.254", IpClass::LinkLocalOrMetadata),
+        ("::ffff:0:10.0.0.1", IpClass::PrivateOrLocal),
+        ("2002:a9fe:a9fe::1", IpClass::LinkLocalOrMetadata),
+        ("2002:7f00:0001::1", IpClass::Loopback),
+        ("2002:0a00:0001::1", IpClass::PrivateOrLocal),
+        ("2002:5db8:d822::1", IpClass::Public),
+        ("100::1", IpClass::Reserved),
+        ("2001::1", IpClass::Reserved),
+        ("2001:2::1", IpClass::Reserved),
+    ] {
+        assert_eq!(
+            classify_ip(ip_str.parse().unwrap()),
+            expected,
+            "unexpected IpClass for {}",
+            ip_str
+        );
+    }
+
+    for blocked_default in [
+        "http://[64:ff9b::169.254.169.254]/latest/meta-data/",
+        "http://[::ffff:0:169.254.169.254]/latest/meta-data/",
+        "http://[2002:a9fe:a9fe::1]/latest/meta-data/",
+        "http://[100::1]/",
+        "http://[2001::1]/",
+        "http://[2001:2::1]/",
+    ] {
+        assert!(
+            default_policy.validate_url(blocked_default).is_err(),
+            "expected default policy to block {}",
+            blocked_default
+        );
+    }
+
+    for blocked_strict in [
+        "http://[64:ff9b::127.0.0.1]/",
+        "http://[64:ff9b::10.0.0.1]/",
+        "http://[64:ff9b:1::1]/",
+        "http://[2002:7f00:0001::1]/",
+        "http://[2002:0a00:0001::1]/",
+        "http://localhost:8080/",
+        "http://sub.localhost:8080/",
+        "http://LOCALHOST.:8080/",
+    ] {
+        assert!(
+            strict_policy.validate_url(blocked_strict).is_err(),
+            "expected strict policy to block {}",
+            blocked_strict
+        );
+    }
+
+    // Exact allowlisted localhost still passes validate_url in strict mode.
+    let allow_localhost = OutboundPolicy::from_options(true, &["localhost".to_string()]);
+    assert!(allow_localhost
+        .validate_url("http://localhost:8080/")
+        .is_ok());
+    assert!(allow_localhost
+        .validate_url("http://sub.localhost:8080/")
+        .is_err());
+
+    // Empty dot-only and control-char allowlist entries are rejected.
+    assert_eq!(parse_allowlist_entry("."), None);
+    assert_eq!(parse_allowlist_entry("..."), None);
+    assert_eq!(parse_allowlist_entry("bad\0host"), None);
+    assert_eq!(parse_allowlist_entry("bad\rhost"), None);
+
+    // ValidatingDnsResolver short-circuits blocked metadata hostnames without invoking lookup.
+    let lookup_calls = Arc::new(AtomicUsize::new(0));
+    let lookup_calls_cb = Arc::clone(&lookup_calls);
+    let resolver = ValidatingDnsResolver::with_lookup(
+        Arc::new(RwLock::new(OutboundPolicy::default())),
+        move |_host| {
+            let calls = Arc::clone(&lookup_calls_cb);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), 0)])
+            }
+        },
+    );
+    let name: reqwest::dns::Name = "metadata.google.internal.".parse().unwrap();
+    assert!(resolver.resolve(name).await.is_err());
+    assert_eq!(lookup_calls.load(Ordering::SeqCst), 0);
+}

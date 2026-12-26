@@ -32,12 +32,17 @@ pub fn compute_file_md5(path: &Path) -> Result<String> {
         *map.entry(path.to_path_buf()).or_insert(0) += 1;
     }
     use std::io::{BufReader, Read};
-    let file = std::fs::File::open(path)?;
+    let io_path = crate::path_utils::to_windows_io_path(path);
+    let file = std::fs::File::open(io_path.as_ref())?;
     let mut reader = BufReader::new(file);
     let mut hasher = Md5::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = reader.read(&mut buf)?;
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        };
         if n == 0 {
             break;
         }

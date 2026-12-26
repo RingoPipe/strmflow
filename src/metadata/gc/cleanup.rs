@@ -118,13 +118,19 @@ pub(in crate::metadata) fn parse_season_number(dir: &Path) -> Option<u32> {
 }
 
 pub(super) fn remove_path(p: &Path, dry_run: bool) -> Result<()> {
-    if dry_run || !p.exists() {
+    if dry_run {
         return Ok(());
     }
-    if p.is_dir() {
-        std::fs::remove_dir_all(p)?;
+    let io_p = crate::path_utils::to_windows_io_path(p);
+    let meta = match std::fs::symlink_metadata(io_p.as_ref()) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if !meta.file_type().is_symlink() && meta.is_dir() {
+        std::fs::remove_dir_all(io_p.as_ref())?;
     } else {
-        std::fs::remove_file(p)?;
+        std::fs::remove_file(io_p.as_ref())?;
     }
     Ok(())
 }

@@ -60,10 +60,17 @@ impl MetadataTransferPipeline {
             .iter()
             .map(|(_, node)| node.clone())
             .collect();
-        let _ = self
+        if let Err(err) = self
             .db
             .run_blocking_write(move |db| db.record_self_uploads_and_upsert_nodes(&nodes))
-            .await;
+            .await
+        {
+            tracing::warn!(
+                uploaded_count = uploaded_items.len(),
+                error = %err,
+                "Failed to persist uploaded metadata nodes to database"
+            );
+        }
     }
 
     pub async fn upload_batch(

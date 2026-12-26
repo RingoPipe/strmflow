@@ -76,7 +76,11 @@ pub(super) fn parse_allowlist_entry(raw: &str) -> Option<AllowlistEntry> {
         return None;
     }
 
-    if !lower.contains('*') && !lower.contains(char::is_whitespace) {
+    if !lower.is_empty()
+        && !lower.contains('*')
+        && !lower.contains(char::is_whitespace)
+        && !lower.chars().any(|c| c.is_control())
+    {
         Some(AllowlistEntry::Host(lower))
     } else {
         None
