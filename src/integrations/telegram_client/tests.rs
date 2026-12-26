@@ -856,3 +856,121 @@ async fn test_send_telegram_rich_document_json_multipart_and_errors() {
 
     handle.abort();
 }
+
+#[test]
+fn test_validate_bot_token_rejects_empty_and_url_injection_chars() {
+    use super::routing::validate_bot_token;
+
+    assert_eq!(
+        validate_bot_token("  123456:ABC-def_789  ").unwrap(),
+        "123456:ABC-def_789"
+    );
+    for invalid in [
+        "",
+        "   ",
+        "123:abc/sendMessage",
+        "123:abc?x=1",
+        "123:abc#frag",
+        "123:abc\\path",
+        "123:abc def",
+        "123:abc\r\nX-Injected: 1",
+    ] {
+        assert!(
+            validate_bot_token(invalid).is_err(),
+            "expected invalid bot token to be rejected: {invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn test_classify_telegram_http_failure_redacts_token_past_boundary_and_encoded_colon() {
+    use super::error::redact_bot_token;
+
+    let token = "123456:SECRET_TOKEN_VALUE";
+    assert_eq!(
+        redact_bot_token("path/bot123456%3ASECRET_TOKEN_VALUE/send", token),
+        "path/bot***/send"
+    );
+    assert_eq!(
+        redact_bot_token("path/bot123456%3aSECRET_TOKEN_VALUE/send", token),
+        "path/bot***/send"
+    );
+
+    let headers = reqwest::header::HeaderMap::new();
+    let long_body = format!("{}bot{}/sendMessage", "x".repeat(250), token);
+    let err = classify_telegram_http_failure(StatusCode::BAD_GATEWAY, &headers, &long_body, token);
+    let msg = err.into_anyhow().to_string();
+    assert!(!msg.contains("SECRET_TOKEN_VALUE"));
+    assert!(!msg.contains("123456:SECRET"));
+}
+
+#[test]
+fn test_multipart_builders_canonicalize_content_type_against_crlf_injection() {
+    use super::photo::build_telegram_photo_multipart;
+    use super::TelegramPhotoPayload;
+
+    let target = ResolvedTelegramTarget {
+        chat_id: "-1001".to_string(),
+        message_thread_id: None,
+        disable_notification: false,
+        protect_content: false,
+    };
+    let injected_ct = "image/jpeg\r\nX-Evil: injected";
+    let photo_body = build_telegram_photo_multipart(
+        "B1",
+        &target,
+        &TelegramPhotoPayload {
+            caption: "hi",
+            parse_mode: None,
+            reply_markup: None,
+            photo_bytes: b"DATA",
+            photo_content_type: injected_ct,
+        },
+    );
+    let photo_str = String::from_utf8_lossy(&photo_body);
+    assert!(!photo_str.contains("X-Evil"));
+    assert!(photo_str.contains("Content-Type: image/jpeg\r\n\r\n"));
+
+    let rich_body = build_rich_message_multipart(
+        "B2",
+        &target,
+        r#"{"html":"<p>hi</p>"}"#,
+        None,
+        b"DATA",
+        "image/png\r\nX-Evil: injected",
+    );
+    let rich_str = String::from_utf8_lossy(&rich_body);
+    assert!(!rich_str.contains("X-Evil"));
+    assert!(rich_str.contains("Content-Type: image/jpeg\r\n\r\n"));
+}
+
+#[test]
+fn test_split_telegram_plain_chunks_clamps_zero_limits() {
+    let chunks = split_telegram_plain_chunks("你好世界", 0, 0);
+    assert_eq!(chunks, vec!["你", "好", "世", "界"]);
+}
+
+#[tokio::test]
+async fn test_send_telegram_rich_message_respects_shutdown_cancellation() {
+    use super::send_telegram_rich_message;
+
+    let (_tx, rx) = tokio::sync::watch::channel(true);
+    let dispatcher = IntegrationDispatcher::new().unwrap().with_shutdown_rx(rx);
+    let tg = TelegramChannelConfig {
+        bot_token: "12345:VALID_TOKEN".to_string(),
+        chat_id: "-100123".to_string(),
+        ..Default::default()
+    };
+    let err = send_telegram_rich_message(
+        &dispatcher,
+        &dispatcher.lan_client,
+        &tg,
+        "sync_task",
+        "hello",
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("已取消"));
+}

@@ -9,7 +9,7 @@ use super::cache::{
     write_cached_moviepilot_recognize, MoviePilotRecognizeKey, MOVIEPILOT_RECOGNIZE_CACHE_TTL,
     MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL,
 };
-use super::client::{normalized_base_url, MOVIEPILOT_MAX_RESPONSE_BYTES};
+use super::client::{normalized_base_url, redact_api_key, MOVIEPILOT_MAX_RESPONSE_BYTES};
 use super::parse::{parse_recognize_payload, MoviePilotRecognizeFallback};
 use crate::models::MoviePilotConfig;
 use chrono::Utc;
@@ -56,8 +56,17 @@ pub(crate) async fn recognize_media_fallback(
         return None;
     }
 
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+    if cancel.is_cancelled() {
+        return None;
+    }
+
     let key_lock = get_moviepilot_recognize_lock(dispatcher, &cache_key);
-    let _flight_guard = key_lock.lock().await;
+    let _flight_guard = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return None,
+        guard = key_lock.lock() => guard,
+    };
     if let Some(hit) = read_cached_moviepilot_recognize(dispatcher, &cache_key) {
         return hit;
     }
@@ -69,7 +78,6 @@ pub(crate) async fn recognize_media_fallback(
         return None;
     }
 
-    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
     let _permit = tokio::select! {
         biased;
         _ = cancel.cancelled() => return None,
@@ -114,7 +122,11 @@ pub(crate) async fn recognize_media_fallback(
             } else {
                 MOVIEPILOT_RECOGNIZE_NEGATIVE_CACHE_TTL
             };
-            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return None,
+                _ = drain_and_discard(r, MAX_DRAIN_BYTES) => {}
+            }
             tracing::warn!(
                 status = status.as_u16(),
                 "MoviePilot recognize fallback returned non-success status"
@@ -146,15 +158,21 @@ pub(crate) async fn recognize_media_fallback(
     };
 
     let status = resp.status();
-    let json = match read_bounded_json::<Value>(resp, MOVIEPILOT_MAX_RESPONSE_BYTES).await {
+    let json_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return None,
+        res = read_bounded_json::<Value>(resp, MOVIEPILOT_MAX_RESPONSE_BYTES) => res,
+    };
+    let json = match json_res {
         Ok(val) => val,
         Err(e) => {
             if let Some(m) = pending_metric.take() {
                 m.record(outcome_for_body_error(&e));
             }
+            let safe_err = redact_api_key(&e.to_string(), api_key);
             tracing::warn!(
                 status = status.as_u16(),
-                error = %e,
+                error = %safe_err,
                 "MoviePilot recognize fallback returned invalid JSON"
             );
             write_cached_moviepilot_recognize(
@@ -174,9 +192,10 @@ pub(crate) async fn recognize_media_fallback(
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("unknown");
+        let safe_reason = redact_api_key(reason, api_key);
         tracing::warn!(
             status = status.as_u16(),
-            reason = %reason,
+            reason = %safe_reason,
             "MoviePilot recognize fallback API returned success=false"
         );
         write_cached_moviepilot_recognize(

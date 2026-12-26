@@ -64,7 +64,14 @@ pub(crate) fn html_to_telegram_markdown_v2(html: &str) -> String {
                 continue;
             }
         }
-        let next_tag = html[i..].find('<').map(|p| i + p).unwrap_or(html.len());
+        let next_tag = if bytes[i] == b'<' {
+            html[i + 1..]
+                .find('<')
+                .map(|p| i + 1 + p)
+                .unwrap_or(html.len())
+        } else {
+            html[i..].find('<').map(|p| i + p).unwrap_or(html.len())
+        };
         let text_slice = unescape_html_entities(&html[i..next_tag]);
         let dest = if in_quote { &mut quote_buf } else { &mut out };
         if in_code {

@@ -39,9 +39,12 @@ pub(super) fn normalize_search_keyword(raw: &str) -> String {
     if let Some(idx) = trimmed.rfind('(') {
         let tail = trimmed[idx..].trim();
         if tail.len() == 6
+            && tail.is_ascii()
             && tail.starts_with('(')
             && tail.ends_with(')')
-            && tail[1..5].chars().all(|c| c.is_ascii_digit())
+            && tail
+                .get(1..5)
+                .is_some_and(|year_str| year_str.bytes().all(|b| b.is_ascii_digit()))
         {
             trimmed.truncate(idx);
             trimmed = trimmed.trim().to_string();
@@ -102,8 +105,9 @@ fn title_similarity_score(query_norm: &str, cand_norm: &str) -> i32 {
     let min_len = q_len.min(c_len);
     let max_len = q_len.max(c_len);
     if min_len >= 2 && (cand_norm.contains(query_norm) || query_norm.contains(cand_norm)) {
-        let ratio = (min_len * 100) / max_len.max(1);
-        return (40 + (ratio as i32 * 45) / 100).min(85);
+        let ratio = min_len.saturating_mul(100) / max_len.max(1);
+        let ratio_i32 = i32::try_from(ratio).unwrap_or(100);
+        return (40 + (ratio_i32.saturating_mul(45)) / 100).min(85);
     }
     if min_len < 2 {
         return 0;
@@ -115,7 +119,7 @@ fn title_similarity_score(query_norm: &str, cand_norm: &str) -> i32 {
     }
     let inter = q_bg.intersection(&c_bg).count();
     let union = q_bg.union(&c_bg).count();
-    ((inter * 70) / union.max(1)) as i32
+    i32::try_from(inter.saturating_mul(70) / union.max(1)).unwrap_or(70)
 }
 
 fn parse_candidate_year(candidate: &serde_json::Value) -> Option<u32> {

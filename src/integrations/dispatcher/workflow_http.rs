@@ -44,20 +44,31 @@ impl IntegrationDispatcher {
                 req = req.header("Content-Type", "application/json").body(b);
             }
         }
-        let (resp, mut pending_metric) =
-            http::send_measured_deferred(http::IntegrationTarget::WorkflowHttp, req)
-                .await
-                .map_err(|e| {
-                    let sanitized = e.without_url();
-                    tracing::warn!(
-                        method = %method,
-                        error = %sanitized,
-                        "Workflow HTTP request failed"
-                    );
-                    sanitized
-                })?;
+        let mut cancel = http::CancelSignal::from_dispatcher(self, None);
+        if cancel.is_cancelled() {
+            anyhow::bail!("工作流 HTTP 请求已取消");
+        }
+        let send_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => anyhow::bail!("工作流 HTTP 请求已取消"),
+            res = http::send_measured_deferred(http::IntegrationTarget::WorkflowHttp, req) => res,
+        };
+        let (resp, mut pending_metric) = send_res.map_err(|e| {
+            let sanitized = e.without_url();
+            tracing::warn!(
+                method = %method,
+                error = %sanitized,
+                "Workflow HTTP request failed"
+            );
+            sanitized
+        })?;
         let status = resp.status();
-        let text = match http::read_bounded_text(resp, http::MAX_WORKFLOW_RESPONSE_BYTES).await {
+        let read_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => anyhow::bail!("工作流 HTTP 请求已取消"),
+            res = http::read_bounded_text(resp, http::MAX_WORKFLOW_RESPONSE_BYTES) => res,
+        };
+        let text = match read_res {
             Ok(text) => {
                 if let Some(m) = pending_metric.take() {
                     m.record(http::IntegrationOutcome::Success);
@@ -68,13 +79,14 @@ impl IntegrationDispatcher {
                 if let Some(m) = pending_metric.take() {
                     m.record(http::classify_reqwest_error(&e));
                 }
+                let sanitized = e.without_url();
                 tracing::warn!(
                     method = %method,
                     status = status.as_u16(),
-                    error = %e,
+                    error = %sanitized,
                     "Workflow HTTP response body read failed"
                 );
-                return Err(e.into());
+                return Err(sanitized.into());
             }
         };
         Ok((status, text))

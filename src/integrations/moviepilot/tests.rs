@@ -1001,3 +1001,50 @@ async fn test_recognize_media_fallback_guards_encoding_and_degradation() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn test_moviepilot_redacts_api_key_in_error_messages() {
+    use super::client::redact_api_key;
+    use axum::{http::StatusCode, routing::get, Json, Router};
+
+    let secret = "mp/secret+key=999";
+    assert_eq!(
+        redact_api_key("err mp/secret+key=999 and mp%2Fsecret%2Bkey%3D999", secret),
+        "err [REDACTED] and [REDACTED]"
+    );
+
+    let app = Router::new().route(
+        "/api/v1/system/env",
+        get(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "success": false,
+                    "message": "rejected key mp/secret+key=999"
+                })),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let cfg = MoviePilotConfig {
+        enabled: true,
+        host: format!("http://{}", addr),
+        api_key: secret.into(),
+        timeout_seconds: 5,
+        ..Default::default()
+    };
+    let err = fetch_rename_formats(&dispatcher, &cfg)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains(secret));
+    assert!(err.contains("[REDACTED]"));
+
+    server.abort();
+}

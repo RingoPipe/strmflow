@@ -10,6 +10,7 @@ fn extract_first_result_id(body: serde_json::Value) -> Option<i64> {
         .and_then(|arr| arr.first())
         .and_then(|item| item.get("id"))
         .and_then(|id| id.as_i64())
+        .filter(|&id| id > 0)
 }
 
 pub async fn search_tv_cached(
@@ -52,21 +53,31 @@ pub(super) async fn search_tv_cached_with_base(
     if let Some(y) = year {
         query.push(("first_air_date_year", y.to_string()));
     }
-    let mut found_id = tmdb_get_json_with_base(http, api_base, api_key, "/3/search/tv", &query)
-        .await
-        .and_then(extract_first_result_id);
+    let mut had_success_response = false;
+    let mut found_id =
+        match tmdb_get_json_with_base(http, api_base, api_key, "/3/search/tv", &query).await {
+            Some(body) => {
+                had_success_response = true;
+                extract_first_result_id(body)
+            }
+            None => None,
+        };
     if found_id.is_none() && year.is_some() {
         let fallback_query = vec![
             ("query", clean.to_string()),
             ("language", "zh-CN".to_string()),
             ("include_adult", "false".to_string()),
         ];
-        found_id =
-            tmdb_get_json_with_base(http, api_base, api_key, "/3/search/tv", &fallback_query)
-                .await
-                .and_then(extract_first_result_id);
+        if let Some(body) =
+            tmdb_get_json_with_base(http, api_base, api_key, "/3/search/tv", &fallback_query).await
+        {
+            had_success_response = true;
+            found_id = extract_first_result_id(body);
+        }
     }
-    write_cached_json(db, &cache_key, "tmdb", &found_id, SEARCH_TTL_SECS).await;
+    if had_success_response {
+        write_cached_json(db, &cache_key, "tmdb", &found_id, SEARCH_TTL_SECS).await;
+    }
     Ok(found_id)
 }
 
@@ -111,20 +122,31 @@ pub(super) async fn search_movie_cached_with_base(
     if let Some(y) = year {
         query.push(("year", y.to_string()));
     }
-    let mut found_id = tmdb_get_json_with_base(http, api_base, api_key, "/3/search/movie", &query)
-        .await
-        .and_then(extract_first_result_id);
+    let mut had_success_response = false;
+    let mut found_id =
+        match tmdb_get_json_with_base(http, api_base, api_key, "/3/search/movie", &query).await {
+            Some(body) => {
+                had_success_response = true;
+                extract_first_result_id(body)
+            }
+            None => None,
+        };
     if found_id.is_none() && year.is_some() {
         let fallback_query = vec![
             ("query", clean.to_string()),
             ("language", "zh-CN".to_string()),
             ("include_adult", "false".to_string()),
         ];
-        found_id =
+        if let Some(body) =
             tmdb_get_json_with_base(http, api_base, api_key, "/3/search/movie", &fallback_query)
                 .await
-                .and_then(extract_first_result_id);
+        {
+            had_success_response = true;
+            found_id = extract_first_result_id(body);
+        }
     }
-    write_cached_json(db, &cache_key, "tmdb", &found_id, SEARCH_TTL_SECS).await;
+    if had_success_response {
+        write_cached_json(db, &cache_key, "tmdb", &found_id, SEARCH_TTL_SECS).await;
+    }
     Ok(found_id)
 }

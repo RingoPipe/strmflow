@@ -7,7 +7,8 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::integrations::http::{
-    send_measured_deferred, validate_target_url, IntegrationOutcome, IntegrationTarget,
+    drain_and_discard, send_measured_deferred, validate_target_url, CancelSignal,
+    IntegrationOutcome, IntegrationTarget, MAX_DRAIN_BYTES,
 };
 use crate::integrations::IntegrationDispatcher;
 
@@ -185,22 +186,34 @@ pub(in crate::integrations) async fn check_mount_rule_with_policy_and_timeout(
                 );
             },
         )?;
+        let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+        if cancel.is_cancelled() {
+            bail!("远程标志 URL 探活已取消");
+        }
         let req = dispatcher
             .lan_client
             .get(sign_url)
             .timeout(Duration::from_secs(12));
-        let (resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::MountProbe, req)
-            .await
-            .map_err(|e| {
-                let sanitized = e.without_url();
-                tracing::warn!(
-                    rule = %rule.name,
-                    error = %sanitized,
-                    "Remote mount probe request failed"
-                );
-                sanitized
-            })?;
+        let send_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("远程标志 URL 探活已取消"),
+            res = send_measured_deferred(IntegrationTarget::MountProbe, req) => res,
+        };
+        let (resp, mut pending_metric) = send_res.map_err(|e| {
+            let sanitized = e.without_url();
+            tracing::warn!(
+                rule = %rule.name,
+                error = %sanitized,
+                "Remote mount probe request failed"
+            );
+            sanitized
+        })?;
         let status = resp.status();
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {}
+            _ = drain_and_discard(resp, MAX_DRAIN_BYTES) => {}
+        }
         if !status.is_success() && !status.is_redirection() {
             tracing::warn!(
                 rule = %rule.name,

@@ -23,15 +23,29 @@ pub(in crate::integrations::wechat) fn is_wechat_token_expired_errcode(errcode: 
     matches!(errcode, 40001 | 40014 | 42001)
 }
 
+pub(in crate::integrations::wechat) fn redact_wechat_secret(raw: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return raw.to_string();
+    }
+    let mut redacted = raw.replace(secret, "[REDACTED]");
+    let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+    if !encoded.is_empty() && encoded != secret {
+        redacted = redacted.replace(&encoded, "[REDACTED]");
+    }
+    redacted
+}
+
 pub(super) fn parse_token_response(
     tok_status: StatusCode,
     tok_body: &str,
+    appsecret: &str,
     can_retry: bool,
 ) -> TokenParseResult {
     if !tok_status.is_success() {
+        let safe_body = redact_wechat_secret(tok_body, appsecret);
         tracing::warn!(
             status = tok_status.as_u16(),
-            body_snippet = %truncate_body_for_log(tok_body, 256),
+            body_snippet = %truncate_body_for_log(&safe_body, 256),
             "WeChat gettoken returned non-success status"
         );
         return TokenParseResult::HttpStatusError(anyhow!(
@@ -43,9 +57,10 @@ pub(super) fn parse_token_response(
     let parsed_val: Value = match serde_json::from_str(tok_body) {
         Ok(val) => val,
         Err(_) => {
+            let safe_body = redact_wechat_secret(tok_body, appsecret);
             tracing::warn!(
                 status = tok_status.as_u16(),
-                body_snippet = %truncate_body_for_log(tok_body, 256),
+                body_snippet = %truncate_body_for_log(&safe_body, 256),
                 "WeChat gettoken returned non-JSON response"
             );
             return TokenParseResult::AppError(anyhow!(
@@ -75,10 +90,11 @@ pub(super) fn parse_token_response(
             if tok_errcode.is_some_and(is_wechat_rate_limit_errcode) && can_retry {
                 return TokenParseResult::RetryRateLimit;
             }
+            let safe_body = redact_wechat_secret(tok_body, appsecret);
             tracing::warn!(
                 status = tok_status.as_u16(),
                 errcode = ?tok_errcode,
-                body_snippet = %truncate_body_for_log(tok_body, 256),
+                body_snippet = %truncate_body_for_log(&safe_body, 256),
                 "WeChat gettoken response missing access_token"
             );
             let err = match tok_errcode {
@@ -114,12 +130,12 @@ mod tests {
 
     #[test]
     fn parse_token_response_handles_http_errors_json_errors_and_defaults() {
-        match parse_token_response(StatusCode::BAD_GATEWAY, "down", true) {
+        match parse_token_response(StatusCode::BAD_GATEWAY, "down", "sec-1", true) {
             TokenParseResult::HttpStatusError(e) => assert!(e.to_string().contains("HTTP 502")),
             _ => panic!("expected HttpStatusError"),
         }
 
-        match parse_token_response(StatusCode::OK, "not-json", true) {
+        match parse_token_response(StatusCode::OK, "not-json", "sec-1", true) {
             TokenParseResult::AppError(e) => assert!(e.to_string().contains("HTTP 200")),
             _ => panic!("expected AppError on invalid JSON"),
         }
@@ -127,6 +143,7 @@ mod tests {
         match parse_token_response(
             StatusCode::OK,
             r#"{"errcode":0,"access_token":"tok-1","expires_in":3600}"#,
+            "sec-1",
             true,
         ) {
             TokenParseResult::Success {
@@ -139,7 +156,12 @@ mod tests {
             _ => panic!("expected Success"),
         }
 
-        match parse_token_response(StatusCode::OK, r#"{"access_token":"tok-default"}"#, false) {
+        match parse_token_response(
+            StatusCode::OK,
+            r#"{"access_token":"tok-default"}"#,
+            "sec-1",
+            false,
+        ) {
             TokenParseResult::Success {
                 access_token,
                 expires_in_secs,
@@ -154,17 +176,18 @@ mod tests {
             parse_token_response(
                 StatusCode::OK,
                 r#"{"errcode":45009,"access_token":""}"#,
+                "sec-1",
                 true
             ),
             TokenParseResult::RetryRateLimit
         ));
 
-        match parse_token_response(StatusCode::OK, r#"{"errcode":45009}"#, false) {
+        match parse_token_response(StatusCode::OK, r#"{"errcode":45009}"#, "sec-1", false) {
             TokenParseResult::AppError(e) => assert!(e.to_string().contains("45009")),
             _ => panic!("expected AppError when retries exhausted"),
         }
 
-        match parse_token_response(StatusCode::OK, r#"{"errmsg":"no code"}"#, true) {
+        match parse_token_response(StatusCode::OK, r#"{"errmsg":"no code"}"#, "sec-1", true) {
             TokenParseResult::AppError(e) => {
                 let s = e.to_string();
                 assert!(s.contains("HTTP 200"));
@@ -172,5 +195,19 @@ mod tests {
             }
             _ => panic!("expected AppError without errcode"),
         }
+    }
+
+    #[test]
+    fn redact_wechat_secret_masks_raw_and_percent_encoded_values() {
+        let secret = "sec/ret+key=123";
+        let raw = "upstream echoed sec/ret+key=123 and sec%2Fret%2Bkey%3D123 in error";
+        let redacted = redact_wechat_secret(raw, secret);
+        assert!(!redacted.contains(secret));
+        assert!(!redacted.contains("sec%2Fret%2Bkey%3D123"));
+        assert_eq!(
+            redacted,
+            "upstream echoed [REDACTED] and [REDACTED] in error"
+        );
+        assert_eq!(redact_wechat_secret("unchanged", ""), "unchanged");
     }
 }

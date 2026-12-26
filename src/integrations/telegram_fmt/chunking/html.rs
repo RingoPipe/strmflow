@@ -82,6 +82,8 @@ pub(crate) fn split_telegram_html_chunks(
     first_limit: usize,
     next_limit: usize,
 ) -> Vec<String> {
+    let first_limit = first_limit.max(1);
+    let next_limit = next_limit.max(1);
     let trimmed = html.trim();
     if trimmed.is_empty() {
         return vec![String::new()];
@@ -102,9 +104,10 @@ pub(crate) fn split_telegram_html_chunks(
         };
         let prefix = reopen_tags_prefix(&active_stack);
         let reserve_close = active_stack.iter().map(|t| t.name.len() + 3).sum::<usize>() + 32;
+        let min_budget = limit.clamp(1, 40);
         let budget = limit
             .saturating_sub(prefix.chars().count() + reserve_close)
-            .max(40);
+            .max(min_budget);
 
         if remaining.chars().count() <= budget {
             let mut seg_stack = active_stack.clone();
@@ -134,6 +137,14 @@ pub(crate) fn split_telegram_html_chunks(
             next_stack = active_stack.clone();
             update_tag_stack_for_segment(remaining[..split_at].trim_end(), &mut next_stack);
             suffix = close_tags_suffix(&next_stack);
+        }
+
+        if split_at == 0 {
+            split_at = remaining
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(remaining.len());
         }
 
         let piece = remaining[..split_at].trim_end();

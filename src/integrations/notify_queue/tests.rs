@@ -1626,3 +1626,43 @@ async fn test_shutdown_drain_timeout_aborts_blocked_worker_and_resets_depth() {
     );
     assert!(dispatcher.is_notify_closed());
 }
+
+#[test]
+fn test_format_episode_set_handles_u32_max_without_overflow() {
+    let eps = BTreeSet::from([u32::MAX - 1, u32::MAX]);
+    assert_eq!(
+        format_episode_set(1, &eps),
+        format!("S01 E{}-E{}", u32::MAX - 1, u32::MAX)
+    );
+}
+
+#[tokio::test]
+async fn test_emby_debounce_during_shutdown_flushes_without_leaking_debounce_tasks() {
+    let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+    let (_shutdown_tx, shutdown_rx) = watch::channel(true);
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(shutdown_rx);
+    let mut cfg = AppConfig::default();
+    cfg.telegram.emby_aggregate_window_secs = 30;
+
+    let card = EmbyMediaNotifyCard {
+        media_kind: "episode".to_string(),
+        title: "Shutdown Race Show".to_string(),
+        series_id: "series-shutdown-race".to_string(),
+        season_number: Some(1),
+        episode_numbers: vec![1],
+        ..Default::default()
+    };
+    dispatcher.enqueue_emby_media_notification(cfg, dispatcher.lan_client.clone(), card);
+
+    assert!(
+        dispatcher.notify_runtime.debounce_tasks.lock().is_empty(),
+        "debounce timer must not spawn a new task when shutdown is already active"
+    );
+    assert!(
+        dispatcher.notify_runtime.emby_batches.lock().is_empty(),
+        "pending batch must be flushed immediately rather than stranded"
+    );
+    assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
+}

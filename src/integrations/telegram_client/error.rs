@@ -1,6 +1,6 @@
 use crate::integrations::http::{
-    classify_reqwest_error, read_bounded_text, IntegrationOutcome, PendingMeasurement,
-    MAX_CONTROL_RESPONSE_BYTES,
+    classify_reqwest_error, read_bounded_text, CancelSignal, IntegrationOutcome,
+    PendingMeasurement, MAX_CONTROL_RESPONSE_BYTES,
 };
 use crate::outbound::truncate_body_for_log;
 use anyhow::anyhow;
@@ -19,6 +19,7 @@ pub(crate) enum TelegramSendError {
     ClientError(u16, String),
     Transient(String),
     PartialDelivery(String),
+    Cancelled,
 }
 
 impl TelegramSendError {
@@ -28,7 +29,10 @@ impl TelegramSendError {
             Self::ClientError(code, _) => {
                 (400..500).contains(code) && !matches!(code, 401 | 403 | 429)
             }
-            Self::RateLimited { .. } | Self::Transient(_) | Self::PartialDelivery(_) => false,
+            Self::RateLimited { .. }
+            | Self::Transient(_)
+            | Self::PartialDelivery(_)
+            | Self::Cancelled => false,
         }
     }
 
@@ -46,6 +50,7 @@ impl TelegramSendError {
             Self::ClientError(code, d) => anyhow!("Telegram 推送失败 (HTTP {}): {}", code, d),
             Self::Transient(d) => anyhow!("Telegram 请求异常: {}", d),
             Self::PartialDelivery(d) => anyhow!("{}", d),
+            Self::Cancelled => anyhow!("Telegram 推送已取消"),
         }
     }
 }
@@ -73,10 +78,17 @@ pub(super) fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap, body:
 pub(super) fn redact_bot_token(raw: &str, token: &str) -> String {
     let trimmed = token.trim();
     if trimmed.is_empty() {
-        raw.to_string()
-    } else {
-        raw.replace(trimmed, "***")
+        return raw.to_string();
     }
+    let mut redacted = raw.replace(trimmed, "***");
+    if trimmed.contains(':') {
+        let encoded_upper = trimmed.replace(':', "%3A");
+        let encoded_lower = trimmed.replace(':', "%3a");
+        redacted = redacted
+            .replace(&encoded_upper, "***")
+            .replace(&encoded_lower, "***");
+    }
+    redacted
 }
 
 pub(super) fn classify_telegram_http_failure(
@@ -85,7 +97,9 @@ pub(super) fn classify_telegram_http_failure(
     body: &str,
     token: &str,
 ) -> TelegramSendError {
-    let safe_body = redact_bot_token(&truncate_body_for_log(body, 256), token);
+    // Redact before truncating so a token straddling the 256-char boundary cannot leak its prefix.
+    let redacted_body = redact_bot_token(body, token);
+    let safe_body = truncate_body_for_log(&redacted_body, 256);
     if status == StatusCode::TOO_MANY_REQUESTS {
         let retry_after_secs = parse_retry_after_secs(headers, body);
         return TelegramSendError::RateLimited {
@@ -110,10 +124,16 @@ pub(super) async fn handle_telegram_response(
     resp: reqwest::Response,
     mut pending_metric: Option<PendingMeasurement>,
     token: &str,
+    cancel: &mut CancelSignal<'_>,
 ) -> std::result::Result<(), TelegramSendError> {
     let status = resp.status();
     let headers = resp.headers().clone();
-    let body = match read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES).await {
+    let read_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(TelegramSendError::Cancelled),
+        res = read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES) => res,
+    };
+    let body = match read_res {
         Ok(text) => text,
         Err(e) => {
             if let Some(m) = pending_metric.take() {
@@ -142,11 +162,12 @@ pub(super) async fn handle_telegram_response(
                     .and_then(|c| StatusCode::from_u16(c).ok())
                     .unwrap_or(StatusCode::BAD_REQUEST);
                 let err = classify_telegram_http_failure(effective_status, &headers, &body, token);
+                let safe_snippet = truncate_body_for_log(&redact_bot_token(&body, token), 256);
                 tracing::warn!(
                     endpoint,
                     http_status = status.as_u16(),
                     error_code = effective_status.as_u16(),
-                    body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
+                    body_snippet = %safe_snippet,
                     "Telegram API returned ok=false on HTTP 2xx"
                 );
                 return Err(err);
@@ -158,10 +179,11 @@ pub(super) async fn handle_telegram_response(
         return Ok(());
     }
     let err = classify_telegram_http_failure(status, &headers, &body, token);
+    let safe_snippet = truncate_body_for_log(&redact_bot_token(&body, token), 256);
     tracing::warn!(
         endpoint,
         status = status.as_u16(),
-        body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
+        body_snippet = %safe_snippet,
         "Telegram API returned non-success status"
     );
     Err(err)

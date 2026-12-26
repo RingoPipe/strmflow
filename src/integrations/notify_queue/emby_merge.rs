@@ -16,7 +16,7 @@ pub(crate) fn format_episode_set(season: u32, episodes: &BTreeSet<u32>) -> Strin
     let mut start = ordered[0];
     let mut prev = ordered[0];
     for &ep in ordered.iter().skip(1) {
-        if ep == prev + 1 {
+        if prev.checked_add(1) == Some(ep) {
             prev = ep;
         } else {
             if start == prev {

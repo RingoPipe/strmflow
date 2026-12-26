@@ -43,7 +43,7 @@ pub(super) async fn fetch_tv_details_cached_with_base(
         .map(|arr| {
             arr.iter()
                 .filter_map(|s| {
-                    let sn = s.get("season_number")?.as_u64()? as u32;
+                    let sn = u32::try_from(s.get("season_number")?.as_u64()?).ok()?;
                     Some(TmdbSeasonBrief {
                         season_number: sn,
                         name: s
@@ -51,8 +51,11 @@ pub(super) async fn fetch_tv_details_cached_with_base(
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string(),
-                        episode_count: s.get("episode_count").and_then(|v| v.as_u64()).unwrap_or(0)
-                            as u32,
+                        episode_count: s
+                            .get("episode_count")
+                            .and_then(|v| v.as_u64())
+                            .and_then(|n| u32::try_from(n).ok())
+                            .unwrap_or(0),
                         air_date: s
                             .get("air_date")
                             .and_then(|v| v.as_str())
@@ -73,7 +76,11 @@ pub(super) async fn fetch_tv_details_cached_with_base(
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|g| g.get("id").and_then(|id| id.as_u64()).map(|n| n as u32))
+                .filter_map(|g| {
+                    g.get("id")
+                        .and_then(|id| id.as_u64())
+                        .and_then(|n| u32::try_from(n).ok())
+                })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -127,11 +134,13 @@ pub(super) async fn fetch_tv_details_cached_with_base(
         number_of_seasons: body
             .get("number_of_seasons")
             .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0),
         number_of_episodes: body
             .get("number_of_episodes")
             .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0),
         seasons,
         genre_ids,
         origin_countries,
@@ -192,7 +201,7 @@ pub(super) async fn fetch_tv_season_cached_with_base(
         .map(|arr| {
             arr.iter()
                 .filter_map(|e| {
-                    let ep_num = e.get("episode_number")?.as_u64()? as u32;
+                    let ep_num = u32::try_from(e.get("episode_number")?.as_u64()?).ok()?;
                     Some(TmdbEpisodeInfo {
                         episode_number: ep_num,
                         name: e

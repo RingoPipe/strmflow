@@ -61,3 +61,61 @@ async fn test_broadcast_emby_filter_words_ignore_html_tags_and_match_visible_tex
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn test_custom_notify_json_escaping_and_shutdown_cancellation() {
+    use super::custom::escape_json_template_value;
+    use crate::models::CustomMessageNotifyConfig;
+    use parking_lot::Mutex;
+
+    let raw_title = "Line1\n\"Quote\"\\Backslash\tTab\r\u{0008}";
+    let escaped = escape_json_template_value(raw_title);
+    let json_doc = format!(r#"{{"title":"{}","content":"ok"}}"#, escaped);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&json_doc).expect("escaped template must produce valid JSON");
+    assert_eq!(parsed["title"], raw_title);
+
+    let captured = Arc::new(Mutex::new(String::new()));
+    let captured_srv = Arc::clone(&captured);
+    let app = Router::new().route(
+        "/hook",
+        post(move |body: String| {
+            let captured = Arc::clone(&captured_srv);
+            async move {
+                *captured.lock() = body;
+                axum::http::StatusCode::OK
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let cm = CustomMessageNotifyConfig {
+        enabled: true,
+        name: "TestHook".into(),
+        url: format!("http://{}/hook", addr),
+        method: "POST".into(),
+        body_template: r#"{"title":"{{title}}","content":"{{content}}"}"#.into(),
+        ..Default::default()
+    };
+    send_custom_notify(&dispatcher, &cm, raw_title, "C:\\path\\to\\file\r\n\"ok\"")
+        .await
+        .expect("custom notify should succeed");
+    let body_json: serde_json::Value =
+        serde_json::from_str(&captured.lock()).expect("posted body must be valid JSON");
+    assert_eq!(body_json["title"], raw_title);
+    assert_eq!(body_json["content"], "C:\\path\\to\\file\r\n\"ok\"");
+
+    let (_tx, rx) = tokio::sync::watch::channel(true);
+    let cancelled_dispatcher = IntegrationDispatcher::new().unwrap().with_shutdown_rx(rx);
+    let err = send_custom_notify(&cancelled_dispatcher, &cm, "t", "c")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("已取消"));
+
+    server.abort();
+}

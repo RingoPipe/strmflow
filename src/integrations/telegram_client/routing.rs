@@ -40,6 +40,20 @@ pub(crate) fn resolve_target_for_category(
     }
 }
 
+pub(crate) fn validate_bot_token(raw: &str) -> Result<&str> {
+    let token = raw.trim();
+    if token.is_empty() {
+        anyhow::bail!("未配置 Telegram Bot Token");
+    }
+    if token
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'))
+    {
+        anyhow::bail!("Telegram Bot Token 包含非法字符");
+    }
+    Ok(token)
+}
+
 pub(crate) fn resolve_telegram_api_base(
     dispatcher: &IntegrationDispatcher,
     tg: &TelegramChannelConfig,

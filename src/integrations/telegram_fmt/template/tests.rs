@@ -66,3 +66,24 @@ fn html_to_telegram_markdown_v2_handles_underline_strike_and_unclosed_quote() {
     assert!(md.contains("~删除线~"));
     assert!(md.contains(">未闭合引用 <ok\\>"));
 }
+
+#[test]
+fn html_to_telegram_markdown_v2_terminates_on_unclosed_lt_and_deep_if_is_bounded() {
+    let md = html_to_telegram_markdown_v2("before <unclosed tag with 中文 and no gt");
+    assert!(md.contains("before"));
+    assert!(md.contains("<unclosed tag with 中文 and no gt"));
+
+    let mut vars = HashMap::new();
+    vars.insert("ok", "1".to_string());
+    let depth = 64;
+    let mut deep_tpl = String::new();
+    for _ in 0..depth {
+        deep_tpl.push_str("{{#if ok}}");
+    }
+    deep_tpl.push_str("leaf");
+    for _ in 0..depth {
+        deep_tpl.push_str("{{/if}}");
+    }
+    let rendered = resolve_if_blocks(&deep_tpl, &vars);
+    assert!(rendered.contains("leaf"));
+}

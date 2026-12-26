@@ -3,7 +3,7 @@ use super::super::routing::ResolvedTelegramTarget;
 use super::payload::{
     build_rich_message_json, build_rich_message_multipart, TelegramRichDocumentPayload,
 };
-use crate::integrations::http::{send_measured_deferred, IntegrationTarget};
+use crate::integrations::http::{send_measured_deferred, CancelSignal, IntegrationTarget};
 use reqwest::Client;
 use serde_json::json;
 use std::time::Duration;
@@ -15,7 +15,11 @@ pub(super) async fn post_telegram_rich_document_once(
     token: &str,
     target: &ResolvedTelegramTarget,
     doc: &TelegramRichDocumentPayload<'_>,
+    cancel: &mut CancelSignal<'_>,
 ) -> std::result::Result<(), TelegramSendError> {
+    if cancel.is_cancelled() {
+        return Err(TelegramSendError::Cancelled);
+    }
     let rich_val = build_rich_message_json(doc);
     let req = if let Some((photo_bytes, photo_ctype)) = doc.inline_photo {
         let rich_str = serde_json::to_string(&rich_val).unwrap_or_default();
@@ -59,10 +63,13 @@ pub(super) async fn post_telegram_rich_document_once(
             .json(&payload)
     };
 
-    let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
-        .await
-        .map_err(|e| {
-            TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
-        })?;
-    handle_telegram_response("sendRichMessage", resp, pending_metric, token).await
+    let send_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(TelegramSendError::Cancelled),
+        res = send_measured_deferred(IntegrationTarget::Telegram, req) => res,
+    };
+    let (resp, pending_metric) = send_res.map_err(|e| {
+        TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
+    })?;
+    handle_telegram_response("sendRichMessage", resp, pending_metric, token, cancel).await
 }
