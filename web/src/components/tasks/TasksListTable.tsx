@@ -70,6 +70,7 @@ export function TasksListTable({ debounceSeconds }: TasksListTableProps) {
               <button
                 type="button"
                 disabled={syncingAll}
+                aria-busy={syncingAll || undefined}
                 onClick={onSyncAllIncremental}
                 className={btnSecondaryCls}
               >

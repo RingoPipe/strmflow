@@ -16,7 +16,13 @@ export function TaskConfiguratorFooter({
       <button type="button" disabled={saving} onClick={onRequestClose} className={btnSecondaryCls}>
         取消
       </button>
-      <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+      <button
+        type="button"
+        disabled={saving}
+        aria-busy={saving || undefined}
+        onClick={onSave}
+        className={btnPrimaryCls}
+      >
         {saving ? '保存中...' : '保存任务'}
       </button>
     </>

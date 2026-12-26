@@ -218,4 +218,18 @@ describe('DryRunMenu', () => {
     expect(screen.getByRole('menuitem', { name: '演练 · 树同步' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: '演练 · 扫本地挂载' })).not.toBeInTheDocument();
   });
+
+  it('exposes task-scoped trigger label and disables trigger when task has no drive or local mount target', () => {
+    const emptyTargetTask = makeTask({
+      name: 'Unbound Task',
+      drive_id: '',
+      local_mount_root: '',
+      folder_mappings: [],
+    });
+
+    render(<DryRunMenu task={emptyTargetTask} onRunDryRun={vi.fn()} />);
+
+    const trigger = screen.getByRole('button', { name: 'Unbound Task 演练' });
+    expect(trigger).toBeDisabled();
+  });
 });

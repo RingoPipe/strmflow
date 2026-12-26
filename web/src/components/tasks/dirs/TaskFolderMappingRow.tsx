@@ -78,7 +78,7 @@ export function TaskFolderMappingRow({
           title="删除目录映射"
           className={btnDangerCls}
         >
-          <Trash2 className="h-3.5 w-3.5" />
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </td>
     </tr>

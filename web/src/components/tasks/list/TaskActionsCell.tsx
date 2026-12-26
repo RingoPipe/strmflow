@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import {
   Copy,
   Edit3,
@@ -21,22 +22,29 @@ import { useTasksListContext } from './tasksListContext';
 export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTaskBusy: boolean }) {
   const { onRunTask, onEditTask, onCloneTask, onOpenLibraryAudit } = useTasksListContext();
   const confirmDialog = useConfirm();
+  const deletingRef = useRef(false);
   const hasLocalMount = hasLocalMountTarget(task);
 
   const handleDelete = async () => {
-    if (
-      !(await confirmDialog({
-        title: '删除同步任务',
-        message: `确认删除任务「${task.name}」？`,
-        confirmLabel: '确认删除',
-      }))
-    ) {
-      return;
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    try {
+      if (
+        !(await confirmDialog({
+          title: '删除同步任务',
+          message: `确认删除任务「${task.name}」？`,
+          confirmLabel: '确认删除',
+        }))
+      ) {
+        return;
+      }
+      await runMutation(async () => {
+        await tasksApi.deleteTask(task.id);
+        await refreshTasksDomain();
+      }, notify);
+    } finally {
+      deletingRef.current = false;
     }
-    await runMutation(async () => {
-      await tasksApi.deleteTask(task.id);
-      await refreshTasksDomain();
-    }, notify);
   };
 
   const menuItems: RowActionItem[] = [

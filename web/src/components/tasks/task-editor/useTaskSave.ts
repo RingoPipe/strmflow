@@ -1,4 +1,12 @@
-import { type Dispatch, type MutableRefObject, type SetStateAction, useState } from 'react';
+import {
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { tasksApi } from '../../../api/tasks';
 import { focusFirstInvalidControl } from '../../../hooks/useFieldErrors';
 import { refreshTasksDomain } from '../../../stores/appDomainsStore';
@@ -23,14 +31,6 @@ export interface UseTaskSaveParams {
   clearDraft: () => void;
 }
 
-function scheduleFocusFirstInvalidControl() {
-  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-    window.requestAnimationFrame(() => focusFirstInvalidControl());
-  } else {
-    focusFirstInvalidControl();
-  }
-}
-
 export function useTaskSave({
   editingRef,
   mountChecksRef,
@@ -40,8 +40,41 @@ export function useTaskSave({
   clearDraft,
 }: UseTaskSaveParams) {
   const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  const focusRafRef = useRef<number | null>(null);
 
-  const saveEditing = async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (
+        focusRafRef.current !== null &&
+        typeof window !== 'undefined' &&
+        typeof window.cancelAnimationFrame === 'function'
+      ) {
+        window.cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleFocusFirstInvalidControl = useCallback(() => {
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      if (focusRafRef.current !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(focusRafRef.current);
+      }
+      focusRafRef.current = window.requestAnimationFrame(() => {
+        focusRafRef.current = null;
+        if (mountedRef.current) {
+          focusFirstInvalidControl();
+        }
+      });
+    } else {
+      focusFirstInvalidControl();
+    }
+  }, []);
+
+  const saveEditing = useCallback(async () => {
     const current = editingRef.current;
     if (!current || savingRef.current) return;
     const nextErrors = validateTaskFields(current, mountChecksRef.current);
@@ -59,16 +92,28 @@ export function useTaskSave({
     try {
       if (current.id) await tasksApi.updateTask(current.id, current);
       else await tasksApi.createTask(current);
-      clearDraft();
+      if (mountedRef.current) {
+        clearDraft();
+      }
       notify('success', '同步任务已保存');
-      await refreshTasksDomain();
+      await Promise.resolve(refreshTasksDomain()).catch(() => undefined);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
-  };
+  }, [
+    clearDraft,
+    editingRef,
+    mountChecksRef,
+    savingRef,
+    scheduleFocusFirstInvalidControl,
+    setEditTab,
+    setFieldErrors,
+  ]);
 
   return {
     saving,

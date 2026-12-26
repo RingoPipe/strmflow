@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SyncTask } from '../../../types/tasks';
 import { tasksApi } from '../../../api/tasks';
 import { refreshTasksDomain } from '../../../stores/appDomainsStore';
@@ -13,6 +14,39 @@ import { TaskStatusCell, TaskStatusContent } from './TaskStatusCell';
 import { useTasksListContext } from './tasksListContext';
 import { deriveTaskRowState, type TaskListLookupIndexes } from './tasksListHelpers';
 
+function useTaskEnabledToggle(task: SyncTask) {
+  const [toggling, setToggling] = useState(false);
+  const togglingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleToggle = useCallback(
+    (nextEnabled: boolean) => {
+      if (togglingRef.current) return;
+      togglingRef.current = true;
+      setToggling(true);
+      void runMutation(async () => {
+        await tasksApi.updateTask(task.id, { ...task, enabled: nextEnabled });
+        await refreshTasksDomain();
+      }, notify).finally(() => {
+        togglingRef.current = false;
+        if (mountedRef.current) {
+          setToggling(false);
+        }
+      });
+    },
+    [task]
+  );
+
+  return { toggling, handleToggle };
+}
+
 export function TaskMobileCard({
   task,
   lookupIndexes,
@@ -22,6 +56,7 @@ export function TaskMobileCard({
 }) {
   const { drives, pools, accounts, activeJobs, runningTaskId, runningLabel } =
     useTasksListContext();
+  const { toggling, handleToggle } = useTaskEnabledToggle(task);
   const derived = deriveTaskRowState({
     task,
     drives,
@@ -79,13 +114,9 @@ export function TaskMobileCard({
         </div>
         <Switch
           checked={task.enabled}
+          disabled={toggling}
           ariaLabel={`启用任务 ${task.name}`}
-          onChange={(v) => {
-            void runMutation(async () => {
-              await tasksApi.updateTask(task.id, { ...task, enabled: v });
-              await refreshTasksDomain();
-            }, notify);
-          }}
+          onChange={handleToggle}
         />
       </div>
 
@@ -134,6 +165,7 @@ export function TaskTableRow({
 }) {
   const { drives, pools, accounts, activeJobs, runningTaskId, runningLabel } =
     useTasksListContext();
+  const { toggling, handleToggle } = useTaskEnabledToggle(task);
   const derived = deriveTaskRowState({
     task,
     drives,
@@ -149,13 +181,9 @@ export function TaskTableRow({
       <td className={`${tableTdCls} border-b-0`}>
         <Switch
           checked={task.enabled}
+          disabled={toggling}
           ariaLabel={`启用任务 ${task.name}`}
-          onChange={(v) => {
-            void runMutation(async () => {
-              await tasksApi.updateTask(task.id, { ...task, enabled: v });
-              await refreshTasksDomain();
-            }, notify);
-          }}
+          onChange={handleToggle}
         />
       </td>
       <TaskSourceCell task={task} derived={derived} />

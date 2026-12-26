@@ -15,34 +15,34 @@ export function TaskReportMetricsGrid({
   const metrics = buildReportMetricItems(report, dupSkippedCount, oversizedSkippedCount);
 
   return (
-    <div
+    <dl
       className={`grid grid-cols-2 sm:grid-cols-4 ${
         dupSkippedCount > 0 || oversizedSkippedCount > 0 ? 'lg:grid-cols-8' : 'lg:grid-cols-7'
       } gap-2 text-center`}
     >
-      {metrics.map((x, idx) => (
+      {metrics.map((x) => (
         <div
-          key={idx}
+          key={x.k}
           className={`rounded border p-2 ${
             x.warn ? 'border-border-warning bg-surface-warning/70' : 'border-border-default'
           }`}
         >
-          <div
+          <dt
             className={`text-[11px] ${
               x.warn ? 'text-amber-700 dark:text-amber-300 font-medium' : 'text-ink-muted'
             }`}
           >
             {x.k}
-          </div>
-          <div
-            className={`font-mono text-sm font-semibold mt-0.5 ${
+          </dt>
+          <dd
+            className={`font-mono text-sm font-semibold mt-0.5 tabular-nums ${
               x.warn ? 'text-amber-800 dark:text-amber-200' : ''
             }`}
           >
             {x.v}
-          </div>
+          </dd>
         </div>
       ))}
-    </div>
+    </dl>
   );
 }

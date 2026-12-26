@@ -75,38 +75,55 @@ export function useTaskDraftState({
   );
 
   useEffect(() => {
-    if (presetDraft) {
+    if (presetDraft && !savingRef.current) {
       openDraft(presetDraft);
       onClearPresetDraft();
     }
-  }, [presetDraft, onClearPresetDraft, openDraft]);
+  }, [presetDraft, onClearPresetDraft, openDraft, savingRef]);
 
   const isDirty = useMemo(() => {
     if (!editing || baselineKey === null) return false;
     return serializeNormalized(editing) !== baselineKey;
   }, [baselineKey, editing]);
 
-  const setMappingsOnEditing = (next: TaskFolderMapping[]) => {
-    if (!editing) return;
-    setEditing(applyMappingsToTask(editing, next));
-  };
+  const setMappingsOnEditing = useCallback(
+    (next: TaskFolderMapping[]) => {
+      const current = editingRef.current;
+      if (!current) return;
+      setEditing(applyMappingsToTask(current, next));
+    },
+    [setEditing]
+  );
 
-  const openCreateTask = () => {
+  const openCreateTask = useCallback(() => {
+    if (savingRef.current) return;
     openDraft(createEmptyTask(config, drives[0]?.drive_id || '', [], drives[0]));
-  };
+  }, [config, drives, openDraft, savingRef]);
 
-  const openEditTask = (task: SyncTask) => {
-    openDraft(structuredClone(task));
-  };
+  const openEditTask = useCallback(
+    (task: SyncTask) => {
+      if (savingRef.current) return;
+      openDraft(structuredClone(task));
+    },
+    [openDraft, savingRef]
+  );
 
-  const openCloneTask = (task: SyncTask) => {
-    openDraft(cloneTaskAsDraft(task));
-  };
+  const openCloneTask = useCallback(
+    (task: SyncTask) => {
+      if (savingRef.current) return;
+      openDraft(cloneTaskAsDraft(task));
+    },
+    [openDraft, savingRef]
+  );
 
-  const confirmPickedDirs = (picked: TaskFolderMapping[]) => {
-    if (!editing) return;
-    setMappingsOnEditing(mergePickedDirs(editing, picked));
-  };
+  const confirmPickedDirs = useCallback(
+    (picked: TaskFolderMapping[]) => {
+      const current = editingRef.current;
+      if (!current) return;
+      setMappingsOnEditing(mergePickedDirs(current, picked));
+    },
+    [setMappingsOnEditing]
+  );
 
   return {
     editing,
