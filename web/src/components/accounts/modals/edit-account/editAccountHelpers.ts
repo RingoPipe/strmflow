@@ -117,7 +117,7 @@ export function isEditModalBusy(busy: EditAccountBusyAction): boolean {
 
 export function parseQpsLimit(qpsLimit: string): number | null {
   const qps = qpsLimit.trim() ? Number(qpsLimit.trim()) : null;
-  return qps && qps > 0 ? qps : null;
+  return qps !== null && Number.isFinite(qps) && qps > 0 ? qps : null;
 }
 
 export function buildSaveAccountPayload(acc: EditingAccountState) {

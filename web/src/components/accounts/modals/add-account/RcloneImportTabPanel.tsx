@@ -63,7 +63,12 @@ export function RcloneImportTabPanel({
         </div>
       </FormRow>
       <div className="flex justify-end pt-2">
-        <button type="submit" disabled={isBusy} className={btnPrimaryCls}>
+        <button
+          type="submit"
+          disabled={isBusy}
+          aria-busy={isBusy || undefined}
+          className={btnPrimaryCls}
+        >
           解析并导入
         </button>
       </div>

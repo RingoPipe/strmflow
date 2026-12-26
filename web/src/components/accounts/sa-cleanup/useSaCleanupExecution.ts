@@ -64,6 +64,8 @@ export function useSaCleanupExecution({
   const [report, setReport] = useState<SaCleanupReport | null>(null);
   const resultRef = useRef<HTMLDivElement | null>(null);
   const scrollTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const actionInFlightRef = useRef(false);
 
   const clearScrollTimer = useCallback(() => {
     if (scrollTimerRef.current !== null) {
@@ -73,20 +75,41 @@ export function useSaCleanupExecution({
   }, []);
 
   const scheduleResultScroll = useCallback(() => {
+    if (!mountedRef.current) return;
     clearScrollTimer();
     scrollTimerRef.current = window.setTimeout(() => {
       scrollTimerRef.current = null;
-      scrollElementIntoView(resultRef.current);
+      if (mountedRef.current) {
+        scrollElementIntoView(resultRef.current);
+      }
     }, 60);
   }, [clearScrollTimer]);
 
-  useEffect(() => clearScrollTimer, [clearScrollTimer]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearScrollTimer();
+    };
+  }, [clearScrollTimer]);
 
   useEffect(() => {
     onBusyChange?.(Boolean(busy));
   }, [busy, onBusyChange]);
 
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
+
+  const setBusySafe = useCallback((mode: SaCleanupBusyMode) => {
+    if (mountedRef.current) {
+      setBusy(mode);
+    }
+  }, []);
+
+  const setReportSafe = useCallback((nextReport: SaCleanupReport | null) => {
+    if (mountedRef.current) {
+      setReport(nextReport);
+    }
+  }, []);
 
   const { activeJob, elapsedSec } = useActiveJobPolling({
     enabled: isPoolMode ? Boolean(busy) : busy === 'execute',
@@ -115,11 +138,15 @@ export function useSaCleanupExecution({
       deleteLocalSas,
       deletePool,
       validateFields,
-      setBusy,
-      setReport,
+      setBusy: setBusySafe,
+      setReport: setReportSafe,
       scheduleResultScroll,
       onCleaned,
-      onPoolDeleted,
+      onPoolDeleted: () => {
+        if (mountedRef.current) {
+          onPoolDeleted?.();
+        }
+      },
     });
 
   const directRequestBase = {
@@ -136,33 +163,55 @@ export function useSaCleanupExecution({
   };
 
   const handlePreview = async () => {
-    if (isPoolMode) {
-      await runPoolCleanup(true);
-      return;
+    if (actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+    try {
+      if (isPoolMode) {
+        await runPoolCleanup(true);
+        return;
+      }
+      await executeDirectPreview({
+        requestBase: directRequestBase,
+        setBusy: setBusySafe,
+        setReport: setReportSafe,
+      });
+    } finally {
+      actionInFlightRef.current = false;
     }
-    await executeDirectPreview({ requestBase: directRequestBase, setBusy, setReport });
   };
 
   const handleExecute = async () => {
-    if (isPoolMode) {
-      await runPoolCleanup(false);
-      return;
+    if (actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+    try {
+      if (isPoolMode) {
+        await runPoolCleanup(false);
+        return;
+      }
+      await executeDirectCleanup({
+        requestBase: directRequestBase,
+        confirmDialog,
+        setBusy: setBusySafe,
+        setReport: setReportSafe,
+        onCleaned,
+      });
+    } finally {
+      actionInFlightRef.current = false;
     }
-    await executeDirectCleanup({
-      requestBase: directRequestBase,
-      confirmDialog,
-      setBusy,
-      setReport,
-      onCleaned,
-    });
   };
 
   const handleConfirmPoolExecute = async () => {
-    if (!report || !pool) return;
-    if (!(await confirmDialog(buildPoolExecuteConfirmOptions(report, pool.name)))) {
-      return;
+    if (!report || !pool || actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
+    try {
+      if (!(await confirmDialog(buildPoolExecuteConfirmOptions(report, pool.name)))) {
+        return;
+      }
+      if (!mountedRef.current) return;
+      await runPoolCleanup(false);
+    } finally {
+      actionInFlightRef.current = false;
     }
-    await handleExecute();
   };
 
   return {

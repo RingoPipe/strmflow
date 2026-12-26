@@ -40,6 +40,7 @@ export function useInvalidAccountAudit({
   const currentPoolIdRef = useRef(poolId);
   currentPoolIdRef.current = poolId;
   const cleanupSeqRef = useRef(0);
+  const cleanupPendingRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -65,7 +66,9 @@ export function useInvalidAccountAudit({
 
   useEffect(() => {
     cleanupSeqRef.current += 1;
+    cleanupPendingRef.current = false;
     setCleaning(false);
+    setCleanupMode(poolId ? 'remove_from_pool' : 'delete_accounts');
     setAudit(null);
     setSelectedIds([]);
     setCleanRes(null);
@@ -73,7 +76,7 @@ export function useInvalidAccountAudit({
     return () => {
       cancelAudit();
     };
-  }, [runAudit, cancelAudit]);
+  }, [poolId, runAudit, cancelAudit]);
 
   const filteredItems = useMemo(() => filterAuditItems(audit, filterMode), [audit, filterMode]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -98,69 +101,74 @@ export function useInvalidAccountAudit({
   };
 
   const handleExecuteCleanup = async () => {
-    if (!canExecute) return;
+    if (!canExecute || cleanupPendingRef.current) return;
+    cleanupPendingRef.current = true;
     const targetPoolId = poolId;
     const targetSelectedIds = selectedIds;
     const targetCleanupMode = cleanupMode;
-    if (
-      targetSelectedIds.length > 0 &&
-      !(await confirmDialog({
-        title: '清理无效账号',
-        message: buildCleanupConfirmMessage({
-          cleanupMode: targetCleanupMode,
-          poolName,
-          selectedCount: targetSelectedIds.length,
-          danglingCount: audit?.dangling_account_ids.length || 0,
-        }),
-        confirmLabel: '确认执行',
-      }))
-    ) {
-      return;
-    }
-    if (!mountedRef.current || currentPoolIdRef.current !== targetPoolId) {
-      return;
-    }
-    const cleanupSeq = ++cleanupSeqRef.current;
-    setCleaning(true);
     try {
-      const res = await accountsApi.cleanupInvalidAccounts({
-        account_ids: targetSelectedIds,
-        pool_id: targetPoolId,
-        mode: targetCleanupMode,
-        prune_dangling_refs: true,
-        allow_bound_drives: false,
-      });
       if (
-        !mountedRef.current ||
-        currentPoolIdRef.current !== targetPoolId ||
-        cleanupSeqRef.current !== cleanupSeq
+        targetSelectedIds.length > 0 &&
+        !(await confirmDialog({
+          title: '清理无效账号',
+          message: buildCleanupConfirmMessage({
+            cleanupMode: targetCleanupMode,
+            poolName,
+            selectedCount: targetSelectedIds.length,
+            danglingCount: audit?.dangling_account_ids.length || 0,
+          }),
+          confirmLabel: '确认执行',
+        }))
       ) {
         return;
       }
-      setCleanRes(res);
-      notify('success', buildCleanupSuccessMessage(targetCleanupMode, res));
-      await onCleaned();
-      if (
-        !mountedRef.current ||
-        currentPoolIdRef.current !== targetPoolId ||
-        cleanupSeqRef.current !== cleanupSeq
-      ) {
+      if (!mountedRef.current || currentPoolIdRef.current !== targetPoolId) {
         return;
       }
-      await runAudit();
-    } catch (e: unknown) {
-      if (
-        !mountedRef.current ||
-        currentPoolIdRef.current !== targetPoolId ||
-        cleanupSeqRef.current !== cleanupSeq
-      ) {
-        return;
+      const cleanupSeq = ++cleanupSeqRef.current;
+      setCleaning(true);
+      try {
+        const res = await accountsApi.cleanupInvalidAccounts({
+          account_ids: targetSelectedIds,
+          pool_id: targetPoolId,
+          mode: targetCleanupMode,
+          prune_dangling_refs: true,
+          allow_bound_drives: false,
+        });
+        if (
+          !mountedRef.current ||
+          currentPoolIdRef.current !== targetPoolId ||
+          cleanupSeqRef.current !== cleanupSeq
+        ) {
+          return;
+        }
+        setCleanRes(res);
+        notify('success', buildCleanupSuccessMessage(targetCleanupMode, res));
+        await onCleaned();
+        if (
+          !mountedRef.current ||
+          currentPoolIdRef.current !== targetPoolId ||
+          cleanupSeqRef.current !== cleanupSeq
+        ) {
+          return;
+        }
+        await runAudit();
+      } catch (e: unknown) {
+        if (
+          !mountedRef.current ||
+          currentPoolIdRef.current !== targetPoolId ||
+          cleanupSeqRef.current !== cleanupSeq
+        ) {
+          return;
+        }
+        notify('error', getErrorMessage(e, '清理无效账号失败'));
+      } finally {
+        if (mountedRef.current && cleanupSeqRef.current === cleanupSeq) {
+          setCleaning(false);
+        }
       }
-      notify('error', getErrorMessage(e, '清理无效账号失败'));
     } finally {
-      if (mountedRef.current && cleanupSeqRef.current === cleanupSeq) {
-        setCleaning(false);
-      }
+      cleanupPendingRef.current = false;
     }
   };
 

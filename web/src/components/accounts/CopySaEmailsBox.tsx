@@ -11,11 +11,13 @@ export function CopySaEmailsBox({ emails, groupEmail }: { emails: string[]; grou
   const [copiedKey, setCopiedKey] = useState('');
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const copySeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      copySeqRef.current += 1;
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
@@ -32,8 +34,14 @@ export function CopySaEmailsBox({ emails, groupEmail }: { emails: string[]; grou
   }, [emails]);
 
   const copyText = async (key: string, text: string, label: string) => {
-    const ok = await copyToClipboard(text);
-    if (!mountedRef.current) return;
+    const seq = ++copySeqRef.current;
+    let ok = false;
+    try {
+      ok = await copyToClipboard(text);
+    } catch {
+      ok = false;
+    }
+    if (!mountedRef.current || copySeqRef.current !== seq) return;
     if (ok) {
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
@@ -42,7 +50,7 @@ export function CopySaEmailsBox({ emails, groupEmail }: { emails: string[]; grou
       notify('success', `已复制 ${label}`);
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        if (mountedRef.current) {
+        if (mountedRef.current && copySeqRef.current === seq) {
           setCopiedKey((cur) => (cur === key ? '' : cur));
         }
       }, 1800);

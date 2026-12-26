@@ -130,7 +130,7 @@ export function PoolGroupCleanupStage({
           <a
             href={freeGroupManageUrl}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 rounded border border-control-border bg-surface-card px-2 py-1 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
           >
             打开免费群成员页 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />

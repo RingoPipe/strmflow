@@ -4,6 +4,7 @@ import {
   extractDisabledApiFromError,
   extractGcpProjectFromClientOrError,
   isGcpApiDisabledError,
+  toSafeHttpUrl,
 } from './gcpApiHelpers';
 
 describe('gcpApiHelpers', () => {
@@ -88,6 +89,26 @@ describe('gcpApiHelpers', () => {
       expect(isGcpApiDisabledError()).toBe(false);
       expect(isGcpApiDisabledError('')).toBe(false);
       expect(isGcpApiDisabledError('network timeout')).toBe(false);
+    });
+  });
+
+  describe('toSafeHttpUrl', () => {
+    it('accepts http and https URLs and trims surrounding whitespace', () => {
+      expect(toSafeHttpUrl('  https://groups.google.com/g/team/members  ')).toBe(
+        'https://groups.google.com/g/team/members'
+      );
+      expect(toSafeHttpUrl('http://localhost:8080/callback')).toBe(
+        'http://localhost:8080/callback'
+      );
+    });
+
+    it('rejects non-http protocols, malformed URLs, and empty values', () => {
+      expect(toSafeHttpUrl('javascript:alert(1)')).toBe('');
+      expect(toSafeHttpUrl('data:text/html,<script>alert(1)</script>')).toBe('');
+      expect(toSafeHttpUrl('not a url')).toBe('');
+      expect(toSafeHttpUrl('')).toBe('');
+      expect(toSafeHttpUrl(null)).toBe('');
+      expect(toSafeHttpUrl(undefined)).toBe('');
     });
   });
 });

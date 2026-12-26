@@ -28,6 +28,7 @@ export function PoolDeleteModal({
       open={open}
       title={`删除号池 · ${pool.name}`}
       widthCls="max-w-lg"
+      busy={busy}
       onClose={() => !busy && onClose()}
       footer={
         <div className="flex items-center justify-end gap-2">
@@ -37,13 +38,14 @@ export function PoolDeleteModal({
           <button
             type="button"
             disabled={busy}
+            aria-busy={busy || undefined}
             onClick={() => void onConfirm()}
             className={btnDangerCls}
           >
             {busy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             确认删除号池
           </button>
@@ -99,14 +101,15 @@ export function PoolDeleteModal({
           </span>
           <button
             type="button"
+            disabled={busy}
             onClick={() => {
               onClose();
               onOpenFullCleanup(pool);
             }}
-            className="inline-flex items-center gap-1 rounded border border-control-border bg-surface-card px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-surface-subtle"
+            className="inline-flex items-center gap-1 rounded border border-control-border bg-surface-card px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-surface-subtle disabled:opacity-50"
           >
             <span>打开云端与本地清理</span>
-            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>
         </div>
       </div>

@@ -22,8 +22,14 @@ export function OAuthAuthorizationActions({
   return (
     <>
       <FormRow label="Google 授权" group>
-        <button type="button" disabled={isBusy} onClick={onOpenOAuth} className={btnPrimaryCls}>
-          <ExternalLink className="h-3.5 w-3.5" /> 打开 Google 授权页
+        <button
+          type="button"
+          disabled={isBusy}
+          aria-busy={isBusy || undefined}
+          onClick={onOpenOAuth}
+          className={btnPrimaryCls}
+        >
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> 打开 Google 授权页
         </button>
       </FormRow>
       <FormRow
@@ -41,6 +47,7 @@ export function OAuthAuthorizationActions({
           <button
             type="button"
             disabled={isBusy}
+            aria-busy={isBusy || undefined}
             onClick={onExchangeCode}
             className={btnSecondaryCls}
           >

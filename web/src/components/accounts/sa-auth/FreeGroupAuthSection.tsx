@@ -43,6 +43,7 @@ export function FreeGroupAuthSection() {
             <button
               type="button"
               disabled={loadingFreeGroups || !scanAdminId}
+              aria-busy={loadingFreeGroups || undefined}
               title={
                 scanAdminId ? '反查共享盘成员中的免费群组' : '请先选择共享盘管理员或 Google 账号'
               }
@@ -50,9 +51,9 @@ export function FreeGroupAuthSection() {
               className={btnSecondaryCls}
             >
               {loadingFreeGroups ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               从共享盘反查已有群
             </button>
@@ -62,7 +63,7 @@ export function FreeGroupAuthSection() {
               rel="noopener noreferrer"
               className={btnSecondaryCls}
             >
-              <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               {freeGroupInfo.isFreeGroupEmail ? '打开该群成员页' : '查看我的免费群'}
             </a>
           </div>

@@ -34,7 +34,11 @@ export function useActiveJobPolling({
     }
 
     if (pollImmediately) {
-      triggerJobPoll();
+      try {
+        void Promise.resolve(triggerJobPoll()).catch(() => {});
+      } catch {
+        // Ignore poll trigger failures so elapsed tracking and future polls stay active
+      }
     }
 
     if (!trackElapsed) {

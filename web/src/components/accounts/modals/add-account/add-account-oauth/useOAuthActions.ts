@@ -1,8 +1,10 @@
+import { useEffect, useRef } from 'react';
 import { accountsApi } from '../../../../../api/accounts';
 import { refreshAccountsDomain, refreshConfig } from '../../../../../stores/appDomainsStore';
 import { notify } from '../../../../../stores/toastStore';
 import type { AppConfig, OAuthAppDraft } from '../../../../../types/config';
 import { getErrorMessage } from '../../../../../utils/error';
+import { toSafeHttpUrl } from '../../../gcpApiHelpers';
 import { buildCustomOAuthScopes, type OAuthPermSelection } from '../../../oauthScopeHelpers';
 import { buildOAuthSubmissionDraft } from '../addAccountHelpers';
 import type { AddAccountBusyState } from '../types';
@@ -45,7 +47,18 @@ export function useOAuthActions({
   setSubmitError,
   setBusy,
 }: UseOAuthActionsOptions) {
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const handleOpenOAuth = async () => {
+    if (inFlightRef.current) return;
     if (buildCustomOAuthScopes(addPerms).length === 0) {
       notify('error', '请至少选择一项 OAuth 授权权限');
       return;
@@ -53,32 +66,47 @@ export function useOAuthActions({
     const ok = validateFields(() => validateOpenOAuthFields(draft, config));
     if (!ok) return;
 
+    inFlightRef.current = true;
     setSubmitError('');
     setBusy('oauth');
     try {
       const submissionDraft = buildOAuthSubmissionDraft(draft, addPerms);
       const res = await accountsApi.generateOAuthUrl(submissionDraft);
+      if (!mountedRef.current) return;
+      const safeUrl = toSafeHttpUrl(res.url);
+      if (!safeUrl) {
+        const msg = '生成的授权链接无效，请检查 OAuth 配置后重试';
+        setSubmitError(msg);
+        notify('error', msg);
+        return;
+      }
       const nextState = res.state || '';
       setOauthState(nextState);
       syncLiftedSession(submissionDraft, addPerms, nextState, callbackUrlInput);
-      window.open(res.url, '_blank', 'noopener,noreferrer');
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
       notify('info', '已打开 Google 授权窗口');
       await Promise.all([refreshAccountsDomain(), refreshConfig()]);
     } catch (e: unknown) {
+      if (!mountedRef.current) return;
       const msg = getErrorMessage(e);
       setSubmitError(msg);
       notify('error', msg);
     } finally {
-      setBusy('');
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setBusy('');
+      }
     }
   };
 
   const handleExchangeCode = async () => {
+    if (inFlightRef.current) return;
     if (!validateFields(() => validateExchangeCodeFields(callbackUrlInput))) {
       notify('error', '请粘贴回调 URL 或授权码');
       return;
     }
 
+    inFlightRef.current = true;
     setSubmitError('');
     setBusy('exchange');
     try {
@@ -86,6 +114,7 @@ export function useOAuthActions({
       const acc = oauthState
         ? await accountsApi.exchangeOAuthCode(callbackUrlInput.trim(), submissionDraft, oauthState)
         : await accountsApi.exchangeOAuthCode(callbackUrlInput.trim(), submissionDraft);
+      if (!mountedRef.current) return;
       setCallbackUrlInputState('');
       setOauthState('');
       onClearOAuthSession?.();
@@ -93,11 +122,15 @@ export function useOAuthActions({
       notify('success', `已绑定账号 ${acc.email || acc.name}`);
       await refreshAccountsDomain();
     } catch (e: unknown) {
+      if (!mountedRef.current) return;
       const msg = getErrorMessage(e);
       setSubmitError(msg);
       notify('error', msg);
     } finally {
-      setBusy('');
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setBusy('');
+      }
     }
   };
 

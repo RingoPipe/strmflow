@@ -1,5 +1,6 @@
 import { ExternalLink } from 'lucide-react';
 import { CopyButton } from '../../../../ui/CopyButton';
+import { toSafeHttpUrl } from '../../../gcpApiHelpers';
 
 interface ReauthUrlPanelProps {
   reauthUrl: string;
@@ -7,6 +8,7 @@ interface ReauthUrlPanelProps {
 }
 
 export function ReauthUrlPanel({ reauthUrl, accountLabel }: ReauthUrlPanelProps) {
+  const safeReauthUrl = toSafeHttpUrl(reauthUrl);
   return (
     <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -14,16 +16,18 @@ export function ReauthUrlPanel({ reauthUrl, accountLabel }: ReauthUrlPanelProps)
           重新授权链接已生成（完成后将自动原位更新当前账号）
         </span>
         <div className="inline-flex items-center gap-1.5">
-          <a
-            href={reauthUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex h-7 items-center gap-1 rounded-md bg-surface-accent hover:opacity-90 px-2.5 text-xs font-medium text-ink-accent transition-opacity"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            打开 Google 授权页
-          </a>
-          <CopyButton text={reauthUrl} label="复制链接" />
+          {safeReauthUrl && (
+            <a
+              href={safeReauthUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-surface-accent hover:opacity-90 px-2.5 text-xs font-medium text-ink-accent transition-opacity"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              打开 Google 授权页
+            </a>
+          )}
+          <CopyButton text={safeReauthUrl || reauthUrl} label="复制链接" />
         </div>
       </div>
       <div className="truncate rounded bg-surface-card border border-border-default px-2 py-1 font-mono text-[11px] text-slate-600 dark:text-zinc-300">

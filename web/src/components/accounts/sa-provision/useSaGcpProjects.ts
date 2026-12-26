@@ -88,6 +88,7 @@ export function useSaGcpProjects({
     cancelLoadProjects();
     setGcpAccountId(nextAccountId);
     clearField('gcpAccountId');
+    setGcpApiError('');
     setProjects([]);
     setProjectIdState('');
   };

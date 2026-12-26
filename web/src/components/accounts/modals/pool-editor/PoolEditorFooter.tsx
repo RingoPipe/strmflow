@@ -16,6 +16,7 @@ export function PoolEditorFooter({ saving, canSave, onCancel, onSave }: PoolEdit
       <button
         type="button"
         disabled={!canSave}
+        aria-busy={saving || undefined}
         onClick={() => void onSave()}
         className={btnPrimaryCls}
       >

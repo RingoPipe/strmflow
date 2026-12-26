@@ -91,8 +91,11 @@ describe('PoolDeleteModal', () => {
 
     const cancelBtn = screen.getByRole('button', { name: '取消' });
     const confirmBtn = screen.getByRole('button', { name: '确认删除号池' });
+    const fullCleanupBtn = screen.getByRole('button', { name: /打开云端与本地清理/ });
     expect(cancelBtn).toBeDisabled();
     expect(confirmBtn).toBeDisabled();
+    expect(confirmBtn).toHaveAttribute('aria-busy', 'true');
+    expect(fullCleanupBtn).toBeDisabled();
 
     await user.click(screen.getByRole('button', { name: '关闭弹窗' }));
     await user.keyboard('{Escape}');

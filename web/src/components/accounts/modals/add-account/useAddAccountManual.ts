@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { accountsApi } from '../../../../api/accounts';
 import { useFieldErrors } from '../../../../hooks/useFieldErrors';
 import { refreshAccountsDomain } from '../../../../stores/appDomainsStore';
@@ -22,6 +22,15 @@ export function useAddAccountManual({
 }: UseAddAccountManualOptions) {
   const manualErrors = useFieldErrors<'name' | 'client_id' | 'client_secret' | 'refresh_token'>();
   const [manualAcc, setManualAccState] = useState<ManualAccountForm>(createInitialManualAccount);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const setManualAcc = (next: ManualAccountForm) => {
     if (next.name !== manualAcc.name) manualErrors.clearField('name');
@@ -40,6 +49,7 @@ export function useAddAccountManual({
     manualAcc.read_only_lock !== true;
 
   const handleSaveManual = async () => {
+    if (inFlightRef.current) return;
     const ok = manualErrors.validate(() => ({
       name: !manualAcc.name.trim() ? '请填写备注名称' : undefined,
       client_id: !manualAcc.client_id.trim() ? '请填写 Client ID' : undefined,
@@ -51,19 +61,25 @@ export function useAddAccountManual({
       if (errorMsg) notify('error', errorMsg);
       return;
     }
+    inFlightRef.current = true;
     setSubmitError('');
     setBusy('manual');
     try {
       await accountsApi.saveAccount(manualAcc);
+      if (!mountedRef.current) return;
       onClose();
       notify('success', '账号已保存');
       await refreshAccountsDomain();
     } catch (e: unknown) {
+      if (!mountedRef.current) return;
       const msg = getErrorMessage(e);
       setSubmitError(msg);
       notify('error', msg);
     } finally {
-      setBusy('');
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setBusy('');
+      }
     }
   };
 

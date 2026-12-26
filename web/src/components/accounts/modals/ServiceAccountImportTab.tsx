@@ -21,7 +21,7 @@ export function ServiceAccountImportTab({
       title="批量导入 Google Service Account (SA) JSON"
       right={
         <span className="inline-flex items-center gap-1 text-xs text-ink-success">
-          <ShieldCheck className="h-3.5 w-3.5" /> 私钥落库后自动脱敏，接口不回显
+          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> 私钥落库后自动脱敏，接口不回显
         </span>
       }
     >
@@ -57,13 +57,14 @@ export function ServiceAccountImportTab({
           <button
             type="button"
             disabled={form.busy}
+            aria-busy={form.busy || undefined}
             onClick={() => void form.handleImport()}
             className={btnPrimaryCls}
           >
             {form.busy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <FolderUp className="h-3.5 w-3.5" />
+              <FolderUp className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             校验私钥并批量导入
           </button>

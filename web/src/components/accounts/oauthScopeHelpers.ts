@@ -26,11 +26,18 @@ export function parseAccountOAuthPerms(acc: GoogleAccount): OAuthPermSelection {
   } else {
     driveScope = 'none';
   }
-  const low = raw.toLowerCase();
   return {
     driveScope,
-    gcpSaBuilder: low.includes('cloud-platform'),
-    orgGroupAdmin: low.includes('admin.directory.group') || low.includes('cloud-identity.groups'),
+    gcpSaBuilder: tokens.some(
+      (t) => t === 'https://www.googleapis.com/auth/cloud-platform' || t === 'cloud-platform'
+    ),
+    orgGroupAdmin: tokens.some(
+      (t) =>
+        t === 'https://www.googleapis.com/auth/admin.directory.group' ||
+        t === 'https://www.googleapis.com/auth/cloud-identity.groups' ||
+        t === 'admin.directory.group' ||
+        t === 'cloud-identity.groups'
+    ),
   };
 }
 

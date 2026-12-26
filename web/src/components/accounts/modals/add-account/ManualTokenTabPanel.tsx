@@ -62,7 +62,12 @@ export function ManualTokenTabPanel({
         </div>
       </FormRow>
       <div className="flex justify-end pt-3">
-        <button type="submit" disabled={isBusy} className={btnPrimaryCls}>
+        <button
+          type="submit"
+          disabled={isBusy}
+          aria-busy={isBusy || undefined}
+          className={btnPrimaryCls}
+        >
           保存账号
         </button>
       </div>

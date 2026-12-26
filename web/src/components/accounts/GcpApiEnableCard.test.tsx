@@ -67,6 +67,10 @@ describe('GcpApiEnableCard helpers and component', () => {
       'href',
       'https://console.developers.google.com/apis/library/iam.googleapis.com'
     );
+    for (const link of screen.getAllByRole('link')) {
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    }
   });
 
   it('renders expanded in error mode with project-scoped links, failed API badge, dismiss, and retry', async () => {

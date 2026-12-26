@@ -51,6 +51,7 @@ export function PoolAuthAndCleanupModal({
       title={`号池授权与清理 · ${pool.name}`}
       widthCls="max-w-5xl"
       heightCls="sm:sf-modal-h-640"
+      busy={busy}
       error={tab === 'grant' && grantSubmitError ? grantSubmitError : undefined}
       subheader={
         <UnderlineTabs

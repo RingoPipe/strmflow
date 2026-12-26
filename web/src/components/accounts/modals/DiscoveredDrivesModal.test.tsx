@@ -249,4 +249,45 @@ describe('DiscoveredDrivesModal', () => {
       );
     });
   });
+
+  it('renders empty state when no shared drives are discovered', () => {
+    renderModal({
+      discovered: {
+        accountId: 'acc-1',
+        email: 'empty@example.com',
+        shared_drives: [],
+      },
+      drives: [],
+    });
+
+    expect(screen.getByText('当前账号未发现可访问的共享盘')).toBeInTheDocument();
+  });
+
+  it('locks remove button with aria-busy while delete request is in flight', async () => {
+    const user = userEvent.setup();
+    let resolveDelete!: (value: { ok: boolean }) => void;
+    const calls = installFetchRouter({
+      'DELETE /api/drives/drv-existing': () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    });
+    const { onClose } = renderModal();
+
+    await user.click(screen.getByRole('button', { name: '移除' }));
+    await user.click(screen.getByRole('button', { name: '确认移除' }));
+
+    const removingBtn = await screen.findByRole('button', { name: '移除中...' });
+    expect(removingBtn).toBeDisabled();
+    expect(removingBtn).toHaveAttribute('aria-busy', 'true');
+    expect(calls).toHaveLength(1);
+
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveDelete({ ok: true });
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '移除中...' })).not.toBeInTheDocument();
+    });
+  });
 });

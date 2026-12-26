@@ -342,8 +342,12 @@ describe('InvalidAccountAuditModal', () => {
     });
   });
 
-  it('notifies errors when auditAccounts rejects', async () => {
-    vi.spyOn(accountsApi, 'auditAccounts').mockRejectedValueOnce(new Error('audit service down'));
+  it('notifies errors, renders alert fallback, and supports retrying when auditAccounts rejects', async () => {
+    const user = userEvent.setup();
+    const auditSpy = vi
+      .spyOn(accountsApi, 'auditAccounts')
+      .mockRejectedValueOnce(new Error('audit service down'))
+      .mockResolvedValueOnce(makeAuditResp({ total: 0 }));
 
     render(
       <ConfirmProvider>
@@ -359,6 +363,17 @@ describe('InvalidAccountAuditModal', () => {
         expect.objectContaining({ type: 'error', text: 'audit service down' })
       );
     });
+
+    const alertFallback = screen.getByRole('alert');
+    expect(alertFallback).toHaveTextContent(
+      '未能获取账号巡检结果，请检查网络连接或后端状态后重试。'
+    );
+
+    await user.click(screen.getByRole('button', { name: /重新检测/ }));
+    await waitFor(() => {
+      expect(auditSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('renders 5 KPI skeletons and 6x5 table skeleton rows while initial audit is loading', async () => {

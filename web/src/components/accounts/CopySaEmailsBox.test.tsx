@@ -138,4 +138,46 @@ describe('CopySaEmailsBox', () => {
 
     expect(getToasts()).toHaveLength(0);
   });
+
+  it('ignores stale out-of-order clipboard resolutions when a newer copy completes first', async () => {
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    clipboardWriteTextMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    render(
+      <CopySaEmailsBox
+        emails={['sa-1@proj.iam.gserviceaccount.com', 'sa-2@proj.iam.gserviceaccount.com']}
+        groupEmail="pool@googlegroups.com"
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /复制全部 \(2\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /复制群组邮箱/ }));
+
+    await act(async () => {
+      resolveSecond();
+      await Promise.resolve();
+    });
+    expect(getToasts()).toEqual([
+      expect.objectContaining({ type: 'success', text: '已复制 群组邮箱' }),
+    ]);
+
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+    });
+    expect(getToasts()).toHaveLength(1);
+  });
 });

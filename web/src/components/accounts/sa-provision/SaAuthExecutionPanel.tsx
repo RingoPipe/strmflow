@@ -60,13 +60,14 @@ export function SaAuthExecutionPanel({ ctrl }: SaAuthExecutionPanelProps) {
           <button
             type="button"
             disabled={ctrl.running}
+            aria-busy={ctrl.running || undefined}
             onClick={() => void ctrl.handleRun()}
             className={`${btnPrimaryCls} max-w-full whitespace-normal text-center leading-snug py-2 h-auto`}
           >
             {ctrl.running ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
-              <Play className="h-4 w-4" />
+              <Play className="h-4 w-4" aria-hidden="true" />
             )}
             {ctrl.runButtonLabel}
           </button>
