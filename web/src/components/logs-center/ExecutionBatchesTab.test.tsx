@@ -106,6 +106,7 @@ describe('ExecutionBatchesTab', () => {
       folders_fast_deleted: 2,
       meta_downloaded: 4,
       meta_deleted_or_gc: 5,
+      meta_oversize_skipped: 3,
       duplicate_siblings_spared: 1,
       errors: ['disk full'],
       sample_actions: ['[+STRM] Movies/Dune (2024).strm'],
@@ -142,6 +143,7 @@ describe('ExecutionBatchesTab', () => {
     expect(screen.getByText('元数据 +4')).toBeInTheDocument();
     expect(screen.getByText('GC 5')).toBeInTheDocument();
     expect(screen.getByText('同名保护×1')).toBeInTheDocument();
+    expect(screen.getByText('超大跳过 3')).toBeInTheDocument();
     expect(screen.getByText('异常 1')).toBeInTheDocument();
     expect(screen.getByText('演练')).toBeInTheDocument();
 
@@ -163,10 +165,58 @@ describe('ExecutionBatchesTab', () => {
     expect(onSelectDetail).toHaveBeenCalledTimes(2);
     expect(onSelectDetail).toHaveBeenLastCalledWith({ ts: ts2, st: noopStats });
 
+    // Clicking the table row itself triggers onSelectDetail
+    const row = screen.getByText('无变更').closest('tr');
+    expect(row).not.toBeNull();
+    await user.click(row!);
+    expect(onSelectDetail).toHaveBeenCalledTimes(3);
+    expect(onSelectDetail).toHaveBeenLastCalledWith({ ts: ts2, st: noopStats });
+
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('renders custom extraModes in mode filter and switches to mobile card list on narrow viewports', async () => {
+    const user = userEvent.setup();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const customStats = makeStats({
+        task_name: 'Anime Sync',
+        mode: 'CustomTriggerMode',
+        strm_created: 1,
+      });
+      const ts = '2026-01-03T12:00:00Z';
+      const { onModeFilterChange, onSelectDetail } = renderTab({
+        historyCount: 1,
+        filteredHistory: [[ts, customStats]],
+        availableModes: ['CustomTriggerMode'],
+        onlyEffective: false,
+      });
+
+      const modeSelect = screen.getByLabelText('按触发模式筛选');
+      await user.selectOptions(modeSelect, 'CustomTriggerMode');
+      expect(onModeFilterChange).toHaveBeenCalledWith('CustomTriggerMode');
+
+      const mobileCard = screen.getByTestId('batch-mobile-card-0');
+      expect(mobileCard).toBeInTheDocument();
+      await user.click(mobileCard);
+      expect(onSelectDetail).toHaveBeenCalledWith({ ts, st: customStats });
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
   });
 
   it('pre-mounts a polite live region that stays silent initially and announces filtered counts and empty states without moving focus', () => {

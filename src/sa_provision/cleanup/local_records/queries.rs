@@ -47,21 +47,19 @@ pub(super) fn plan_local_sa_deletions(
     snapshot: &LocalCleanupSnapshot,
     failure_tracker: &CleanupFailureTracker,
 ) -> LocalSaDeletionPlan {
-    let other_pool_members: HashSet<String> = snapshot
+    let other_pool_members: HashSet<&str> = snapshot
         .all_pools
         .iter()
         .filter(|p| p.id != target_pid)
-        .flat_map(|p| p.account_ids.iter().cloned())
+        .flat_map(|p| p.account_ids.iter().map(String::as_str))
         .collect();
-    let primary_drive_accounts: HashSet<String> = snapshot
+    let primary_drive_accounts: HashSet<&str> = snapshot
         .all_drives
         .iter()
         .flat_map(|d| {
-            let mut ids = vec![d.account_id.clone()];
-            if !d.watch_account_id.trim().is_empty() {
-                ids.push(d.watch_account_id.clone());
-            }
-            ids
+            let watch =
+                (!d.watch_account_id.trim().is_empty()).then_some(d.watch_account_id.as_str());
+            std::iter::once(d.account_id.as_str()).chain(watch)
         })
         .collect();
 
@@ -72,8 +70,8 @@ pub(super) fn plan_local_sa_deletions(
         // When cleaning a whole pool, skip SAs shared with OTHER pools.
         // When the user explicitly selected individual SA account_ids (no pool_id),
         // delete them and cascade-unlink from all pools via cleanup_delete_accounts_tx.
-        let shared = !is_individual_sa_mode && other_pool_members.contains(&acc.id);
-        let is_primary = primary_drive_accounts.contains(&acc.id);
+        let shared = !is_individual_sa_mode && other_pool_members.contains(acc.id.as_str());
+        let is_primary = primary_drive_accounts.contains(acc.id.as_str());
         let blocked = failure_tracker.is_email_blocked(&acc.email);
         if !shared && !is_primary && blocked {
             retained_blocked += 1;
@@ -137,5 +135,193 @@ pub(super) fn plan_pool_deletion(
         unbound_drives,
         skipped_due_to_upstream,
         skipped_due_to_local_error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        plan_local_sa_deletions, plan_pool_deletion, LocalCleanupSnapshot, LocalSaCleanupOutcome,
+    };
+    use crate::models::{
+        AccountPool, DriveRecord, GoogleAccount, GoogleAuthType, PoolScheduleStrategy, SaCleanupReq,
+    };
+    use crate::sa_provision::cleanup::context::CleanupFailureTracker;
+    use chrono::Utc;
+
+    fn sample_sa(id: &str, email: &str) -> GoogleAccount {
+        GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: email.into(),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "proj-1".into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn sample_pool(id: &str, accounts: Vec<&str>) -> AccountPool {
+        AccountPool {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            account_ids: accounts.into_iter().map(str::to_string).collect(),
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 4,
+            cooldown_base_secs: 15,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn sample_drive(
+        id: &str,
+        name: &str,
+        account_id: &str,
+        watch_id: &str,
+        pool_id: &str,
+    ) -> DriveRecord {
+        DriveRecord {
+            drive_id: id.into(),
+            account_id: account_id.into(),
+            watch_account_id: watch_id.into(),
+            pool_id: pool_id.into(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: name.into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        }
+    }
+
+    #[test]
+    fn test_plan_local_sa_deletions_respects_sharing_drive_bindings_and_upstream_blocks() {
+        let snapshot = LocalCleanupSnapshot {
+            all_pools: vec![
+                sample_pool(
+                    "pool-1",
+                    vec!["sa-ok", "sa-shared", "sa-prim", "sa-watch", "sa-blocked"],
+                ),
+                sample_pool("pool-2", vec!["sa-shared"]),
+            ],
+            all_drives: vec![sample_drive(
+                "drv-1", "Drive 1", "sa-prim", "sa-watch", "pool-1",
+            )],
+        };
+        let sas = vec![
+            sample_sa("sa-ok", "ok@demo.iam.gserviceaccount.com"),
+            sample_sa("sa-shared", "shared@demo.iam.gserviceaccount.com"),
+            sample_sa("sa-prim", "prim@demo.iam.gserviceaccount.com"),
+            sample_sa("sa-watch", "watch@demo.iam.gserviceaccount.com"),
+            sample_sa("sa-blocked", "blocked@demo.iam.gserviceaccount.com"),
+        ];
+        let mut tracker = CleanupFailureTracker::default();
+        tracker.block_email("blocked@demo.iam.gserviceaccount.com");
+        tracker.block_email("shared@demo.iam.gserviceaccount.com");
+
+        let pool_plan = plan_local_sa_deletions("pool-1", false, &sas, &snapshot, &tracker);
+        assert_eq!(pool_plan.targets.len(), 1);
+        assert!(pool_plan.targets.contains("sa-ok"));
+        assert_eq!(pool_plan.retained_blocked, 1);
+
+        let indiv_plan = plan_local_sa_deletions(
+            "",
+            true,
+            &[sample_sa(
+                "sa-shared",
+                "shared@demo.iam.gserviceaccount.com",
+            )],
+            &snapshot,
+            &CleanupFailureTracker::default(),
+        );
+        assert!(indiv_plan.targets.contains("sa-shared"));
+        assert!(!indiv_plan.items[0].shared_with_other_pools);
+        assert!(indiv_plan.items[0].will_delete);
+    }
+
+    #[test]
+    fn test_plan_pool_deletion_handles_gating_and_unbound_drives() {
+        let pool = sample_pool("pool-1", vec!["sa-1"]);
+        let snapshot = LocalCleanupSnapshot {
+            all_pools: vec![pool.clone()],
+            all_drives: vec![
+                sample_drive("drv-1", "Movies", "admin", "", "pool-1"),
+                sample_drive("drv-2", "Shows", "admin", "", "pool-2"),
+            ],
+        };
+        let mut req: SaCleanupReq = serde_json::from_str("{}").unwrap();
+        req.pool_id = " pool-1 ".into();
+        req.delete_pool = true;
+
+        let ok_outcome = LocalSaCleanupOutcome {
+            retained_blocked: 0,
+            delete_failed: false,
+        };
+        let clean = plan_pool_deletion(
+            &req,
+            Some(&pool),
+            false,
+            &snapshot,
+            &CleanupFailureTracker::default(),
+            &ok_outcome,
+        );
+        assert!(clean.will_delete);
+        assert_eq!(clean.unbound_drives, vec!["Movies".to_string()]);
+        assert!(!clean.skipped_due_to_upstream);
+        assert!(!clean.skipped_due_to_local_error);
+
+        let mut upstream_tracker = CleanupFailureTracker::default();
+        upstream_tracker.block_pool();
+        let blocked_up = plan_pool_deletion(
+            &req,
+            Some(&pool),
+            false,
+            &snapshot,
+            &upstream_tracker,
+            &ok_outcome,
+        );
+        assert!(!blocked_up.will_delete);
+        assert!(blocked_up.skipped_due_to_upstream);
+
+        let failed_local = plan_pool_deletion(
+            &req,
+            Some(&pool),
+            false,
+            &snapshot,
+            &CleanupFailureTracker::default(),
+            &LocalSaCleanupOutcome {
+                retained_blocked: 0,
+                delete_failed: true,
+            },
+        );
+        assert!(!failed_local.will_delete);
+        assert!(failed_local.skipped_due_to_local_error);
+
+        let indiv = plan_pool_deletion(
+            &req,
+            Some(&pool),
+            true,
+            &snapshot,
+            &CleanupFailureTracker::default(),
+            &ok_outcome,
+        );
+        assert!(!indiv.will_delete);
     }
 }

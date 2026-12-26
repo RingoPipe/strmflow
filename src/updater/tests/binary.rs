@@ -522,3 +522,218 @@ fn test_restore_and_cleanup_backup_executable() {
     assert!(!backup.exists());
     assert!(!binary::cleanup_stale_backup(&target).unwrap());
 }
+
+#[test]
+fn test_extract_binary_edge_cases_formats_missing_target_special_entries_and_budget() {
+    use std::io::Write;
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+
+    // Unsupported archive extension must fail cleanly.
+    let unsupported = tmp_dir.path().join("release.rar");
+    std::fs::write(&unsupported, b"not-a-supported-archive").unwrap();
+    let fmt_err = binary::extract_binary_from_archive_with_limit(
+        &unsupported,
+        &tmp_dir.path().join("out_rar"),
+        "strmflow",
+        1024,
+    )
+    .expect_err("unsupported archive format must fail");
+    assert!(fmt_err.to_string().contains("不支持的更新包格式"));
+
+    // tar.gz with leading `.` directory entry and direct root binary succeeds via fast path.
+    let root_tgz = tmp_dir.path().join("root.tar.gz");
+    {
+        let file = std::fs::File::create(&root_tgz).unwrap();
+        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(gz);
+        let mut dot_hdr = tar::Header::new_gnu();
+        dot_hdr.set_entry_type(tar::EntryType::Directory);
+        dot_hdr.set_size(0);
+        dot_hdr.set_mode(0o755);
+        dot_hdr.set_cksum();
+        builder
+            .append_data(&mut dot_hdr, ".", std::io::empty())
+            .unwrap();
+
+        let data = b"direct-root-binary";
+        let mut bin_hdr = tar::Header::new_gnu();
+        bin_hdr.set_size(data.len() as u64);
+        bin_hdr.set_mode(0o755);
+        bin_hdr.set_cksum();
+        builder
+            .append_data(&mut bin_hdr, "strmflow", &data[..])
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+    let out_root = tmp_dir.path().join("out_root");
+    let extracted_root =
+        binary::extract_binary_from_archive_with_limit(&root_tgz, &out_root, "strmflow", 1024)
+            .expect("tar.gz with leading '.' dir and root binary should extract");
+    assert_eq!(extracted_root, out_root.join("strmflow"));
+    assert_eq!(
+        std::fs::read(&extracted_root).unwrap(),
+        b"direct-root-binary"
+    );
+
+    // Missing expected binary inside valid archive must fail with not-found error.
+    let missing_err = binary::extract_binary_from_archive_with_limit(
+        &root_tgz,
+        &tmp_dir.path().join("out_missing"),
+        "other-binary",
+        1024,
+    )
+    .expect_err("missing target binary must fail");
+    assert!(missing_err.to_string().contains("未找到可执行文件"));
+
+    // tar.gz with FIFO special entry must be rejected.
+    let fifo_tgz = tmp_dir.path().join("fifo.tar.gz");
+    {
+        let file = std::fs::File::create(&fifo_tgz).unwrap();
+        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(gz);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Fifo);
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "pipe_entry", std::io::empty())
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+    let fifo_err = binary::extract_binary_from_archive_with_limit(
+        &fifo_tgz,
+        &tmp_dir.path().join("out_fifo"),
+        "strmflow",
+        1024,
+    )
+    .expect_err("tar.gz FIFO entry must be rejected");
+    assert!(fifo_err.to_string().contains("特殊设备条目"));
+
+    // tar.gz with Windows-style backslash traversal and drive-letter prefix must be rejected.
+    for (name, raw_path, expected_substr) in [
+        ("bs_trav.tar.gz", &b"..\\evil"[..], "路径穿越"),
+        ("drive.tar.gz", &b"C:\\strmflow.exe"[..], "驱动器前缀"),
+    ] {
+        let bad_tgz = tmp_dir.path().join(name);
+        let mut tar_bytes = Vec::new();
+        let mut header = tar::Header::new_gnu();
+        header.as_gnu_mut().unwrap().name[..raw_path.len()].copy_from_slice(raw_path);
+        header.set_size(4);
+        header.set_mode(0o755);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        tar_bytes.extend_from_slice(header.as_bytes());
+        let mut block = [0u8; 512];
+        block[..4].copy_from_slice(b"evil");
+        tar_bytes.extend_from_slice(&block);
+        tar_bytes.extend_from_slice(&[0u8; 1024]);
+
+        let file = std::fs::File::create(&bad_tgz).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        gz.write_all(&tar_bytes).unwrap();
+        gz.finish().unwrap();
+
+        let err = binary::extract_binary_from_archive_with_limit(
+            &bad_tgz,
+            &tmp_dir.path().join(format!("out_{name}")),
+            "strmflow",
+            1024,
+        )
+        .expect_err("malicious tar path must be rejected");
+        assert!(
+            err.to_string().contains(expected_substr),
+            "expected '{}' in error, got: {}",
+            expected_substr,
+            err
+        );
+    }
+
+    // zip with directory entry + case-insensitive nested binary name succeeds.
+    let nested_zip = tmp_dir.path().join("nested_case.zip");
+    {
+        let file = std::fs::File::create(&nested_zip).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.add_directory("pkg/bin/", opts).unwrap();
+        writer.start_file("pkg/bin/StrmFlow.EXE", opts).unwrap();
+        writer.write_all(b"MZ-case-match").unwrap();
+        writer.finish().unwrap();
+    }
+    let extracted_case = binary::extract_binary_from_archive_with_limit(
+        &nested_zip,
+        &tmp_dir.path().join("out_case_zip"),
+        "strmflow.exe",
+        1024,
+    )
+    .expect("case-insensitive nested zip binary should extract");
+    assert_eq!(std::fs::read(&extracted_case).unwrap(), b"MZ-case-match");
+
+    // zip with Windows drive-letter prefix must be rejected.
+    let drive_zip = tmp_dir.path().join("drive.zip");
+    {
+        let file = std::fs::File::create(&drive_zip).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("C:\\evil\\strmflow.exe", opts).unwrap();
+        writer.write_all(b"evil").unwrap();
+        writer.finish().unwrap();
+    }
+    assert!(binary::extract_binary_from_archive_with_limit(
+        &drive_zip,
+        &tmp_dir.path().join("out_drive_zip"),
+        "strmflow.exe",
+        1024,
+    )
+    .is_err());
+
+    // zip with cumulative multi-file payload exceeding total budget must fail.
+    let multi_zip = tmp_dir.path().join("multi.zip");
+    {
+        let file = std::fs::File::create(&multi_zip).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("a.bin", opts).unwrap();
+        writer.write_all(&[b'a'; 12]).unwrap();
+        writer.start_file("strmflow", opts).unwrap();
+        writer.write_all(&[b'b'; 12]).unwrap();
+        writer.finish().unwrap();
+    }
+    let budget_err = binary::extract_binary_from_archive_with_limit(
+        &multi_zip,
+        &tmp_dir.path().join("out_multi_zip"),
+        "strmflow",
+        20,
+    )
+    .expect_err("cumulative zip extraction over budget must fail");
+    assert!(budget_err.to_string().contains("超过上限"));
+}
+
+#[tokio::test]
+async fn test_download_text_with_limit_rejects_invalid_utf8() {
+    let app = Router::new().route("/bad-utf8", get(|| async { vec![0xffu8, 0xfe, 0xfd] }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = AppConfig::default();
+    let policy = OutboundPolicy::from_options(false, &[]);
+    let client = build_binary_download_client_with_policy(&cfg, policy).unwrap();
+    let resp = client
+        .get(format!("http://{}/bad-utf8", addr))
+        .send()
+        .await
+        .unwrap();
+    let err = binary::download_text_with_limit(resp, 1024, "SHA256SUMS.txt")
+        .await
+        .expect_err("invalid UTF-8 checksum text must fail");
+    assert!(err.to_string().contains("UTF-8"));
+
+    server.abort();
+}

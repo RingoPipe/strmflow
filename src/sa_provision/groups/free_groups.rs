@@ -27,8 +27,8 @@ fn build_sorted_free_group_entries(
         .collect();
     // Sort drive-discovered groups first (most drives first), then alphabetically.
     out.sort_by(|a, b| {
-        let la = a["drive_names"].as_array().map(|v| v.len()).unwrap_or(0);
-        let lb = b["drive_names"].as_array().map(|v| v.len()).unwrap_or(0);
+        let la = a["drive_names"].as_array().map_or(0, Vec::len);
+        let lb = b["drive_names"].as_array().map_or(0, Vec::len);
         lb.cmp(&la).then_with(|| {
             a["email"]
                 .as_str()

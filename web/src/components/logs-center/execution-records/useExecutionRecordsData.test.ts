@@ -104,4 +104,84 @@ describe('useExecutionRecordsData', () => {
       );
     });
   });
+
+  it('skips Emby enrichment when media records are empty or already have posters', async () => {
+    const calls = installFetchRouter({
+      'GET /api/history': () => [],
+      'GET /api/dashboard/media?include_emby=false&limit=200': () =>
+        makeUnenrichedMedia('https://emby.local/existing.jpg'),
+      'GET /api/dashboard/media?limit=200': () => ({
+        ...makeUnenrichedMedia('https://emby.local/should-not-fetch.jpg'),
+        emby_connected: true,
+      }),
+    });
+
+    const { result, rerender } = renderHook(
+      ({ tab }: { tab: RecordTabKey }) => useExecutionRecordsData(tab),
+      { initialProps: { tab: 'batches' as RecordTabKey } }
+    );
+
+    await waitFor(() => {
+      expect(result.current.mediaData?.recent_added[0]?.poster_url).toBe(
+        'https://emby.local/existing.jpg'
+      );
+    });
+
+    rerender({ tab: 'media' });
+    expect(calls.some((c) => c.url === '/api/dashboard/media?limit=200')).toBe(false);
+  });
+
+  it('resets mediaEnrichedRef when switching away before in-flight enrichment settles', async () => {
+    let resolveFirstEnrich!: (resp: Response) => void;
+    let enrichCount = 0;
+    const calls = installFetchRouter({
+      'GET /api/history': () => [],
+      'GET /api/dashboard/media?include_emby=false&limit=200': () => makeUnenrichedMedia(''),
+      'GET /api/dashboard/media?limit=200': () => {
+        enrichCount += 1;
+        if (enrichCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirstEnrich = resolve;
+          });
+        }
+        return {
+          ...makeUnenrichedMedia('https://emby.local/after-cancel.jpg'),
+          emby_connected: true,
+        };
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ tab }: { tab: RecordTabKey }) => useExecutionRecordsData(tab),
+      { initialProps: { tab: 'batches' as RecordTabKey } }
+    );
+
+    await waitFor(() => {
+      expect(result.current.mediaData).not.toBeNull();
+    });
+
+    // Trigger enrichment, then switch back to batches before it settles
+    rerender({ tab: 'media' });
+    await waitFor(() => {
+      expect(calls.filter((c) => c.url === '/api/dashboard/media?limit=200')).toHaveLength(1);
+    });
+    rerender({ tab: 'batches' });
+
+    // Resolve stale aborted request safely
+    resolveFirstEnrich(
+      jsonResponse({
+        ...makeUnenrichedMedia('https://emby.local/stale.jpg'),
+        emby_connected: true,
+      })
+    );
+
+    // Switching back to media retries enrichment cleanly
+    rerender({ tab: 'media' });
+    await waitFor(() => {
+      expect(result.current.mediaData?.recent_added[0]?.poster_url).toBe(
+        'https://emby.local/after-cancel.jpg'
+      );
+    });
+    expect(calls.filter((c) => c.url === '/api/dashboard/media?limit=200')).toHaveLength(2);
+  });
 });

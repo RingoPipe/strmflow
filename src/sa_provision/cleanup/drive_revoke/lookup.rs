@@ -94,3 +94,88 @@ impl SaProvisionService {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{build_drive_revoke_targets, select_target_drives};
+    use crate::models::DriveRecord;
+    use crate::sa_provision::cleanup::context::CleanupTargets;
+    use std::collections::HashSet;
+
+    fn sample_drive(id: &str, name: &str) -> DriveRecord {
+        DriveRecord {
+            drive_id: id.into(),
+            account_id: "admin".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: name.into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        }
+    }
+
+    #[test]
+    fn test_build_drive_revoke_targets_respects_individual_sa_mode_and_empty_guard() {
+        let emails: HashSet<String> = ["sa-1@demo.iam.gserviceaccount.com".to_string()]
+            .into_iter()
+            .collect();
+
+        let pool_targets = CleanupTargets {
+            ge_trimmed: "Team@Example.COM",
+            is_free_group: false,
+            is_individual_sa_mode: false,
+            accounts: &[],
+            emails_lower: &emails,
+        };
+        let resolved = build_drive_revoke_targets(&pool_targets).unwrap();
+        assert!(resolved.contains("sa-1@demo.iam.gserviceaccount.com"));
+        assert!(resolved.contains("team@example.com"));
+
+        let individual_targets = CleanupTargets {
+            ge_trimmed: "Team@Example.COM",
+            is_free_group: false,
+            is_individual_sa_mode: true,
+            accounts: &[],
+            emails_lower: &emails,
+        };
+        let resolved_indiv = build_drive_revoke_targets(&individual_targets).unwrap();
+        assert!(resolved_indiv.contains("sa-1@demo.iam.gserviceaccount.com"));
+        assert!(
+            !resolved_indiv.contains("team@example.com"),
+            "individual SA mode must never target the shared group email"
+        );
+
+        let empty_emails = HashSet::new();
+        let empty_targets = CleanupTargets {
+            ge_trimmed: "",
+            is_free_group: false,
+            is_individual_sa_mode: false,
+            accounts: &[],
+            emails_lower: &empty_emails,
+        };
+        assert!(build_drive_revoke_targets(&empty_targets).is_err());
+    }
+
+    #[test]
+    fn test_select_target_drives_trims_preserves_order_and_skips_unknown() {
+        let all = vec![
+            sample_drive("drv-a", "Drive A"),
+            sample_drive("drv-b", "Drive B"),
+        ];
+        let selected =
+            select_target_drives(&[" drv-b ".into(), "missing".into(), "drv-a".into()], &all);
+        let ids: Vec<&str> = selected.iter().map(|d| d.drive_id.as_str()).collect();
+        assert_eq!(ids, vec!["drv-b", "drv-a"]);
+    }
+}

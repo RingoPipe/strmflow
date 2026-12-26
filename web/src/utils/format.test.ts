@@ -16,6 +16,7 @@ describe('formatBytes', () => {
     expect(formatBytes(0)).toBe('0 B');
     expect(formatBytes(-10)).toBe('0 B');
     expect(formatBytes(Number.NaN)).toBe('0 B');
+    expect(formatBytes(Number.POSITIVE_INFINITY)).toBe('0 B');
     expect(formatBytes(0, { emptyLabel: '' })).toBe('');
   });
 
@@ -25,7 +26,9 @@ describe('formatBytes', () => {
     expect(formatBytes(150 * 1024)).toBe('150 KB');
     expect(formatBytes(2.5 * 1024 * 1024)).toBe('2.5 MB');
     expect(formatBytes(3.25 * 1024 * 1024 * 1024)).toBe('3.3 GB');
+    expect(formatBytes(2 * 1024 ** 4)).toBe('2.0 TB');
 
+    expect(formatBytes(512, { style: 'fixed2' })).toBe('512 B');
     expect(formatBytes(1536, { style: 'fixed2' })).toBe('2 KB');
     expect(formatBytes(2.5 * 1024 * 1024, { style: 'fixed2' })).toBe('2.50 MB');
     expect(formatBytes(50, { style: 'dashboard' })).toBe('50.0 B');
@@ -44,11 +47,14 @@ describe('time and duration formatters', () => {
   it('formats epoch seconds to YYYY-MM-DD and handles invalid values', () => {
     expect(formatEpoch(0)).toBe('-');
     expect(formatEpoch(-1)).toBe('-');
+    expect(formatEpoch(1e20)).toBe('-');
     expect(formatEpoch(1704067200)).toBe('2024-01-01');
   });
 
   it('formats unix timestamps to YYYY-MM-DD HH:mm and handles invalid values', () => {
     expect(formatUnixTime(0)).toBe('-');
+    expect(formatUnixTime(-5)).toBe('-');
+    expect(formatUnixTime(1e20)).toBe('-');
     expect(formatUnixTime(1704067200)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   });
 
@@ -65,6 +71,10 @@ describe('time and duration formatters', () => {
 
   it('formats compact time with main clock and relative suffix', () => {
     const now = Date.UTC(2026, 5, 15, 12, 0, 0);
+    expect(formatCompactTime(new Date(now - 20_000).toISOString(), now).rel).toBe('刚刚');
+    expect(formatCompactTime(new Date(now + 60_000).toISOString(), now).rel).toBe('刚刚');
+    expect(formatCompactTime(new Date(now - 10 * 60_000).toISOString(), now).rel).toBe('10 分钟前');
+    expect(formatCompactTime(new Date(now - 4 * 3600_000).toISOString(), now).rel).toBe('4 小时前');
     const res = formatCompactTime(new Date(now - 2 * 86400_000).toISOString(), now);
     expect(res.main).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     expect(res.rel).toBe('2 天前');

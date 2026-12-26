@@ -71,3 +71,69 @@ impl SaProvisionService {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{init_provision_report, provision_action_label, resolve_provision_auth_mode};
+    use crate::models::SaProvisionRunReq;
+
+    fn default_req() -> SaProvisionRunReq {
+        serde_json::from_str("{}").expect("empty JSON deserializes to default SaProvisionRunReq")
+    }
+
+    #[test]
+    fn test_resolve_provision_auth_mode_variants_defaults_and_invalid() {
+        for (raw, expected) in [
+            ("generate_only", "generate_only"),
+            ("  ORG_GROUP ", "org_group"),
+            ("Free_Group", "free_group"),
+            ("direct_sa", "direct_sa"),
+        ] {
+            let mut req = default_req();
+            req.auth_mode = raw.to_string();
+            assert_eq!(resolve_provision_auth_mode(&req).unwrap(), expected);
+        }
+
+        let mut empty_without_drives = default_req();
+        empty_without_drives.auth_mode = "   ".to_string();
+        assert_eq!(
+            resolve_provision_auth_mode(&empty_without_drives).unwrap(),
+            "generate_only"
+        );
+
+        let mut empty_with_drives = default_req();
+        empty_with_drives.auth_mode = String::new();
+        empty_with_drives.drive_ids = vec!["drv-1".to_string()];
+        assert_eq!(
+            resolve_provision_auth_mode(&empty_with_drives).unwrap(),
+            "direct_sa"
+        );
+
+        let mut invalid = default_req();
+        invalid.auth_mode = "magic_mode".to_string();
+        let err = resolve_provision_auth_mode(&invalid).unwrap_err();
+        assert!(err.to_string().contains("不支持的授权模式"));
+    }
+
+    #[test]
+    fn test_provision_action_label_and_init_report_trim_fields() {
+        assert!(provision_action_label("org_group").contains("域名群组"));
+        assert!(provision_action_label("free_group").contains("免费群组"));
+        assert!(provision_action_label("direct_sa").contains("直加"));
+        assert!(provision_action_label("generate_only").contains("批量签发"));
+        assert_eq!(
+            provision_action_label("unknown"),
+            provision_action_label("generate_only")
+        );
+
+        let mut req = default_req();
+        req.project_id = "  proj-1  ".to_string();
+        req.pool_id = " pool-1 ".to_string();
+        req.group_email = " team@example.com ".to_string();
+        let report = init_provision_report(&req, "org_group");
+        assert_eq!(report.project_id, "proj-1");
+        assert_eq!(report.pool_id, "pool-1");
+        assert_eq!(report.auth_mode, "org_group");
+        assert_eq!(report.group_email, "team@example.com");
+    }
+}

@@ -1,3 +1,4 @@
+use super::eocd::{write_zip32_eocd, write_zip64_eocd};
 use super::format::{
     CENTRAL_DIR_ENTRY_SIG, DATA_DESCRIPTOR_SIG, DEFAULT_DOS_DATE, DEFAULT_DOS_TIME, EOCD_SIG,
     LOCAL_FILE_HEADER_SIG, ZIP64_EOCD_LOCATOR_SIG, ZIP64_EOCD_SIG, ZIP64_EXTRA_HEADER_ID,
@@ -56,6 +57,11 @@ fn test_data_descriptor_and_overflow_validation() {
     let err = write_zip_data_descriptor(&mut overflow_buf, 0, over_4gib, 1, false).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidData);
 
+    let mut uncomp_overflow_buf = Vec::new();
+    let uncomp_err =
+        write_zip_data_descriptor(&mut uncomp_overflow_buf, 0, 1, over_4gib, false).unwrap_err();
+    assert_eq!(uncomp_err.kind(), ErrorKind::InvalidData);
+
     let too_long = vec![b'a'; usize::from(u16::MAX) + 1];
     let mut name_buf = Vec::new();
     let name_err = write_zip_local_header(&mut name_buf, &too_long, 0, false).unwrap_err();
@@ -89,4 +95,101 @@ fn test_central_directory_zip64_records_and_zip32_overflow_checks() {
     let mut zip32_cd = Vec::new();
     let err = write_zip_central_directory(&mut zip32_cd, &[entry], 0, false).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidData);
+
+    // Individual ZIP32 central directory field overflows must each return InvalidData.
+    let uncomp_overflow = ZipCentralEntry {
+        name: b"a.bin".to_vec(),
+        method: 0,
+        crc32: 0,
+        comp_size: 10,
+        uncomp_size: over_4gib,
+        local_header_offset: 0,
+    };
+    assert_eq!(
+        write_zip_central_directory(&mut Vec::new(), &[uncomp_overflow], 0, false)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+
+    let offset_overflow = ZipCentralEntry {
+        name: b"a.bin".to_vec(),
+        method: 0,
+        crc32: 0,
+        comp_size: 10,
+        uncomp_size: 10,
+        local_header_offset: over_4gib,
+    };
+    assert_eq!(
+        write_zip_central_directory(&mut Vec::new(), &[offset_overflow], 0, false)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+
+    let name_overflow = ZipCentralEntry {
+        name: vec![b'x'; usize::from(u16::MAX) + 1],
+        method: 0,
+        crc32: 0,
+        comp_size: 10,
+        uncomp_size: 10,
+        local_header_offset: 0,
+    };
+    assert_eq!(
+        write_zip_central_directory(&mut Vec::new(), &[name_overflow], 0, false)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn test_zip32_and_zip64_eocd_boundaries_and_empty_archives() {
+    let over_4gib = u64::from(u32::MAX) + 1;
+    let over_64k = usize::from(u16::MAX) + 5;
+
+    // Empty central directory produces exact 22-byte ZIP32 EOCD and 98-byte ZIP64 EOCD stack.
+    let mut empty32 = Vec::new();
+    write_zip_central_directory(&mut empty32, &[], 0, false).unwrap();
+    assert_eq!(empty32.len(), 22);
+    assert_eq!(&empty32[0..4], &EOCD_SIG.to_le_bytes());
+    assert_eq!(&empty32[8..10], &0u16.to_le_bytes());
+
+    let mut empty64 = Vec::new();
+    write_zip_central_directory(&mut empty64, &[], 0, true).unwrap();
+    assert_eq!(empty64.len(), 56 + 20 + 22);
+    assert_eq!(&empty64[0..4], &ZIP64_EOCD_SIG.to_le_bytes());
+    assert_eq!(&empty64[56..60], &ZIP64_EOCD_LOCATOR_SIG.to_le_bytes());
+    assert_eq!(&empty64[76..80], &EOCD_SIG.to_le_bytes());
+
+    // ZIP32 EOCD rejects entry count, cd_size, and cd_offset overflows.
+    assert_eq!(
+        write_zip32_eocd(&mut Vec::new(), over_64k, 0, 0)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+    assert_eq!(
+        write_zip32_eocd(&mut Vec::new(), 1, over_4gib, 0)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+    assert_eq!(
+        write_zip32_eocd(&mut Vec::new(), 1, 100, over_4gib)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+
+    // ZIP64 EOCD preserves full 64-bit entry count while clamping trailing ZIP32 EOCD count to u16::MAX.
+    let mut eocd64 = Vec::new();
+    write_zip64_eocd(&mut eocd64, over_64k, 128, over_4gib).unwrap();
+    assert_eq!(eocd64.len(), 56 + 20 + 22);
+    assert_eq!(&eocd64[24..32], &(over_64k as u64).to_le_bytes());
+    assert_eq!(&eocd64[32..40], &(over_64k as u64).to_le_bytes());
+    assert_eq!(&eocd64[40..48], &128u64.to_le_bytes());
+    assert_eq!(&eocd64[48..56], &over_4gib.to_le_bytes());
+    assert_eq!(&eocd64[84..86], &u16::MAX.to_le_bytes());
+    assert_eq!(&eocd64[86..88], &u16::MAX.to_le_bytes());
 }

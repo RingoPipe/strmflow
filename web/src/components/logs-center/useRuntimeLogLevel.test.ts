@@ -82,4 +82,52 @@ describe('useRuntimeLogLevel', () => {
       expect.objectContaining({ type: 'error', text: 'permission denied' })
     );
   });
+
+  it('ignores concurrent calls while busy and skips state/toast updates after unmount', async () => {
+    vi.spyOn(logsApi, 'getLogLevel').mockResolvedValueOnce({
+      effective_level: 'info',
+      configured_level: 'info',
+      overridden: false,
+    });
+
+    let resolveFirst!: (val: {
+      effective_level: string;
+      configured_level: string;
+      overridden: boolean;
+    }) => void;
+    const setSpy = vi.spyOn(logsApi, 'setLogLevel').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        })
+    );
+
+    const { result, unmount } = renderHook(() => useRuntimeLogLevel());
+    await waitFor(() => {
+      expect(result.current.logLevelStatus?.effective_level).toBe('info');
+    });
+
+    let firstPromise: Promise<void>;
+    act(() => {
+      firstPromise = result.current.changeRuntimeLogLevel('debug');
+    });
+    expect(result.current.logLevelBusy).toBe(true);
+
+    // Concurrent call while busy should be ignored
+    await act(async () => {
+      await result.current.changeRuntimeLogLevel('info');
+    });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+
+    // Unmount before first request resolves -> no toast emitted
+    const toastCountBefore = getToasts().length;
+    unmount();
+    resolveFirst({
+      effective_level: 'debug',
+      configured_level: 'debug',
+      overridden: false,
+    });
+    await firstPromise!;
+    expect(getToasts()).toHaveLength(toastCountBefore);
+  });
 });

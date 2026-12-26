@@ -10,7 +10,7 @@ use self::context::{CleanupFailureTracker, CleanupJobCtx, CleanupRunOutput, Clea
 use self::reporting::init_cleanup_report;
 use self::targets::{is_individual_sa_mode, validate_cleanup_req};
 use crate::models::{SaCleanupReport, SaCleanupReq};
-use crate::sa_provision::SaProvisionService;
+use crate::sa_provision::{SaProvisionJobGuard, SaProvisionService};
 use anyhow::Result;
 use std::time::Instant;
 
@@ -40,9 +40,8 @@ impl SaProvisionService {
         let job_guard = self.begin_cleanup_job(req, pool_opt.as_ref());
         let job_id = job_guard
             .as_ref()
-            .map(|g| g.id().to_string())
-            .unwrap_or_default();
-        let ctrl = job_guard.as_ref().map(|g| g.control());
+            .map_or_else(String::new, |g| g.id().to_string());
+        let ctrl = job_guard.as_ref().map(SaProvisionJobGuard::control);
         let ctx = CleanupJobCtx {
             job_id: &job_id,
             ctrl: ctrl.as_ref(),

@@ -16,7 +16,7 @@ fn parse_cron_step(part: &str) -> Result<(&str, u32)> {
     Ok((l.trim(), st))
 }
 
-fn normalize_dow(val: u32, is_dow: bool, is_range_end: bool) -> u32 {
+const fn normalize_dow(val: u32, is_dow: bool, is_range_end: bool) -> u32 {
     if is_dow && val == 7 {
         if is_range_end {
             6
@@ -99,29 +99,27 @@ fn parse_cron_field(expr: &str, min_val: u32, max_val: u32, is_dow: bool) -> Res
     Ok(out)
 }
 
-pub fn validate_cron_expr(expr: &str) -> Result<()> {
+fn parse_cron_fields(expr: &str) -> Result<[Vec<u32>; 5]> {
     let parts: Vec<&str> = expr.split_whitespace().collect();
     if parts.len() != 5 {
         bail!("Cron 表达式必须是 5 段（分 时 日 月 周），例如 '0 3 * * *'");
     }
-    parse_cron_field(parts[0], 0, 59, false)?;
-    parse_cron_field(parts[1], 0, 23, false)?;
-    parse_cron_field(parts[2], 1, 31, false)?;
-    parse_cron_field(parts[3], 1, 12, false)?;
-    parse_cron_field(parts[4], 0, 6, true)?;
+    Ok([
+        parse_cron_field(parts[0], 0, 59, false)?,
+        parse_cron_field(parts[1], 0, 23, false)?,
+        parse_cron_field(parts[2], 1, 31, false)?,
+        parse_cron_field(parts[3], 1, 12, false)?,
+        parse_cron_field(parts[4], 0, 6, true)?,
+    ])
+}
+
+pub fn validate_cron_expr(expr: &str) -> Result<()> {
+    parse_cron_fields(expr)?;
     Ok(())
 }
 
 pub fn cron_matches_local(expr: &str, dt: &DateTime<Local>) -> Result<bool> {
-    let parts: Vec<&str> = expr.split_whitespace().collect();
-    if parts.len() != 5 {
-        bail!("Cron 表达式必须是 5 段（分 时 日 月 周），例如 '0 3 * * *'");
-    }
-    let mins = parse_cron_field(parts[0], 0, 59, false)?;
-    let hours = parse_cron_field(parts[1], 0, 23, false)?;
-    let doms = parse_cron_field(parts[2], 1, 31, false)?;
-    let months = parse_cron_field(parts[3], 1, 12, false)?;
-    let dows = parse_cron_field(parts[4], 0, 6, true)?;
+    let [mins, hours, doms, months, dows] = parse_cron_fields(expr)?;
 
     let m = dt.minute();
     let h = dt.hour();
@@ -157,6 +155,193 @@ mod tests {
         assert!(cron_matches_local("0 3 * * 7", &dt).unwrap());
         assert!(!cron_matches_local("0 4 * * *", &dt).unwrap());
         assert!(!cron_matches_local("0 3 * * 1-5", &dt).unwrap());
+    }
+
+    #[test]
+    fn test_cron_malformed_field_counts_and_syntax_errors() {
+        let dt = Local.with_ymd_and_hms(2026, 6, 15, 10, 30, 0).unwrap();
+
+        for wrong_count in ["", "   ", "* * * *", "* * * * * *", "0 3 * * * *"] {
+            let v_err = validate_cron_expr(wrong_count).unwrap_err().to_string();
+            assert!(
+                v_err.contains("必须是 5 段"),
+                "unexpected error for {:?}: {}",
+                wrong_count,
+                v_err
+            );
+            let m_err = cron_matches_local(wrong_count, &dt)
+                .unwrap_err()
+                .to_string();
+            assert!(m_err.contains("必须是 5 段"));
+        }
+
+        for bad_step in [
+            "*/abc * * * *",
+            "*/ * * * *",
+            "*/-2 * * * *",
+            "*/2/3 * * * *",
+        ] {
+            let err = validate_cron_expr(bad_step).unwrap_err().to_string();
+            assert!(
+                err.contains("Cron 步长格式无效"),
+                "expected invalid step error for {:?}, got: {}",
+                bad_step,
+                err
+            );
+        }
+        assert!(validate_cron_expr("0-10/0 * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 步长不能为 0"));
+
+        assert!(validate_cron_expr("a-5 * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 范围起始值无效"));
+        assert!(validate_cron_expr("1-b * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 范围结束值无效"));
+        assert!(validate_cron_expr("1-2-3 * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 范围结束值无效"));
+        assert!(validate_cron_expr("abc * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 数值格式无效"));
+
+        for empty_item in [",1 * * * *", "1, * * * *", "1,,2 * * * *"] {
+            let err = validate_cron_expr(empty_item).unwrap_err().to_string();
+            assert!(
+                err.contains("Cron 字段存在空项"),
+                "expected empty-item error for {:?}, got: {}",
+                empty_item,
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn test_cron_field_bounds_and_reversed_ranges() {
+        let out_of_range_single = [
+            "60 * * * *",
+            "* 24 * * *",
+            "* * 0 * *",
+            "* * 32 * *",
+            "* * * 0 *",
+            "* * * 13 *",
+            "* * * * 8",
+        ];
+        for expr in out_of_range_single {
+            let err = validate_cron_expr(expr).unwrap_err().to_string();
+            assert!(
+                err.contains("Cron 数值超出允许区间"),
+                "expected single-value bounds error for {:?}, got: {}",
+                expr,
+                err
+            );
+        }
+
+        let out_of_range_ranges = [
+            "10-5 * * * *",
+            "0-60 * * * *",
+            "* 0-24 * * *",
+            "* * 0-5 * *",
+            "* * 1-32 * *",
+            "* * * 0-6 *",
+            "* * * 1-13 *",
+            "* * * * 5-3",
+            "* * * * 0-8",
+        ];
+        for expr in out_of_range_ranges {
+            let err = validate_cron_expr(expr).unwrap_err().to_string();
+            assert!(
+                err.contains("Cron 范围超出允许区间"),
+                "expected range bounds error for {:?}, got: {}",
+                expr,
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn test_cron_steps_lists_whitespace_dow_and_overflow_safety() {
+        // Step from a starting value expands to max_val without panicking on huge steps.
+        assert_eq!(
+            parse_cron_field("10/15", 0, 59, false).unwrap(),
+            vec![10, 25, 40, 55]
+        );
+        assert_eq!(
+            parse_cron_field("30,0,15,15,45", 0, 59, false).unwrap(),
+            vec![0, 15, 30, 45]
+        );
+        assert_eq!(
+            parse_cron_field(&format!("0/{}", u32::MAX), 0, 59, false).unwrap(),
+            vec![0]
+        );
+        assert_eq!(
+            parse_cron_field(&format!("59/{}", u32::MAX), 0, 59, false).unwrap(),
+            vec![59]
+        );
+
+        // Day-of-week normalization for 7 as single value, range start, range end, and step base.
+        assert_eq!(parse_cron_field("7", 0, 6, true).unwrap(), vec![0]);
+        assert_eq!(parse_cron_field("5-7", 0, 6, true).unwrap(), vec![5, 6]);
+        assert_eq!(
+            parse_cron_field("7-5", 0, 6, true).unwrap(),
+            vec![0, 1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            parse_cron_field("7-7", 0, 6, true).unwrap(),
+            vec![0, 1, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(
+            parse_cron_field("0-7", 0, 6, true).unwrap(),
+            vec![0, 1, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(
+            parse_cron_field("7/2", 0, 6, true).unwrap(),
+            vec![0, 2, 4, 6]
+        );
+
+        // Extra tabs and surrounding whitespace between fields are accepted.
+        let dt = Local.with_ymd_and_hms(2026, 6, 15, 10, 25, 0).unwrap();
+        assert!(cron_matches_local("  10/15\t10   15 6 1  ", &dt).unwrap());
+    }
+
+    #[test]
+    fn test_cron_boundary_ticks_leap_year_and_dst_wall_clock() {
+        // Year-start and year-end boundary ticks.
+        let jan1_start = Local.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        assert!(cron_matches_local("0 0 1 1 *", &jan1_start).unwrap());
+        assert!(!cron_matches_local("1 0 1 1 *", &jan1_start).unwrap());
+        assert!(!cron_matches_local("0 1 1 1 *", &jan1_start).unwrap());
+        assert!(!cron_matches_local("0 0 2 1 *", &jan1_start).unwrap());
+        assert!(!cron_matches_local("0 0 1 2 *", &jan1_start).unwrap());
+
+        let dec31_end = Local.with_ymd_and_hms(2026, 12, 31, 23, 59, 0).unwrap();
+        assert!(cron_matches_local("59 23 31 12 4", &dec31_end).unwrap());
+        assert!(!cron_matches_local("59 23 31 12 5", &dec31_end).unwrap());
+
+        // Leap year Feb 29 (2024-02-29 is Thursday, dow=4) vs non-leap adjacent days.
+        let leap_day = Local.with_ymd_and_hms(2024, 2, 29, 12, 30, 0).unwrap();
+        assert!(cron_matches_local("30 12 29 2 4", &leap_day).unwrap());
+        assert!(cron_matches_local("30 12 29 2 *", &leap_day).unwrap());
+
+        let non_leap_feb28 = Local.with_ymd_and_hms(2025, 2, 28, 12, 30, 0).unwrap();
+        let non_leap_mar1 = Local.with_ymd_and_hms(2025, 3, 1, 12, 30, 0).unwrap();
+        assert!(!cron_matches_local("30 12 29 2 *", &non_leap_feb28).unwrap());
+        assert!(!cron_matches_local("30 12 29 2 *", &non_leap_mar1).unwrap());
+
+        // Typical DST spring-forward and fall-back dates match local wall-clock components.
+        let spring_dt = Local.with_ymd_and_hms(2026, 3, 8, 3, 15, 0).unwrap();
+        assert!(cron_matches_local("15 3 8 3 0", &spring_dt).unwrap());
+        let fall_dt = Local
+            .with_ymd_and_hms(2026, 11, 1, 1, 45, 0)
+            .earliest()
+            .unwrap();
+        assert!(cron_matches_local("45 1 1 11 0", &fall_dt).unwrap());
     }
 
     #[test]
