@@ -339,11 +339,7 @@ async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, server_handle) = spawn_mock_axum_server(app).await;
 
     let data_dir = tmp_dir.join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
@@ -353,7 +349,7 @@ async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
         id: "wh_slow".into(),
         name: "SlowHook".into(),
         enabled: true,
-        url: format!("http://{}/slow-hook", addr),
+        url: format!("{}/slow-hook", base_url),
         format: WebhookFormat::NativeJson,
         custom_body_template: String::new(),
         secret: String::new(),

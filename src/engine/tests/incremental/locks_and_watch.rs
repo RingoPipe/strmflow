@@ -13,7 +13,7 @@ use std::time::Duration;
 async fn test_incremental_sync_releases_drive_lock_during_fetch_while_holding_inc_lock() {
     let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
     let tmp_dir = _tmp_dir_guard.path().to_path_buf();
-    let (base_url, entered, release) = spawn_barrier_http_server().await;
+    let (base_url, entered, release, _barrier_srv) = spawn_barrier_http_server().await;
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
 
     let acc = make_test_sa_account_with_token_uri("sa_inc_narrow", String::new());
@@ -301,19 +301,7 @@ async fn test_watch_renewal_logs_and_records_metrics_on_db_error_api_error_and_s
         )
         .route("/drive/v3/channels/stop", post(|| async { StatusCode::OK }));
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{}", addr);
-    let srv_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-    let _srv_guard = AbortOnDrop(srv_handle);
+    let (base_url, _srv_guard) = spawn_mock_axum_server(app).await;
 
     let tmp = tempfile::TempDir::new().unwrap();
     let db_path = tmp.path().join("watch_metrics.db");

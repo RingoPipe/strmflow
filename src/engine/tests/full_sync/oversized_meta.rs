@@ -321,11 +321,7 @@ async fn test_approve_oversized_meta_cloud_drive_api_and_token_exchange() {
         .route("/token", post(handle_token))
         .route("/drive/v3/files/:file_id", get(handle_download))
         .with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let tmp = tempfile::tempdir().unwrap();
     let strm_dir = tmp.path().join("strm");
@@ -450,11 +446,7 @@ async fn test_approve_oversized_meta_confinement_rejection_and_partial_failure_r
         .route("/token", post(handle_token))
         .route("/drive/v3/files/:file_id", get(handle_download))
         .with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let tmp = tempfile::tempdir().unwrap();
     let strm_dir = tmp.path().join("strm");

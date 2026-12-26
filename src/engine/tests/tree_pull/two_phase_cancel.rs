@@ -176,12 +176,7 @@ async fn test_pull_drive_full_tree_two_phase_concurrent_sync_applies_window_atom
                 }),
             );
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base_url = format!("http://{}", addr);
-        let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let (base_url, srv) = spawn_mock_axum_server(app).await;
 
         let coord = SyncCoordinator::new(
             db.clone(),
@@ -320,11 +315,7 @@ async fn test_spawn_pull_drive_full_tree_cancels_maint_lock_wait_and_rclone_slee
             }
         }),
     );
-    let rc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let rc_addr = rc_listener.local_addr().unwrap();
-    let rc_srv = tokio::spawn(async move {
-        let _ = axum::serve(rc_listener, rclone_app).await;
-    });
+    let (rc_base, rc_srv) = spawn_mock_axum_server(rclone_app).await;
 
     let drive_app = Router::new()
         .route(
@@ -380,12 +371,7 @@ async fn test_spawn_pull_drive_full_tree_cancels_maint_lock_wait_and_rclone_slee
                 }))
             }),
         );
-    let gd_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gd_addr = gd_listener.local_addr().unwrap();
-    let gd_base = format!("http://{}", gd_addr);
-    let gd_srv = tokio::spawn(async move {
-        let _ = axum::serve(gd_listener, drive_app).await;
-    });
+    let (gd_base, gd_srv) = spawn_mock_axum_server(drive_app).await;
 
     let mut cfg = AppConfig::default();
     cfg.server.rclone_wait_seconds = 30;
@@ -393,7 +379,7 @@ async fn test_spawn_pull_drive_full_tree_cancels_maint_lock_wait_and_rclone_slee
         id: "rc1".into(),
         name: "MockRclone".into(),
         enabled: true,
-        host: format!("http://{}", rc_addr),
+        host: rc_base,
         endpoint: "/vfs/refresh".into(),
         username: String::new(),
         password: String::new(),

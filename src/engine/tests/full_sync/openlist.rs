@@ -1,4 +1,5 @@
 use crate::db::Database;
+use crate::engine::tests::spawn_mock_axum_server;
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
@@ -90,12 +91,7 @@ async fn test_openlist_full_sync_without_google_account_writes_alist_strm_and_tr
             get(|| async { "<movie><title>Inception</title></movie>" }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{}", addr);
-    let server = tokio::spawn(async move {
-        axum::serve(listener, mock_app).await.unwrap();
-    });
+    let (base_url, server) = spawn_mock_axum_server(mock_app).await;
 
     let tmp = TempDir::new().unwrap();
     let db = Database::open(&tmp.path().join("openlist_sync.db")).unwrap();

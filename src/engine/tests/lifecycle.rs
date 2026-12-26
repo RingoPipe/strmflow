@@ -9,35 +9,47 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_job_control_pause_resume_and_cancel_wakes_immediately() {
     let ctrl = Arc::new(JobControl::new());
     assert!(!ctrl.is_paused());
     assert!(!ctrl.is_cancelled());
     assert!(!ctrl.wait_if_paused_or_cancelled().await);
 
-    // 1. Pause parks waiter until resume() wakes it with false
+    // Pause parks waiter until resume() wakes it with false
     ctrl.pause();
     assert!(ctrl.is_paused());
     let c1 = ctrl.clone();
-    let waiter = tokio::spawn(async move { c1.wait_if_paused_or_cancelled().await });
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    let started1 = Arc::new(tokio::sync::Notify::new());
+    let started1_bg = started1.clone();
+    let waiter = tokio::spawn(async move {
+        started1_bg.notify_one();
+        c1.wait_if_paused_or_cancelled().await
+    });
+    started1.notified().await;
+    tokio::time::advance(Duration::from_secs(5)).await;
     assert!(!waiter.is_finished());
     ctrl.resume();
-    let res = tokio::time::timeout(Duration::from_secs(1), waiter)
+    let res = tokio::time::timeout(Duration::from_secs(2), waiter)
         .await
         .unwrap()
         .unwrap();
     assert!(!res);
 
-    // 2. Cancel wakes a paused waiter immediately with true
+    // Cancel wakes a paused waiter immediately with true
     ctrl.pause();
     let c2 = ctrl.clone();
-    let waiter2 = tokio::spawn(async move { c2.wait_if_paused_or_cancelled().await });
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    let started2 = Arc::new(tokio::sync::Notify::new());
+    let started2_bg = started2.clone();
+    let waiter2 = tokio::spawn(async move {
+        started2_bg.notify_one();
+        c2.wait_if_paused_or_cancelled().await
+    });
+    started2.notified().await;
+    tokio::time::advance(Duration::from_secs(5)).await;
     assert!(!waiter2.is_finished());
     ctrl.cancel();
-    let res2 = tokio::time::timeout(Duration::from_secs(1), waiter2)
+    let res2 = tokio::time::timeout(Duration::from_secs(2), waiter2)
         .await
         .unwrap()
         .unwrap();

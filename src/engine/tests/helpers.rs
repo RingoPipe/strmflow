@@ -1191,3 +1191,78 @@ async fn test_resolve_mapping_strm_root_async_colons_and_absolute_paths() {
         PathBuf::from("/strm")
     );
 }
+
+#[test]
+fn test_circuit_breaker_exact_threshold_boundaries_and_offset_deletes() {
+    // Exact max_delete_count boundary: net == max_delete_count does not trip, net == max + 1 trips.
+    assert!(
+        SyncCoordinator::should_trigger_circuit_breaker(true, 100, 0.50, 100, 0, 1000).is_none()
+    );
+    let over_count = SyncCoordinator::should_trigger_circuit_breaker(true, 100, 0.50, 101, 0, 1000)
+        .expect("net == max_delete_count + 1 must trip count guard");
+    assert_eq!(over_count.reason.as_str(), "count");
+
+    // Creates offsetting deletes keep net deletes at the safe threshold.
+    assert!(
+        SyncCoordinator::should_trigger_circuit_breaker(true, 100, 0.50, 140, 40, 1000).is_none()
+    );
+    let net_over = SyncCoordinator::should_trigger_circuit_breaker(true, 100, 0.50, 141, 40, 1000)
+        .expect("net 101 > 100 after create offset must trip count guard");
+    assert_eq!(net_over.reason.as_str(), "count");
+
+    // Exact wipeout floor boundary: 19/19 stays below 20-file wipeout floor, 20/20 trips wipeout.
+    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 19, 0, 19).is_none());
+    let wipeout_floor = SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 20, 0, 20)
+        .expect("20/20 must trip wipeout guard");
+    assert_eq!(wipeout_floor.reason.as_str(), "wipeout");
+
+    // Exact ratio boundary: 60 / 400 = 0.15 (not strictly greater), 61 / 400 > 0.15 trips ratio.
+    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 60, 0, 400).is_none());
+    let ratio_over = SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 61, 0, 400)
+        .expect("61/400 > 0.15 must trip ratio guard");
+    assert_eq!(ratio_over.reason.as_str(), "ratio");
+}
+
+#[test]
+fn test_coalesce_raw_changes_empty_and_trash_then_recreate() {
+    assert!(SyncCoordinator::coalesce_raw_changes(Vec::new()).is_empty());
+
+    let mk_node = |id: &str, name: &str| CloudNode {
+        id: id.into(),
+        drive_id: "d1".into(),
+        parent_id: "p1".into(),
+        name: name.into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 2048,
+        md5_checksum: "md5_recreated".into(),
+        modified_time: 200,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    // File trashed then untrashed/recreated within the same batch keeps the final live state.
+    let raw = vec![
+        DriveChangeEntry {
+            file_id: "f_revive".into(),
+            removed_or_trashed: true,
+            node: None,
+        },
+        DriveChangeEntry {
+            file_id: "f_other".into(),
+            removed_or_trashed: false,
+            node: Some(mk_node("f_other", "Other.mkv")),
+        },
+        DriveChangeEntry {
+            file_id: "f_revive".into(),
+            removed_or_trashed: false,
+            node: Some(mk_node("f_revive", "Revived.mkv")),
+        },
+    ];
+    let out = SyncCoordinator::coalesce_raw_changes(raw);
+    assert_eq!(out.len(), 2);
+    let revived = out.iter().find(|e| e.file_id == "f_revive").unwrap();
+    assert!(!revived.removed_or_trashed);
+    assert_eq!(revived.node.as_ref().unwrap().name, "Revived.mkv");
+}

@@ -448,3 +448,54 @@ async fn test_dedupe_error_propagation_missing_drive_account_and_readonly_explic
         "failed explicit write-pool validation must not leak an active job"
     );
 }
+
+#[tokio::test]
+async fn test_reconcile_drive_duplicates_empty_drive_and_unmatched_prefix_noop() {
+    let (_tmp_dir, db, coord) = open_test_coordinator("dedupe_empty_noop.db");
+    let acc = make_oauth_account("acc_empty", "EmptyAcc", "empty@test.local", false);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = make_drive_record("drv_empty", &acc.id, "EmptyDrive", "1");
+    db.upsert_drive(&drive).await.unwrap();
+
+    // Empty drive tree must return an all-zero report without errors.
+    let rep_empty = coord
+        .reconcile_drive_duplicates(
+            "drv_empty",
+            &DriveDedupeOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_empty.dirs_merged, 0);
+    assert_eq!(rep_empty.duplicate_dirs_trashed, 0);
+    assert_eq!(rep_empty.identical_files_trashed, 0);
+    assert_eq!(rep_empty.mismatch_files_trashed, 0);
+    assert_eq!(rep_empty.zero_byte_files_trashed, 0);
+    assert_eq!(rep_empty.empty_dirs_trashed, 0);
+    assert_eq!(rep_empty.remaining_duplicate_groups, 0);
+
+    // Non-matching path_prefix on a populated drive must leave all duplicates untouched.
+    let nodes = vec![
+        make_dir_node("drv_empty", "show_1", "drv_empty", "ShowA", 10),
+        make_dir_node("drv_empty", "show_2", "drv_empty", "ShowA", 20),
+    ];
+    db.replace_drive_tree(&drive, &nodes).await.unwrap();
+    let rep_unmatched = coord
+        .reconcile_drive_duplicates(
+            "drv_empty",
+            &DriveDedupeOptions {
+                dry_run: true,
+                path_prefix: "/NonExistentScope".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_unmatched.dirs_merged, 0);
+    assert_eq!(rep_unmatched.duplicate_dirs_trashed, 0);
+    assert_eq!(rep_unmatched.remaining_duplicate_groups, 0);
+
+    coord.shutdown_log_writer().await;
+}

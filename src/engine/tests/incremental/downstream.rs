@@ -75,12 +75,7 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let base_url = format!("http://{}", addr);
+    let (base_url, server_handle) = spawn_mock_axum_server(app).await;
 
     let tmp_dir = tempfile::TempDir::new().unwrap();
     let db = Database::open(&tmp_dir.path().join("test.db")).unwrap();
@@ -216,12 +211,7 @@ async fn test_dispatch_pending_downstream_preserves_emby_raw_count_and_webhook_p
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let base_url = format!("http://{}", addr);
+    let (base_url, server_handle) = spawn_mock_axum_server(app).await;
 
     let tmp = tempfile::TempDir::new().unwrap();
     let db = Database::open(&tmp.path().join("test.db")).unwrap();
@@ -375,56 +365,53 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
     let alist_hits = Arc::new(AtomicUsize::new(0));
     let both_in_flight = Arc::new(AtomicUsize::new(0));
     let max_combined_in_flight = Arc::new(AtomicUsize::new(0));
+    let overlap_barrier = Arc::new(tokio::sync::Barrier::new(2));
 
     let rc_hits_c = rclone_hits.clone();
     let rc_cur = both_in_flight.clone();
     let rc_max = max_combined_in_flight.clone();
+    let rc_barrier = overlap_barrier.clone();
     let rc_app = Router::new().route(
         "/vfs/refresh",
         post(move || {
             let h = rc_hits_c.clone();
             let cur = rc_cur.clone();
             let mx = rc_max.clone();
+            let barrier = rc_barrier.clone();
             async move {
                 let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
                 mx.fetch_max(now, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), barrier.wait()).await;
                 cur.fetch_sub(1, Ordering::SeqCst);
                 h.fetch_add(1, Ordering::SeqCst);
                 StatusCode::OK
             }
         }),
     );
-    let rc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let rc_addr = rc_listener.local_addr().unwrap();
-    let rc_handle = tokio::spawn(async move {
-        let _ = axum::serve(rc_listener, rc_app).await;
-    });
+    let (rc_base_url, rc_handle) = spawn_mock_axum_server(rc_app).await;
 
     let al_hits_c = alist_hits.clone();
     let al_cur = both_in_flight.clone();
     let al_max = max_combined_in_flight.clone();
+    let al_barrier = overlap_barrier.clone();
     let al_app = Router::new().route(
         "/api/fs/list",
         post(move || {
             let h = al_hits_c.clone();
             let cur = al_cur.clone();
             let mx = al_max.clone();
+            let barrier = al_barrier.clone();
             async move {
                 let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
                 mx.fetch_max(now, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), barrier.wait()).await;
                 cur.fetch_sub(1, Ordering::SeqCst);
                 h.fetch_add(1, Ordering::SeqCst);
                 StatusCode::OK
             }
         }),
     );
-    let al_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let al_addr = al_listener.local_addr().unwrap();
-    let al_handle = tokio::spawn(async move {
-        let _ = axum::serve(al_listener, al_app).await;
-    });
+    let (al_base_url, al_handle) = spawn_mock_axum_server(al_app).await;
 
     let mut cfg = AppConfig::default();
     cfg.server.rclone_wait_seconds = 1;
@@ -432,7 +419,7 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
         id: "rc1".into(),
         name: "RC-Barrier".into(),
         enabled: true,
-        host: format!("http://{}", rc_addr),
+        host: rc_base_url,
         endpoint: "/vfs/refresh".into(),
         username: String::new(),
         password: String::new(),
@@ -446,7 +433,7 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
         id: "al1".into(),
         name: "AL-Barrier".into(),
         enabled: true,
-        host: format!("http://{}", al_addr),
+        host: al_base_url,
         token: String::new(),
         timeout_seconds: 15,
         regex_mappings: vec![],

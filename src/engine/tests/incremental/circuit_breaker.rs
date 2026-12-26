@@ -608,3 +608,107 @@ async fn test_incremental_circuit_breaker_defers_deleted_and_moved_metadata() {
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_circuit_breaker_trip_and_subsequent_recovery_on_safe_batch() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let strm_dir = tmp_dir.path().join("strm");
+    let show_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    for i in 1..=6 {
+        std::fs::write(
+            show_dir.join(format!("Ep{:02}.strm", i)),
+            format!("/mnt/ShowA/Ep{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&tmp_dir.path().join("cb_trip_recover.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let (acc, drive, mut task) = make_hardening_test_fixture("cb_recover", &strm_dir);
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 2;
+    task.max_delete_ratio = 0.90;
+    db.upsert_task(&task).await.unwrap();
+
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    // First batch deletes 3 files (> max_delete_count=2): must trip breaker and leave files intact.
+    let trip_changes: Vec<ResolvedCloudChange> = (1..=3)
+        .map(|i| ResolvedCloudChange {
+            file_id: format!("f_trip_{}", i),
+            is_dir: false,
+            old_path: Some(format!("/MediaDrive/ShowA/Ep{:02}.mkv", i)),
+            new_path: None,
+            old_name: format!("Ep{:02}.mkv", i),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        })
+        .collect();
+
+    let (trip_stats, _) = coord
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &trip_changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
+        .await
+        .unwrap();
+    assert!(trip_stats.circuit_breaker_triggered);
+    assert_eq!(trip_stats.strm_deleted, 0);
+    assert!(trip_stats.pending_approval_id.is_some());
+    assert!(show_dir.join("Ep01.strm").exists());
+    assert!(show_dir.join("Ep02.strm").exists());
+    assert!(show_dir.join("Ep03.strm").exists());
+
+    // Subsequent safe batch deletes only 1 file (<= max_delete_count=2): must recover and apply.
+    let safe_changes = vec![ResolvedCloudChange {
+        file_id: "f_safe_6".into(),
+        is_dir: false,
+        old_path: Some("/MediaDrive/ShowA/Ep06.mkv".into()),
+        new_path: None,
+        old_name: "Ep06.mkv".into(),
+        old_parent_id: String::new(),
+        old_md5: String::new(),
+        old_size: 100,
+        new_node: None,
+        deleted_subtree_files: 0,
+    }];
+
+    let (recover_stats, _) = coord
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &safe_changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
+        .await
+        .unwrap();
+    assert!(!recover_stats.circuit_breaker_triggered);
+    assert_eq!(recover_stats.strm_deleted, 1);
+    assert!(!show_dir.join("Ep06.strm").exists());
+    assert!(show_dir.join("Ep01.strm").exists());
+
+    coord.shutdown_log_writer().await;
+}

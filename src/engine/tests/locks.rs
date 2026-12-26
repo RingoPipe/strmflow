@@ -388,17 +388,21 @@ async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellatio
         other_shows
     );
 
-    // 4. `JobControl` cancellation immediately aborts contended `strm_dir_locks` and `drive_locks`.
+    // `JobControl` cancellation immediately aborts contended `strm_dir_locks` and `drive_locks`.
     let ctrl_fs = Arc::new(JobControl::new());
     let c_fs = coord.clone();
     let ctrl_fs_bg = ctrl_fs.clone();
+    let fs_started = Arc::new(tokio::sync::Notify::new());
+    let fs_started_bg = fs_started.clone();
     let fs_waiter = tokio::spawn(async move {
+        fs_started_bg.notify_one();
         c_fs.lock_for_strm_dir_cancellable(Path::new(other_movies_sub), Some(&ctrl_fs_bg))
             .await
     });
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    fs_started.notified().await;
+    tokio::task::yield_now().await;
     ctrl_fs.cancel();
-    let fs_res = tokio::time::timeout(Duration::from_millis(300), fs_waiter)
+    let fs_res = tokio::time::timeout(Duration::from_secs(2), fs_waiter)
         .await
         .expect("cancelled strm_dir_locks waiter must wake immediately")
         .unwrap();
@@ -413,12 +417,16 @@ async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellatio
     let ctrl_drv = Arc::new(JobControl::new());
     let drive_lock_bg = drive_lock.clone();
     let ctrl_drv_bg = ctrl_drv.clone();
+    let drv_started = Arc::new(tokio::sync::Notify::new());
+    let drv_started_bg = drv_started.clone();
     let drv_waiter = tokio::spawn(async move {
+        drv_started_bg.notify_one();
         lock_mutex_owned_cancellable(drive_lock_bg, Some(&ctrl_drv_bg)).await
     });
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    drv_started.notified().await;
+    tokio::task::yield_now().await;
     ctrl_drv.cancel();
-    let drv_res = tokio::time::timeout(Duration::from_millis(300), drv_waiter)
+    let drv_res = tokio::time::timeout(Duration::from_secs(2), drv_waiter)
         .await
         .expect("cancelled drive_locks waiter must wake immediately")
         .unwrap();
@@ -506,19 +514,7 @@ async fn test_multi_operation_overlapping_strm_roots_stress_under_pause_resume_c
             }),
         );
 
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{}", addr);
-    let srv = AbortOnDrop(tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    }));
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -897,18 +893,7 @@ async fn test_lock_ordering_stress_overlapping_and_disjoint_dirs() {
             }),
         );
 
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = AbortOnDrop(tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    }));
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -1148,4 +1133,129 @@ async fn test_lock_ordering_stress_overlapping_and_disjoint_dirs() {
     assert!(coord.try_lock_strm_dir(&parent_strm).is_some());
     assert!(coord.try_lock_strm_dir(&disjoint_strm).is_some());
     assert!(coord.lock_for_drive("drv_ord").try_lock().is_ok());
+}
+
+#[tokio::test]
+async fn test_strm_dir_and_drive_locks_pre_cancelled_job_control_fails_immediately() {
+    let (_tmp, _db, coord) = open_test_coordinator("pre_cancel_locks.db");
+    let root = _tmp.path().join("strm_root");
+    let child = root.join("Season 1");
+    std::fs::create_dir_all(&child).unwrap();
+
+    let ctrl = JobControl::new();
+    ctrl.cancel();
+
+    // Uncontended strm_dir_locks and drive_locks must still fail immediately when pre-cancelled.
+    assert!(coord
+        .lock_for_strm_dir_cancellable(&root, Some(&ctrl))
+        .await
+        .is_err());
+    assert!(coord
+        .lock_for_strm_dirs_cancellable(&[root.clone(), child.clone()], Some(&ctrl))
+        .await
+        .is_err());
+    assert!(
+        coord.try_lock_strm_dir(&root).is_some(),
+        "failed pre-cancelled acquisition must not leave strm_dir_locks held"
+    );
+
+    let drive_lock = coord.lock_for_drive("drv_pre_cancel");
+    assert!(
+        lock_mutex_owned_cancellable(drive_lock.clone(), Some(&ctrl))
+            .await
+            .is_err()
+    );
+    assert!(
+        drive_lock.try_lock().is_ok(),
+        "failed pre-cancelled acquisition must not leave drive_locks held"
+    );
+
+    // Contended locks must also fail immediately without waiting for release.
+    let _held_dir = coord
+        .lock_for_strm_dir_cancellable(&root, None)
+        .await
+        .unwrap();
+    let _held_drive = drive_lock.lock().await;
+    assert!(tokio::time::timeout(
+        Duration::from_secs(2),
+        coord.lock_for_strm_dir_cancellable(&child, Some(&ctrl)),
+    )
+    .await
+    .expect("pre-cancelled contended strm_dir_locks must return immediately")
+    .is_err());
+    assert!(tokio::time::timeout(
+        Duration::from_secs(2),
+        lock_mutex_owned_cancellable(drive_lock.clone(), Some(&ctrl)),
+    )
+    .await
+    .expect("pre-cancelled contended drive_locks must return immediately")
+    .is_err());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_strm_dir_locks_cancelled_waiter_does_not_starve_other_waiter() {
+    let (_tmp, _db, coord) = open_test_coordinator("lock_no_starve.db");
+    let root = _tmp.path().join("strm_root");
+    let child_a = root.join("ShowA");
+    let child_b = root.join("ShowB");
+    std::fs::create_dir_all(&child_a).unwrap();
+    std::fs::create_dir_all(&child_b).unwrap();
+
+    let held_root = coord
+        .lock_for_strm_dir_cancellable(&root, None)
+        .await
+        .unwrap();
+
+    let ctrl_cancel = Arc::new(JobControl::new());
+    let started_cancel = Arc::new(tokio::sync::Notify::new());
+    let started_cancel_bg = started_cancel.clone();
+    let coord_cancel = coord.clone();
+    let child_a_bg = child_a.clone();
+    let ctrl_cancel_bg = ctrl_cancel.clone();
+    let cancelled_waiter = tokio::spawn(async move {
+        started_cancel_bg.notify_one();
+        coord_cancel
+            .lock_for_strm_dir_cancellable(&child_a_bg, Some(&ctrl_cancel_bg))
+            .await
+    });
+
+    let started_active = Arc::new(tokio::sync::Notify::new());
+    let started_active_bg = started_active.clone();
+    let coord_active = coord.clone();
+    let child_b_bg = child_b.clone();
+    let active_waiter = tokio::spawn(async move {
+        started_active_bg.notify_one();
+        coord_active
+            .lock_for_strm_dir_cancellable(&child_b_bg, None)
+            .await
+    });
+
+    started_cancel.notified().await;
+    started_active.notified().await;
+    tokio::task::yield_now().await;
+
+    ctrl_cancel.cancel();
+    let cancelled_res = tokio::time::timeout(Duration::from_secs(2), cancelled_waiter)
+        .await
+        .expect("cancelled waiter must exit promptly")
+        .unwrap();
+    assert!(cancelled_res.is_err());
+
+    // Releasing the parent root lock must wake the remaining non-cancelled waiter.
+    drop(held_root);
+    let active_guard = tokio::time::timeout(Duration::from_secs(2), active_waiter)
+        .await
+        .expect("non-cancelled waiter must acquire lock after release without lost wakeup")
+        .unwrap()
+        .unwrap();
+    assert!(
+        coord.try_lock_strm_dir(&root).is_none(),
+        "active waiter must hold overlapping child_b lock"
+    );
+    drop(active_guard);
+    assert!(coord.try_lock_strm_dir(&root).is_some());
+
+    coord.shutdown_log_writer().await;
 }

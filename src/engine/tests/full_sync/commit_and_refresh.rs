@@ -257,10 +257,8 @@ async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_adv
     }
 
     async fn run_scenario(scenario: Scenario) {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "sf_fs_sibling_reconcile_{}",
-            Uuid::new_v4().simple()
-        ));
+        let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+        let tmp_dir = _tmp_dir_guard.path().to_path_buf();
         let strm_a = tmp_dir.join("strm_a");
         let strm_b = tmp_dir.join("strm_b");
         let mount_a = tmp_dir.join("mount_a");
@@ -503,12 +501,7 @@ async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_adv
                 }),
             );
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base_url = format!("http://{}", addr);
-        let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let (base_url, srv) = spawn_mock_axum_server(app).await;
 
         let gdrive = GoogleDriveHub::new("", 1000.0).unwrap();
         gdrive.set_test_token_uri_override(format!("{}/token", base_url));
@@ -571,7 +564,6 @@ async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_adv
         }
 
         coord.shutdown_log_writer().await;
-        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     run_scenario(Scenario::RefreshHealthy).await;

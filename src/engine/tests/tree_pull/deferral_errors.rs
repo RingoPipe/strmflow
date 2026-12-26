@@ -14,10 +14,8 @@ async fn test_commit_tree_pull_window_defers_empty_change_token_and_gates_on_ret
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "sf_tp_empty_defer_err_gate_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mount");
     std::fs::create_dir_all(&strm_dir).unwrap();
@@ -136,12 +134,7 @@ async fn test_commit_tree_pull_window_defers_empty_change_token_and_gates_on_ret
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{}", addr);
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let gdrive = GoogleDriveHub::new("", 1000.0).unwrap();
     gdrive.set_test_token_uri_override(format!("{}/token", base_url));
@@ -230,7 +223,6 @@ async fn test_commit_tree_pull_window_defers_empty_change_token_and_gates_on_ret
     assert!(strm_dir.join("Show1").join("poster.nfo").exists());
 
     coord.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -243,8 +235,8 @@ async fn test_tree_rebuild_reconcile_permanent_error_commits_and_retryable_hits_
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::Arc;
 
-    let tmp_dir =
-        std::env::temp_dir().join(format!("sf_tp_perm_and_cap_{}", Uuid::new_v4().simple()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mount");
     std::fs::create_dir_all(&strm_dir).unwrap();
@@ -368,11 +360,7 @@ async fn test_tree_rebuild_reconcile_permanent_error_commits_and_retryable_hits_
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
     gdrive.set_test_token_uri_override(format!("{}/token", base_url));
@@ -472,5 +460,4 @@ async fn test_tree_rebuild_reconcile_permanent_error_commits_and_retryable_hits_
     );
 
     coord.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

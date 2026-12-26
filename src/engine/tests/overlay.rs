@@ -1415,19 +1415,7 @@ async fn test_backfill_missing_ancestors_deduplicates_shared_missing_parent() {
         )
         .with_state(state.clone());
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{}", addr);
-    let srv_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-    let _srv_guard = AbortOnDrop(srv_handle);
+    let (base_url, _srv_guard) = spawn_mock_axum_server(app).await;
 
     let tmp = tempfile::TempDir::new().unwrap();
     let db = Database::open(&tmp.path().join("bf_dedup.db")).unwrap();
@@ -1702,19 +1690,7 @@ async fn test_backfill_missing_ancestors_does_not_skip_parent_after_hop_budget_e
         )
         .with_state(state.clone());
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{}", addr);
-    let srv_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-    let _srv_guard = AbortOnDrop(srv_handle);
+    let (base_url, _srv_guard) = spawn_mock_axum_server(app).await;
 
     let tmp = tempfile::TempDir::new().unwrap();
     let db = Database::open(&tmp.path().join("bf_hop_budget.db")).unwrap();
