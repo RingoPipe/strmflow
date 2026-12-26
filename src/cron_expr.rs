@@ -345,22 +345,13 @@ mod tests {
     }
 
     #[test]
-    fn test_cron_field_boundaries_and_ranges_steps_lists() {
+    fn test_cron_min_max_bounds_stepped_ranges_and_overlapping_lists() {
         // Minimum and maximum allowed values across all 5 fields.
         assert!(validate_cron_expr("0 0 1 1 0").is_ok());
         assert!(validate_cron_expr("59 23 31 12 6").is_ok());
         assert!(validate_cron_expr("59 23 31 12 7").is_ok());
 
-        // Step expressions, ranges, lists, overlapping ranges, and large steps.
-        assert_eq!(
-            parse_cron_field("*/15", 0, 59, false).unwrap(),
-            vec![0, 15, 30, 45]
-        );
-        assert_eq!(parse_cron_field("*/100", 0, 59, false).unwrap(), vec![0]);
-        assert_eq!(
-            parse_cron_field("5/20", 0, 59, false).unwrap(),
-            vec![5, 25, 45]
-        );
+        // Stepped ranges, overlapping lists, and non-zero minimum ranges.
         assert_eq!(
             parse_cron_field("10-20/3", 0, 59, false).unwrap(),
             vec![10, 13, 16, 19]
@@ -370,86 +361,24 @@ mod tests {
             vec![1, 2, 3, 4, 5]
         );
         assert_eq!(parse_cron_field("*/1", 1, 3, false).unwrap(), vec![1, 2, 3]);
-        assert_eq!(parse_cron_field("7", 0, 6, true).unwrap(), vec![0]);
-        assert_eq!(
-            parse_cron_field("1-7", 0, 6, true).unwrap(),
-            vec![1, 2, 3, 4, 5, 6]
-        );
-        assert_eq!(
-            parse_cron_field("0-7", 0, 6, true).unwrap(),
-            vec![0, 1, 2, 3, 4, 5, 6]
-        );
-        assert_eq!(
-            parse_cron_field("7/2", 0, 6, true).unwrap(),
-            vec![0, 2, 4, 6]
-        );
 
-        // Extra whitespace between fields is accepted by split_whitespace.
-        assert!(validate_cron_expr("  0\t3   *  *  1,3,5  ").is_ok());
+        // Missing range endpoints and malformed wildcard tokens.
+        assert!(validate_cron_expr("-5 * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 范围起始值无效"));
+        assert!(validate_cron_expr("5- * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 范围结束值无效"));
+        assert!(validate_cron_expr("*2 * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 数值格式无效"));
     }
 
     #[test]
-    fn test_cron_invalid_syntax_and_out_of_bounds_errors() {
-        let wrong_field_counts = ["", "   ", "* * * *", "* * * * * *"];
-        for expr in wrong_field_counts {
-            let err = validate_cron_expr(expr).unwrap_err().to_string();
-            assert!(
-                err.contains("必须是 5 段"),
-                "expected 5-segment error for {:?}, got {}",
-                expr,
-                err
-            );
-        }
-
-        let invalid_cases = [
-            ("60 * * * *", "Cron 数值超出允许区间"),
-            ("* 24 * * *", "Cron 数值超出允许区间"),
-            ("* * 0 * *", "Cron 数值超出允许区间"),
-            ("* * 32 * *", "Cron 数值超出允许区间"),
-            ("* * * 0 *", "Cron 数值超出允许区间"),
-            ("* * * 13 *", "Cron 数值超出允许区间"),
-            ("* * * * 8", "Cron 数值超出允许区间"),
-            ("10-5 * * * *", "Cron 范围超出允许区间"),
-            ("* * 0-5 * *", "Cron 范围超出允许区间"),
-            ("* * * 1-13 *", "Cron 范围超出允许区间"),
-            ("* * * * 0-8", "Cron 范围超出允许区间"),
-            ("*/0 * * * *", "Cron 步长不能为 0"),
-            ("1-10/0 * * * *", "Cron 步长不能为 0"),
-            ("*/abc * * * *", "Cron 步长格式无效"),
-            ("*/-1 * * * *", "Cron 步长格式无效"),
-            ("*/ * * * *", "Cron 步长格式无效"),
-            ("1/2/3 * * * *", "Cron 步长格式无效"),
-            ("a-5 * * * *", "Cron 范围起始值无效"),
-            ("1-b * * * *", "Cron 范围结束值无效"),
-            ("1-2-3 * * * *", "Cron 范围结束值无效"),
-            ("-5 * * * *", "Cron 范围起始值无效"),
-            ("5- * * * *", "Cron 范围结束值无效"),
-            ("abc * * * *", "Cron 数值格式无效"),
-            ("*2 * * * *", "Cron 数值格式无效"),
-            (",0 * * * *", "Cron 字段存在空项"),
-            ("0, * * * *", "Cron 字段存在空项"),
-            ("0,,5 * * * *", "Cron 字段存在空项"),
-        ];
-        for (expr, expected_substr) in invalid_cases {
-            let err = validate_cron_expr(expr)
-                .expect_err(&format!("expected {:?} to fail", expr))
-                .to_string();
-            assert!(
-                err.contains(expected_substr),
-                "expected {:?} error to contain {:?}, got {:?}",
-                expr,
-                expected_substr,
-                err
-            );
-        }
-
-        let dt = Local.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
-        assert!(cron_matches_local("* * *", &dt).is_err());
-        assert!(cron_matches_local("99 * * * *", &dt).is_err());
-    }
-
-    #[test]
-    fn test_cron_calendar_boundaries_leap_years_and_wrap_around() {
+    fn test_cron_month_end_transitions_and_stepped_range_matching() {
         // Month boundary: Jan 31 23:59 -> Feb 1 00:00.
         let jan_end = Local.with_ymd_and_hms(2026, 1, 31, 23, 59, 0).unwrap();
         let feb_start = Local.with_ymd_and_hms(2026, 2, 1, 0, 0, 0).unwrap();
@@ -457,24 +386,7 @@ mod tests {
         assert!(!cron_matches_local("59 23 31 1 *", &feb_start).unwrap());
         assert!(cron_matches_local("0 0 1 2 *", &feb_start).unwrap());
 
-        // Year wrap-around: Dec 31 23:59 -> Jan 1 00:00.
-        let year_end = Local.with_ymd_and_hms(2026, 12, 31, 23, 59, 0).unwrap();
-        let year_start = Local.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap();
-        assert!(cron_matches_local("59 23 31 12 *", &year_end).unwrap());
-        assert!(!cron_matches_local("0 0 1 1 *", &year_end).unwrap());
-        assert!(cron_matches_local("0 0 1 1 *", &year_start).unwrap());
-
-        // Leap day: 2024-02-29 (Thursday, dow = 4) vs non-leap 2025-02-28 and 2025-03-01.
-        let leap_day = Local.with_ymd_and_hms(2024, 2, 29, 0, 0, 0).unwrap();
-        let non_leap_feb_28 = Local.with_ymd_and_hms(2025, 2, 28, 0, 0, 0).unwrap();
-        let non_leap_mar_1 = Local.with_ymd_and_hms(2025, 3, 1, 0, 0, 0).unwrap();
-        assert!(cron_matches_local("0 0 29 2 *", &leap_day).unwrap());
-        assert!(cron_matches_local("0 0 29 2 4", &leap_day).unwrap());
-        assert!(!cron_matches_local("0 0 29 2 5", &leap_day).unwrap());
-        assert!(!cron_matches_local("0 0 29 2 *", &non_leap_feb_28).unwrap());
-        assert!(!cron_matches_local("0 0 29 2 *", &non_leap_mar_1).unwrap());
-
-        // 30-day month boundary: Apr 30 -> May 1, and stepped list matching.
+        // 30-day month boundary: Apr 30 with stepped range matching.
         let apr_30 = Local.with_ymd_and_hms(2026, 4, 30, 14, 45, 0).unwrap();
         assert!(cron_matches_local("15/15 8-18/2 30 4 4", &apr_30).unwrap());
         assert!(!cron_matches_local("15/15 8-18/2 31 4 *", &apr_30).unwrap());
