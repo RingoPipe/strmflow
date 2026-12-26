@@ -49,6 +49,38 @@ describe('createEmptyTask', () => {
     ]);
     expect(multi.name).toBe('多目录同步 (2)');
   });
+
+  it('uses built-in defaults when strm_defaults fields are omitted or empty', () => {
+    const cfg = makeConfig({
+      strm_defaults: {
+        default_strm_output_root: '',
+        default_strm_mode: '' as unknown as 'cloud',
+        default_cloud_link_type: '' as unknown as 'cd2',
+        default_cloud_base_url: '',
+        default_cloud_url_suffix: '',
+        default_strm_exts: '',
+        default_meta_exts: '',
+        default_upload_whitelist: '',
+        default_min_video_size_mb: undefined as unknown as number,
+        default_exclude_keywords: undefined as unknown as string,
+      },
+    });
+
+    const singleUnnamed = createEmptyTask(cfg, '', [
+      { cloud_path: '', cloud_folder_id: '', strm_sub_dir: '', local_mount_path: '' },
+    ]);
+    expect(singleUnnamed.name).toBe('同步任务');
+    expect(singleUnnamed.cloud_monitor_path).toBe('/');
+    expect(singleUnnamed.strm_output_dir).toBe('./strm_output');
+    expect(singleUnnamed.strm_mode).toBe('cloud');
+    expect(singleUnnamed.cloud_link_type).toBe('cd2');
+    expect(singleUnnamed.cloud_base_url).toBe('http://127.0.0.1:19798');
+    expect(singleUnnamed.min_video_size_mb).toBe(10);
+    expect(singleUnnamed.exclude_keywords).toBe('sample;预告;@eaDir');
+    expect(singleUnnamed.max_meta_size_mb).toBe(100);
+    expect(singleUnnamed.oversized_meta_approval_enabled).toBe(true);
+    expect(singleUnnamed.circuit_breaker_enabled).toBe(true);
+  });
 });
 
 describe('countWritableAccountsForDrive', () => {
@@ -216,6 +248,51 @@ describe('previewStrmLine', () => {
       ],
     });
     expect(previewStrmLine(windowsFallback)).toBe('E:\\Rclone\\Anime\\Show\\Season 1\\S01E01.mkv');
+  });
+
+  it('handles default fallbacks for local root, cd2 custom suffix, and alist suffixes', () => {
+    const localDefault = makeTask({
+      strm_mode: 'local',
+      local_mount_root: '',
+      folder_mappings: [],
+    });
+    expect(previewStrmLine(localDefault)).toBe('/mnt/rclone/gd/Show/Season 1/S01E01.mkv');
+
+    const cd2CustomSuffix = makeTask({
+      strm_mode: 'cloud',
+      cloud_link_type: 'cd2',
+      cloud_base_url: '',
+      cloud_url_suffix: 'custom/prefix',
+      folder_mappings: [],
+      cloud_monitor_path: '',
+    });
+    expect(previewStrmLine(cd2CustomSuffix)).toBe(
+      'http://127.0.0.1:19798/custom/prefix/%2FShow%2FSeason%201%2FS01E01.mkv'
+    );
+
+    const alistDefault = makeTask({
+      strm_mode: 'cloud',
+      cloud_link_type: 'alist',
+      cloud_base_url: 'https://alist.example.com',
+      cloud_url_suffix: '',
+      folder_mappings: [],
+      cloud_monitor_path: '/Movies',
+    });
+    expect(previewStrmLine(alistDefault)).toBe(
+      'https://alist.example.com/d/Movies/Show/Season%201/S01E01.mkv'
+    );
+
+    const alistSlashless = makeTask({
+      strm_mode: 'cloud',
+      cloud_link_type: 'alist',
+      cloud_base_url: 'https://alist.example.com',
+      cloud_url_suffix: 'raw/files/',
+      folder_mappings: [],
+      cloud_monitor_path: '/Movies',
+    });
+    expect(previewStrmLine(alistSlashless)).toBe(
+      'https://alist.example.com/raw/files/Movies/Show/Season%201/S01E01.mkv'
+    );
   });
 });
 
