@@ -15,7 +15,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 impl GoogleDriveHub {
-    #[allow(dead_code)]
     pub fn new(proxy_url: &str, qps_limit: f64) -> Result<Self> {
         Self::new_with_policy(proxy_url, qps_limit, false, &[])
     }

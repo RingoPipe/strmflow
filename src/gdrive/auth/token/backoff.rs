@@ -88,3 +88,84 @@ impl GdriveAuthClient<'_> {
         self.inner.auth_backoffs.write().remove(account_id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gdrive::GoogleDriveHub;
+    use reqwest::StatusCode;
+
+    #[tokio::test]
+    async fn test_auth_failure_backoff_429_5xx_400_and_clear() {
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        hub.set_retry_backoff_ms(10);
+        let auth = hub.auth();
+
+        // Non-429 / non-5xx statuses must not record an auth backoff entry.
+        auth.record_auth_failure_backoff("acc-400", StatusCode::BAD_REQUEST, None);
+        assert!(!hub.inner.auth_backoffs.read().contains_key("acc-400"));
+        assert!(auth
+            .check_auth_backoff_locked("acc-400", None)
+            .await
+            .unwrap()
+            .is_none());
+
+        // 5xx records a non-rate-limited backoff that sleeps briefly and clears upon expiry.
+        auth.record_auth_failure_backoff("acc-503", StatusCode::SERVICE_UNAVAILABLE, None);
+        assert!(hub
+            .inner
+            .auth_backoffs
+            .read()
+            .get("acc-503")
+            .is_some_and(|st| !st.rate_limited));
+        assert!(auth
+            .check_auth_backoff_locked("acc-503", None)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!hub.inner.auth_backoffs.read().contains_key("acc-503"));
+
+        // 429 records a rate-limited backoff, sets pool cooldown, and bails immediately on check.
+        auth.record_auth_failure_backoff(
+            "acc-429",
+            StatusCode::TOO_MANY_REQUESTS,
+            Some(Duration::from_secs(30)),
+        );
+        assert!(hub.pool().is_account_cooling("acc-429"));
+        let err = auth
+            .check_auth_backoff_locked("acc-429", None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("HTTP 429"));
+
+        // Clearing removes the backoff so subsequent checks succeed.
+        auth.clear_auth_backoff("acc-429");
+        assert!(auth
+            .check_auth_backoff_locked("acc-429", None)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn test_auth_5xx_backoff_aborts_when_cancelled() {
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        let ctrl = crate::job_control::JobControl::new();
+        ctrl.cancel();
+        let abort_ctx = RequestAbortCtx::from_control(Some(&ctrl));
+
+        hub.inner.auth_backoffs.write().insert(
+            "acc-cancel".to_string(),
+            AuthBackoffState {
+                until: Instant::now() + Duration::from_secs(30),
+                rate_limited: false,
+            },
+        );
+        let reason = hub
+            .auth()
+            .check_auth_backoff_locked("acc-cancel", Some(abort_ctx))
+            .await
+            .unwrap();
+        assert_eq!(reason, Some(AbortReason::UserCancelled));
+    }
+}
