@@ -43,6 +43,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -97,6 +99,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -133,13 +137,17 @@ jobs:
 
       - name: Install Playwright system dependencies (cache hit)
         if: steps.playwright-cache.outputs.cache-hit == 'true'
+        shell: bash
         run: |
+          set -euo pipefail
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           pnpm exec playwright install-deps chromium || (sleep 5 && pnpm exec playwright install-deps chromium)
 
       - name: Install Playwright Chromium (cache miss)
         if: steps.playwright-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
+          set -euo pipefail
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           pnpm exec playwright install --with-deps chromium || (sleep 5 && pnpm exec playwright install --with-deps chromium)
 
@@ -164,9 +172,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Check documentation and deployment parity
+        shell: bash
         run: |
+          set -euo pipefail
           sh scripts/check-docs-drift.sh --self-test
           sh scripts/check-docs-drift.sh
 
@@ -177,7 +189,9 @@ jobs:
         run: sh scripts/check-conventional-commit.sh --self-test
 
       - name: Check Rust test timing hygiene
+        shell: bash
         run: |
+          set -euo pipefail
           sh scripts/check-test-timing-hygiene.sh --self-test
           sh scripts/check-test-timing-hygiene.sh
 
@@ -188,6 +202,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -206,6 +222,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -266,6 +284,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -312,13 +332,17 @@ jobs:
 
       - name: Install Playwright system dependencies (cache hit)
         if: steps.playwright-cache.outputs.cache-hit == 'true'
+        shell: bash
         run: |
+          set -euo pipefail
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           pnpm exec playwright install-deps chromium || (sleep 5 && pnpm exec playwright install-deps chromium)
 
       - name: Install Playwright Chromium (cache miss)
         if: steps.playwright-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
+          set -euo pipefail
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           pnpm exec playwright install --with-deps chromium || (sleep 5 && pnpm exec playwright install --with-deps chromium)
 
@@ -351,6 +375,7 @@ jobs:
         env:
           WINDOWS_MODE: ${{ inputs.windows_mode }}
         run: |
+          set -euo pipefail
           case "$WINDOWS_MODE" in
             clippy|full) ;;
             *)
@@ -361,6 +386,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -393,6 +420,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -420,6 +449,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
