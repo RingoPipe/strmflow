@@ -16,9 +16,7 @@ export function WorkflowEmptyState({
 }) {
   return (
     <div className="flex-1 flex flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-surface-card/60 p-8 text-center space-y-3">
-      <div className="text-sm font-semibold text-slate-800 dark:text-zinc-200">
-        可视化 DAG 工作流编排
-      </div>
+      <div className="text-sm font-semibold text-ink-primary">可视化 DAG 工作流编排</div>
       <p className="max-w-md text-xs text-ink-muted">
         通过拖拽节点与连线，将定时任务、Webhook
         回调、内部事件与全量拉树、树同步、重名整合、条件分支、并行刷缓存和通知自由串联。

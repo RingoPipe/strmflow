@@ -29,11 +29,11 @@ export function InspectorHeader({
   }, [rightMode]);
 
   const handleModeChange = (nextMode: string) => {
-    const mode = nextMode as 'inspector' | 'runs';
-    if (mode === lastModeRef.current) return;
-    lastModeRef.current = mode;
-    onSetRightMode(mode);
-    if (mode === 'runs') {
+    if (nextMode !== 'inspector' && nextMode !== 'runs') return;
+    if (nextMode === lastModeRef.current) return;
+    lastModeRef.current = nextMode;
+    onSetRightMode(nextMode);
+    if (nextMode === 'runs') {
       onRefreshRuns();
     }
   };
@@ -72,12 +72,13 @@ export function InspectorHeader({
               : 'border border-transparent text-ink-muted hover:bg-surface-subtle hover:text-ink-primary'
           }`}
         >
-          运行记录 ({runCount})
+          <span className="tabular-nums">运行记录 ({runCount})</span>
         </Tabs.Trigger>
       </Tabs.List>
       {rightMode === 'runs' && (
         <IconButton
           label="刷新运行记录"
+          aria-busy={loadingRuns || undefined}
           onClick={onRefreshRuns}
           className="p-1 text-ink-muted hover:text-ink-primary"
         >

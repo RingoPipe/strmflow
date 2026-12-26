@@ -60,6 +60,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   const configSummary = summarizeNodeConfig(node, driveNameById, taskNameById);
 
   const beginWireFromPort = (e: React.PointerEvent<HTMLButtonElement>, port: NodeOutputPort) => {
+    if (typeof e.button === 'number' && e.button !== 0) return;
     e.stopPropagation();
     onStartWiring(createWireStartState(node, port, e.clientX, e.clientY));
   };
@@ -111,6 +112,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
       aria-label={nodeLabel}
       style={cardStyle}
       onPointerDown={(e) => {
+        if (typeof e.button === 'number' && e.button !== 0) return;
         e.stopPropagation();
         onSelectEdge(null);
         onSelectNode(node.id);

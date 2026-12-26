@@ -31,7 +31,7 @@ export function AddNodeCatalogMenu({ menuId, groups, onSelectNode }: AddNodeCata
                     >
                       <Icon className="h-3 w-3" aria-hidden="true" />
                     </span>
-                    <span className="truncate text-[11px] font-medium text-slate-800 dark:text-zinc-200">
+                    <span className="truncate text-[11px] font-medium text-ink-primary">
                       {meta.label}
                     </span>
                   </button>

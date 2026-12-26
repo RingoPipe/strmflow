@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -451,7 +451,8 @@ describe('WorkflowCanvas', () => {
     const { rerender, ...callbacks } = renderCanvas();
 
     await user.click(screen.getByRole('button', { name: '从 变更判断 的 False 分支连线' }));
-    expect(screen.getByText(/正在从「变更判断」/)).toBeInTheDocument();
+    const banner = screen.getByRole('region', { name: '连线模式提示' });
+    expect(within(banner).getByText(/正在从「变更判断」/)).toBeInTheDocument();
 
     rerender(
       <WorkflowCanvas
@@ -466,7 +467,7 @@ describe('WorkflowCanvas', () => {
       />
     );
 
-    expect(screen.queryByText(/正在从「变更判断」/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '连线模式提示' })).not.toBeInTheDocument();
   });
 
   it('supports background pointer drag panning and passes axe accessibility checks', async () => {
@@ -486,11 +487,70 @@ describe('WorkflowCanvas', () => {
     expect(transformLayer.style.transform).toBe('translate(108px, 93px) scale(1)');
 
     await user.click(screen.getByRole('button', { name: '从 变更判断 的 False 分支连线' }));
-    expect(screen.getByText(/正在从「变更判断」/)).toBeInTheDocument();
+    const banner = screen.getByRole('region', { name: '连线模式提示' });
+    expect(within(banner).getByText(/正在从「变更判断」/)).toBeInTheDocument();
 
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('cancels active node drag on window blur without committing movement', () => {
+    const { onMoveNode } = renderCanvas();
+    const nodeGroup = screen.getByRole('group', { name: /定时触发/ });
+
+    fireEvent(
+      nodeGroup,
+      new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 40, clientY: 80 })
+    );
+    fireEvent(window, new MouseEvent('pointermove', { bubbles: true, clientX: 140, clientY: 160 }));
+    fireEvent(window, new Event('blur'));
+    fireEvent(window, new MouseEvent('pointerup', { bubbles: true, clientX: 140, clientY: 160 }));
+
+    expect(onMoveNode).not.toHaveBeenCalled();
+  });
+
+  it('ignores non-primary mouse button clicks for background pan, node drag, and port wiring', () => {
+    const { onSelectNode, onMoveNode } = renderCanvas();
+    const transformLayer = screen.getByTestId('workflow-canvas-transform');
+    const nodeGroup = screen.getByRole('group', { name: /定时触发/ });
+    const outPort = screen.getByRole('button', { name: '从 定时触发 输出端口连线' });
+
+    fireEvent(
+      transformLayer,
+      new MouseEvent('pointerdown', { bubbles: true, button: 2, clientX: 100, clientY: 100 })
+    );
+    fireEvent(window, new MouseEvent('pointermove', { bubbles: true, clientX: 200, clientY: 200 }));
+    fireEvent(window, new MouseEvent('pointerup', { bubbles: true, clientX: 200, clientY: 200 }));
+    expect(transformLayer.style.transform).toBe('translate(48px, 48px) scale(1)');
+
+    fireEvent(
+      nodeGroup,
+      new MouseEvent('pointerdown', { bubbles: true, button: 2, clientX: 40, clientY: 80 })
+    );
+    fireEvent(window, new MouseEvent('pointermove', { bubbles: true, clientX: 120, clientY: 140 }));
+    fireEvent(window, new MouseEvent('pointerup', { bubbles: true, clientX: 120, clientY: 140 }));
+    expect(onSelectNode).not.toHaveBeenCalled();
+    expect(onMoveNode).not.toHaveBeenCalled();
+
+    fireEvent(
+      outPort,
+      new MouseEvent('pointerdown', { bubbles: true, button: 2, clientX: 260, clientY: 120 })
+    );
+    fireEvent(window, new MouseEvent('pointermove', { bubbles: true, clientX: 340, clientY: 120 }));
+    expect(document.querySelector('path[stroke-dasharray="6 4"]')).toBeNull();
+  });
+
+  it('cancels pending live-region announcement frame on unmount', () => {
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame');
+    try {
+      const { unmount } = renderCanvas();
+      fireEvent.click(screen.getByRole('button', { name: '放大画布' }));
+      unmount();
+      expect(cancelSpy).toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
+    }
   });
 });

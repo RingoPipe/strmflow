@@ -44,7 +44,7 @@ export function AddNodePopover({ onAddNode }: { onAddNode: (kind: string) => voi
         <div
           ref={popoverRef}
           onKeyDown={handleMenuKeyDown}
-          className={`absolute top-full mt-1.5 z-40 w-[308px] max-w-[calc(100vw-1rem)] sf-max-h-70vh overflow-y-auto rounded-xl border border-border-default bg-surface-elevated shadow-popover p-3 ring-1 ring-slate-900/5 dark:ring-white/10 space-y-2.5 ${
+          className={`absolute top-full mt-1.5 z-40 w-[308px] max-w-[calc(100vw-1rem)] sf-max-h-70vh overflow-y-auto rounded-xl border border-border-default bg-surface-elevated shadow-popover p-3 ring-1 ring-border-subtle/50 space-y-2.5 ${
             alignLeft ? 'left-0' : 'right-0'
           }`}
         >

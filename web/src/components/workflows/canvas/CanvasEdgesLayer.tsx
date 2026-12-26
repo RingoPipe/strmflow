@@ -23,6 +23,7 @@ interface CanvasEdgesLayerProps {
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
   onFocusEdge: (id: string | null) => void;
+  onBlurEdge?: (id: string) => void;
   onDeleteEdge: (id: string) => void;
   announce: (msg: string) => void;
 }
@@ -41,6 +42,7 @@ function areCanvasEdgesLayerPropsEqual(
     prev.onSelectNode === next.onSelectNode &&
     prev.onSelectEdge === next.onSelectEdge &&
     prev.onFocusEdge === next.onFocusEdge &&
+    prev.onBlurEdge === next.onBlurEdge &&
     prev.onDeleteEdge === next.onDeleteEdge &&
     prev.announce === next.announce &&
     getEdgeHitStrokeWidth(prev.zoom ?? 1) === getEdgeHitStrokeWidth(next.zoom ?? 1)
@@ -58,6 +60,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
   onSelectNode,
   onSelectEdge,
   onFocusEdge,
+  onBlurEdge,
   onDeleteEdge,
   announce,
 }: CanvasEdgesLayerProps) {
@@ -83,12 +86,12 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
             pathData={makeBezier(x1, y1, x2, y2)}
             isSelected={selectedEdgeId === e.id}
             isFocused={focusedEdgeId === e.id}
-            focusedEdgeId={focusedEdgeId}
             hitStrokeWidth={hitStrokeWidth}
             edgeRefs={edgeRefs}
             onSelectNode={onSelectNode}
             onSelectEdge={onSelectEdge}
             onFocusEdge={onFocusEdge}
+            onBlurEdge={onBlurEdge}
             onDeleteEdge={onDeleteEdge}
             announce={announce}
           />
@@ -102,6 +105,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
       hitStrokeWidth,
       edgeRefs,
       onFocusEdge,
+      onBlurEdge,
       onSelectNode,
       onSelectEdge,
       onDeleteEdge,

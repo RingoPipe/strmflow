@@ -47,6 +47,7 @@ export function useCanvasPointerGestures({
   setWiring,
 }: UseCanvasPointerGesturesOptions) {
   const suppressNextPortClickRef = useRef(false);
+  const suppressNextPortClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draggingNodeRef = useRef<ActiveDragState | null>(null);
   const panningRef = useRef<ActivePanState | null>(null);
   const wiringRef = useRef<WiringState | null>(null);
@@ -62,6 +63,7 @@ export function useCanvasPointerGestures({
       pendingCommitRef,
       onMoveNodeRef,
       suppressNextPortClickRef,
+      suppressNextPortClickTimerRef,
       draggingNodeRef,
       panningRef,
       wiringRef,
