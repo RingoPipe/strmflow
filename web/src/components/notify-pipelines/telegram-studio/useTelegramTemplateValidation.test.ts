@@ -146,4 +146,57 @@ describe('useTelegramTemplateValidation', () => {
     expect(result.current.validation).toBeNull();
     expect(result.current.validationError).toBe('');
   });
+
+  it('rejects malformed validation payloads and aborts in-flight requests on close', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    mockedApi.validateTelegramTemplate
+      .mockResolvedValueOnce(null as unknown as TelegramTemplateValidationResult)
+      .mockImplementationOnce((_payload, opts) => {
+        capturedSignal = opts?.signal;
+        return new Promise(() => {});
+      });
+
+    const { result, rerender } = renderHook(
+      (props: Parameters<typeof useTelegramTemplateValidation>[0]) =>
+        useTelegramTemplateValidation(props),
+      {
+        initialProps: {
+          open: true,
+          event: 'emby_event',
+          preset: 'compact',
+          stdDraft: 'v1',
+          richDraft: '<p>v1</p>',
+        },
+      }
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(280);
+      await Promise.resolve();
+    });
+
+    expect(result.current.validation).toBeNull();
+    expect(result.current.validationError).toBe('校验接口返回格式异常，请稍后重试');
+
+    rerender({
+      open: true,
+      event: 'emby_event',
+      preset: 'compact',
+      stdDraft: 'v2',
+      richDraft: '<p>v2</p>',
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(280);
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    rerender({
+      open: false,
+      event: 'emby_event',
+      preset: 'compact',
+      stdDraft: 'v2',
+      richDraft: '<p>v2</p>',
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+  });
 });

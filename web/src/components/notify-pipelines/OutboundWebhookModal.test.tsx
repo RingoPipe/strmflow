@@ -246,4 +246,77 @@ describe('OutboundWebhookModal', () => {
 
     testSpy.mockRestore();
   });
+
+  it('blocks simulate push on invalid URL, handles malformed response, sanitizes redacted secrets, and wires aria-invalid', async () => {
+    const user = userEvent.setup();
+    const testSpy = vi
+      .spyOn(integrationsApi, 'testOutboundWebhook')
+      .mockResolvedValueOnce({} as unknown as { results: string[] });
+
+    const { rerender } = render(
+      <OutboundWebhookModal
+        editing={{
+          idx: 0,
+          item: makeWebhook({
+            url: 'javascript:alert(1)',
+            format: 'custom_template',
+            custom_body_template: '{{unclosed',
+          }),
+        }}
+        fieldErrors={{
+          url: '仅支持 http:// 或 https:// 协议的 URL',
+          custom_body_template: '模板占位符 {{ }} 未正确闭合',
+        }}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '编辑下游 Webhook' });
+    const urlInput = within(dialog).getByLabelText(/接收 URL/);
+    expect(urlInput).toHaveAttribute('aria-invalid', 'true');
+    expect(urlInput).toHaveAttribute('aria-describedby');
+
+    const bodyInput = within(dialog).getByLabelText('Body 模板');
+    expect(bodyInput).toHaveAttribute('aria-invalid', 'true');
+    expect(bodyInput).toHaveAttribute('aria-describedby');
+
+    // Preflight validation blocks invalid URL before hitting the API and renders an alert live region
+    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    expect(testSpy).not.toHaveBeenCalled();
+    expect(
+      within(dialog)
+        .getAllByRole('alert')
+        .some((el) => el.textContent?.includes('http://'))
+    ).toBe(true);
+
+    // Valid URL with redacted secret/header sanitizes before calling API and handles malformed response
+    rerender(
+      <OutboundWebhookModal
+        editing={{
+          idx: 0,
+          item: makeWebhook({
+            url: 'https://example.com/hook',
+            secret: '[REDACTED]',
+            headers: { Authorization: '[REDACTED]', 'X-App': 'strmflow' },
+          }),
+        }}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await waitFor(() => {
+      expect(testSpy).toHaveBeenCalledTimes(1);
+    });
+    const sentHook = testSpy.mock.calls[0][0];
+    expect(sentHook.secret).toBe('');
+    expect(sentHook.headers).toEqual({ Authorization: '', 'X-App': 'strmflow' });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('服务端返回了异常的测试响应');
+
+    testSpy.mockRestore();
+  });
 });

@@ -21,6 +21,7 @@ export function NotifyPipelinesPanel() {
 function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
   const tabsPrefix = useId();
   const state = useNotifyPipelinesState(config);
+  const outboundWebhooks = Array.isArray(config.outbound_webhooks) ? config.outbound_webhooks : [];
 
   const activeTab = state.tab;
 
@@ -64,7 +65,7 @@ function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
       <NotifyMetricsStrip
         activeChannels={state.metrics.activeChannels}
         enabledWebhooks={state.metrics.enabledWebhooks}
-        totalWebhooks={config.outbound_webhooks.length}
+        totalWebhooks={outboundWebhooks.length}
         channelHealthStates={state.metrics.channelHealthStates}
       />
 
@@ -75,24 +76,35 @@ function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
           {
             key: 'telegram',
             label: 'Telegram',
-            hasError: Boolean(state.channelErrors['telegram.chat_id']),
+            hasError: Boolean(
+              state.channelErrors['telegram.chat_id'] ||
+              state.channelErrors['telegram.api_base_url']
+            ),
           },
           {
             key: 'wechat',
             label: '企业微信',
             hasError: Boolean(
-              state.channelErrors['wechat.corpid'] || state.channelErrors['wechat.agentid']
+              state.channelErrors['wechat.corpid'] ||
+              state.channelErrors['wechat.agentid'] ||
+              state.channelErrors['wechat.proxy_url'] ||
+              state.channelErrors['wechat.default_pic_url'] ||
+              state.channelErrors['wechat.default_link_url']
             ),
           },
           {
             key: 'custom',
             label: '自定义推送',
-            hasError: Boolean(state.channelErrors['custom.url']),
+            hasError: Boolean(
+              state.channelErrors['custom.url'] ||
+              state.channelErrors['custom.headers'] ||
+              state.channelErrors['custom.body_template']
+            ),
           },
           {
             key: 'webhook',
             label: '下游业务 Webhook',
-            count: config.outbound_webhooks.length,
+            count: outboundWebhooks.length,
           },
         ]}
         active={state.tab}
@@ -104,7 +116,7 @@ function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
         tabsPrefix={tabsPrefix}
         channelDraft={state.channelDraft}
         channelErrors={state.channelErrors}
-        outboundWebhooks={config.outbound_webhooks}
+        outboundWebhooks={outboundWebhooks}
         webhookBusy={state.mutatingWh}
         onChangeTelegram={state.updateTelegram}
         onChangeWeChat={state.updateWeChat}

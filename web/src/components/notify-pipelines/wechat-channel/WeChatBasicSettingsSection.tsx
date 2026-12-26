@@ -6,7 +6,7 @@ import type { WeChatConfig } from '../types';
 
 export interface WeChatBasicSettingsSectionProps {
   value: WeChatConfig;
-  fieldErrors: Partial<Record<'corpid' | 'agentid', string>>;
+  fieldErrors: Partial<Record<'corpid' | 'agentid' | 'proxy_url', string>>;
   onPatch: (patch: Partial<WeChatConfig>) => void;
 }
 
@@ -64,7 +64,7 @@ export function WeChatBasicSettingsSection({
                 className={`${inputCls} font-mono text-xs`}
               />
             </FormRow>
-            <FormRow label="API 代理地址">
+            <FormRow label="API 代理地址" error={fieldErrors.proxy_url}>
               <FieldInput
                 value={value.proxy_url}
                 onChange={(e) => onPatch({ proxy_url: e.target.value })}
@@ -82,7 +82,11 @@ export function WeChatBasicSettingsSection({
           </FormRow>
         )}
         {value.mode === 'webhook_bot' && (
-          <FormRow label="API 代理地址" tip="留空则直连企业微信官方接口">
+          <FormRow
+            label="API 代理地址"
+            tip="留空则直连企业微信官方接口"
+            error={fieldErrors.proxy_url}
+          >
             <FieldInput
               value={value.proxy_url}
               onChange={(e) => onPatch({ proxy_url: e.target.value })}

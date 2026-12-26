@@ -10,7 +10,7 @@ export function CustomNotifyTab({
   onChange,
 }: {
   value: CustomNotifyConfig;
-  fieldErrors?: Partial<Record<'url', string>>;
+  fieldErrors?: Partial<Record<'url' | 'headers' | 'body_template', string>>;
   onChange: (next: CustomNotifyConfig) => void;
 }) {
   return (
@@ -78,6 +78,7 @@ export function CustomNotifyTab({
           label="请求头"
           tip="敏感请求头不回显，留空保留原值"
           extra="如 Authorization、Token、Key 等不会回显；删除整行可移除。"
+          error={fieldErrors.headers}
           group
         >
           <HeadersEditor
@@ -90,6 +91,7 @@ export function CustomNotifyTab({
             label="Body 模板"
             tip="支持标题与正文占位符"
             extra="可用占位符：{{title}}、{{content}}。"
+            error={fieldErrors.body_template}
           >
             <FieldTextarea
               rows={4}

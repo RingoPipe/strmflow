@@ -156,4 +156,40 @@ describe('telegram studio action submodules', () => {
     expect(params.markClean).toHaveBeenCalled();
     expect(params.onClose).toHaveBeenCalled();
   });
+
+  it('guards malformed transpile/test responses and sanitizes redacted secrets on test send', async () => {
+    mockedApi.transpileTelegramTemplate.mockResolvedValueOnce(
+      null as unknown as { rich_html: string }
+    );
+    mockedApi.testTelegramTemplate.mockResolvedValueOnce({} as unknown as { message: string });
+
+    const params = makeParams({
+      telegramConfig: {
+        ...baseConfig,
+        bot_token: '[REDACTED]',
+        tmdb_api_key: 'stale-temp',
+        clear_tmdb_api_key: true,
+      },
+    });
+    const { result } = renderHook(() => useTelegramStudioRemoteActions(params));
+
+    await act(async () => {
+      await result.current.handleTranspile();
+    });
+    expect(params.setRichDraft).not.toHaveBeenCalled();
+    expect(mockedNotify).toHaveBeenCalledWith('error', '转译接口返回格式异常');
+
+    await act(async () => {
+      await result.current.handleSendTest('movie');
+    });
+    expect(mockedApi.testTelegramTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        telegram: expect.objectContaining({
+          bot_token: '',
+          tmdb_api_key: '',
+        }),
+      })
+    );
+    expect(mockedNotify).toHaveBeenCalledWith('success', '测试消息已发送');
+  });
 });

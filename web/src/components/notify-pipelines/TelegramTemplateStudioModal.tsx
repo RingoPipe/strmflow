@@ -56,6 +56,7 @@ export function TelegramTemplateStudioModal(props: UseTelegramTemplateStudioPara
           <StudioModalFooter
             scenarios={studio.scenarios}
             testingScenario={studio.testingScenario}
+            busy={studio.transpiling || studio.testingScenario !== ''}
             canSaveAsTemplate={Boolean(onSaveAsTemplate)}
             showSaveAsBar={studio.showSaveAsBar}
             applyDisabled={studio.validating || studio.totalErrors > 0}

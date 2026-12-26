@@ -1,8 +1,10 @@
+import { useId } from 'react';
 import { Trash2 } from 'lucide-react';
 import type { TelegramInlineButtonTemplate } from '../../../types/config';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { inputCls } from '../../ui/styles';
 import type { TelegramTemplateEventKey } from '../telegramTemplateHelpers';
+import { isSafeTelegramButtonUrl } from '../validationHelpers';
 import { BUTTON_STYLE_OPTIONS, getQuickUrlChips } from './inlineButtonsEditorHelpers';
 
 export interface InlineButtonItemEditorProps {
@@ -26,7 +28,9 @@ export function InlineButtonItemEditor({
   onUpdateField,
   onRemoveButton,
 }: InlineButtonItemEditorProps) {
+  const urlErrorId = useId();
   const quickChips = getQuickUrlChips(event);
+  const urlUnsafe = button.url.trim().length > 0 && !isSafeTelegramButtonUrl(button.url);
 
   return (
     <div className="rounded-lg border border-border-subtle/80 bg-surface-subtle/40 p-2.5 space-y-2">
@@ -42,10 +46,14 @@ export function InlineButtonItemEditor({
         <input
           type="text"
           aria-label={`第 ${rowIdx + 1} 行按钮 ${btnIdx + 1} 链接`}
+          aria-invalid={urlUnsafe || undefined}
+          aria-describedby={urlUnsafe ? urlErrorId : undefined}
           value={button.url}
           onChange={(e) => onUpdateField(rowIdx, btnIdx, { url: e.target.value })}
           placeholder="https://... 或 {{emby_url}}"
-          className={`${inputCls} h-8 font-mono text-xs`}
+          className={`${inputCls} h-8 font-mono text-xs${
+            urlUnsafe ? ' !border-red-500 dark:!border-red-500' : ''
+          }`}
         />
         <button
           type="button"
@@ -57,6 +65,11 @@ export function InlineButtonItemEditor({
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
+      {urlUnsafe && (
+        <p id={urlErrorId} role="alert" className="text-[11px] text-ink-danger">
+          按钮链接仅支持 http://、https://、tg:// 或 {'{{变量}}'} 占位符
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ToggleButtonGroup

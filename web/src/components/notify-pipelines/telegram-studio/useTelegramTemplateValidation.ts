@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { integrationsApi, type TelegramTemplateValidationResult } from '../../../api/integrations';
 import type { TelegramTemplateEventKey } from '../telegramTemplateHelpers';
+import { normalizeTelegramValidationResult } from '../validationHelpers';
 
 export function useTelegramTemplateValidation(params: {
   open: boolean;
@@ -22,19 +23,29 @@ export function useTelegramTemplateValidation(params: {
       return;
     }
     let cancelled = false;
+    const controller = new AbortController();
     setValidating(true);
     setValidationError('');
     const timer = window.setTimeout(async () => {
       try {
-        const res = await integrationsApi.validateTelegramTemplate({
-          event,
-          preset,
-          standard_template: stdDraft,
-          rich_html: richDraft,
-        });
+        const res = await integrationsApi.validateTelegramTemplate(
+          {
+            event,
+            preset,
+            standard_template: stdDraft,
+            rich_html: richDraft,
+          },
+          { signal: controller.signal }
+        );
         if (!cancelled) {
-          setValidation(res);
-          setValidationError('');
+          const normalized = normalizeTelegramValidationResult(res);
+          if (normalized) {
+            setValidation(normalized);
+            setValidationError('');
+          } else {
+            setValidation(null);
+            setValidationError('校验接口返回格式异常，请稍后重试');
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -47,6 +58,7 @@ export function useTelegramTemplateValidation(params: {
     }, 280);
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [open, event, preset, stdDraft, richDraft]);

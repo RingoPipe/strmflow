@@ -1,16 +1,23 @@
 import type { AppConfig, OutboundWebhookConfig } from '../../../types/config';
 import { focusFirstInvalidControl } from '../../../hooks/useFieldErrors';
 import type { NotifyChannelDraft } from '../notifyPanelHelpers';
+import {
+  sanitizeChannelDraftForSubmit,
+  validateCustomHeaders,
+  validateHttpEndpointUrl,
+  validateTemplatePayload,
+} from '../validationHelpers';
 
 export function mergeChannelDraftIntoConfig(
   config: AppConfig,
   channelDraft: NotifyChannelDraft
 ): AppConfig {
+  const sanitized = sanitizeChannelDraftForSubmit(channelDraft);
   return {
     ...config,
-    telegram: channelDraft.telegram,
-    wechat: channelDraft.wechat,
-    custom_notify: channelDraft.custom_notify,
+    telegram: sanitized.telegram,
+    wechat: sanitized.wechat,
+    custom_notify: sanitized.custom_notify,
   };
 }
 
@@ -30,7 +37,18 @@ export function scheduleFocusFirstInvalidControl(): () => void {
 export function validateOutboundWebhookFields(item: OutboundWebhookConfig) {
   return {
     name: !item.name.trim() ? '请填写名称' : undefined,
-    url: !item.url.trim() ? '请填写接收 URL' : undefined,
+    url: validateHttpEndpointUrl(item.url, {
+      required: true,
+      requiredMessage: '请填写接收 URL',
+    }),
+    headers: validateCustomHeaders(item.headers),
+    custom_body_template:
+      item.format === 'custom_template'
+        ? validateTemplatePayload(item.custom_body_template, {
+            required: true,
+            requiredMessage: '请填写自定义 Body 模板',
+          })
+        : undefined,
   };
 }
 

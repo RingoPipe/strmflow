@@ -8,7 +8,9 @@ export function WeChatChannelTab({
   onChange,
 }: {
   value: WeChatConfig;
-  fieldErrors?: Partial<Record<'corpid' | 'agentid', string>>;
+  fieldErrors?: Partial<
+    Record<'corpid' | 'agentid' | 'proxy_url' | 'default_pic_url' | 'default_link_url', string>
+  >;
   onChange: (next: WeChatConfig) => void;
 }) {
   const patchConfig = (patch: Partial<WeChatConfig>) => onChange({ ...value, ...patch });
@@ -16,7 +18,7 @@ export function WeChatChannelTab({
   return (
     <div className="space-y-4">
       <WeChatBasicSettingsSection value={value} fieldErrors={fieldErrors} onPatch={patchConfig} />
-      <WeChatStyleSection value={value} onPatch={patchConfig} />
+      <WeChatStyleSection value={value} fieldErrors={fieldErrors} onPatch={patchConfig} />
     </div>
   );
 }

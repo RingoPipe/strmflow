@@ -26,6 +26,12 @@ export function StudioSaveAsBar({
           aria-label="自定义模板名称"
           value={templateName}
           onChange={(e) => onNameChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !disabled) {
+              e.preventDefault();
+              onSaveNamed();
+            }
+          }}
           placeholder="例如：我的 4K 追番画报"
           className={`${inputCls} lg:h-7 lg:text-xs max-w-xs`}
         />
