@@ -73,7 +73,10 @@ export function EmbyForceRefreshTab({
             onClick={actions.onForceRefresh}
             className={btnPrimaryCls}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${forcing ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${forcing ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
             立即刷新
           </button>
         </FormRow>

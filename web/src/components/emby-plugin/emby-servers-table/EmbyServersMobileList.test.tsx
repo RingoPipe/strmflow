@@ -42,6 +42,7 @@ describe('EmbyServersMobileList', () => {
     const secondary = makeServer({
       id: 'emby-2',
       name: '从 Emby',
+      server_type: 'jellyfin',
       enabled: false,
       host: 'http://10.0.0.2:8096',
       public_host: '',

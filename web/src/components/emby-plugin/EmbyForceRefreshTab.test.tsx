@@ -1,7 +1,9 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fileManagerApi } from '../../api/filemanager';
+import { integrationsApi } from '../../api/integrations';
 import type { EmbyServerConfig } from '../../types/config';
 import {
   EmbyForceRefreshTab,
@@ -82,6 +84,10 @@ function renderTab(overrides: FlatTabOverrides = {}) {
 }
 
 describe('EmbyForceRefreshTab', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('wires target server select, path input, refresh mode switcher, metadata options, and submit button with zero axe violations', async () => {
     const user = userEvent.setup();
     const {
@@ -301,5 +307,86 @@ describe('EmbyForceRefreshTab', () => {
     ).toBeGreaterThanOrEqual(2);
     expect(screen.getByRole('button', { name: '不拉取' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByLabelText('元数据刷新模式')).toHaveValue('replace_all');
+  });
+
+  it('opens the refresh path picker modal, selects a directory, and closes the modal', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(fileManagerApi, 'fmListMedia').mockResolvedValue([
+      {
+        id: 'local',
+        medium: 'local',
+        group: 'local',
+        label: '本地 STRM',
+        drive_id: '',
+        root_path: '/data/strm',
+        subtitle: '/data/strm',
+        read_only: false,
+        removable: false,
+      },
+    ]);
+    vi.spyOn(fileManagerApi, 'fmList').mockResolvedValue({
+      medium: 'local',
+      drive_id: '',
+      current_id: '',
+      current_path: '/data/strm/Anime',
+      source: 'local',
+      read_only: false,
+      breadcrumbs: [{ id: '', name: 'strm', path: '/data/strm' }],
+      entries: [],
+    });
+    vi.spyOn(integrationsApi, 'inspectEmbyForceRefresh').mockResolvedValue({
+      resolved_path: '/data/strm/Anime',
+      matched_task: null,
+      cloud_meta_count: 0,
+      missing_local_count: 0,
+      diff_local_count: 0,
+      synced_identical_count: 0,
+      oversized_count: 0,
+      sample_missing_names: [],
+      sample_diff_names: [],
+      can_pull_cloud_meta: false,
+    });
+
+    const onChangePath = vi.fn();
+    renderTab({ onChangePath });
+
+    await user.click(screen.getByRole('button', { name: /选择目录/ }));
+    const dialog = await screen.findByRole('dialog', { name: '选择刷新目录（本地 STRM 或网盘）' });
+
+    const confirmBtn = within(dialog).getByRole('button', { name: '选定此目录' });
+    await waitFor(() => {
+      expect(confirmBtn).toBeEnabled();
+    });
+    await user.click(confirmBtn);
+
+    expect(onChangePath).toHaveBeenCalledWith('/data/strm/Anime');
+  });
+
+  it('blocks cloud meta policy change callbacks when pull is unavailable', async () => {
+    const user = userEvent.setup();
+    const onChangeCloudMetaSync = vi.fn();
+    renderTab({
+      forcePath: '/E/Unmapped',
+      cloudMetaSync: 'none',
+      onChangeCloudMetaSync,
+      inspectResult: {
+        resolved_path: '/E/Unmapped',
+        matched_task: null,
+        cloud_meta_count: 0,
+        missing_local_count: 0,
+        diff_local_count: 0,
+        synced_identical_count: 0,
+        oversized_count: 0,
+        sample_missing_names: [],
+        sample_diff_names: [],
+        can_pull_cloud_meta: false,
+        reason: '无关联任务',
+      },
+    });
+
+    const missingBtn = screen.getByRole('button', { name: '仅拉取缺失' });
+    missingBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(onChangeCloudMetaSync).not.toHaveBeenCalled();
   });
 });
