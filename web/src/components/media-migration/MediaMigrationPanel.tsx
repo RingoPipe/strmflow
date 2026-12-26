@@ -205,6 +205,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-ink-muted" />
                 <input
                   type="search"
+                  aria-label="搜索媒体条目"
                   value={search}
                   onChange={(e) => setMediaSearch(e.target.value)}
                   placeholder="搜索剧名 / 原名 / 目录..."
@@ -220,6 +221,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                 >
                   <button
                     type="button"
+                    aria-pressed={density === 'compact'}
                     onClick={() => setPosterWallDensity('compact')}
                     className={cn(
                       'rounded-md px-2 py-1 font-medium transition-colors',
@@ -232,6 +234,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={density === 'comfortable'}
                     onClick={() => setPosterWallDensity('comfortable')}
                     className={cn(
                       'rounded-md px-2 py-1 font-medium transition-colors',
@@ -262,6 +265,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                   <button
                     key={opt.key}
                     type="button"
+                    aria-pressed={filter === opt.key}
                     onClick={() => setMediaFilter(opt.key)}
                     className={cn(
                       'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',

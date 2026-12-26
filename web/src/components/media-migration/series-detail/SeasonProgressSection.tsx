@@ -35,6 +35,7 @@ export function SeasonProgressSection({
           <button
             key={s.season_number}
             type="button"
+            aria-pressed={activeSeason === s.season_number}
             onClick={() => onSelectSeason(s.season_number)}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
