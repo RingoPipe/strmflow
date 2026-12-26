@@ -307,3 +307,104 @@ fn test_config_structs_empty_json_deserialization_defaults() {
         serde_json::from_str(&serialized).expect("AppConfig should round-trip");
     assert_eq!(app, round_tripped);
 }
+
+#[test]
+fn test_verify_password_rejects_excessive_iterations_and_invalid_salt_bounds() {
+    use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
+
+    let valid_dk = STANDARD_NO_PAD.encode([7u8; 32]);
+    let oversized_salt = STANDARD_NO_PAD.encode([1u8; 257]);
+    let valid_salt = STANDARD_NO_PAD.encode([2u8; 16]);
+
+    // Iterations above MAX_PBKDF2_ITERATIONS must be rejected immediately without CPU DoS.
+    let huge_iters = format!("{PASSWORD_HASH_PREFIX}1000001${valid_salt}${valid_dk}");
+    assert!(!verify_password("candidate", &huge_iters));
+
+    let max_u32_iters = format!("{PASSWORD_HASH_PREFIX}{}${valid_salt}${valid_dk}", u32::MAX);
+    assert!(!verify_password("candidate", &max_u32_iters));
+
+    // Empty salt and oversized salt (>256 bytes) must be rejected.
+    let empty_salt = format!("{PASSWORD_HASH_PREFIX}10$${valid_dk}");
+    assert!(!verify_password("candidate", &empty_salt));
+
+    let huge_salt = format!("{PASSWORD_HASH_PREFIX}10${oversized_salt}${valid_dk}");
+    assert!(!verify_password("candidate", &huge_salt));
+}
+
+#[test]
+fn test_config_debug_redacts_secrets_and_preserves_empty_fields() {
+    let mut cfg = AppConfig::with_auth(AuthConfig {
+        enabled: true,
+        username: "admin".to_string(),
+        password: "super-secret-password-hash".to_string(),
+        api_token: "super-secret-api-token".to_string(),
+    });
+    cfg.google.proxy_url = "http://proxyuser:proxysecret@proxy.internal:8080".to_string();
+    cfg.oauth_draft.client_secret = "oauth-client-secret-xyz".to_string();
+    cfg.server.gd_webhook_secret = "gd-webhook-secret-abc".to_string();
+    cfg.server.metrics_token = "metrics-bearer-token-def".to_string();
+    cfg.strm_defaults.tmdb_api_key = "tmdb-global-key-789".to_string();
+    cfg.update.watchtower_token = "watchtower-token-999".to_string();
+
+    let dbg = format!("{cfg:?}");
+    for secret in [
+        "super-secret-password-hash",
+        "super-secret-api-token",
+        "proxyuser",
+        "proxysecret",
+        "oauth-client-secret-xyz",
+        "gd-webhook-secret-abc",
+        "metrics-bearer-token-def",
+        "tmdb-global-key-789",
+        "watchtower-token-999",
+    ] {
+        assert!(
+            !dbg.contains(secret),
+            "Debug output must not leak secret {secret}"
+        );
+    }
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(dbg.contains("http://[REDACTED]@proxy.internal:8080"));
+
+    // Non-credential proxy URL stays readable; malformed/socks5 credential URLs are redacted.
+    let plain_proxy = GoogleGlobalConfig {
+        proxy_url: "http://proxy.internal:8080".to_string(),
+        ..GoogleGlobalConfig::default()
+    };
+    let plain_proxy_dbg = format!("{plain_proxy:?}");
+    assert!(plain_proxy_dbg.contains("http://proxy.internal:8080"));
+    assert!(!plain_proxy_dbg.contains("[REDACTED]"));
+
+    let socks_proxy = GoogleGlobalConfig {
+        proxy_url: "socks5://alice:topsecret@socks.internal:1080".to_string(),
+        ..GoogleGlobalConfig::default()
+    };
+    let socks_proxy_dbg = format!("{socks_proxy:?}");
+    assert!(!socks_proxy_dbg.contains("alice"));
+    assert!(!socks_proxy_dbg.contains("topsecret"));
+    assert!(socks_proxy_dbg.contains("socks5://[REDACTED]@socks.internal:1080"));
+
+    let malformed_proxy = GoogleGlobalConfig {
+        proxy_url: "user:rawpass@proxy.internal:8080".to_string(),
+        ..GoogleGlobalConfig::default()
+    };
+    let malformed_proxy_dbg = format!("{malformed_proxy:?}");
+    assert!(!malformed_proxy_dbg.contains("rawpass"));
+    assert!(malformed_proxy_dbg.contains("[REDACTED]"));
+
+    let empty_auth = AuthConfig {
+        enabled: true,
+        username: "admin".to_string(),
+        password: "   ".to_string(),
+        api_token: String::new(),
+    };
+    let empty_dbg = format!("{empty_auth:?}");
+    assert!(!empty_dbg.contains("[REDACTED]"));
+
+    let empty_google = GoogleGlobalConfig {
+        proxy_url: "   ".to_string(),
+        ..GoogleGlobalConfig::default()
+    };
+    let empty_google_dbg = format!("{empty_google:?}");
+    assert!(!empty_google_dbg.contains("[REDACTED]"));
+}

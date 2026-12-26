@@ -1,9 +1,11 @@
+use super::redacted_secret_str;
 use crate::models::sync::{CloudLinkType, StrmMode};
 use crate::models::{
     default_max_meta_size_mb, default_meta_exts, default_strm_exts, default_true,
     default_upload_whitelist,
 };
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileManagerRoot {
@@ -15,7 +17,7 @@ pub struct FileManagerRoot {
     pub path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StrmDefaultsConfig {
     #[serde(default = "default_strm_root_dir")]
     pub default_strm_output_root: String,
@@ -57,6 +59,48 @@ pub struct StrmDefaultsConfig {
     pub tmdb_use_google_proxy: bool,
     #[serde(default = "crate::models::default_true")]
     pub enable_bangumi_fallback: bool,
+}
+
+impl fmt::Debug for StrmDefaultsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StrmDefaultsConfig")
+            .field("default_strm_output_root", &self.default_strm_output_root)
+            .field("default_strm_mode", &self.default_strm_mode)
+            .field("default_cloud_link_type", &self.default_cloud_link_type)
+            .field("default_cloud_base_url", &self.default_cloud_base_url)
+            .field("default_cloud_url_suffix", &self.default_cloud_url_suffix)
+            .field("default_strm_exts", &self.default_strm_exts)
+            .field("default_meta_exts", &self.default_meta_exts)
+            .field("default_upload_whitelist", &self.default_upload_whitelist)
+            .field("default_exclude_keywords", &self.default_exclude_keywords)
+            .field("default_min_video_size_mb", &self.default_min_video_size_mb)
+            .field("default_max_meta_size_mb", &self.default_max_meta_size_mb)
+            .field(
+                "default_oversized_meta_approval_enabled",
+                &self.default_oversized_meta_approval_enabled,
+            )
+            .field(
+                "default_circuit_breaker_enabled",
+                &self.default_circuit_breaker_enabled,
+            )
+            .field(
+                "auto_migrate_cross_task_moves",
+                &self.auto_migrate_cross_task_moves,
+            )
+            .field(
+                "cross_task_move_conflict_policy",
+                &self.cross_task_move_conflict_policy,
+            )
+            .field(
+                "cross_drive_stash_ttl_minutes",
+                &self.cross_drive_stash_ttl_minutes,
+            )
+            .field("tmdb_api_key", &redacted_secret_str(&self.tmdb_api_key))
+            .field("clear_tmdb_api_key", &self.clear_tmdb_api_key)
+            .field("tmdb_use_google_proxy", &self.tmdb_use_google_proxy)
+            .field("enable_bangumi_fallback", &self.enable_bangumi_fallback)
+            .finish()
+    }
 }
 
 fn default_strm_root_dir() -> String {

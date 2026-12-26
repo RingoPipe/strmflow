@@ -1,6 +1,7 @@
-use super::common::{PathRule, RegexMappingRule};
+use super::common::{redacted_secret_str, PathRule, RedactedHeaders, RegexMappingRule};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -11,7 +12,7 @@ pub enum WebhookFormat {
     CustomTemplate,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundWebhookConfig {
     pub id: String,
     pub name: String,
@@ -37,4 +38,25 @@ pub struct OutboundWebhookConfig {
     pub path_mappings: Vec<PathRule>,
     #[serde(default)]
     pub regex_mappings: Vec<RegexMappingRule>,
+}
+
+impl fmt::Debug for OutboundWebhookConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutboundWebhookConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field("url", &self.url)
+            .field("timeout_seconds", &self.timeout_seconds)
+            .field("secret", &redacted_secret_str(&self.secret))
+            .field("clear_secret", &self.clear_secret)
+            .field("format", &self.format)
+            .field("notify_unmatched", &self.notify_unmatched)
+            .field("expand_folder_delete", &self.expand_folder_delete)
+            .field("headers", &RedactedHeaders(&self.headers))
+            .field("custom_body_template", &self.custom_body_template)
+            .field("path_mappings", &self.path_mappings)
+            .field("regex_mappings", &self.regex_mappings)
+            .finish()
+    }
 }

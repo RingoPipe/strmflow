@@ -1,5 +1,6 @@
-use super::common::PathRule;
+use super::common::{redacted_secret_str, PathRule};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use uuid::Uuid;
 
 fn default_delay_1() -> u64 {
@@ -23,7 +24,7 @@ impl MediaServerType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbyServerConfig {
     pub id: String,
     pub name: String,
@@ -49,7 +50,30 @@ pub struct EmbyServerConfig {
     pub path_mappings: Vec<PathRule>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for EmbyServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbyServerConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("server_type", &self.server_type)
+            .field("enabled", &self.enabled)
+            .field("host", &self.host)
+            .field("public_host", &self.public_host)
+            .field("api_key", &redacted_secret_str(&self.api_key))
+            .field("time_delay", &self.time_delay)
+            .field("refresh_on_strm", &self.refresh_on_strm)
+            .field("refresh_on_metadata", &self.refresh_on_metadata)
+            .field("refresh_on_wash", &self.refresh_on_wash)
+            .field(
+                "sync_subtitles_via_strm_assistant",
+                &self.sync_subtitles_via_strm_assistant,
+            )
+            .field("path_mappings", &self.path_mappings)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbyWebhookPluginConfig {
     #[serde(default)]
     pub callback_secret: String,
@@ -59,6 +83,23 @@ pub struct EmbyWebhookPluginConfig {
     pub sync_delete_enabled: bool,
     #[serde(default)]
     pub sync_delete_exclude_dirs: String,
+}
+
+impl fmt::Debug for EmbyWebhookPluginConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbyWebhookPluginConfig")
+            .field(
+                "callback_secret",
+                &redacted_secret_str(&self.callback_secret),
+            )
+            .field(
+                "push_library_new_to_notify",
+                &self.push_library_new_to_notify,
+            )
+            .field("sync_delete_enabled", &self.sync_delete_enabled)
+            .field("sync_delete_exclude_dirs", &self.sync_delete_exclude_dirs)
+            .finish()
+    }
 }
 
 impl Default for EmbyWebhookPluginConfig {

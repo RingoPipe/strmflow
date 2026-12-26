@@ -1,6 +1,8 @@
+use super::redacted_secret_str;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoogleGlobalConfig {
     #[serde(default)]
     pub proxy_url: String,
@@ -10,6 +12,57 @@ pub struct GoogleGlobalConfig {
     pub list_delay_ms: u64,
     #[serde(default = "default_personal_name")]
     pub personal_drive_alias: String,
+}
+
+fn redacted_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match url::Url::parse(trimmed) {
+        Ok(mut parsed) => {
+            if parsed.cannot_be_a_base() {
+                return if trimmed.contains('@') {
+                    "[REDACTED]".to_string()
+                } else {
+                    trimmed.to_string()
+                };
+            }
+            if parsed.password().is_none() && parsed.username().is_empty() {
+                return trimmed.to_string();
+            }
+            if parsed.set_password(None).is_err() || parsed.set_username("").is_err() {
+                return "[REDACTED]".to_string();
+            }
+            let mut out = parsed.to_string();
+            if !trimmed.ends_with('/')
+                && parsed.path() == "/"
+                && parsed.query().is_none()
+                && parsed.fragment().is_none()
+                && out.ends_with('/')
+            {
+                out.pop();
+            }
+            let scheme_prefix = format!("{}://", parsed.scheme());
+            if let Some(rest) = out.strip_prefix(&scheme_prefix) {
+                format!("{scheme_prefix}[REDACTED]@{rest}")
+            } else {
+                "[REDACTED]".to_string()
+            }
+        }
+        Err(_) => "[REDACTED]".to_string(),
+    }
+}
+
+impl fmt::Debug for GoogleGlobalConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoogleGlobalConfig")
+            .field("proxy_url", &redacted_proxy_url(&self.proxy_url))
+            .field("qps_limit", &self.qps_limit)
+            .field("list_delay_ms", &self.list_delay_ms)
+            .field("personal_drive_alias", &self.personal_drive_alias)
+            .finish()
+    }
 }
 
 fn default_qps() -> f64 {
@@ -33,7 +86,7 @@ impl Default for GoogleGlobalConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthAppDraft {
     #[serde(default)]
     pub account_remark: String,
@@ -53,6 +106,22 @@ pub struct OAuthAppDraft {
     pub custom_scopes: Vec<String>,
     #[serde(default)]
     pub login_hint: String,
+}
+
+impl fmt::Debug for OAuthAppDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthAppDraft")
+            .field("account_remark", &self.account_remark)
+            .field("reuse_account_id", &self.reuse_account_id)
+            .field("target_account_id", &self.target_account_id)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &redacted_secret_str(&self.client_secret))
+            .field("redirect_uri", &self.redirect_uri)
+            .field("scope_mode", &self.scope_mode)
+            .field("custom_scopes", &self.custom_scopes)
+            .field("login_hint", &self.login_hint)
+            .finish()
+    }
 }
 
 fn default_redirect_uri() -> String {
