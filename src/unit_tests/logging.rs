@@ -1490,6 +1490,11 @@ fn test_retention_filename_predicates_and_edge_cases() {
         parse_log_file_date("strmflow-2026-03-10.12.log"),
         NaiveDate::from_ymd_opt(2026, 3, 10)
     );
+    assert_eq!(
+        parse_log_file_date("strmflow-2024-02-29.log"),
+        NaiveDate::from_ymd_opt(2024, 2, 29)
+    );
+    assert_eq!(parse_log_file_date("strmflow-2025-02-29.log"), None);
     assert_eq!(parse_log_file_date("strmflow-2026-02-30.log"), None);
     assert_eq!(parse_log_file_date("strmflow-2026-13-01.log"), None);
     assert_eq!(parse_log_file_date("strmflow-2026.log"), None);

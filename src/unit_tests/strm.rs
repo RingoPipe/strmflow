@@ -83,7 +83,42 @@ fn test_bdmv_fragment_detection() {
     assert!(is_bdmv_or_dvd_fragment(
         "孤独摇滚 Vol.1/BDMV/STREAM/00001.m2ts"
     ));
+    assert!(is_bdmv_or_dvd_fragment(
+        "Concert Disc/bdmv/PLAYLIST/00000.mpls"
+    ));
+    assert!(is_bdmv_or_dvd_fragment("Old DVD/VIDEO_TS/VTS_01_1.VOB"));
     assert!(!is_bdmv_or_dvd_fragment("孤独摇滚/Season 1/S01E01.mkv"));
+    assert!(!is_bdmv_or_dvd_fragment("My BDMV Collection/Movie.mkv"));
+}
+
+#[test]
+fn test_build_strm_content_strip_prefix_and_fastemby_custom_links() {
+    let mut alist_strip = sample_task(StrmMode::Cloud, CloudLinkType::Alist);
+    alist_strip.strm_strip_prefix = "/pilipili".into();
+    assert_eq!(
+        build_strm_content(
+            &alist_strip,
+            "/pilipili/Anime/S01E01.mkv",
+            "Anime/S01E01.mkv"
+        ),
+        "http://192.168.1.10:5244/d/Anime/S01E01.mkv"
+    );
+
+    let mut fastemby = sample_task(StrmMode::Cloud, CloudLinkType::FastembyRedia);
+    fastemby.cloud_base_url = "http://10.0.0.2:9025/".into();
+    fastemby.cloud_url_suffix = "/api/v1/drive/gd/".into();
+    assert_eq!(
+        build_strm_content(&fastemby, "/pilipili/Show #1/E01.mkv", "Show #1/E01.mkv"),
+        "http://10.0.0.2:9025/api/v1/drive/gd/pilipili/Show%20%231/E01.mkv"
+    );
+
+    let mut custom = sample_task(StrmMode::Cloud, CloudLinkType::Custom);
+    custom.cloud_base_url = "https://cdn.example.com/".into();
+    custom.cloud_url_suffix = String::new();
+    assert_eq!(
+        build_strm_content(&custom, "/Movies/Dune (2024).mkv", "Dune (2024).mkv"),
+        "https://cdn.example.com/Movies/Dune%20(2024).mkv"
+    );
 }
 
 #[test]
@@ -137,18 +172,18 @@ fn test_safe_join_under_root_blocks_symlink_escapes() {
     std::fs::create_dir_all(&base).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
 
-    // 1) Directory symlink pointing outside root
+    // Directory symlink pointing outside root
     let evil_dir = base.join("escape_dir");
     symlink(&outside, &evil_dir).unwrap();
     assert!(safe_join_under_root(&base, "escape_dir/canary.mkv").is_err());
     assert!(target_strm_file_path(&base, "escape_dir/canary.mkv").is_err());
 
-    // 2) Dangling symlink pointing outside root
+    // Dangling symlink pointing outside root
     let dangling = base.join("dangling_link");
     symlink(outside.join("nonexistent"), &dangling).unwrap();
     assert!(safe_join_under_root(&base, "dangling_link/canary.mkv").is_err());
 
-    // 3) Pre-existing .strm file symlink pointing outside root
+    // Pre-existing .strm file symlink pointing outside root
     let outside_file = outside.join("target.strm");
     std::fs::write(&outside_file, "secret").unwrap();
     let evil_strm = base.join("movie.strm");
@@ -536,7 +571,7 @@ fn test_scoped_root_validator_with_guards_blocks_protected_system_paths_and_dotd
     std::fs::create_dir_all(&allowed).unwrap();
     let canon_allowed = crate::path_utils::canonicalize_clean(&allowed).unwrap();
 
-    // 1) Protected system paths must be rejected even if passed in allowed_roots.
+    // Protected system paths must be rejected even if passed in allowed_roots.
     for protected in ["/etc", "C:/Windows/System32", "C:/", "//server/share"] {
         let p = PathBuf::from(protected);
         let err = ScopedRootValidator::with_guards(&p, Some(vec![p.clone()]), None)
@@ -550,7 +585,7 @@ fn test_scoped_root_validator_with_guards_blocks_protected_system_paths_and_dotd
         );
     }
 
-    // 2) `..` traversal in nonexistent base must normalize and fail allowed_roots containment.
+    // `..` traversal in nonexistent base must normalize and fail allowed_roots containment.
     let traversal_base = allowed
         .join("nonexistent")
         .join("..")
