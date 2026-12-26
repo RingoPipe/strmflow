@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-fn classify_delivery_outcome(results: &[String]) -> &'static str {
+pub(super) fn classify_delivery_outcome(results: &[String]) -> &'static str {
     if results.is_empty() {
         return "skipped";
     }

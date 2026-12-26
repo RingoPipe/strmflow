@@ -1507,3 +1507,266 @@ async fn test_finalize_flushed_emby_batch_preserves_multiversion_suppression_and
     assert_eq!(out_pathless.release_group, "");
     assert!(out_pathless.suppress_path_spec_fallback);
 }
+
+#[test]
+fn test_format_episode_set_and_merge_helpers_edge_cases() {
+    use super::emby_merge::{
+        apply_uploaded_image_fallback, clear_fields_empty_in, payload_item_id,
+    };
+    use super::worker::classify_delivery_outcome;
+    use crate::models::ParsedMediaSpecs;
+
+    assert_eq!(format_episode_set(0, &BTreeSet::new()), "S00");
+    assert_eq!(format_episode_set(0, &BTreeSet::from([1])), "S00 E01");
+    assert_eq!(
+        format_episode_set(3, &BTreeSet::from([1, 3, 5])),
+        "S03 E01, E03, E05"
+    );
+    assert_eq!(
+        format_episode_set(3, &BTreeSet::from([1, 2, 4])),
+        "S03 E01-E02, E04"
+    );
+
+    assert_eq!(classify_delivery_outcome(&[]), "skipped");
+    assert_eq!(classify_delivery_outcome(&["ok".to_string()]), "success");
+    assert_eq!(
+        classify_delivery_outcome(&["Telegram 发送失败: timeout".to_string()]),
+        "error"
+    );
+    assert_eq!(
+        classify_delivery_outcome(&["ok".to_string(), "WeChat 发送失败: 500".to_string()]),
+        "partial"
+    );
+
+    assert_eq!(
+        payload_item_id(&serde_json::json!({"Item": {"Id": "  ep-9  "}})),
+        Some("ep-9")
+    );
+    assert_eq!(
+        payload_item_id(&serde_json::json!({"Item": {"Id": "   "}})),
+        None
+    );
+    assert_eq!(
+        payload_item_id(&serde_json::json!({"Item": {"Id": 42}})),
+        None
+    );
+    assert_eq!(payload_item_id(&serde_json::json!({})), None);
+
+    // emby_aggregate_key fallback priority: series_id > tmdb_id > lowercased title.
+    let movie = EmbyMediaNotifyCard {
+        media_kind: "movie".into(),
+        season_number: Some(1),
+        episode_numbers: vec![1],
+        title: "Movie".into(),
+        ..Default::default()
+    };
+    assert!(emby_aggregate_key(&movie, "s".into()).is_none());
+
+    let no_season = EmbyMediaNotifyCard {
+        media_kind: "episode".into(),
+        episode_numbers: vec![1],
+        title: "Show".into(),
+        ..Default::default()
+    };
+    assert!(emby_aggregate_key(&no_season, "s".into()).is_none());
+
+    let no_eps = EmbyMediaNotifyCard {
+        media_kind: "episode".into(),
+        season_number: Some(1),
+        title: "Show".into(),
+        ..Default::default()
+    };
+    assert!(emby_aggregate_key(&no_eps, "s".into()).is_none());
+
+    let tmdb_only = EmbyMediaNotifyCard {
+        media_kind: "episode".into(),
+        season_number: Some(2),
+        episode_numbers: vec![4],
+        tmdb_id: " 12345 ".into(),
+        title: "Fallback".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        emby_aggregate_key(&tmdb_only, "srv:1".into())
+            .unwrap()
+            .series_key,
+        "tmdb:12345"
+    );
+
+    let title_only = EmbyMediaNotifyCard {
+        media_kind: "episode".into(),
+        season_number: Some(1),
+        episode_numbers: vec![1],
+        title: "  My Show  ".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        emby_aggregate_key(&title_only, "srv:1".into())
+            .unwrap()
+            .series_key,
+        "title:my show"
+    );
+
+    let blank_all = EmbyMediaNotifyCard {
+        media_kind: "episode".into(),
+        season_number: Some(1),
+        episode_numbers: vec![1],
+        ..Default::default()
+    };
+    assert!(emby_aggregate_key(&blank_all, "srv:1".into()).is_none());
+
+    // apply_uploaded_image_fallback ignores empty bytes and never overwrites existing poster.
+    let mut card = EmbyMediaNotifyCard::default();
+    apply_uploaded_image_fallback(&mut card, Some((Vec::new(), "image/jpeg")));
+    assert!(card.poster_bytes.is_none());
+    apply_uploaded_image_fallback(&mut card, Some((vec![1, 2, 3], "image/png")));
+    assert_eq!(card.poster_bytes.as_deref(), Some(&[1u8, 2, 3][..]));
+    assert_eq!(card.poster_content_type, Some("image/png"));
+    apply_uploaded_image_fallback(&mut card, Some((vec![9], "image/jpeg")));
+    assert_eq!(card.poster_bytes.as_deref(), Some(&[1u8, 2, 3][..]));
+
+    // clear_fields_empty_in clears only fields empty in reference.
+    let mut target = ParsedMediaSpecs {
+        resolution: "1080p".into(),
+        source: "WEB-DL".into(),
+        video_codec: "HEVC".into(),
+        hdr_range: "HDR10".into(),
+        bit_depth: "10bit".into(),
+        audio_codec: "AAC".into(),
+        release_group: "GroupA".into(),
+        language: "CHS".into(),
+    };
+    let reference = ParsedMediaSpecs {
+        resolution: "1080p".into(),
+        release_group: "GroupA".into(),
+        ..Default::default()
+    };
+    clear_fields_empty_in(&mut target, &reference);
+    assert_eq!(target.resolution, "1080p");
+    assert_eq!(target.release_group, "GroupA");
+    assert!(target.source.is_empty());
+    assert!(target.video_codec.is_empty());
+    assert!(target.hdr_range.is_empty());
+    assert!(target.bit_depth.is_empty());
+    assert!(target.audio_codec.is_empty());
+    assert!(target.language.is_empty());
+}
+
+#[tokio::test]
+async fn test_resolve_emby_local_roots_and_extra_item_id_dedup_and_cap() {
+    let mut cfg = AppConfig::default();
+    cfg.strm_defaults.default_strm_output_root = "  /srv/strm  ".to_string();
+    assert_eq!(
+        resolve_emby_local_roots(None, &cfg).await,
+        vec!["/srv/strm".to_string()]
+    );
+    cfg.strm_defaults.default_strm_output_root = "   ".to_string();
+    assert!(resolve_emby_local_roots(None, &cfg).await.is_empty());
+
+    let disp = IntegrationDispatcher::new().unwrap();
+    cfg.telegram.emby_aggregate_window_secs = 30;
+    for idx in 0..25u32 {
+        let ep_id = if idx == 2 {
+            "ep-0".to_string()
+        } else if idx == 3 {
+            "ep-1".to_string()
+        } else {
+            format!("ep-{}", idx)
+        };
+        let card = EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "Cap Show".into(),
+            series_id: "series-cap".into(),
+            season_number: Some(1),
+            episode_numbers: vec![idx + 1],
+            ..Default::default()
+        };
+        enqueue_deferred_emby_media_with_debounce(
+            &disp,
+            DeferredEmbyBatchInput {
+                cfg: cfg.clone(),
+                proxy_client: disp.lan_client.clone(),
+                card,
+                payload: serde_json::json!({ "Item": { "Id": ep_id } }),
+                uploaded_image: None,
+                db: None,
+                blocking_fs_semaphore: None,
+                local_cover_timeout: None,
+                server_id_hint: None,
+            },
+        );
+    }
+
+    let extra_ids = {
+        let map = disp.notify_runtime.emby_batches.lock();
+        let batch = map.values().next().expect("pending batch");
+        batch.enrichment.as_ref().unwrap().extra_item_ids.clone()
+    };
+    assert_eq!(extra_ids.len(), super::runtime::MAX_EXTRA_ENRICHMENT_IDS);
+    assert!(!extra_ids.contains(&"ep-0".to_string()));
+    assert_eq!(
+        extra_ids.iter().filter(|id| *id == "ep-1").count(),
+        1,
+        "duplicate extra item IDs must be deduplicated"
+    );
+    assert!(disp.shutdown_drain(Duration::from_secs(2)).await);
+}
+
+#[tokio::test]
+async fn test_shutdown_drain_timeout_aborts_blocked_worker_and_resets_depth() {
+    let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+    let (entered_tx, mut entered_rx) = watch::channel(false);
+    let app = Router::new().route(
+        "/stall",
+        post(move || {
+            let tx = entered_tx.clone();
+            async move {
+                let _ = tx.send(true);
+                std::future::pending::<StatusCode>().await
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let cfg = custom_notify_config(format!("http://{}/stall", addr), 0);
+    dispatcher.enqueue_notification(
+        cfg.clone(),
+        dispatcher.lan_client.clone(),
+        "sync_task".into(),
+        "Stall1".into(),
+        "Body".into(),
+    );
+    dispatcher.enqueue_notification(
+        cfg,
+        dispatcher.lan_client.clone(),
+        "sync_task".into(),
+        "Stall2".into(),
+        "Body".into(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        entered_rx.wait_for(|&entered| entered),
+    )
+    .await
+    .expect("worker should enter stalling handler")
+    .unwrap();
+
+    let drained = dispatcher.shutdown_drain(Duration::from_millis(60)).await;
+    assert!(
+        !drained,
+        "expected shutdown_drain to time out and abort blocked worker"
+    );
+    assert_eq!(
+        dispatcher
+            .notify_runtime
+            .queue_depth
+            .load(Ordering::Acquire),
+        0
+    );
+    assert!(dispatcher.is_notify_closed());
+}
