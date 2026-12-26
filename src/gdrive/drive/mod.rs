@@ -20,8 +20,7 @@ use transfer_policy::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
 pub(super) use transfer_policy::{TransferRetryCtx, TransferSuccessOutcome};
 #[cfg(test)]
 pub(in crate::gdrive) use upload::ResumableUploadRequest;
-#[allow(unused_imports)]
-pub use upload::{ResumableUploadSpec, RESUMABLE_UPLOAD_CHUNK_SIZE};
+pub use upload::ResumableUploadSpec;
 
 use super::HubInner;
 

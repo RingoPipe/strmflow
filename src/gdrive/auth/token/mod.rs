@@ -3,9 +3,10 @@ mod refresh;
 mod state;
 
 pub(in crate::gdrive) use state::{
-    AuthBackoffState, CachedSigningKey, CachedToken, DEFAULT_TOKEN_TTL_SECS, MAX_TOKEN_TTL_SECS,
-    TOKEN_EXPIRY_SAFETY_MARGIN_SECS,
+    AuthBackoffState, CachedSigningKey, CachedToken, DEFAULT_TOKEN_TTL_SECS,
 };
+#[cfg(test)]
+pub(in crate::gdrive) use state::{MAX_TOKEN_TTL_SECS, TOKEN_EXPIRY_SAFETY_MARGIN_SECS};
 
 use super::super::{ControlledTokenOutcome, RequestAbortCtx};
 use super::GdriveAuthClient;

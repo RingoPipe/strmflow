@@ -9,9 +9,10 @@ pub use oauth::{
 pub use service_account::{
     parse_service_account_jsons, sign_service_account_jwt, ParsedServiceAccountJson,
 };
+pub(in crate::gdrive) use token::{AuthBackoffState, CachedSigningKey, CachedToken};
+#[cfg(test)]
 pub(in crate::gdrive) use token::{
-    AuthBackoffState, CachedSigningKey, CachedToken, DEFAULT_TOKEN_TTL_SECS, MAX_TOKEN_TTL_SECS,
-    TOKEN_EXPIRY_SAFETY_MARGIN_SECS,
+    DEFAULT_TOKEN_TTL_SECS, MAX_TOKEN_TTL_SECS, TOKEN_EXPIRY_SAFETY_MARGIN_SECS,
 };
 
 use super::HubInner;
