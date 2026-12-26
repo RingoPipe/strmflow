@@ -1,10 +1,75 @@
 import type {
   MediaMigrationCompletionScope,
+  MediaMigrationExecutionMode,
   MediaMigrationGranularity,
   MediaMigrationRule,
+  MediaMigrationVersionPolicy,
   SharedMetaSyncMode,
 } from '../../../types/mediaCatalog';
 import type { SyncTask } from '../../../types/tasks';
+
+export const MIN_QUIET_DAYS = 0;
+export const MAX_QUIET_DAYS = 90;
+
+export function parseGranularity(value: string): MediaMigrationGranularity {
+  if (value === 'series' || value === 'season' || value === 'version') {
+    return value;
+  }
+  return 'season';
+}
+
+export function parseCompletionScope(value: string): MediaMigrationCompletionScope {
+  return value === 'series_ended' ? 'series_ended' : 'season_ended';
+}
+
+export function parseVersionPolicy(value: string): MediaMigrationVersionPolicy {
+  if (
+    value === 'all_versions' ||
+    value === 'preferred_groups' ||
+    value === 'any_version_quiet_days'
+  ) {
+    return value;
+  }
+  return 'all_versions';
+}
+
+export function parseExecutionMode(value: string): MediaMigrationExecutionMode {
+  return value === 'auto' ? 'auto' : 'approval';
+}
+
+export function parseSharedMetaMode(value: string): SharedMetaSyncMode {
+  return value === 'skip' ? 'skip' : 'copy';
+}
+
+export function clampQuietDays(raw: string | number): number {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(MIN_QUIET_DAYS, Math.min(MAX_QUIET_DAYS, Math.trunc(num)));
+}
+
+export interface RuleDraftValidation {
+  valid: boolean;
+  sameTaskError: boolean;
+  error: string | null;
+}
+
+export function validateRuleDraft(
+  draft: Pick<MediaMigrationRule, 'name' | 'src_task_id' | 'dst_task_id'>
+): RuleDraftValidation {
+  const sameTaskError = Boolean(
+    draft.src_task_id && draft.dst_task_id && draft.src_task_id === draft.dst_task_id
+  );
+  if (!draft.name.trim()) {
+    return { valid: false, sameTaskError, error: '请输入规则名称' };
+  }
+  if (!draft.src_task_id || !draft.dst_task_id) {
+    return { valid: false, sameTaskError, error: '请选择源同步任务和目标同步任务' };
+  }
+  if (sameTaskError) {
+    return { valid: false, sameTaskError: true, error: '源同步任务与目标同步任务不能相同' };
+  }
+  return { valid: true, sameTaskError: false, error: null };
+}
 
 export function emptyDraft(tasks: SyncTask[]): MediaMigrationRule {
   return {

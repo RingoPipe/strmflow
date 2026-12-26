@@ -74,8 +74,12 @@ export function MigrationSettingsPanel({
   return (
     <div className="rounded-xl border border-border-default bg-surface-subtle/50 p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-ink-primary">无损迁移目标与粒度设置</span>
-        <div className="inline-flex rounded-lg border border-border-default bg-surface-card p-0.5 text-xs">
+        <span className="text-ink-primary text-xs font-semibold">无损迁移目标与粒度设置</span>
+        <div
+          role="group"
+          aria-label="迁移粒度"
+          className="inline-flex rounded-lg border border-border-default bg-surface-card p-0.5 text-xs"
+        >
           <button
             type="button"
             aria-pressed={granularity === 'series'}
@@ -238,7 +242,7 @@ export function MigrationSettingsPanel({
             <select
               aria-label="共享整体元数据策略"
               value={sharedMetaMode}
-              onChange={(e) => onSharedMetaModeChange(e.target.value as SharedMetaSyncMode)}
+              onChange={(e) => onSharedMetaModeChange(e.target.value === 'skip' ? 'skip' : 'copy')}
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary"
             >
               <option value="copy">复制到目标，源与目标均保留（推荐）</option>

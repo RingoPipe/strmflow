@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { EpisodeProgressMatrix } from './EpisodeProgressMatrix';
 import type { SeasonCatalogDetail } from '../../types/mediaCatalog';
@@ -371,5 +371,207 @@ describe('EpisodeProgressMatrix', () => {
 
     resolveMerge();
     await waitFor(() => expect(mergeBtn).not.toBeDisabled());
+  });
+
+  it('supports WAI-ARIA grid roles and roving tabindex keyboard navigation across multi-version rows', () => {
+    const season: SeasonCatalogDetail = {
+      season_number: 1,
+      season_name: 'Season 1',
+      folder_id: 'sf1',
+      folder_name: 'Season 1',
+      expected_episodes: 3,
+      aired_episodes: 3,
+      season_ended: true,
+      latest_air_date: '2026-03-01',
+      versions: [
+        {
+          version_key: 'GrpA · 1080p',
+          release_group: 'GrpA',
+          quality: '1080p',
+          language: '',
+          present_count: 3,
+          expected_count: 3,
+          aired_count: 3,
+          complete: true,
+          latest_modified_at: 1700000000,
+          cells: [
+            {
+              episode: 1,
+              state: 'present',
+              file_name: 'A01.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+            {
+              episode: 2,
+              state: 'present',
+              file_name: 'A02.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+            {
+              episode: 3,
+              state: 'present',
+              file_name: 'A03.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+          ],
+        },
+        {
+          version_key: 'GrpB · 1080p',
+          release_group: 'GrpB',
+          quality: '1080p',
+          language: '',
+          present_count: 1,
+          expected_count: 3,
+          aired_count: 3,
+          complete: false,
+          latest_modified_at: 1700000000,
+          cells: [
+            {
+              episode: 1,
+              state: 'present',
+              file_name: 'B01.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+            {
+              episode: 2,
+              state: 'aired_missing',
+              file_name: '',
+              file_size: 0,
+              air_date: '',
+              ep_title: '',
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <EpisodeProgressMatrix
+        season={season}
+        selectedVersionKey="GrpA · 1080p"
+        onSelectVersionForMigrate={vi.fn()}
+      />
+    );
+
+    const grid = screen.getByRole('grid', { name: 'Season 1 多版本分集进度矩阵' });
+    expect(grid).toBeInTheDocument();
+    expect(screen.getAllByRole('row')).toHaveLength(3);
+    expect(screen.getAllByRole('rowheader')).toHaveLength(2);
+
+    const quickBtns = screen.getAllByRole('button', { name: '仅迁此版' });
+    expect(quickBtns[0]).toHaveAttribute('aria-pressed', 'true');
+    expect(quickBtns[1]).toHaveAttribute('aria-pressed', 'false');
+
+    const epCells = screen.getAllByLabelText(/第 \d+ 集:/);
+    expect(epCells[0]).toHaveAttribute('tabindex', '0');
+    expect(epCells[1]).toHaveAttribute('tabindex', '-1');
+
+    act(() => {
+      epCells[0].focus();
+    });
+    fireEvent.keyDown(epCells[0], { key: 'ArrowRight' });
+    expect(epCells[1]).toHaveFocus();
+    expect(epCells[1]).toHaveAttribute('tabindex', '0');
+
+    fireEvent.keyDown(epCells[1], { key: 'End' });
+    expect(epCells[2]).toHaveFocus();
+
+    fireEvent.keyDown(epCells[2], { key: 'ArrowDown' });
+    expect(epCells[4]).toHaveFocus();
+
+    fireEvent.keyDown(epCells[4], { key: 'Home' });
+    expect(epCells[3]).toHaveFocus();
+
+    fireEvent.keyDown(epCells[3], { key: 'ArrowUp' });
+    expect(epCells[0]).toHaveFocus();
+
+    fireEvent.keyDown(epCells[0], { key: 'ArrowLeft' });
+    expect(epCells[0]).toHaveFocus();
+  });
+
+  it('submits custom cluster merge on Enter key and safely cleans up if unmounted mid-merge', async () => {
+    let resolveMerge: () => void = () => {};
+    const onMerge = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveMerge = resolve;
+        })
+    );
+    const season: SeasonCatalogDetail = {
+      season_number: 1,
+      season_name: 'Season 1',
+      folder_id: 'sf1',
+      folder_name: 'Season 1',
+      expected_episodes: 1,
+      aired_episodes: 1,
+      season_ended: true,
+      latest_air_date: '',
+      versions: [
+        {
+          version_key: 'A&B · 1080p',
+          release_group: 'A&B',
+          quality: '1080p',
+          language: '',
+          present_count: 1,
+          expected_count: 1,
+          aired_count: 1,
+          complete: true,
+          latest_modified_at: 1700000000,
+          cells: [
+            {
+              episode: 1,
+              state: 'present',
+              file_name: 'E01.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+          ],
+        },
+      ],
+      mergeable_clusters: [
+        {
+          cluster_id: 'c-enter',
+          season_number: 1,
+          quality: '1080p',
+          member_version_keys: ['A&B · 1080p', 'A+B · 1080p'],
+          member_release_groups: ['A&B', 'A+B'],
+          member_file_ids: ['f1'],
+          is_complementary: true,
+          combined_episode_count: 1,
+          suggested_release_group: 'A&B',
+        },
+      ],
+    };
+
+    const { unmount } = render(<EpisodeProgressMatrix season={season} onMergeCluster={onMerge} />);
+    expect(screen.getByRole('region', { name: '同源版本合并建议' })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('选择合并目标制作组'), {
+      target: { value: '__custom__' },
+    });
+    const customInput = screen.getByLabelText('自定义合并制作组名称');
+    fireEvent.keyDown(customInput, { key: 'Enter' });
+    expect(onMerge).not.toHaveBeenCalled();
+
+    fireEvent.change(customInput, { target: { value: 'NormalizedGrp' } });
+    fireEvent.keyDown(customInput, { key: 'Enter' });
+    expect(onMerge).toHaveBeenCalledTimes(1);
+    expect(onMerge).toHaveBeenCalledWith(
+      expect.objectContaining({ cluster_id: 'c-enter' }),
+      'NormalizedGrp'
+    );
+
+    unmount();
+    resolveMerge();
+    await Promise.resolve();
   });
 });

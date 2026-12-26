@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { MergeableVersionCluster, SeasonCatalogDetail } from '../../types/mediaCatalog';
 import { EpisodeMatrixGrid } from './episode-matrix/EpisodeMatrixGrid';
 import { MergeableClusterBanner } from './episode-matrix/MergeableClusterBanner';
@@ -21,6 +21,14 @@ export function EpisodeProgressMatrix({
   const [clusterTargetChoice, setClusterTargetChoice] = useState<Record<string, string>>({});
   const [clusterCustomTarget, setClusterCustomTarget] = useState<Record<string, string>>({});
   const [mergingClusterId, setMergingClusterId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const visibleClusters = (season.mergeable_clusters ?? []).filter(
     (c) => !dismissedClusters.includes(c.cluster_id)
@@ -37,7 +45,7 @@ export function EpisodeProgressMatrix({
   }
 
   const handleMergeClick = async (cluster: MergeableVersionCluster) => {
-    if (!onMergeCluster) return;
+    if (!onMergeCluster || mergingClusterId !== null) return;
     const choice = clusterTargetChoice[cluster.cluster_id] ?? cluster.suggested_release_group;
     const resolved =
       choice === '__custom__' ? (clusterCustomTarget[cluster.cluster_id] ?? '').trim() : choice;
@@ -46,7 +54,9 @@ export function EpisodeProgressMatrix({
     try {
       await onMergeCluster(cluster, resolved);
     } finally {
-      setMergingClusterId(null);
+      if (mountedRef.current) {
+        setMergingClusterId(null);
+      }
     }
   };
 

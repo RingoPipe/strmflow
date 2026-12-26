@@ -1,14 +1,19 @@
+import { useId } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Modal } from '../../ui/Modal';
-import type {
-  MediaMigrationCompletionScope,
-  MediaMigrationExecutionMode,
-  MediaMigrationGranularity,
-  MediaMigrationRule,
-  MediaMigrationVersionPolicy,
-  SharedMetaSyncMode,
-} from '../../../types/mediaCatalog';
+import type { MediaMigrationRule } from '../../../types/mediaCatalog';
 import type { SyncTask } from '../../../types/tasks';
+import {
+  clampQuietDays,
+  MAX_QUIET_DAYS,
+  MIN_QUIET_DAYS,
+  parseCompletionScope,
+  parseExecutionMode,
+  parseGranularity,
+  parseSharedMetaMode,
+  parseVersionPolicy,
+  validateRuleDraft,
+} from './ruleHelpers';
 
 interface RuleEditorModalProps {
   open: boolean;
@@ -33,6 +38,11 @@ export function RuleEditorModal({
   onClose,
   onSave,
 }: RuleEditorModalProps) {
+  const formId = useId();
+  const taskErrorId = useId();
+  const validation = validateRuleDraft(draft);
+  const canSave = !saving && validation.valid;
+
   return (
     <Modal
       open={open}
@@ -44,28 +54,42 @@ export function RuleEditorModal({
         <>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="rounded-lg border border-border-default bg-surface-card px-3.5 py-1.5 text-xs text-ink-secondary"
+            className="rounded-lg border border-border-default bg-surface-card px-3.5 py-1.5 text-xs text-ink-secondary disabled:opacity-50"
           >
             取消
           </button>
           <button
-            type="button"
-            disabled={saving || !draft.name.trim() || !draft.src_task_id || !draft.dst_task_id}
-            onClick={onSave}
+            type="submit"
+            form={formId}
+            disabled={!canSave}
+            aria-busy={saving || undefined}
             className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
           >
-            {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
             保存规则
           </button>
         </>
       }
     >
-      <div className="space-y-3.5 text-xs">
+      <form
+        id={formId}
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (canSave) {
+            onSave();
+          }
+        }}
+        className="space-y-3.5 text-xs"
+      >
         <label className="block space-y-1">
           <span className="text-ink-muted">规则名称</span>
           <input
             type="text"
+            required
+            aria-invalid={!draft.name.trim() || undefined}
             value={draft.name}
             onChange={(e) => onDraftChange({ ...draft, name: e.target.value })}
             placeholder="例如：追新番单季完结自动归档"
@@ -77,6 +101,8 @@ export function RuleEditorModal({
           <label className="block space-y-1">
             <span className="text-ink-muted">源同步任务</span>
             <select
+              aria-invalid={validation.sameTaskError || undefined}
+              aria-describedby={validation.sameTaskError ? taskErrorId : undefined}
               value={draft.src_task_id}
               onChange={(e) => onDraftChange({ ...draft, src_task_id: e.target.value })}
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
@@ -91,6 +117,8 @@ export function RuleEditorModal({
           <label className="block space-y-1">
             <span className="text-ink-muted">目标同步任务</span>
             <select
+              aria-invalid={validation.sameTaskError || undefined}
+              aria-describedby={validation.sameTaskError ? taskErrorId : undefined}
               value={draft.dst_task_id}
               onChange={(e) => onDraftChange({ ...draft, dst_task_id: e.target.value })}
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
@@ -104,6 +132,16 @@ export function RuleEditorModal({
           </label>
         </div>
 
+        {validation.sameTaskError && (
+          <div
+            id={taskErrorId}
+            role="alert"
+            className="rounded-lg border border-border-danger bg-surface-danger px-2.5 py-1.5 text-xs text-ink-danger"
+          >
+            源同步任务与目标同步任务不能相同
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block space-y-1">
             <span className="text-ink-muted">迁移粒度</span>
@@ -112,7 +150,7 @@ export function RuleEditorModal({
               onChange={(e) =>
                 onDraftChange({
                   ...draft,
-                  granularity: e.target.value as MediaMigrationGranularity,
+                  granularity: parseGranularity(e.target.value),
                 })
               }
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
@@ -129,7 +167,7 @@ export function RuleEditorModal({
               onChange={(e) =>
                 onDraftChange({
                   ...draft,
-                  completion_scope: e.target.value as MediaMigrationCompletionScope,
+                  completion_scope: parseCompletionScope(e.target.value),
                 })
               }
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
@@ -148,7 +186,7 @@ export function RuleEditorModal({
               onChange={(e) =>
                 onDraftChange({
                   ...draft,
-                  version_policy: e.target.value as MediaMigrationVersionPolicy,
+                  version_policy: parseVersionPolicy(e.target.value),
                 })
               }
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
@@ -166,7 +204,7 @@ export function RuleEditorModal({
               onChange={(e) =>
                 onDraftChange({
                   ...draft,
-                  execution_mode: e.target.value as MediaMigrationExecutionMode,
+                  execution_mode: parseExecutionMode(e.target.value),
                 })
               }
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
@@ -195,10 +233,12 @@ export function RuleEditorModal({
             <span className="text-ink-muted">静默等待天数（天）</span>
             <input
               type="number"
-              min={0}
-              max={90}
+              min={MIN_QUIET_DAYS}
+              max={MAX_QUIET_DAYS}
               value={draft.quiet_days}
-              onChange={(e) => onDraftChange({ ...draft, quiet_days: Number(e.target.value) || 0 })}
+              onChange={(e) =>
+                onDraftChange({ ...draft, quiet_days: clampQuietDays(e.target.value) })
+              }
               className="w-32 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-3 py-1.5 text-ink-primary tabular-nums"
             />
           </label>
@@ -213,7 +253,7 @@ export function RuleEditorModal({
               onChange={(e) =>
                 onDraftChange({
                   ...draft,
-                  shared_meta_mode: e.target.value as SharedMetaSyncMode,
+                  shared_meta_mode: parseSharedMetaMode(e.target.value),
                 })
               }
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
@@ -259,7 +299,7 @@ export function RuleEditorModal({
             />
           </label>
         </div>
-      </div>
+      </form>
     </Modal>
   );
 }

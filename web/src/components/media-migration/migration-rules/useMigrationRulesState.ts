@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { mediaCatalogApi } from '../../../api/mediaCatalog';
 import {
   loadMediaMigrationRules,
@@ -8,7 +8,7 @@ import {
 import { notify } from '../../../stores/toastStore';
 import type { MediaMigrationRule, RuleEvalReport } from '../../../types/mediaCatalog';
 import type { SyncTask } from '../../../types/tasks';
-import { emptyDraft, parsePreferredGroups } from './ruleHelpers';
+import { emptyDraft, parsePreferredGroups, validateRuleDraft } from './ruleHelpers';
 
 export function useMigrationRulesState(tasks: SyncTask[]) {
   const { rules: cachedRules, rulesLoading: loading } = useMediaCatalogStore();
@@ -19,9 +19,15 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [previewReport, setPreviewReport] = useState<RuleEvalReport | null>(null);
+  const mountedRef = useRef(true);
+  const runSeqRef = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadMediaMigrationRules(false);
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const openCreate = () => {
@@ -46,10 +52,16 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
   };
 
   const handleSave = async () => {
+    const validation = validateRuleDraft(draft);
+    if (!validation.valid) {
+      notify('error', validation.error ?? '规则参数无效');
+      return;
+    }
     setSaving(true);
     try {
       const payload: MediaMigrationRule = {
         ...draft,
+        name: draft.name.trim(),
         preferred_groups: parsePreferredGroups(groupsText),
       };
       if (draft.id) {
@@ -59,12 +71,16 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
         await mediaCatalogApi.createRule(payload);
         notify('success', '已创建自动归档规则');
       }
-      setEditorOpen(false);
+      if (mountedRef.current) {
+        setEditorOpen(false);
+      }
       await loadMediaMigrationRules(true);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : '保存规则失败');
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
@@ -91,9 +107,11 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
   };
 
   const handleRun = async (rule: MediaMigrationRule, dryRun: boolean) => {
+    const seq = ++runSeqRef.current;
     setRunningId(rule.id);
     try {
       const report = await mediaCatalogApi.runRule(rule.id, dryRun);
+      if (!mountedRef.current || seq !== runSeqRef.current) return;
       if (dryRun) {
         setPreviewReport(report);
       } else {
@@ -106,9 +124,12 @@ export function useMigrationRulesState(tasks: SyncTask[]) {
         await loadMediaMigrationRules(true);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== runSeqRef.current) return;
       notify('error', err instanceof Error ? err.message : '执行规则失败');
     } finally {
-      setRunningId(null);
+      if (mountedRef.current && seq === runSeqRef.current) {
+        setRunningId(null);
+      }
     }
   };
 

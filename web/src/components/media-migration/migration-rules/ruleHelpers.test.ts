@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import type { SyncTask } from '../../../types/tasks';
 import {
+  clampQuietDays,
   emptyDraft,
   formatCompletionScopeLabel,
   formatGranularityLabel,
   formatSharedMetaModeLabel,
   formatVersionPolicyLabel,
+  parseCompletionScope,
+  parseExecutionMode,
+  parseGranularity,
   parsePreferredGroups,
+  parseSharedMetaMode,
+  parseVersionPolicy,
+  validateRuleDraft,
 } from './ruleHelpers';
 
 describe('ruleHelpers', () => {
@@ -91,5 +98,51 @@ describe('ruleHelpers', () => {
     expect(formatSharedMetaModeLabel('skip')).toBe('不同步（Emby 自刷）');
     expect(formatSharedMetaModeLabel('copy')).toBe('复制两边保留');
     expect(formatSharedMetaModeLabel(undefined)).toBe('复制两边保留');
+  });
+
+  it('safely parses malformed enum strings, clamps quiet_days, and validates rule drafts', () => {
+    expect(parseGranularity('series')).toBe('series');
+    expect(parseGranularity('version')).toBe('version');
+    expect(parseGranularity('unknown')).toBe('season');
+
+    expect(parseCompletionScope('series_ended')).toBe('series_ended');
+    expect(parseCompletionScope('bad')).toBe('season_ended');
+
+    expect(parseVersionPolicy('preferred_groups')).toBe('preferred_groups');
+    expect(parseVersionPolicy('any_version_quiet_days')).toBe('any_version_quiet_days');
+    expect(parseVersionPolicy('invalid')).toBe('all_versions');
+
+    expect(parseExecutionMode('auto')).toBe('auto');
+    expect(parseExecutionMode('invalid')).toBe('approval');
+
+    expect(parseSharedMetaMode('skip')).toBe('skip');
+    expect(parseSharedMetaMode('invalid')).toBe('copy');
+
+    expect(clampQuietDays(-10)).toBe(0);
+    expect(clampQuietDays('abc')).toBe(0);
+    expect(clampQuietDays(Number.NaN)).toBe(0);
+    expect(clampQuietDays('14.8')).toBe(14);
+    expect(clampQuietDays(120)).toBe(90);
+
+    expect(validateRuleDraft({ name: '   ', src_task_id: 't1', dst_task_id: 't2' })).toEqual({
+      valid: false,
+      sameTaskError: false,
+      error: '请输入规则名称',
+    });
+    expect(validateRuleDraft({ name: 'ok', src_task_id: '', dst_task_id: 't2' })).toEqual({
+      valid: false,
+      sameTaskError: false,
+      error: '请选择源同步任务和目标同步任务',
+    });
+    expect(validateRuleDraft({ name: 'ok', src_task_id: 't1', dst_task_id: 't1' })).toEqual({
+      valid: false,
+      sameTaskError: true,
+      error: '源同步任务与目标同步任务不能相同',
+    });
+    expect(validateRuleDraft({ name: 'ok', src_task_id: 't1', dst_task_id: 't2' })).toEqual({
+      valid: true,
+      sameTaskError: false,
+      error: null,
+    });
   });
 });

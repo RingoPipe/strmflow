@@ -1,3 +1,4 @@
+import { useCallback, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowRightLeft, CheckCircle2, Layers } from 'lucide-react';
 import type { SeasonCatalogDetail } from '../../../types/mediaCatalog';
 import { cn } from '../cn';
@@ -19,12 +20,71 @@ export function EpisodeMatrixGrid({
   onSelectVersionForMigrate,
 }: EpisodeMatrixGridProps) {
   const { epNumbers, cellMinPx, denseGrid, stickyAction, rowGridCols } = layout;
+  const [activeCoord, setActiveCoord] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
+  const cellRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const rowCount = season.versions.length;
+  const safeRow = rowCount > 0 ? Math.min(activeCoord.row, rowCount - 1) : 0;
+  const activeRowCellCount = season.versions[safeRow]?.cells.length ?? 0;
+  const safeCol = activeRowCellCount > 0 ? Math.min(activeCoord.col, activeRowCellCount - 1) : 0;
+
+  const focusCell = useCallback((rowIdx: number, colIdx: number) => {
+    setActiveCoord({ row: rowIdx, col: colIdx });
+    cellRefs.current.get(`${rowIdx}:${colIdx}`)?.focus();
+  }, []);
+
+  const handleCellKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>, rowIdx: number, colIdx: number) => {
+      const currentRowCells = season.versions[rowIdx]?.cells.length ?? 0;
+      if (currentRowCells === 0) return;
+
+      let nextRow = rowIdx;
+      let nextCol = colIdx;
+
+      switch (e.key) {
+        case 'ArrowRight':
+          nextCol = Math.min(currentRowCells - 1, colIdx + 1);
+          break;
+        case 'ArrowLeft':
+          nextCol = Math.max(0, colIdx - 1);
+          break;
+        case 'ArrowDown':
+          nextRow = Math.min(rowCount - 1, rowIdx + 1);
+          nextCol = Math.min(
+            Math.max((season.versions[nextRow]?.cells.length ?? 1) - 1, 0),
+            colIdx
+          );
+          break;
+        case 'ArrowUp':
+          nextRow = Math.max(0, rowIdx - 1);
+          nextCol = Math.min(
+            Math.max((season.versions[nextRow]?.cells.length ?? 1) - 1, 0),
+            colIdx
+          );
+          break;
+        case 'Home':
+          nextCol = 0;
+          break;
+        case 'End':
+          nextCol = currentRowCells - 1;
+          break;
+        default:
+          return;
+      }
+
+      e.preventDefault();
+      if (nextRow !== rowIdx || nextCol !== colIdx) {
+        focusCell(nextRow, nextCol);
+      }
+    },
+    [focusCell, rowCount, season.versions]
+  );
 
   return (
     <div className="rounded-xl border border-border-default surface-card overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2.5 bg-surface-subtle/60">
         <div className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
-          <Layers className="w-3.5 h-3.5 text-ink-muted" />
+          <Layers className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
           <span>多版本发布进度</span>
           <span className="tabular-nums text-ink-muted">
             {season.versions.length} 个版本 · {season.aired_episodes}/{season.expected_episodes}{' '}
@@ -33,29 +93,40 @@ export function EpisodeMatrixGrid({
         </div>
         <div className="flex items-center gap-3 text-[11px] text-ink-muted">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-4 rounded-full bg-indicator-good" />
+            <span className="h-2 w-4 rounded-full bg-indicator-good" aria-hidden="true" />
             已入库
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-4 rounded-full bg-indicator-neutral/30 dark:bg-indicator-neutral/35" />
+            <span
+              className="h-2 w-4 rounded-full bg-indicator-neutral/30 dark:bg-indicator-neutral/35"
+              aria-hidden="true"
+            />
             已播缺集
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-4 rounded-full border border-dashed border-control-border" />
+            <span
+              className="h-2 w-4 rounded-full border border-dashed border-control-border"
+              aria-hidden="true"
+            />
             未播出
           </span>
         </div>
       </div>
 
       <div className="overflow-x-auto">
-        <div className={cn('min-w-full px-3.5 py-3 space-y-2', stickyAction && 'w-max')}>
+        <div
+          role="grid"
+          aria-label={`${season.season_name} 多版本分集进度矩阵`}
+          className={cn('min-w-full px-3.5 py-3 space-y-2', stickyAction && 'w-max')}
+        >
           <div
+            role="row"
             className={cn(
               'grid items-center gap-2.5 text-[11px] text-ink-muted font-medium',
               rowGridCols
             )}
           >
-            <span>制作组 / 规格</span>
+            <span role="columnheader">制作组 / 规格</span>
             <div
               className={cn(
                 'grid text-center tabular-nums',
@@ -66,14 +137,17 @@ export function EpisodeMatrixGrid({
               }}
             >
               {epNumbers.map((ep) => (
-                <span key={ep} className="select-none">
+                <span key={ep} role="columnheader" className="select-none">
                   {ep}
                 </span>
               ))}
             </div>
-            <span className="text-right whitespace-nowrap">已入库</span>
+            <span role="columnheader" className="text-right whitespace-nowrap">
+              已入库
+            </span>
             {showQuickMigrate && (
               <span
+                role="columnheader"
                 className={cn(
                   'text-right whitespace-nowrap',
                   stickyAction && 'sticky right-0 bg-surface-card pl-1.5'
@@ -84,11 +158,13 @@ export function EpisodeMatrixGrid({
             )}
           </div>
 
-          {season.versions.map((row) => {
+          {season.versions.map((row, rowIdx) => {
             const isSelected = selectedVersionKey === row.version_key;
             return (
               <div
                 key={row.version_key}
+                role="row"
+                aria-selected={isSelected || undefined}
                 className={cn(
                   'grid items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors',
                   rowGridCols,
@@ -97,7 +173,7 @@ export function EpisodeMatrixGrid({
                     : 'hover:bg-surface-subtle/70'
                 )}
               >
-                <div className="min-w-0">
+                <div role="rowheader" className="min-w-0">
                   <div className="flex items-center gap-1 min-w-0">
                     <span
                       className="truncate text-xs font-semibold text-ink-primary"
@@ -132,24 +208,42 @@ export function EpisodeMatrixGrid({
                     gridTemplateColumns: `repeat(${Math.max(epNumbers.length, 1)}, minmax(${cellMinPx}px, 1fr))`,
                   }}
                 >
-                  {row.cells.map((cell) => (
-                    <div
-                      key={cell.episode}
-                      title={buildCellTooltip(cell)}
-                      aria-label={`第 ${cell.episode} 集: ${cell.state}`}
-                      className={cn(
-                        'h-2.5 rounded-full transition-opacity duration-150 hover:opacity-80',
-                        cell.state === 'present' && 'bg-indicator-good',
-                        cell.state === 'aired_missing' &&
-                          'bg-indicator-neutral/30 dark:bg-indicator-neutral/35',
-                        cell.state === 'unaired' &&
-                          'border border-dashed border-control-border bg-transparent'
-                      )}
-                    />
-                  ))}
+                  {row.cells.map((cell, colIdx) => {
+                    const isActiveCell = rowIdx === safeRow && colIdx === safeCol;
+                    return (
+                      <div
+                        key={cell.episode}
+                        ref={(el) => {
+                          const key = `${rowIdx}:${colIdx}`;
+                          if (el) {
+                            cellRefs.current.set(key, el);
+                          } else {
+                            cellRefs.current.delete(key);
+                          }
+                        }}
+                        role="gridcell"
+                        tabIndex={isActiveCell ? 0 : -1}
+                        title={buildCellTooltip(cell)}
+                        aria-label={`第 ${cell.episode} 集: ${cell.state}`}
+                        onFocus={() => setActiveCoord({ row: rowIdx, col: colIdx })}
+                        onKeyDown={(e) => handleCellKeyDown(e, rowIdx, colIdx)}
+                        className={cn(
+                          'h-2.5 rounded-full transition-opacity duration-150 hover:opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary focus-visible:ring-offset-1',
+                          cell.state === 'present' && 'bg-indicator-good',
+                          cell.state === 'aired_missing' &&
+                            'bg-indicator-neutral/30 dark:bg-indicator-neutral/35',
+                          cell.state === 'unaired' &&
+                            'border border-dashed border-control-border bg-transparent'
+                        )}
+                      />
+                    );
+                  })}
                 </div>
 
-                <div className="text-right tabular-nums text-xs font-semibold whitespace-nowrap">
+                <div
+                  role="gridcell"
+                  className="text-right tabular-nums text-xs font-semibold whitespace-nowrap"
+                >
                   <span className={cn(row.complete ? 'text-ink-success' : 'text-ink-primary')}>
                     {row.present_count}
                   </span>
@@ -158,6 +252,7 @@ export function EpisodeMatrixGrid({
 
                 {showQuickMigrate && (
                   <div
+                    role="gridcell"
                     className={cn(
                       'text-right',
                       stickyAction &&
@@ -166,6 +261,7 @@ export function EpisodeMatrixGrid({
                   >
                     <button
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => onSelectVersionForMigrate?.(row.version_key)}
                       className={cn(
                         'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors',
@@ -174,7 +270,7 @@ export function EpisodeMatrixGrid({
                           : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
                       )}
                     >
-                      <ArrowRightLeft className="w-2.5 h-2.5 shrink-0" />
+                      <ArrowRightLeft className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                       仅迁此版
                     </button>
                   </div>
