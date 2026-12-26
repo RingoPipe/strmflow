@@ -1,5 +1,5 @@
 import type React from 'react';
-import { memo, useId, useMemo } from 'react';
+import { memo, useCallback, useId, useMemo } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import type { ModuleTabKey } from '../../types/common';
 import { buildNavGroups, type NavGroup } from './navConfig';
@@ -105,8 +105,8 @@ export const AppNavigation = memo(function AppNavigation({
     [accountCount, driveCount, taskCount, approvalCount]
   );
 
-  const handleCloseMobileNav = useMemo(
-    () => () => onMobileNavOpenChange(false),
+  const handleCloseMobileNav = useCallback(
+    () => onMobileNavOpenChange(false),
     [onMobileNavOpenChange]
   );
 
@@ -132,7 +132,9 @@ export const AppNavigation = memo(function AppNavigation({
             aria-describedby={undefined}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              mobileMenuBtnRef.current?.focus();
+              if (mobileMenuBtnRef.current?.isConnected) {
+                mobileMenuBtnRef.current.focus();
+              }
             }}
             className="fixed inset-y-0 left-0 z-50 w-[280px] max-w-[85vw] sf-safe-top border-r border-border-default surface-sidebar shadow-modal flex flex-col focus:outline-none lg:hidden data-[state=open]:animate-drawer-in data-[state=closed]:animate-drawer-out"
           >

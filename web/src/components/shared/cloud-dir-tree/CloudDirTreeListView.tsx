@@ -34,22 +34,26 @@ export function CloudDirTreeListView<TNode extends CloudDirTreeNode>({
           className={breadcrumbClassName}
         />
       )}
-      <div className={listClassName}>
+      <div className={listClassName} aria-busy={loading || undefined}>
         {loading ? (
           <SkeletonListRows rows={5} label={loadingText} />
         ) : items.length === 0 ? (
-          <div className="py-8 text-center text-xs text-ink-muted">{emptyText}</div>
+          <div role="status" className="py-8 text-center text-xs text-ink-muted">
+            {emptyText}
+          </div>
         ) : (
-          items.map((dir) => (
-            <CloudDirTreeListRow
-              key={dir.id}
-              dir={dir}
-              checked={isItemSelected ? isItemSelected(dir) : false}
-              enterLabel={enterLabel}
-              onToggleSelect={onToggleSelect}
-              onEnterDir={onEnterDir}
-            />
-          ))
+          <div role="list" aria-label="云端目录列表" className="divide-y divide-border-subtle">
+            {items.map((dir) => (
+              <CloudDirTreeListRow
+                key={dir.id}
+                dir={dir}
+                checked={isItemSelected ? isItemSelected(dir) : false}
+                enterLabel={enterLabel}
+                onToggleSelect={onToggleSelect}
+                onEnterDir={onEnterDir}
+              />
+            ))}
+          </div>
         )}
       </div>
     </div>

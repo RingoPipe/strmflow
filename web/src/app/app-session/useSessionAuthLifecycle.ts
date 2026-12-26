@@ -23,9 +23,16 @@ export function useSessionAuthLifecycle({
   const [loggingOut, setLoggingOut] = useState(false);
   const loggingOutRef = useRef(false);
   const logoutInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const sessionEpochRef = useRef(0);
 
   useEffect(() => {
-    return cleanupAppSessionOnUnmount;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionEpochRef.current += 1;
+      cleanupAppSessionOnUnmount();
+    };
   }, []);
 
   const resetSessionState = useCallback(() => {
@@ -36,9 +43,12 @@ export function useSessionAuthLifecycle({
 
   const handleUnauthorized = useCallback(() => {
     if (authRequiredRef.current || loggingOutRef.current) return;
+    sessionEpochRef.current += 1;
     authRequiredRef.current = true;
     resetSessionState();
-    setAuthRequired(true);
+    if (mountedRef.current) {
+      setAuthRequired(true);
+    }
   }, [resetSessionState]);
 
   useEffect(() => {
@@ -46,8 +56,14 @@ export function useSessionAuthLifecycle({
   }, [handleUnauthorized]);
 
   const loadBootstrap = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     const result = await bootstrapAll();
-    if (result.ok) {
+    if (
+      result.ok &&
+      mountedRef.current &&
+      sessionEpochRef.current === epoch &&
+      !loggingOutRef.current
+    ) {
       authRequiredRef.current = false;
       setAuthRequired(false);
     }
@@ -77,7 +93,8 @@ export function useSessionAuthLifecycle({
     void (async () => {
       try {
         const allowed = await confirmLeave();
-        if (!allowed) return;
+        if (!allowed || !mountedRef.current) return;
+        sessionEpochRef.current += 1;
         loggingOutRef.current = true;
         setLoggingOut(true);
         syncSseConnection(false);
@@ -86,12 +103,15 @@ export function useSessionAuthLifecycle({
         } catch {
           // Clear client auth state even if the session was already invalidated
         }
+        if (!mountedRef.current) return;
         authRequiredRef.current = true;
         resetSessionState();
         setAuthRequired(true);
       } finally {
         loggingOutRef.current = false;
-        setLoggingOut(false);
+        if (mountedRef.current) {
+          setLoggingOut(false);
+        }
         logoutInFlightRef.current = false;
       }
     })();

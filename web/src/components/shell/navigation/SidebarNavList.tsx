@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { type KeyboardEvent, memo, useCallback, useMemo } from 'react';
 import type { ModuleTabKey } from '../../../types/common';
 import type { NavGroup } from '../navConfig';
 import { useNavPillRect } from './useNavPillRect';
@@ -23,6 +23,34 @@ export const SidebarNavList = memo(function SidebarNavList({
   onSelectTab,
 }: SidebarNavListProps) {
   const { navRef, itemRefs, pillRect } = useNavPillRect(activeTab, navGroups);
+  const flatKeys = useMemo(
+    () => navGroups.flatMap((grp) => grp.items.map((item) => item.key)),
+    [navGroups]
+  );
+
+  const handleItemKeyDown = useCallback(
+    (currentKey: ModuleTabKey, event: KeyboardEvent<HTMLButtonElement>) => {
+      if (flatKeys.length <= 1) return;
+      const currentIdx = flatKeys.indexOf(currentKey);
+      if (currentIdx < 0) return;
+
+      let nextIdx: number | null = null;
+      if (event.key === 'ArrowDown') {
+        nextIdx = (currentIdx + 1) % flatKeys.length;
+      } else if (event.key === 'ArrowUp') {
+        nextIdx = (currentIdx - 1 + flatKeys.length) % flatKeys.length;
+      } else if (event.key === 'Home') {
+        nextIdx = 0;
+      } else if (event.key === 'End') {
+        nextIdx = flatKeys.length - 1;
+      }
+      if (nextIdx === null) return;
+
+      event.preventDefault();
+      itemRefs.current[flatKeys[nextIdx]]?.focus();
+    },
+    [flatKeys, itemRefs]
+  );
 
   return (
     <nav
@@ -52,6 +80,7 @@ export const SidebarNavList = memo(function SidebarNavList({
                       }}
                       type="button"
                       aria-current={active ? 'page' : undefined}
+                      onKeyDown={(event) => handleItemKeyDown(item.key, event)}
                       onClick={() => {
                         onNavigate(item.key);
                         onSelectTab?.();

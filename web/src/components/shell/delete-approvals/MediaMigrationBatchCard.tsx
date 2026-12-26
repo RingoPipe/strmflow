@@ -81,7 +81,10 @@ export function MediaMigrationBatchCard({
   };
 
   return (
-    <div className="rounded-xl border border-border-success surface-card p-3.5 space-y-2.5">
+    <article
+      aria-label={`自动归档审批：${batch.task_name}`}
+      className="rounded-xl border border-border-success surface-card p-3.5 space-y-2.5"
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2">
@@ -162,6 +165,7 @@ export function MediaMigrationBatchCard({
                       <input
                         type="text"
                         aria-label={`自定义 ${it.title} 制作组名`}
+                        aria-invalid={checked && !customVal.trim() ? true : undefined}
                         disabled={batchLocked || !checked}
                         value={customVal}
                         onChange={(e) =>
@@ -192,6 +196,7 @@ export function MediaMigrationBatchCard({
         <button
           type="button"
           disabled={batchLocked || selectedKeys.length === 0 || hasInvalidCustomTarget}
+          aria-busy={isBusy || batchRunning || undefined}
           onClick={handleApproveClick}
           className="sf-btn-primary inline-flex items-center gap-1 rounded-lg border px-3 py-1 text-xs font-semibold disabled:opacity-50"
         >
@@ -203,6 +208,6 @@ export function MediaMigrationBatchCard({
           {batchRunning ? '迁移执行中...' : `放行迁移 (${selectedKeys.length})`}
         </button>
       </div>
-    </div>
+    </article>
   );
 }

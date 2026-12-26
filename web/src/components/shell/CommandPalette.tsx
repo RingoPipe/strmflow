@@ -92,7 +92,9 @@ export function CommandPalette({
                 aria-label="搜索命令"
                 className="w-full bg-transparent text-[13.5px] max-lg:text-base text-ink-primary placeholder:text-ink-subtle focus:outline-none"
               />
-              <kbd className="sf-kbd shrink-0">ESC</kbd>
+              <kbd aria-hidden="true" className="sf-kbd shrink-0">
+                ESC
+              </kbd>
             </div>
 
             <div className="sf-palette-list-max-h overflow-y-auto p-1.5">
@@ -122,7 +124,11 @@ export function CommandPalette({
                 aria-atomic="true"
                 className={hasResults ? 'sr-only' : 'py-8 text-center text-xs text-ink-muted'}
               >
-                {hasResults ? '' : '未找到匹配的模块或命令'}
+                {hasResults
+                  ? query.trim()
+                    ? `已找到 ${filtered.length} 个匹配命令`
+                    : ''
+                  : '未找到匹配的模块或命令'}
               </div>
             </div>
           </Dialog.Content>

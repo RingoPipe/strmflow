@@ -57,12 +57,14 @@ describe('useAppShellEffects', () => {
       .spyOn(brandIconStore, 'setBrandIcon')
       .mockReturnValue('swiss-cobalt');
 
+    let capturedSignal: AbortSignal | undefined;
     let resolveLate!: (value: { auth_enabled: boolean; brand_icon?: string }) => void;
     vi.spyOn(authApi, 'authStatus')
       .mockRejectedValueOnce(new Error('offline'))
       .mockImplementationOnce(
-        () =>
+        (opts) =>
           new Promise((resolve) => {
+            capturedSignal = opts?.signal;
             resolveLate = resolve;
           })
       );
@@ -87,7 +89,9 @@ describe('useAppShellEffects', () => {
         onToggleCommandPalette: vi.fn(),
       })
     );
+    expect(capturedSignal?.aborted).toBe(false);
     second.unmount();
+    expect(capturedSignal?.aborted).toBe(true);
 
     await act(async () => {
       resolveLate({ auth_enabled: true, brand_icon: 'late-icon' });
@@ -151,6 +155,12 @@ describe('useAppShellEffects', () => {
     expect(onToggleCommandPalette).toHaveBeenCalledTimes(2);
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', ctrlKey: true }));
+    expect(onToggleCommandPalette).toHaveBeenCalledTimes(2);
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, isComposing: true })
+    );
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, altKey: true }));
     expect(onToggleCommandPalette).toHaveBeenCalledTimes(2);
 
     unmount();

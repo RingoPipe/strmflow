@@ -29,7 +29,8 @@ export function useAppShellEffects({
   useEffect(() => {
     if (!authRequired) return;
     let active = true;
-    const probe = authApi.authStatus?.();
+    const controller = new AbortController();
+    const probe = authApi.authStatus?.({ signal: controller.signal });
     if (!probe || typeof probe.then !== 'function') {
       return;
     }
@@ -44,6 +45,7 @@ export function useAppShellEffects({
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [authRequired]);
 
@@ -63,6 +65,7 @@ export function useAppShellEffects({
   useEffect(() => {
     if (authRequired) return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.altKey) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         onToggleCommandPalette();

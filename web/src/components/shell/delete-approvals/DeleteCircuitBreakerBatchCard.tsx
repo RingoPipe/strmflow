@@ -32,7 +32,10 @@ export function DeleteCircuitBreakerBatchCard({
   const isEmbyWebhook = isEmbyWebhookBatch(batch);
 
   return (
-    <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-2">
+    <article
+      aria-label={`熔断删除审批：${batch.task_name}`}
+      className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-2"
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -74,6 +77,7 @@ export function DeleteCircuitBreakerBatchCard({
           <button
             type="button"
             disabled={batchLocked}
+            aria-busy={isBusy || batchRunning || undefined}
             onClick={() => void onApprove(batch)}
             className={btnPrimaryCls}
           >
@@ -95,6 +99,6 @@ export function DeleteCircuitBreakerBatchCard({
           allPaths={allPaths}
         />
       )}
-    </div>
+    </article>
   );
 }

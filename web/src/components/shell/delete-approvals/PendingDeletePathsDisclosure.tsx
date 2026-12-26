@@ -62,20 +62,28 @@ export function PendingDeletePathsDisclosure({
               placeholder="按关键词搜索路径..."
               className={`${inputCls} max-w-xs py-1 text-[11px] font-mono`}
             />
-            <span className="font-mono tabular-nums text-[11px] text-ink-muted">
+            <span
+              aria-live="polite"
+              aria-atomic="true"
+              className="font-mono tabular-nums text-[11px] text-ink-muted"
+            >
               已显示 {visiblePaths.length} / {filteredPaths.length}
               {normalizedQuery ? `（总计 ${allPaths.length}）` : ''}
             </span>
           </div>
           <div className="max-h-44 overflow-y-auto p-2 font-mono text-[11px] space-y-0.5 text-ink-secondary">
             {visiblePaths.length === 0 ? (
-              <div className="py-3 text-center text-ink-muted">未找到匹配的待删路径</div>
+              <div role="status" className="py-3 text-center text-ink-muted">
+                未找到匹配的待删路径
+              </div>
             ) : (
-              visiblePaths.map((p, idx) => (
-                <div key={idx} className="break-all">
-                  {p}
-                </div>
-              ))
+              <div role="list" aria-label="待删路径列表" className="space-y-0.5">
+                {visiblePaths.map((p, idx) => (
+                  <div key={idx} role="listitem" className="break-all">
+                    {p}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
           {remainingCount > 0 && (

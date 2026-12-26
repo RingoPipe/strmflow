@@ -262,4 +262,35 @@ describe('CommandPalette', () => {
     await user.click(systemOption);
     expect(onSelectSystemTheme).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores Enter during IME composition and announces filtered match count in live region', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const onOpenChange = vi.fn();
+
+    render(
+      <CommandPalette
+        open
+        onOpenChange={onOpenChange}
+        activeTab="dashboard"
+        theme="fog-light"
+        approvalCount={0}
+        onNavigate={onNavigate}
+        onSelectTheme={vi.fn()}
+        onOpenApprovalsModal={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.querySelector('kbd')).toHaveAttribute('aria-hidden', 'true');
+
+    const input = screen.getByRole('combobox', { name: '搜索命令' });
+    await user.type(input, '同步任务');
+    expect(screen.getByRole('status')).toHaveTextContent('已找到 1 个匹配命令');
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Process' });
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
 });

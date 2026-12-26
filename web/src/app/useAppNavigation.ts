@@ -21,10 +21,18 @@ export function useAppNavigation({ confirmLeave, mainRef }: UseAppNavigationOpti
 
   const activeTabRef = useRef<ModuleTabKey>(activeTab);
   activeTabRef.current = activeTab;
+  const mountedRef = useRef(true);
   const pendingNavigationRef = useRef(false);
   const pendingHistoryTargetRef = useRef<{ tab: ModuleTabKey; historyIdx: number | null } | null>(
     null
   );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const navigateTab = useCallback(
     async (nextTab: ModuleTabKey) => {
@@ -32,7 +40,7 @@ export function useAppNavigation({ confirmLeave, mainRef }: UseAppNavigationOpti
       pendingNavigationRef.current = true;
       try {
         const allowed = await confirmLeave();
-        if (!allowed) return;
+        if (!allowed || !mountedRef.current) return;
         setActiveTab(nextTab);
         navigateToTab(nextTab);
       } finally {
@@ -74,6 +82,7 @@ export function useAppNavigation({ confirmLeave, mainRef }: UseAppNavigationOpti
       void (async () => {
         try {
           const allowed = await confirmLeave();
+          if (!mountedRef.current) return;
           if (!allowed) {
             rollbackHistoryNavigation(activeTabRef.current);
             return;
