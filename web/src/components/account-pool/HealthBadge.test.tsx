@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react';
+import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
 import type { AccountHealthSnapshot } from '../../types/accounts';
 import { HealthBadge } from './HealthBadge';
@@ -76,5 +77,28 @@ describe('HealthBadge', () => {
 
     rerender(<HealthBadge health={makeHealth({ status: 'disabled' })} />);
     expect(screen.getByText('已禁用')).toBeInTheDocument();
+  });
+
+  it('clamps non-finite or negative cooldown_remaining_secs to 0s and passes axe-core', async () => {
+    const { container, rerender } = render(
+      <HealthBadge
+        health={makeHealth({ status: 'cooling', cooldown_remaining_secs: Number.NaN })}
+      />
+    );
+    expect(screen.getByText('冷却中 0s')).toBeInTheDocument();
+
+    rerender(
+      <HealthBadge health={makeHealth({ status: 'cooling', cooldown_remaining_secs: -15 })} />
+    );
+    expect(screen.getByText('冷却中 0s')).toBeInTheDocument();
+
+    rerender(
+      <HealthBadge
+        health={makeHealth({ status: 'restricted', denied_drives: ['drv-1'] })}
+        activeDriveId="drv-1"
+      />
+    );
+    const results = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
+    expect(results.violations).toEqual([]);
   });
 });

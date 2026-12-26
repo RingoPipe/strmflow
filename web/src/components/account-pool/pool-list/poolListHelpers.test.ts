@@ -262,4 +262,30 @@ describe('poolListHelpers', () => {
     expect(sel.maxBoundNodes).toBe(0);
     expect(sel.poolRec).toBeNull();
   });
+
+  it('deduplicates repeated account_ids and ignores non-finite or negative drive total_nodes', () => {
+    const a1 = makeAccount({ id: 'a1', name: 'A1' });
+    const pool = makePool({ id: 'pool-dup', account_ids: ['a1', 'a1', 'missing', 'a1'] });
+    const accountMap = new Map<string, GoogleAccount>([['a1', a1]]);
+    expect(resolvePoolMembers(pool, accountMap)).toEqual([a1]);
+
+    const nanDrive = makeDrive({
+      drive_id: 'd-nan',
+      pool_id: 'pool-dup',
+      total_nodes: Number.NaN,
+    });
+    const infDrive = makeDrive({
+      drive_id: 'd-inf',
+      pool_id: 'pool-dup',
+      total_nodes: Number.POSITIVE_INFINITY,
+    });
+    const negDrive = makeDrive({
+      drive_id: 'd-neg',
+      pool_id: 'pool-dup',
+      total_nodes: -100,
+    });
+    const sel = resolvePoolDrives(pool, [nanDrive, infDrive, negDrive]);
+    expect(sel.maxBoundNodes).toBe(0);
+    expect(sel.poolRec).toBeNull();
+  });
 });

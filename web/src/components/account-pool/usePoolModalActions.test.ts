@@ -120,4 +120,42 @@ describe('usePoolModalActions', () => {
       emails: ['fresh@proj.iam.gserviceaccount.com'],
     });
   });
+
+  it('ignores duplicate same-pool copy requests and uses fallback error text for non-Error failures', async () => {
+    const pool = makePool({ id: 'pool-dup', name: '防重入邮箱池' });
+    const deferred = createDeferred<PoolSaEmailsResp>();
+    const spy = vi
+      .spyOn(accountsApi, 'getPoolSaEmails')
+      .mockReturnValueOnce(deferred.promise)
+      .mockRejectedValueOnce(null);
+
+    const { result } = renderHook(() => usePoolModalActions());
+
+    let req!: Promise<void>;
+    act(() => {
+      req = result.current.handleOpenCopyEmails(pool);
+      void result.current.handleOpenCopyEmails(pool);
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(result.current.loadingCopyPoolId).toBe('pool-dup');
+
+    await act(async () => {
+      deferred.resolve({
+        pool_id: 'pool-dup',
+        pool_name: pool.name,
+        count: 1,
+        emails: ['sa@proj.iam.gserviceaccount.com'],
+        chunks: [['sa@proj.iam.gserviceaccount.com']],
+      });
+      await req;
+    });
+    expect(result.current.loadingCopyPoolId).toBe('');
+
+    await act(async () => {
+      await result.current.handleOpenCopyEmails(pool);
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '加载 SA 邮箱失败' })
+    );
+  });
 });

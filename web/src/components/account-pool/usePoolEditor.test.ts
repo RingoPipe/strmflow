@@ -188,4 +188,65 @@ describe('usePoolEditor', () => {
       expect.objectContaining({ type: 'error', text: '保存号池失败' })
     );
   });
+
+  it('normalizes out-of-range cooldown_base_secs, handles same-tick toggles, and skips state updates after unmount', async () => {
+    const refreshSpy = vi
+      .spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockResolvedValue(undefined);
+    const deferred = createDeferred<ReturnType<typeof makePool>>();
+    const saveSpy = vi.spyOn(accountsApi, 'savePool').mockReturnValueOnce(deferred.promise);
+
+    const { result, unmount } = renderHook(() =>
+      usePoolEditor([makeAccount({ id: 'acc-1' }), makeAccount({ id: 'acc-2' })])
+    );
+
+    act(() => {
+      result.current.openNewPool();
+    });
+
+    // Rapid same-tick toggles should both apply via editingPoolRef
+    act(() => {
+      result.current.toggleMember('acc-1');
+      result.current.toggleMember('acc-2');
+    });
+    expect(result.current.editingPool?.account_ids).toEqual([]);
+
+    act(() => {
+      result.current.setEditingPool({
+        ...result.current.editingPool!,
+        name: '边界号池',
+        cooldown_base_secs: Number.NaN,
+      });
+    });
+
+    let pendingSave!: Promise<void>;
+    act(() => {
+      pendingSave = result.current.handleSavePool();
+    });
+
+    // Mutating draft or toggling members while saving is ignored
+    act(() => {
+      result.current.setEditingPool({
+        ...result.current.editingPool!,
+        name: '不应覆盖',
+      });
+      result.current.toggleMember('acc-1');
+    });
+    expect(result.current.editingPool?.name).toBe('边界号池');
+    expect(result.current.editingPool?.account_ids).toEqual([]);
+
+    expect(saveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: '边界号池',
+        cooldown_base_secs: 15,
+      })
+    );
+
+    unmount();
+    await act(async () => {
+      deferred.resolve(makePool({ id: 'pool-boundary', name: '边界号池' }));
+      await pendingSave;
+    });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+  });
 });

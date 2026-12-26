@@ -24,6 +24,8 @@ function createMockController(
     pools: [],
     drives: [],
     onRefreshAll: vi.fn().mockResolvedValue(undefined),
+    refreshing: false,
+    handleRefreshAll: vi.fn().mockResolvedValue(undefined),
     notify: vi.fn(),
     healthMap: new Map<string, AccountHealthSnapshot>(),
     roleMap: new Map<string, AccountDriveRole>(),
@@ -37,6 +39,7 @@ function createMockController(
     auditingPool: null,
     setAuditingPool: vi.fn(),
     probingRolesPoolId: '',
+    resettingPoolId: '',
     selectedRoleDriveByPool: {},
     setSelectedRoleDriveByPool: vi.fn(),
     collapsedPools: {},
@@ -151,6 +154,10 @@ describe('PoolListSection', () => {
 
     const collapseBtn = screen.getByRole('button', { name: '主力号池' });
     expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+    const controlledId = collapseBtn.getAttribute('aria-controls');
+    expect(controlledId).toBeTruthy();
+    expect(document.getElementById(controlledId!)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 3 })).toBeInTheDocument();
     expect(screen.getByText('最小并发 + 健康度优先')).toBeInTheDocument();
     expect(screen.getByText(/可用 1\/2 · 冷却基准 30s/)).toBeInTheDocument();
     expect(screen.getByText(/已绑 1 盘/)).toBeInTheDocument();
@@ -530,6 +537,7 @@ describe('PoolListSection', () => {
       probingRolesPoolId: 'pool-ro',
       testingPoolId: 'pool-ro',
       loadingCopyPoolId: 'pool-ro',
+      resettingPoolId: 'pool-ro',
     });
 
     const { rerender } = render(<PoolListSection ctrl={ctrl} />);
@@ -549,6 +557,10 @@ describe('PoolListSection', () => {
 
     await user.click(screen.getByRole('button', { name: '更多号池操作：只读并发池' }));
     expect(await screen.findByRole('menuitem', { name: '加载 SA 邮箱中...' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(screen.getByRole('menuitem', { name: '重置冷却中...' })).toHaveAttribute(
       'aria-disabled',
       'true'
     );

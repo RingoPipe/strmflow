@@ -62,7 +62,7 @@ export function PoolRoleSummaryBar({
         )}
         {roleUnknown > 0 && <MetaTag className="text-ink-muted">未检测 {roleUnknown}</MetaTag>}
       </div>
-      <div className="text-[11px]">
+      <div className="text-[11px]" aria-live="polite" aria-atomic="true">
         {writableUnlocked > 0 ? (
           <span className="inline-flex items-center gap-1 text-ink-success font-medium">
             <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
