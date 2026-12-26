@@ -127,8 +127,39 @@ async fn test_exchange_oauth_code_success_and_error_boundaries() {
     tokio::spawn(async move {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         if let Ok((mut stream, _)) = listener.accept().await {
-            let mut buf = [0u8; 2048];
-            let _ = stream.read(&mut buf).await;
+            let mut req_buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                match stream.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        req_buf.extend_from_slice(&chunk[..n]);
+                        if expected_total.is_none() {
+                            if let Some(hdr_end) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let body_start = hdr_end + 4;
+                                let headers_str = String::from_utf8_lossy(&req_buf[..hdr_end]);
+                                let content_len = headers_str
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (k, v) = line.split_once(':')?;
+                                        if k.eq_ignore_ascii_case("content-length") {
+                                            v.trim().parse::<usize>().ok()
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(body_start + content_len);
+                            }
+                        }
+                        if expected_total.is_some_and(|total| req_buf.len() >= total) {
+                            break;
+                        }
+                    }
+                }
+            }
             let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 20971520\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(resp.as_bytes()).await;
             let _ = stream.shutdown().await;
