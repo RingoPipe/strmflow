@@ -67,6 +67,9 @@ describe('DrivesPanelModals', () => {
 
     const dialog = await screen.findByRole('dialog', { name: '编辑网盘 - Media Team Drive' });
     expect(dialog).toBeInTheDocument();
+    // Move focus off the auto-focused info tooltip trigger when savingEdit disables the close
+    // button so Escape targets the modal itself rather than dismissing an open tooltip layer.
+    await user.click(dialog);
     await user.keyboard('{Escape}');
     expect(setEditDrive).not.toHaveBeenCalled();
 
@@ -76,6 +79,7 @@ describe('DrivesPanelModals', () => {
       </ConfirmProvider>
     );
 
+    await user.click(dialog);
     await user.keyboard('{Escape}');
     expect(setEditDrive).toHaveBeenCalledWith(null);
   });
