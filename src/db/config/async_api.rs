@@ -2,7 +2,6 @@ use crate::db::Database;
 use crate::models::AppConfig;
 use anyhow::Result;
 
-#[allow(dead_code)]
 impl Database {
     pub async fn reload_config(&self) -> Result<AppConfig> {
         self.run_blocking_write(|db| db.reload_config()).await

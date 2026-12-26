@@ -77,3 +77,152 @@ fn targets_emby_webhook_and_moviepilot_defaults_and_skip_false() {
     let mp_json = serde_json::to_string(&mp).expect("MoviePilotConfig should serialize");
     assert!(!mp_json.contains("clear_api_key"));
 }
+
+#[test]
+fn media_server_type_and_webhook_format_serde_and_display() {
+    assert_eq!(MediaServerType::default(), MediaServerType::Emby);
+    assert_eq!(MediaServerType::Emby.display_name(), "Emby");
+    assert_eq!(MediaServerType::Jellyfin.display_name(), "Jellyfin");
+
+    for (variant, expected_json) in [
+        (MediaServerType::Emby, "\"emby\""),
+        (MediaServerType::Jellyfin, "\"jellyfin\""),
+    ] {
+        let json = serde_json::to_string(&variant).expect("MediaServerType should serialize");
+        assert_eq!(json, expected_json);
+        let parsed: MediaServerType =
+            serde_json::from_str(&json).expect("MediaServerType should deserialize");
+        assert_eq!(parsed, variant);
+    }
+    assert!(serde_json::from_str::<MediaServerType>("\"plex\"").is_err());
+
+    assert_eq!(WebhookFormat::default(), WebhookFormat::NativeJson);
+    for (variant, expected_json) in [
+        (WebhookFormat::NativeJson, "\"native_json\""),
+        (WebhookFormat::Clouddrive2Compat, "\"clouddrive2_compat\""),
+        (WebhookFormat::CustomTemplate, "\"custom_template\""),
+    ] {
+        let json = serde_json::to_string(&variant).expect("WebhookFormat should serialize");
+        assert_eq!(json, expected_json);
+        let parsed: WebhookFormat =
+            serde_json::from_str(&json).expect("WebhookFormat should deserialize");
+        assert_eq!(parsed, variant);
+    }
+    assert!(serde_json::from_str::<WebhookFormat>("\"xml\"").is_err());
+}
+
+#[test]
+fn clear_flags_serialize_when_true_and_emby_plugin_empty_json() {
+    let rclone: RcloneTarget = serde_json::from_str(
+        r#"{"id":"rc-1","name":"Main","enabled":true,"host":"http://127.0.0.1:5572","clear_password":true}"#,
+    )
+    .expect("RcloneTarget with clear_password=true should deserialize");
+    assert!(rclone.clear_password);
+    let rclone_json = serde_json::to_string(&rclone).expect("RcloneTarget should serialize");
+    assert!(rclone_json.contains("\"clear_password\":true"));
+
+    let webhook: OutboundWebhookConfig = serde_json::from_str(
+        r#"{"id":"wh-1","name":"Hook","enabled":true,"url":"https://example.com","clear_secret":true,"format":"custom_template"}"#,
+    )
+    .expect("OutboundWebhookConfig with clear_secret=true should deserialize");
+    assert!(webhook.clear_secret);
+    assert_eq!(webhook.format, WebhookFormat::CustomTemplate);
+    let webhook_json =
+        serde_json::to_string(&webhook).expect("OutboundWebhookConfig should serialize");
+    assert!(webhook_json.contains("\"clear_secret\":true"));
+
+    let mp = MoviePilotConfig {
+        clear_api_key: true,
+        ..MoviePilotConfig::default()
+    };
+    let mp_json = serde_json::to_string(&mp).expect("MoviePilotConfig should serialize");
+    assert!(mp_json.contains("\"clear_api_key\":true"));
+
+    let plugin_empty: EmbyWebhookPluginConfig =
+        serde_json::from_str("{}").expect("empty EmbyWebhookPluginConfig should deserialize");
+    assert!(plugin_empty.callback_secret.is_empty());
+    assert!(plugin_empty.push_library_new_to_notify);
+    assert!(!plugin_empty.sync_delete_enabled);
+    assert!(plugin_empty.sync_delete_exclude_dirs.is_empty());
+    assert_ne!(
+        EmbyWebhookPluginConfig::default().callback_secret,
+        EmbyWebhookPluginConfig::default().callback_secret
+    );
+
+    let jellyfin: EmbyServerConfig = serde_json::from_str(
+        r#"{"id":"jf-1","name":"Jellyfin","server_type":"jellyfin","enabled":true,"host":"http://127.0.0.1:8096","path_mappings":[{"from_prefix":"/a","to_prefix":"/b"}]}"#,
+    )
+    .expect("Jellyfin EmbyServerConfig should deserialize");
+    assert_eq!(jellyfin.server_type, MediaServerType::Jellyfin);
+    assert_eq!(jellyfin.path_mappings.len(), 1);
+    assert_eq!(jellyfin.path_mappings[0].from_prefix, "/a");
+    assert_eq!(jellyfin.path_mappings[0].to_prefix, "/b");
+}
+
+#[test]
+fn telegram_nested_models_and_notify_partial_overrides() {
+    let topic: TelegramTopicRouting =
+        serde_json::from_str("{}").expect("empty TelegramTopicRouting should deserialize");
+    assert_eq!(topic, TelegramTopicRouting::default());
+
+    let btn: TelegramInlineButtonTemplate =
+        serde_json::from_str("{}").expect("empty TelegramInlineButtonTemplate should deserialize");
+    assert_eq!(btn, TelegramInlineButtonTemplate::default());
+
+    let saved: TelegramSavedTemplate =
+        serde_json::from_str("{}").expect("empty TelegramSavedTemplate should deserialize");
+    assert_eq!(saved, TelegramSavedTemplate::default());
+
+    let tg_json = r#"{
+        "enabled": true,
+        "message_thread_id": 42,
+        "saved_templates": [
+            {
+                "id": "tpl-1",
+                "name": "Default",
+                "event": "emby_new",
+                "inline_buttons": [[{"text": "Open", "url": "https://example.com", "style": "primary"}]]
+            }
+        ],
+        "category_routes": {
+            "movies": {"chat_id": "-100123", "message_thread_id": 7, "disable_notification": true}
+        }
+    }"#;
+    let tg: TelegramChannelConfig =
+        serde_json::from_str(tg_json).expect("TelegramChannelConfig should deserialize");
+    assert!(tg.enabled);
+    assert_eq!(tg.message_thread_id, Some(42));
+    assert_eq!(tg.saved_templates.len(), 1);
+    let buttons = tg.saved_templates[0]
+        .inline_buttons
+        .as_ref()
+        .expect("inline_buttons should be present");
+    assert_eq!(buttons[0][0].style, "primary");
+    let route = tg
+        .category_routes
+        .get("movies")
+        .expect("movies route should exist");
+    assert_eq!(route.chat_id, "-100123");
+    assert_eq!(route.message_thread_id, Some(7));
+    assert_eq!(route.disable_notification, Some(true));
+
+    let wc: WeChatChannelConfig =
+        serde_json::from_str(r#"{"notify_realtime_strm": false, "notify_emby_event": false}"#)
+            .expect("partial WeChatChannelConfig should deserialize");
+    assert!(!wc.notify_realtime_strm);
+    assert!(!wc.notify_emby_event);
+    assert!(wc.notify_sync_task);
+    assert!(wc.notify_circuit_breaker);
+    assert!(wc.notify_system_health);
+
+    let custom: CustomMessageNotifyConfig = serde_json::from_str(
+        r#"{"notify_system_health": false, "headers": {"X-Api-Key": "secret"}}"#,
+    )
+    .expect("partial CustomMessageNotifyConfig should deserialize");
+    assert!(!custom.notify_system_health);
+    assert!(custom.notify_realtime_strm);
+    assert_eq!(
+        custom.headers.get("X-Api-Key").map(String::as_str),
+        Some("secret")
+    );
+}

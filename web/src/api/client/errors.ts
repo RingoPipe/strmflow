@@ -10,16 +10,19 @@ export class ApiError extends Error {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
 export function isAbortError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  return (err as { name?: string }).name === 'AbortError';
+  if (!isRecord(err)) return false;
+  return err.name === 'AbortError';
 }
 
 export function isUnauthorizedError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
+  if (!isRecord(err)) return false;
   if (err instanceof ApiError) return err.status === 401;
-  const record = err as { status?: unknown; message?: unknown };
-  return record.status === 401 || record.message === 'UNAUTHORIZED';
+  return err.status === 401 || err.message === 'UNAUTHORIZED';
 }
 
 export function makeAbortError(signal?: AbortSignal | null): Error {
@@ -31,7 +34,7 @@ export function makeAbortError(signal?: AbortSignal | null): Error {
   return err;
 }
 
-export function summarizeNonJsonBody(text: string): string {
+function summarizeNonJsonBody(text: string): string {
   const titleMatch = text.match(/<title[^>]*>([^<]+)<\/title>/i);
   const raw = titleMatch ? titleMatch[1] : text.replace(/<[^>]+>/g, ' ');
   const compact = raw.replace(/\s+/g, ' ').trim();
@@ -57,12 +60,11 @@ export function buildHttpError(
   parsedJson: boolean
 ): ApiError {
   let message = '';
-  if (parsedJson && data && typeof data === 'object') {
-    const record = data as Record<string, unknown>;
-    if (typeof record.error === 'string' && record.error.trim()) {
-      message = record.error.trim();
-    } else if (typeof record.message === 'string' && record.message.trim()) {
-      message = record.message.trim();
+  if (parsedJson && isRecord(data)) {
+    if (typeof data.error === 'string' && data.error.trim()) {
+      message = data.error.trim();
+    } else if (typeof data.message === 'string' && data.message.trim()) {
+      message = data.message.trim();
     }
   }
   if (!message) {

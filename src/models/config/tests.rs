@@ -98,3 +98,212 @@ fn test_pbkdf2_hmac_sha256_known_vectors() {
         ]
     );
 }
+
+#[test]
+fn test_mask_email_edge_cases() {
+    assert_eq!(mask_email("  not-an-email  "), "not-an-email");
+    assert_eq!(mask_email(""), "");
+    assert_eq!(mask_email("@example.com"), "***@example.com");
+    assert_eq!(mask_email("a@example.com"), "a***@example.com");
+    assert_eq!(mask_email("ab@example.com"), "a***@example.com");
+    assert_eq!(mask_email("abc@example.com"), "a***c@example.com");
+    assert_eq!(mask_email("abcde@example.com"), "a***e@example.com");
+    assert_eq!(mask_email("abcdef@example.com"), "abc***ef@example.com");
+    assert_eq!(
+        mask_email("  alice.smith@example.com  "),
+        "ali***th@example.com"
+    );
+    assert_eq!(
+        mask_email("  张三李四王五@example.com  "),
+        "张三李***王五@example.com"
+    );
+    assert_eq!(mask_email("a@b@c.com"), "a***@b@c.com");
+}
+
+#[test]
+fn test_generate_random_password_length_alphabet_and_uniqueness() {
+    let p1 = generate_random_password();
+    let p2 = generate_random_password();
+    assert_eq!(p1.len(), 24);
+    assert_eq!(p2.len(), 24);
+    assert_ne!(p1, p2);
+    for ch in p1.chars().chain(p2.chars()) {
+        assert!(ch.is_ascii_alphanumeric());
+        assert!(!matches!(ch, '0' | 'O' | 'I' | 'l' | '1'));
+    }
+}
+
+#[test]
+fn test_verify_password_rejects_malformed_pbkdf2_hashes() {
+    assert!(!is_password_hashed(""));
+    assert!(!is_password_hashed("plain-password"));
+    assert!(is_password_hashed(&format!("{PASSWORD_HASH_PREFIX}10$a$b")));
+
+    let malformed_cases = [
+        "pbkdf2_sha256$",
+        "pbkdf2_sha256$10$AAAA",
+        "pbkdf2_sha256$10$AAAA$BBBB$extra",
+        "pbkdf2_sha256$notanumber$AAAA$BBBB",
+        "pbkdf2_sha256$0$AAAA$BBBB",
+        "pbkdf2_sha256$10$***invalid***$AAAA",
+        "pbkdf2_sha256$10$AAAA$***invalid***",
+        // Valid base64 derived key but only 3 bytes instead of 32 bytes.
+        "pbkdf2_sha256$10$AAAA$AAAA",
+    ];
+    for stored in malformed_cases {
+        assert!(
+            !verify_password("candidate", stored),
+            "malformed hash should fail verification: {stored}"
+        );
+    }
+}
+
+#[test]
+fn test_auth_config_new_initial_from_password_branches() {
+    let (cfg_env, generated_env) = AuthConfig::new_initial_from_password(Some("EnvPass#1".into()));
+    assert!(cfg_env.enabled);
+    assert_eq!(cfg_env.username, "admin");
+    assert!(is_password_hashed(&cfg_env.password));
+    assert!(verify_password("EnvPass#1", &cfg_env.password));
+    assert!(generated_env.is_none());
+    assert!(!cfg_env.api_token.is_empty());
+
+    let (cfg_blank, generated_blank) = AuthConfig::new_initial_from_password(Some("   \t ".into()));
+    let blank_pwd = generated_blank.expect("blank env password should trigger random generation");
+    assert_eq!(blank_pwd.len(), 24);
+    assert!(verify_password(&blank_pwd, &cfg_blank.password));
+
+    let (cfg_none, generated_none) = AuthConfig::new_initial_from_password(None);
+    let none_pwd = generated_none.expect("missing env password should trigger random generation");
+    assert_eq!(none_pwd.len(), 24);
+    assert!(verify_password(&none_pwd, &cfg_none.password));
+}
+
+#[test]
+fn test_normalize_brand_icon_variants_and_fallback() {
+    for valid in ["split-s", "kinetic-play", "swiss-cobalt", "monochrome-loop"] {
+        assert_eq!(normalize_brand_icon(valid), valid);
+        assert_eq!(normalize_brand_icon(&format!("  {valid}  ")), valid);
+    }
+    assert_eq!(normalize_brand_icon(""), DEFAULT_BRAND_ICON);
+    assert_eq!(normalize_brand_icon("unknown-icon"), DEFAULT_BRAND_ICON);
+    assert_eq!(normalize_brand_icon("SWISS-COBALT"), DEFAULT_BRAND_ICON);
+}
+
+#[test]
+fn test_resolve_effective_tmdb_api_key_priority_and_trimming() {
+    let mut cfg = AppConfig::with_auth(AuthConfig {
+        enabled: true,
+        username: "admin".to_string(),
+        password: String::new(),
+        api_token: String::new(),
+    });
+    assert_eq!(resolve_effective_tmdb_api_key(&cfg), "");
+
+    cfg.telegram.tmdb_api_key = "  tg-key  ".to_string();
+    assert_eq!(resolve_effective_tmdb_api_key(&cfg), "tg-key");
+
+    cfg.strm_defaults.tmdb_api_key = "   ".to_string();
+    assert_eq!(resolve_effective_tmdb_api_key(&cfg), "tg-key");
+
+    cfg.strm_defaults.tmdb_api_key = "  global-key  ".to_string();
+    assert_eq!(resolve_effective_tmdb_api_key(&cfg), "global-key");
+}
+
+#[test]
+fn test_config_structs_empty_json_deserialization_defaults() {
+    use crate::models::sync::{CloudLinkType, StrmMode};
+
+    let auth: AuthConfig = serde_json::from_str("{}").expect("AuthConfig should deserialize");
+    assert!(auth.enabled);
+    assert_eq!(auth.username, "admin");
+    assert!(auth.password.is_empty());
+    assert!(auth.api_token.is_empty());
+
+    let google: GoogleGlobalConfig =
+        serde_json::from_str("{}").expect("GoogleGlobalConfig should deserialize");
+    assert_eq!(google, GoogleGlobalConfig::default());
+    assert_eq!(google.qps_limit, 4.0);
+    assert_eq!(google.list_delay_ms, 250);
+    assert_eq!(google.personal_drive_alias, "我的云端硬盘");
+
+    let oauth: OAuthAppDraft =
+        serde_json::from_str("{}").expect("OAuthAppDraft should deserialize");
+    assert_eq!(oauth.account_remark, "");
+    assert_eq!(
+        oauth.redirect_uri,
+        "http://127.0.0.1:8686/api/oauth/callback"
+    );
+    assert_eq!(oauth.scope_mode, "readonly");
+    assert!(oauth.custom_scopes.is_empty());
+    assert_eq!(OAuthAppDraft::default().account_remark, "Google 主账号");
+
+    let server: ServerConfig = serde_json::from_str("{}").expect("ServerConfig should deserialize");
+    assert_eq!(server.gd_webhook_path, "/gd-webhook");
+    assert!(server.gd_webhook_secret.is_empty());
+    assert_eq!(server.debounce_seconds, 5);
+    assert_eq!(server.rclone_wait_seconds, 5);
+    assert_eq!(server.fallback_poll_minutes, 15);
+    assert!(server.metrics_enabled);
+    assert!(server.metrics_loopback_only);
+    assert_eq!(server.brand_icon, DEFAULT_BRAND_ICON);
+    assert_eq!(ServerConfig::default().gd_webhook_secret.len(), 32);
+
+    let strm_defaults: StrmDefaultsConfig =
+        serde_json::from_str("{}").expect("StrmDefaultsConfig should deserialize");
+    assert_eq!(strm_defaults, StrmDefaultsConfig::default());
+    assert_eq!(strm_defaults.default_strm_mode, StrmMode::Cloud);
+    assert_eq!(strm_defaults.default_cloud_link_type, CloudLinkType::Cd2);
+    assert_eq!(strm_defaults.default_min_video_size_mb, 10);
+    assert_eq!(
+        strm_defaults.cross_task_move_conflict_policy,
+        "skip_existing"
+    );
+    assert_eq!(strm_defaults.cross_drive_stash_ttl_minutes, 15);
+
+    let root: FileManagerRoot =
+        serde_json::from_str("{}").expect("FileManagerRoot should deserialize");
+    assert!(root.id.is_empty() && root.name.is_empty() && root.path.is_empty());
+
+    let rule: CloudStatusRule =
+        serde_json::from_str(r#"{"id":"r1","name":"Mount"}"#).expect("CloudStatusRule");
+    assert!(rule.enabled);
+    assert!(rule.sign_file.is_empty());
+    assert!(rule.sign_file_url.is_empty());
+
+    let update: UpdateConfig = serde_json::from_str("{}").expect("UpdateConfig should deserialize");
+    assert_eq!(update, UpdateConfig::default());
+    assert_eq!(update.channel, "auto");
+    assert_eq!(update.check_interval_hours, 6);
+    assert!(update.auto_check_enabled);
+    assert!(!update.auto_update_enabled);
+    assert!(update.notify_on_new_version);
+
+    let logging: LoggingConfig =
+        serde_json::from_str("{}").expect("LoggingConfig should deserialize");
+    assert_eq!(logging, LoggingConfig::default());
+    assert_eq!(logging.log_level, "info");
+    assert_eq!(logging.log_dir, "./logs");
+    assert_eq!(logging.log_max_size_mb, 10);
+    assert_eq!(logging.retention_days, 7);
+    assert_eq!(logging.cleanup_cron, "0 3 * * *");
+
+    let health: HealthMonitorConfig =
+        serde_json::from_str("{}").expect("HealthMonitorConfig should deserialize");
+    assert_eq!(health, HealthMonitorConfig::default());
+    assert_eq!(health.mount_probe_interval_secs, 300);
+    assert_eq!(health.alert_cooldown_secs, 900);
+    assert_eq!(health.pool_healthy_ratio_threshold, 0.5);
+    assert_eq!(health.watch_expiry_warn_hours, 12);
+
+    let app: AppConfig = serde_json::from_str("{}").expect("AppConfig should deserialize");
+    assert!(app.auth.enabled);
+    assert_eq!(app.server.gd_webhook_path, "/gd-webhook");
+    assert_eq!(app.logging, LoggingConfig::default());
+    assert_eq!(app.update, UpdateConfig::default());
+    assert_eq!(app.health_monitor, HealthMonitorConfig::default());
+    let serialized = serde_json::to_string(&app).expect("AppConfig should serialize");
+    let round_tripped: AppConfig =
+        serde_json::from_str(&serialized).expect("AppConfig should round-trip");
+    assert_eq!(app, round_tripped);
+}

@@ -539,4 +539,109 @@ describe('api/client helpers', () => {
       vi.useRealTimers();
     }
   });
+
+  it('completes transient retry when an active AbortSignal stays unaborted, retries HEAD, and skips non-TypeError errors', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      fetchMock
+        .mockRejectedValueOnce(new TypeError('Temporary reset'))
+        .mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+      const getPromise = req<{ ok: boolean }>('/api/retry-with-signal', {
+        signal: controller.signal,
+      });
+      await vi.advanceTimersByTimeAsync(350);
+      await expect(getPromise).resolves.toEqual({ ok: true });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      fetchMock
+        .mockRejectedValueOnce(new TypeError('Temporary head reset'))
+        .mockResolvedValueOnce(new Response('', { status: 200 }));
+      const headPromise = req('/api/retry-head', { method: 'HEAD' });
+      await vi.advanceTimersByTimeAsync(350);
+      await expect(headPromise).resolves.toEqual({});
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+
+      fetchMock.mockRejectedValueOnce(new Error('non-network failure'));
+      await expect(req('/api/non-typeerror')).rejects.toThrow('non-network failure');
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+
+      const abortTypedError = new TypeError('aborted');
+      abortTypedError.name = 'AbortError';
+      fetchMock.mockRejectedValueOnce(abortTypedError);
+      await expect(req('/api/abort-typeerror')).rejects.toBe(abortTypedError);
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('merges Headers instances and tuple arrays while allowing Content-Type override', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ ok: 1 }))
+      .mockResolvedValueOnce(jsonResponse({ ok: 2 }));
+
+    const headerInstance = new Headers({
+      'X-Request-Id': 'req-1',
+      'Content-Type': 'text/plain',
+    });
+    await req('/api/headers-instance', { headers: headerInstance });
+    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({
+      'content-type': 'text/plain',
+      'x-request-id': 'req-1',
+    });
+
+    await req('/api/headers-tuples', {
+      headers: [
+        ['X-Tuple-Header', 'tuple-val'],
+        ['Content-Type', 'application/merge-patch+json'],
+      ],
+    });
+    expect(fetchMock.mock.calls[1][1]?.headers).toEqual({
+      'Content-Type': 'application/merge-patch+json',
+      'X-Tuple-Header': 'tuple-val',
+    });
+  });
+
+  it('caps tracked server builds at 16 entries and ignores malformed persisted entries', async () => {
+    const listener = vi.fn();
+    const unsub = subscribeServerBuildChange(listener);
+
+    const makeBuildResp = (build: string) =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'x-strmflow-build': build },
+      });
+
+    try {
+      window.sessionStorage.setItem(
+        'strmflow_auto_reloaded_build',
+        JSON.stringify(['  seeded-1  ', '', 123, null, 'seeded-2'])
+      );
+
+      for (let i = 1; i <= 18; i += 1) {
+        fetchMock.mockResolvedValueOnce(makeBuildResp(`build-${i}`));
+        await req('/api/overview');
+      }
+
+      const persisted = JSON.parse(
+        window.sessionStorage.getItem('strmflow_auto_reloaded_build') || '[]'
+      ) as string[];
+      expect(persisted).toHaveLength(16);
+      expect(persisted[0]).toBe('build-3');
+      expect(persisted[15]).toBe('build-18');
+      expect(persisted).not.toContain('seeded-1');
+      expect(persisted).not.toContain('build-1');
+
+      // Evicted oldest build can notify again if seen later.
+      const prevCalls = listener.mock.calls.length;
+      fetchMock.mockResolvedValueOnce(makeBuildResp('build-1'));
+      await req('/api/overview');
+      expect(listener).toHaveBeenCalledTimes(prevCalls + 1);
+      expect(listener).toHaveBeenLastCalledWith('build-1');
+    } finally {
+      unsub();
+    }
+  });
 });

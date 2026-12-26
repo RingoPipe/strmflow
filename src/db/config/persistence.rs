@@ -15,7 +15,6 @@ impl Database {
 }
 
 impl BlockingReadDb {
-    #[allow(dead_code)]
     pub fn load_config(&self) -> Result<AppConfig> {
         match &*self.inner.config_cache.read() {
             Ok(cfg) => Ok(cfg.clone()),
@@ -23,14 +22,12 @@ impl BlockingReadDb {
         }
     }
 
-    #[allow(dead_code)]
     pub fn data_dir(&self) -> Option<&Path> {
         self.inner.data_dir.as_deref()
     }
 }
 
 impl BlockingWriteDb {
-    #[allow(dead_code)]
     pub fn reload_config(&self) -> Result<AppConfig> {
         let conn = self.lock_writer();
         let raw: Option<String> = match conn

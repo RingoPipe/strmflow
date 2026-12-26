@@ -102,9 +102,9 @@ export interface SyncExecutionStats {
   errors: string[];
 }
 
-export type ApprovalBatchKind = 'delete_circuit_breaker' | 'oversized_meta' | 'media_migration';
+type ApprovalBatchKind = 'delete_circuit_breaker' | 'oversized_meta' | 'media_migration';
 
-export interface PendingOversizedMetaItem {
+interface PendingOversizedMetaItem {
   item_key: string;
   drive_id?: string;
   file_id?: string;

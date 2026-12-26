@@ -35,11 +35,10 @@ pub fn format_oversized_meta_reason(count: usize, total_bytes: i64, limit_mb: u6
     let size_label = if mb >= 1024.0 {
         format!("{:.2} GB", mb / 1024.0)
     } else {
-        format!("{:.1} MB", mb)
+        format!("{mb:.1} MB")
     };
     format!(
-        "发现 {} 个超过 {} MB 上限的元数据文件（合计 {}），已跳过下载，可按需勾选拉取或忽略",
-        count, limit_mb, size_label
+        "发现 {count} 个超过 {limit_mb} MB 上限的元数据文件（合计 {size_label}），已跳过下载，可按需勾选拉取或忽略"
     )
 }
 
