@@ -46,3 +46,6 @@ pub(super) fn default_true_fn() -> bool {
 #[allow(clippy::too_many_lines)]
 #[path = "../tests/accounts.rs"]
 mod tests;
+
+#[cfg(test)]
+mod edge_case_tests;

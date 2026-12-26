@@ -9,11 +9,26 @@ use uuid::Uuid;
 pub(in crate::api::workflows) fn prepare_new_workflow(
     wf: &mut WorkflowDefinition,
 ) -> Result<(), ApiErr> {
-    if wf.id.trim().is_empty() {
+    let trimmed_id = wf.id.trim();
+    if trimmed_id.is_empty() {
         wf.id = format!("wf-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    } else {
+        if trimmed_id.contains('/')
+            || trimmed_id.contains('\\')
+            || trimmed_id.chars().any(|c| c.is_control())
+        {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "工作流 ID 不能包含斜杠或控制字符",
+            ));
+        }
+        wf.id = trimmed_id.to_string();
     }
-    if wf.webhook_token.trim().is_empty() {
+    let trimmed_token = wf.webhook_token.trim();
+    if trimmed_token.is_empty() {
         wf.webhook_token = Uuid::new_v4().simple().to_string();
+    } else {
+        wf.webhook_token = trimmed_token.to_string();
     }
     wf.name = wf.name.trim().to_string();
     if wf.name.is_empty() {

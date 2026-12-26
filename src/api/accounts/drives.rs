@@ -22,9 +22,13 @@ pub(super) async fn update_account_drive_roles(
     AxumPath(target_id): AxumPath<String>,
     Json(req): Json<UpdateAccountDriveRolesReq>,
 ) -> ApiResult<serde_json::Value> {
+    let target_id = target_id.trim();
+    if target_id.is_empty() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "账号 ID 不能为空"));
+    }
     let outcome = update_account_drive_roles_service(
         &st.coord,
-        &target_id,
+        target_id,
         &req.admin_account_id,
         &req.drive_ids,
         &req.role,
@@ -44,10 +48,14 @@ pub(super) async fn discover_drives(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "账号 ID 不能为空"));
+    }
     let acc = st
         .coord
         .db
-        .get_account(&id)
+        .get_account(id)
         .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "账号不存在"))?;

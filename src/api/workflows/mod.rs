@@ -44,3 +44,6 @@ pub(super) fn public_router() -> Router<ApiState> {
 #[allow(clippy::too_many_lines)]
 #[path = "../tests/workflows.rs"]
 mod tests;
+
+#[cfg(test)]
+mod edge_case_tests;

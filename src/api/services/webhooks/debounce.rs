@@ -146,7 +146,7 @@ pub(in crate::api) async fn handle_gd_webhook_service(
     st: &ApiState,
     input: GdWebhookInput<'_>,
 ) -> WebhookOutcome {
-    if *st.shutdown_rx.borrow() {
+    if st.is_shutting_down() {
         return WebhookOutcome::ServiceUnavailable;
     }
     let cfg = match st.coord.db.load_config() {
@@ -164,9 +164,19 @@ pub(in crate::api) async fn handle_gd_webhook_service(
         return WebhookOutcome::Forbidden;
     }
 
-    let Ok(Some(drive)) = st.coord.db.find_drive_by_channel(&input.channel_id).await else {
-        // Silently ignore unknown/expired channels without flooding logs.
-        return WebhookOutcome::NoContent;
+    let drive = match st.coord.db.find_drive_by_channel(&input.channel_id).await {
+        Ok(Some(drive)) => drive,
+        Ok(None) => {
+            // Silently ignore unknown/expired channels without flooding logs.
+            return WebhookOutcome::NoContent;
+        }
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                "Google Drive webhook failed to look up channel in database"
+            );
+            return WebhookOutcome::ServiceUnavailable;
+        }
     };
 
     if input.resource_state == "sync" {

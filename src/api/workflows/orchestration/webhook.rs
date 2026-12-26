@@ -82,8 +82,11 @@ pub(in crate::api::workflows) async fn run_sync_webhook_workflow(
         .await
         .map_err(|_| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "工作流后台任务异常中断"))?
         .map_err(|err| {
-            if st.is_shutting_down() || err.to_string().contains("服务正在关闭") {
+            let msg = err.to_string();
+            if st.is_shutting_down() || msg.contains("服务正在关闭") {
                 err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭")
+            } else if msg.contains("正在运行中") {
+                err_resp(StatusCode::CONFLICT, msg)
             } else {
                 internal_err(err)
             }

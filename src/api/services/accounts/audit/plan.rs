@@ -1,5 +1,5 @@
 use super::types::{AuditLookupMaps, AuditPlan};
-use crate::api::services::{bad_request_service_err, ServiceError};
+use crate::api::services::{internal_service_err, ServiceError};
 use crate::engine::SyncCoordinator;
 use crate::models::*;
 use std::collections::{HashMap, HashSet};
@@ -70,15 +70,13 @@ pub(super) async fn load_audit_plan(
             Ok((all_accounts, all_pools, all_drives, all_roles))
         })
         .await
-        .map_err(bad_request_service_err)?;
+        .map_err(internal_service_err)?;
 
-    let acc_by_id: HashMap<String, GoogleAccount> = all_accounts
-        .iter()
-        .cloned()
-        .map(|a| (a.id.clone(), a))
-        .collect();
+    let acc_by_id: HashMap<&str, &GoogleAccount> =
+        all_accounts.iter().map(|a| (a.id.as_str(), a)).collect();
 
     let pool_id_trim = pool_id.trim().to_string();
+    let mut dangling_seen: HashSet<&str> = HashSet::new();
     let mut dangling_account_ids: Vec<String> = Vec::new();
     let mut pool_name = String::new();
     let targets: Vec<GoogleAccount> = if !pool_id_trim.is_empty() {
@@ -89,9 +87,9 @@ pub(super) async fn load_audit_plan(
         pool_name = pool.name.clone();
         let mut list = Vec::new();
         for aid in &pool.account_ids {
-            if let Some(a) = acc_by_id.get(aid) {
-                list.push(a.clone());
-            } else {
+            if let Some(a) = acc_by_id.get(aid.as_str()) {
+                list.push((*a).clone());
+            } else if dangling_seen.insert(aid.as_str()) {
                 dangling_account_ids.push(aid.clone());
             }
         }
@@ -99,7 +97,7 @@ pub(super) async fn load_audit_plan(
     } else {
         for p in &all_pools {
             for aid in &p.account_ids {
-                if !acc_by_id.contains_key(aid) && !dangling_account_ids.contains(aid) {
+                if !acc_by_id.contains_key(aid.as_str()) && dangling_seen.insert(aid.as_str()) {
                     dangling_account_ids.push(aid.clone());
                 }
             }

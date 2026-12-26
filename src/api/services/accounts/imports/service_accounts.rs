@@ -30,11 +30,11 @@ pub(in crate::api) async fn import_service_accounts_service(
     }
 
     let prefix = input.name_prefix.trim();
-    let qps_limit = input.qps_limit.filter(|q| *q > 0.0);
+    let qps_limit = input.qps_limit.filter(|q| q.is_finite() && *q > 0.0);
     let items = build_sa_import_items(&parsed, prefix, qps_limit, input.read_only_lock);
 
     // Validate every PKCS#8 private key on the blocking pool before writing anything to SQLite.
-    validate_sa_private_keys_blocking(items.clone()).await?;
+    let items = validate_sa_private_keys_blocking(items).await?;
 
     let pool_id = input.pool_id.trim().to_string();
     let new_pool_name = input.new_pool_name.trim().to_string();

@@ -31,10 +31,12 @@ fn resolve_account_credentials(
     input: &UpsertAccountInput,
     existing: Option<&GoogleAccount>,
 ) -> Result<ResolvedAccountCredentials, ServiceError> {
+    let same_type_existing = existing.filter(|e| e.auth_type == auth_type);
     if auth_type == GoogleAuthType::ServiceAccount {
         let sa_private_key = if !input.sa_private_key.trim().is_empty() {
             input.sa_private_key.trim().to_string()
-        } else if let Some(ex) = existing {
+        } else if let Some(ex) = same_type_existing.filter(|e| !e.sa_private_key.trim().is_empty())
+        {
             ex.sa_private_key.clone()
         } else {
             return Err(ServiceError::BadRequest(
@@ -42,34 +44,38 @@ fn resolve_account_credentials(
             ));
         };
         return Ok(ResolvedAccountCredentials {
-            client_id: existing.map(|e| e.client_id.clone()).unwrap_or_default(),
+            client_id: same_type_existing
+                .map(|e| e.client_id.clone())
+                .unwrap_or_default(),
             client_secret: String::new(),
             refresh_token: String::new(),
             sa_private_key,
-            sa_project_id: existing
+            sa_project_id: same_type_existing
                 .map(|e| e.sa_project_id.clone())
                 .unwrap_or_default(),
-            sa_token_uri: existing.map(|e| e.sa_token_uri.clone()).unwrap_or_default(),
+            sa_token_uri: same_type_existing
+                .map(|e| e.sa_token_uri.clone())
+                .unwrap_or_default(),
         });
     }
 
     let client_id = if !input.client_id.trim().is_empty() {
         input.client_id.trim().to_string()
-    } else if let Some(ex) = existing {
+    } else if let Some(ex) = same_type_existing.filter(|e| !e.client_id.trim().is_empty()) {
         ex.client_id.clone()
     } else {
         return Err(ServiceError::BadRequest("请填写 Client ID".to_string()));
     };
     let client_secret = if !input.client_secret.trim().is_empty() {
         input.client_secret.trim().to_string()
-    } else if let Some(ex) = existing {
+    } else if let Some(ex) = same_type_existing.filter(|e| !e.client_secret.trim().is_empty()) {
         ex.client_secret.clone()
     } else {
         return Err(ServiceError::BadRequest("请填写 Client Secret".to_string()));
     };
     let refresh_token = if !input.refresh_token.trim().is_empty() {
         input.refresh_token.trim().to_string()
-    } else if let Some(ex) = existing {
+    } else if let Some(ex) = same_type_existing.filter(|e| !e.refresh_token.trim().is_empty()) {
         ex.refresh_token.clone()
     } else {
         return Err(ServiceError::BadRequest("请填写 Refresh Token".to_string()));
@@ -136,7 +142,7 @@ pub(in crate::api) async fn upsert_account_service(
             .as_ref()
             .map(|e| e.oauth_scopes.clone())
             .unwrap_or_default(),
-        qps_limit: input.qps_limit.filter(|q| *q > 0.0),
+        qps_limit: input.qps_limit.filter(|q| q.is_finite() && *q > 0.0),
         enabled: input.enabled,
         read_only_lock: input
             .read_only_lock
@@ -292,5 +298,36 @@ mod tests {
         assert_eq!(preserved.client_id, "old-cid");
         assert_eq!(preserved.client_secret, "old-csec");
         assert_eq!(preserved.refresh_token, "old-rt");
+
+        // Switching auth types without providing the new auth type's credentials must fail closed.
+        let sa = existing_sa();
+        assert!(matches!(
+            resolve_account_credentials(GoogleAuthType::OAuth, &empty_input(), Some(&sa)),
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            resolve_account_credentials(GoogleAuthType::ServiceAccount, &empty_input(), Some(&ex)),
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        // Switching auth types with partial/new credentials must not bleed client_id across types.
+        let mut sa_to_oauth_partial = empty_input();
+        sa_to_oauth_partial.client_secret = "new-csec".into();
+        sa_to_oauth_partial.refresh_token = "new-rt".into();
+        assert!(matches!(
+            resolve_account_credentials(GoogleAuthType::OAuth, &sa_to_oauth_partial, Some(&sa)),
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        let mut oauth_to_sa = empty_input();
+        oauth_to_sa.sa_private_key = "NEW-SA-PEM".into();
+        let switched_sa =
+            resolve_account_credentials(GoogleAuthType::ServiceAccount, &oauth_to_sa, Some(&ex))
+                .ok()
+                .unwrap();
+        assert_eq!(switched_sa.sa_private_key, "NEW-SA-PEM");
+        assert!(switched_sa.client_id.is_empty());
+        assert!(switched_sa.sa_project_id.is_empty());
+        assert!(switched_sa.sa_token_uri.is_empty());
     }
 }
