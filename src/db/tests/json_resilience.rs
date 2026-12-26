@@ -439,3 +439,122 @@ fn test_get_overview_counts_uses_sql_aggregates_without_deserializing_corrupt_ro
         "get_overview_counts must use SQLite aggregates without deserializing rows or spamming WARN logs: {logs}"
     );
 }
+
+#[test]
+fn test_point_lookups_handle_malformed_wrong_type_and_oversized_json_without_leaking_secrets() {
+    let handle = crate::metrics::install_prometheus_recorder().unwrap();
+    let (_tmp, bdb) = super::open_blocking_test_db("point_lookup_json_resilience.db");
+
+    let oversized_pad = "x".repeat(512 * 1024);
+    let oversized_secret = "oversized-secret-token-never-log";
+    let oversized_malformed_account = format!(
+        r#"{{"id":"acc-huge-bad","refresh_token":"{}","padding":"{}""#,
+        oversized_secret, oversized_pad
+    );
+    let oversized_valid_task = SyncTask {
+        name: format!("HugeTask-{}", oversized_pad),
+        ..sample_task("task-huge-ok", true)
+    };
+    bdb.upsert_task(&oversized_valid_task).unwrap();
+
+    {
+        let conn = bdb.lock_writer();
+        // Wrong JSON root types and truncated/oversized JSON across point-lookup tables.
+        conn.execute(
+            "INSERT INTO sync_tasks (id, json) VALUES (?1, ?2)",
+            params!["task-wrong-type", r#"{"id":12345,"enabled":"not-a-bool"}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO gd_accounts (id, json) VALUES (?1, ?2)",
+            params!["acc-huge-bad", oversized_malformed_account],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO gd_account_pools (id, json) VALUES (?1, ?2)",
+            params!["pool-null", "null"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workflows (id, json) VALUES (?1, ?2)",
+            params![
+                "wf-wrong-type",
+                r#"{"id":"wf-wrong-type","nodes":"not-an-array"}"#
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO pending_approvals (id, json) VALUES (?1, ?2)",
+            params!["appr-truncated", r#"{"id":"appr-truncated""#],
+        )
+        .unwrap();
+    }
+
+    let before_scrape = handle.render();
+    let task_before = parse_table_counter(&before_scrape, "sync_tasks");
+    let acc_before = parse_table_counter(&before_scrape, "gd_accounts");
+    let pool_before = parse_table_counter(&before_scrape, "gd_account_pools");
+    let wf_before = parse_table_counter(&before_scrape, "workflows");
+    let appr_before = parse_table_counter(&before_scrape, "pending_approvals");
+
+    let buf = CaptureBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    // Point lookups return Ok(None) on malformed/wrong-type/oversized bad JSON.
+    assert!(bdb.get_task("task-wrong-type").unwrap().is_none());
+    assert!(bdb.get_account("acc-huge-bad").unwrap().is_none());
+    assert!(bdb.get_pool("pool-null").unwrap().is_none());
+    assert!(bdb.get_workflow("wf-wrong-type").unwrap().is_none());
+    assert!(bdb
+        .get_pending_approval("appr-truncated")
+        .unwrap()
+        .is_none());
+
+    // Valid oversized JSON row still round-trips cleanly alongside corrupt siblings.
+    let loaded_huge = bdb
+        .get_task("task-huge-ok")
+        .unwrap()
+        .expect("valid oversized task JSON must deserialize cleanly");
+    assert_eq!(loaded_huge.name.len(), oversized_valid_task.name.len());
+
+    // Strict write path (update_task_run_status) must reject corrupt task without overwriting it.
+    let update_err = bdb
+        .update_task_run_status("task-wrong-type", Some(Utc::now()), "ok")
+        .expect_err("update_task_run_status must reject corrupt task JSON strictly");
+    assert!(update_err.to_string().contains("task-wrong-type"));
+    let raw_after: String = bdb
+        .read_conn()
+        .unwrap()
+        .query_row(
+            "SELECT json FROM sync_tasks WHERE id = 'task-wrong-type'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw_after, r#"{"id":12345,"enabled":"not-a-bool"}"#);
+
+    let after_scrape = handle.render();
+    assert!(parse_table_counter(&after_scrape, "sync_tasks") > task_before);
+    assert!(parse_table_counter(&after_scrape, "gd_accounts") > acc_before);
+    assert!(parse_table_counter(&after_scrape, "gd_account_pools") > pool_before);
+    assert!(parse_table_counter(&after_scrape, "workflows") > wf_before);
+    assert!(parse_table_counter(&after_scrape, "pending_approvals") > appr_before);
+
+    let raw_logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    assert!(
+        !raw_logs.contains(oversized_secret),
+        "point-lookup warning logs must never leak account secrets"
+    );
+    assert!(
+        raw_logs.len() < 64 * 1024,
+        "warning logs must not dump oversized raw JSON payloads (log len = {})",
+        raw_logs.len()
+    );
+}

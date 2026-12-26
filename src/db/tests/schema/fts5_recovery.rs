@@ -357,3 +357,144 @@ fn test_fts5_recovery_rebuilds_stale_docs_when_gd_nodes_is_empty() {
         .unwrap();
     assert_eq!(dirty_exists, 0);
 }
+
+#[test]
+fn test_fts5_recovery_rebuilds_when_ai_or_ad_trigger_missing_and_when_index_empty() {
+    let tmp = TempDir::new().unwrap();
+
+    // Missing gd_nodes_fts_ai with unindexed insert must trigger rebuild on reopen.
+    let ai_path = tmp.path().join("fts5_missing_ai.db");
+    {
+        let db = Database::open(&ai_path).unwrap().blocking();
+        let drive = sample_drive("drv_ai", "AiDrive");
+        db.upsert_drive(&drive).unwrap();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch("DROP TRIGGER gd_nodes_fts_ai;").unwrap();
+        conn.execute(
+            "INSERT INTO gd_nodes (id, drive_id, parent_id, name, mime_type, is_dir, size, md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed)
+             VALUES ('n_ai', 'drv_ai', 'drv_ai', 'InsertedWithoutAiTrigger.mkv', 'video/x-matroska', 0, 1024, '', 0, '', '', 0)",
+            [],
+        )
+        .unwrap();
+    }
+    let db_ai = Database::open(&ai_path).unwrap().blocking();
+    assert!(db_ai.inner.fts5_trigram_enabled);
+    assert_fts5_triggers_present(&db_ai);
+    assert_fts5_integrity(&db_ai);
+    assert_eq!(
+        db_ai
+            .search_drive_nodes("drv_ai", "InsertedWithoutAiTrigger", "all", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Missing gd_nodes_fts_ad with orphaned FTS5 entry after delete must trigger rebuild on reopen.
+    let ad_path = tmp.path().join("fts5_missing_ad.db");
+    {
+        let db = Database::open(&ad_path).unwrap().blocking();
+        let drive = sample_drive("drv_ad", "AdDrive");
+        db.upsert_drive(&drive).unwrap();
+        db.upsert_node(&sample_node(
+            "n_ad",
+            "drv_ad",
+            "drv_ad",
+            "DeletedWithoutAdTrigger.mkv",
+            false,
+        ))
+        .unwrap();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch("DROP TRIGGER gd_nodes_fts_ad;").unwrap();
+        conn.execute("DELETE FROM gd_nodes WHERE id = 'n_ad'", [])
+            .unwrap();
+    }
+    let db_ad = Database::open(&ad_path).unwrap().blocking();
+    assert!(db_ad.inner.fts5_trigram_enabled);
+    assert_fts5_triggers_present(&db_ad);
+    assert_fts5_integrity(&db_ad);
+    assert!(db_ad
+        .search_drive_nodes("drv_ad", "DeletedWithoutAdTrigger", "all", 10)
+        .unwrap()
+        .is_empty());
+
+    // Empty FTS5 index while all three triggers and gd_nodes rows exist must trigger rebuild on reopen.
+    let empty_fts_path = tmp.path().join("fts5_empty_with_rows.db");
+    {
+        let db = Database::open(&empty_fts_path).unwrap().blocking();
+        let drive = sample_drive("drv_ef", "EmptyFtsDrive");
+        db.upsert_drive(&drive).unwrap();
+        db.upsert_node(&sample_node(
+            "n_ef",
+            "drv_ef",
+            "drv_ef",
+            "NeedsRebuildFromEmptyFts.mkv",
+            false,
+        ))
+        .unwrap();
+        let conn = db.inner.writer.lock();
+        conn.execute(
+            "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('delete-all')",
+            [],
+        )
+        .unwrap();
+    }
+    let db_ef = Database::open(&empty_fts_path).unwrap().blocking();
+    assert!(db_ef.inner.fts5_trigram_enabled);
+    assert_fts5_triggers_present(&db_ef);
+    assert_fts5_integrity(&db_ef);
+    assert_eq!(
+        db_ef
+            .search_drive_nodes("drv_ef", "NeedsRebuildFromEmptyFts", "all", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn test_fts5_corrupt_shadow_table_falls_back_to_like_search_cleanly() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("fts5_corrupt_shadow.db");
+
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let drive = sample_drive("drv_corrupt_fts", "CorruptFtsDrive");
+        db.upsert_drive(&drive).unwrap();
+        db.upsert_node(&sample_node(
+            "n_c1",
+            "drv_corrupt_fts",
+            "drv_corrupt_fts",
+            "ShadowCorruptTarget.mkv",
+            false,
+        ))
+        .unwrap();
+
+        // Corrupt FTS5 by deleting its shadow rows while marking dirty so rebuild runs and fails
+        // when gd_nodes_fts_config is tampered with.
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DELETE FROM gd_nodes_fts_config;
+             INSERT INTO gd_nodes_fts_config (k, v) VALUES ('version', 999999);
+             INSERT OR REPLACE INTO app_kv (key, val) VALUES ('gd_nodes_fts5_dirty', '1');",
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap().blocking();
+    assert!(
+        !db.inner.fts5_trigram_enabled,
+        "corrupt FTS5 shadow metadata must fall back to LIKE search"
+    );
+    {
+        let conn = db.inner.writer.lock();
+        assert!(
+            list_fts5_triggers(&conn).is_empty(),
+            "corrupt FTS5 fallback must drop all FTS5 triggers"
+        );
+    }
+    let hits = db
+        .search_drive_nodes("drv_corrupt_fts", "ShadowCorruptTarget", "video", 10)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0.id, "n_c1");
+}

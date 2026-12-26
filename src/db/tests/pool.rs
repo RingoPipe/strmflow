@@ -233,8 +233,6 @@ fn test_reader_pool_saturation_with_concurrent_writer() {
 
 #[test]
 fn test_reader_saturation_does_not_stall_two_worker_runtime() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let _ = crate::metrics::install_prometheus_recorder();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -243,26 +241,25 @@ fn test_reader_saturation_does_not_stall_two_worker_runtime() {
         .unwrap();
 
     rt.block_on(async {
-        let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("reader_sat_async.db")).unwrap();
+        let (_tmp, db) = super::open_test_db("reader_sat_async.db");
         db.upsert_drive(&sample_drive("drv_async_sat", "AsyncSatDrive"))
             .await
             .unwrap();
 
-        let entered = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         let mut release_txs = Vec::with_capacity(READER_POOL_SIZE);
         let mut held_handles = Vec::with_capacity(READER_POOL_SIZE);
 
         for _ in 0..READER_POOL_SIZE {
             let db_c = db.clone();
-            let entered_c = Arc::clone(&entered);
+            let entered_c = entered_tx.clone();
             let (tx, rx) = std::sync::mpsc::channel::<()>();
             release_txs.push(tx);
             held_handles.push(tokio::spawn(async move {
                 db_c.run_blocking(move |bdb| {
-                    entered_c.fetch_add(1, Ordering::SeqCst);
                     let drives = bdb.list_drives()?;
                     assert_eq!(drives.len(), 1);
+                    let _ = entered_c.send(());
                     rx.recv().expect("release signal");
                     Ok(())
                 })
@@ -270,31 +267,39 @@ fn test_reader_saturation_does_not_stall_two_worker_runtime() {
             }));
         }
 
-        // Wait for all 6 reader permits to be checked out inside spawn_blocking.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while entered.load(Ordering::SeqCst) < READER_POOL_SIZE {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for all {} reader permits to be acquired",
-                READER_POOL_SIZE
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        // Wait deterministically for all reader permits to be checked out inside spawn_blocking.
+        for _ in 0..READER_POOL_SIZE {
+            tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+                .await
+                .expect("timed out waiting for reader permit to be acquired")
+                .expect("entered channel closed unexpectedly");
         }
         assert_eq!(db.reader_available_permits(), 0);
 
-        // Queue additional async readers while all 6 reader permits are saturated.
+        // Queue additional async readers while all reader permits are saturated.
+        let (queued_tx, mut queued_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         let mut queued_handles = Vec::new();
         for _ in 0..4 {
             let db_c = db.clone();
-            queued_handles.push(tokio::spawn(async move { db_c.list_drives().await }));
+            let qtx = queued_tx.clone();
+            queued_handles.push(tokio::spawn(async move {
+                let _ = qtx.send(());
+                db_c.list_drives().await
+            }));
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        for _ in 0..4 {
+            tokio::time::timeout(Duration::from_secs(5), queued_rx.recv())
+                .await
+                .expect("timed out waiting for queued reader task to start")
+                .expect("queued channel closed unexpectedly");
+        }
+        tokio::task::yield_now().await;
         assert_eq!(db.reader_available_permits(), 0);
 
-        // An unrelated async timer and spawned task on this 2-worker runtime must complete
+        // An unrelated async task and timer on this 2-worker runtime must complete
         // without stalling behind saturated SQLite readers (held until after this block).
         let unrelated_val = tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
             tokio::spawn(async { 40usize + 2usize }).await.unwrap()
         })
         .await
@@ -318,29 +323,26 @@ fn test_reader_saturation_does_not_stall_two_worker_runtime() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_run_blocking_write_reads_on_writer_conn_without_touching_reader_pool() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let _ = crate::metrics::install_prometheus_recorder();
-    let tmp = TempDir::new().unwrap();
-    let db = Database::open(&tmp.path().join("write_reads_own_conn.db")).unwrap();
+    let (_tmp, db) = super::open_test_db("write_reads_own_conn.db");
     db.upsert_drive(&sample_drive("drv_initial", "InitialDrive"))
         .await
         .unwrap();
 
-    let entered = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut release_txs = Vec::with_capacity(READER_POOL_SIZE);
     let mut held_handles = Vec::with_capacity(READER_POOL_SIZE);
 
     // Hold all READER_POOL_SIZE reader permits AND all underlying ReaderPool connections.
     for _ in 0..READER_POOL_SIZE {
         let db_c = db.clone();
-        let entered_c = Arc::clone(&entered);
+        let entered_c = entered_tx.clone();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         release_txs.push(tx);
         held_handles.push(tokio::spawn(async move {
             db_c.run_blocking(move |bdb| {
                 let _rconn = bdb.read_conn()?;
-                entered_c.fetch_add(1, Ordering::SeqCst);
+                let _ = entered_c.send(());
                 rx.recv().expect("release signal");
                 Ok(())
             })
@@ -348,14 +350,11 @@ async fn test_run_blocking_write_reads_on_writer_conn_without_touching_reader_po
         }));
     }
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while entered.load(Ordering::SeqCst) < READER_POOL_SIZE {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for all {} reader connections to be checked out",
-            READER_POOL_SIZE
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    for _ in 0..READER_POOL_SIZE {
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("timed out waiting for reader connection to be checked out")
+            .expect("entered channel closed unexpectedly");
     }
     assert_eq!(db.reader_available_permits(), 0);
 
@@ -389,18 +388,16 @@ async fn test_run_blocking_write_reads_on_writer_conn_without_touching_reader_po
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_writer_contention_suspends_on_semaphore_without_extra_blocking_threads() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let tmp = TempDir::new().unwrap();
-    let db = Database::open(&tmp.path().join("writer_contend.db")).unwrap();
+    let (_tmp, db) = super::open_test_db("writer_contend.db");
 
-    let entered = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
     let in_flight = Arc::new(AtomicUsize::new(0));
     let max_in_flight = Arc::new(AtomicUsize::new(0));
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
 
     let db_w0 = db.clone();
-    let entered_w0 = Arc::clone(&entered);
     let in_flight_w0 = Arc::clone(&in_flight);
     let max_w0 = Arc::clone(&max_in_flight);
     let writer0 = tokio::spawn(async move {
@@ -408,8 +405,8 @@ async fn test_writer_contention_suspends_on_semaphore_without_extra_blocking_thr
             .run_blocking_write(move |bdb| {
                 let cur = in_flight_w0.fetch_add(1, Ordering::SeqCst) + 1;
                 max_w0.fetch_max(cur, Ordering::SeqCst);
-                entered_w0.store(true, Ordering::SeqCst);
                 bdb.set_kv("writer_test_0", "held")?;
+                let _ = entered_tx.send(());
                 release_rx.recv().expect("release writer0");
                 in_flight_w0.fetch_sub(1, Ordering::SeqCst);
                 Ok(())
@@ -417,25 +414,24 @@ async fn test_writer_contention_suspends_on_semaphore_without_extra_blocking_thr
             .await
     });
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !entered.load(Ordering::SeqCst) {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for writer0 to enter"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .expect("timed out waiting for writer0 to enter")
+        .unwrap();
     assert_eq!(db.writer_available_permits(), 0);
     assert_eq!(in_flight.load(Ordering::SeqCst), 1);
 
     // Spawn 4 contending async writers; all must suspend on writer_sem without entering
     // spawn_blocking until writer0 finishes.
+    let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut pending = Vec::new();
     for i in 1..=4usize {
         let db_c = db.clone();
         let in_flight_c = Arc::clone(&in_flight);
         let max_c = Arc::clone(&max_in_flight);
+        let stx = started_tx.clone();
         pending.push(tokio::spawn(async move {
+            let _ = stx.send(());
             db_c.run_blocking_write(move |bdb| {
                 let cur = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
                 max_c.fetch_max(cur, Ordering::SeqCst);
@@ -447,7 +443,13 @@ async fn test_writer_contention_suspends_on_semaphore_without_extra_blocking_thr
         }));
     }
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 0..4 {
+        tokio::time::timeout(Duration::from_secs(5), started_rx.recv())
+            .await
+            .expect("timed out waiting for contending writer task to start")
+            .expect("started channel closed unexpectedly");
+    }
+    tokio::task::yield_now().await;
     assert_eq!(db.writer_available_permits(), 0);
     assert_eq!(
         in_flight.load(Ordering::SeqCst),
@@ -492,8 +494,6 @@ async fn test_writer_contention_suspends_on_semaphore_without_extra_blocking_thr
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_sqlite_prometheus_metrics_under_concurrent_load() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     fn parse_prom_value(rendered: &str, metric: &str) -> Option<f64> {
         for line in rendered.lines() {
             let line = line.trim();
@@ -510,8 +510,7 @@ async fn test_sqlite_prometheus_metrics_under_concurrent_load() {
     }
 
     let handle = crate::metrics::install_prometheus_recorder().unwrap();
-    let tmp = TempDir::new().unwrap();
-    let db = Database::open(&tmp.path().join("prom_metrics.db")).unwrap();
+    let (_tmp, db) = super::open_test_db("prom_metrics.db");
     db.upsert_drive(&sample_drive("drv_prom", "PromDrive"))
         .await
         .unwrap();
@@ -524,18 +523,18 @@ async fn test_sqlite_prometheus_metrics_under_concurrent_load() {
 
     // Hold 3 concurrent readers and verify active_readers gauge reflects them.
     let held_count = 3usize;
-    let entered = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut release_txs = Vec::with_capacity(held_count);
     let mut held_readers = Vec::with_capacity(held_count);
     for _ in 0..held_count {
         let db_c = db.clone();
-        let entered_c = Arc::clone(&entered);
+        let entered_c = entered_tx.clone();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         release_txs.push(tx);
         held_readers.push(tokio::spawn(async move {
             db_c.run_blocking(move |bdb| {
-                entered_c.fetch_add(1, Ordering::SeqCst);
                 let _ = bdb.list_drives()?;
+                let _ = entered_c.send(());
                 rx.recv().expect("release metric reader");
                 Ok(())
             })
@@ -543,13 +542,11 @@ async fn test_sqlite_prometheus_metrics_under_concurrent_load() {
         }));
     }
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while entered.load(Ordering::SeqCst) < held_count {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for metric readers"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    for _ in 0..held_count {
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("timed out waiting for metric readers")
+            .expect("entered channel closed unexpectedly");
     }
 
     let mid = handle.render();
@@ -933,14 +930,27 @@ async fn test_drain_and_close_readers_waits_for_active_reader_and_drops_pool() {
     assert_eq!(db.open_reader_connections(), READER_POOL_SIZE);
 
     let db_drain = db.clone();
+    let (drain_started_tx, drain_started_rx) = tokio::sync::oneshot::channel::<()>();
     let drain_task = tokio::spawn(async move {
+        let _ = drain_started_tx.send(());
         db_drain
             .drain_and_close_readers(Duration::from_secs(2))
             .await
     });
 
-    // Release the active reader shortly after drain starts so it finishes within budget.
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::timeout(Duration::from_secs(2), drain_started_rx)
+        .await
+        .expect("drain task should start")
+        .unwrap();
+    // Wait until drain_and_close_readers closes reader_sem before releasing the active reader.
+    let close_deadline = Instant::now() + Duration::from_secs(2);
+    while db.run_blocking(|bdb| bdb.get_kv("k")).await.is_ok() {
+        assert!(
+            Instant::now() < close_deadline,
+            "timed out waiting for drain_and_close_readers to close reader_sem"
+        );
+        tokio::task::yield_now().await;
+    }
     release_tx.send(()).unwrap();
 
     reader_task.await.unwrap().unwrap();
@@ -1025,25 +1035,24 @@ async fn test_multi_query_run_blocking_fails_cleanly_after_drain_timeout() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_drain_and_close_readers_rejects_queued_reader_on_timeout() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    let tmp = TempDir::new().unwrap();
-    let db = Database::open(&tmp.path().join("drain_queued_reader.db")).unwrap();
+    let (_tmp, db) = super::open_test_db("drain_queued_reader.db");
     db.set_kv("k", "v").await.unwrap();
 
-    let entered = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut release_txs = Vec::with_capacity(READER_POOL_SIZE);
     let mut held_handles = Vec::with_capacity(READER_POOL_SIZE);
 
     for _ in 0..READER_POOL_SIZE {
         let db_c = db.clone();
-        let entered_c = Arc::clone(&entered);
+        let entered_c = entered_tx.clone();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         release_txs.push(tx);
         held_handles.push(tokio::spawn(async move {
             db_c.run_blocking(move |bdb| {
                 let _ = bdb.get_kv("k")?;
-                entered_c.fetch_add(1, Ordering::SeqCst);
+                let _ = entered_c.send(());
                 let _ = rx.recv();
                 Ok(())
             })
@@ -1051,20 +1060,20 @@ async fn test_drain_and_close_readers_rejects_queued_reader_on_timeout() {
         }));
     }
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while entered.load(Ordering::SeqCst) < READER_POOL_SIZE {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for all reader permits to be held"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    for _ in 0..READER_POOL_SIZE {
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("timed out waiting for all reader permits to be held")
+            .expect("entered channel closed unexpectedly");
     }
     assert_eq!(db.reader_available_permits(), 0);
 
     let queued_entered_blocking = Arc::new(AtomicBool::new(false));
     let queued_entered_c = Arc::clone(&queued_entered_blocking);
+    let (queued_started_tx, queued_started_rx) = tokio::sync::oneshot::channel::<()>();
     let db_queued = db.clone();
     let queued_handle = tokio::spawn(async move {
+        let _ = queued_started_tx.send(());
         db_queued
             .run_blocking(move |bdb| {
                 queued_entered_c.store(true, Ordering::SeqCst);
@@ -1073,7 +1082,11 @@ async fn test_drain_and_close_readers_rejects_queued_reader_on_timeout() {
             .await
     });
 
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::timeout(Duration::from_secs(2), queued_started_rx)
+        .await
+        .expect("queued reader task should start")
+        .unwrap();
+    tokio::task::yield_now().await;
     assert!(!queued_handle.is_finished());
 
     let drained = db.drain_and_close_readers(Duration::from_millis(40)).await;
@@ -1291,4 +1304,168 @@ async fn test_concurrent_readers_and_writers_under_async_load_with_rollbacks() {
     assert!(final_children.iter().all(|n| n.id.starts_with("ok_")));
     assert_eq!(db.writer_available_permits(), 1);
     assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_checkpoint_wal_with_timeout_boundaries_writer_contention_and_max_clamp() {
+    let (_tmp, db) = super::open_test_db("wal_timeout_boundaries.db");
+    db.set_kv("seed_boundary", "1").await.unwrap();
+
+    // Hold writer_sem inside an active write closure so checkpoint_wal_with_timeout
+    // hits the semaphore acquisition timeout path cleanly.
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let db_writer = db.clone();
+    let holder = tokio::spawn(async move {
+        db_writer
+            .run_blocking_write(move |wdb| {
+                wdb.set_kv("held_by_writer", "yes")?;
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                Ok(())
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .expect("writer holder should acquire writer_sem")
+        .unwrap();
+    assert_eq!(db.writer_available_permits(), 0);
+
+    // Zero timeout and short timeout must both report timeout without leaking writer_sem.
+    let zero_err = db
+        .checkpoint_wal_with_timeout(Duration::ZERO)
+        .await
+        .expect_err("zero-duration checkpoint must time out while writer_sem is held");
+    assert!(zero_err.to_string().contains("timed out"));
+
+    let short_err = db
+        .checkpoint_wal_with_timeout(Duration::from_millis(40))
+        .await
+        .expect_err("short checkpoint must time out while writer_sem is held");
+    assert!(short_err.to_string().contains("timed out"));
+
+    release_tx.send(()).unwrap();
+    holder.await.unwrap().unwrap();
+    assert_eq!(db.writer_available_permits(), 1);
+
+    // Duration::MAX must clamp cleanly without Instant overflow panic and truncate WAL.
+    let (busy, _, _) = db
+        .checkpoint_wal_with_timeout(Duration::MAX)
+        .await
+        .expect("clamped Duration::MAX checkpoint must succeed when idle");
+    assert_eq!(busy, 0);
+    assert_eq!(db.wal_size_bytes(), 0);
+    assert_eq!(db.writer_available_permits(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_checkpoint_wal_with_timeout_future_drop_cancels_and_restores_writer() {
+    let (_tmp, db) = super::open_test_db("wal_drop_cancel.db");
+    db.set_kv("drop_seed", "initial").await.unwrap();
+
+    // Pin a WAL snapshot on a ReaderPool connection so checkpoint blocks in busy_handler.
+    let blocking = db.blocking();
+    let reader_conn = blocking
+        .inner
+        .readers
+        .acquire_with_metrics(false, false)
+        .unwrap();
+    reader_conn.execute_batch("BEGIN DEFERRED").unwrap();
+    let _: i64 = reader_conn
+        .query_row("SELECT COUNT(*) FROM app_kv", [], |r| r.get(0))
+        .unwrap();
+
+    db.set_kv("drop_pending", "in_wal").await.unwrap();
+
+    // Cancel an in-flight checkpoint future via an outer timeout so CancelWalCheckpointOnDrop runs.
+    let outer = tokio::time::timeout(
+        Duration::from_millis(60),
+        db.checkpoint_wal_with_timeout(Duration::from_secs(5)),
+    )
+    .await;
+    assert!(
+        outer.is_err(),
+        "outer timeout should cancel the contended checkpoint future"
+    );
+
+    // Subsequent writes must proceed promptly once the cancelled blocking task unwinds.
+    tokio::time::timeout(Duration::from_secs(2), db.set_kv("after_drop_cancel", "ok"))
+        .await
+        .expect("writer_sem must be released promptly after dropping checkpoint future")
+        .unwrap();
+    assert_eq!(
+        db.get_kv("after_drop_cancel").await.unwrap().as_deref(),
+        Some("ok")
+    );
+
+    let busy_timeout: i64 = {
+        let writer = db.lock_writer_raw();
+        writer
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        busy_timeout,
+        SQLITE_WRITER_BUSY_TIMEOUT.as_millis() as i64,
+        "PRAGMA busy_timeout must be restored after dropped checkpoint cancellation"
+    );
+
+    reader_conn.execute_batch("COMMIT").unwrap();
+    drop(reader_conn);
+
+    let (busy_after, _, _) = db
+        .checkpoint_wal_with_timeout(Duration::from_secs(5))
+        .await
+        .expect("checkpoint should succeed after releasing reader snapshot");
+    assert_eq!(busy_after, 0);
+    assert_eq!(db.writer_available_permits(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_run_blocking_and_write_panic_and_error_recover_permits() {
+    let (_tmp, db) = super::open_test_db("permit_recovery.db");
+
+    // Errors in run_blocking and run_blocking_write must return permits cleanly.
+    let read_err: Result<()> = db.run_blocking(|_| Err(anyhow::anyhow!("read_boom"))).await;
+    assert!(read_err.is_err());
+    let write_err: Result<()> = db
+        .run_blocking_write(|_| Err(anyhow::anyhow!("write_boom")))
+        .await;
+    assert!(write_err.is_err());
+    assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
+    assert_eq!(db.writer_available_permits(), 1);
+
+    // Panics inside spawn_blocking closures must also unwind and release permits without poisoning.
+    let read_panic: Result<()> = db
+        .run_blocking(|bdb| {
+            let _conn = bdb.read_conn()?;
+            panic!("intentional reader panic");
+        })
+        .await;
+    assert!(
+        read_panic.is_err(),
+        "reader panic must surface as JoinError-mapped Err"
+    );
+
+    let write_panic: Result<()> = db
+        .run_blocking_write(|_wdb| -> Result<()> {
+            panic!("intentional writer panic");
+        })
+        .await;
+    assert!(
+        write_panic.is_err(),
+        "writer panic must surface as JoinError-mapped Err"
+    );
+
+    assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
+    assert_eq!(db.writer_available_permits(), 1);
+
+    // Pool must remain fully operational for subsequent reads and writes.
+    db.set_kv("post_panic", "healthy").await.unwrap();
+    assert_eq!(
+        db.get_kv("post_panic").await.unwrap().as_deref(),
+        Some("healthy")
+    );
 }

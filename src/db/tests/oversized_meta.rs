@@ -222,3 +222,52 @@ fn test_delete_task_cleans_ignored_oversized_meta_and_pending_approvals() {
     );
     assert!(db.get_pending_approval("batch_keep").unwrap().is_some());
 }
+
+#[test]
+fn test_save_pending_approval_oversized_meta_tolerates_corrupt_sibling_row() {
+    let (_tmp, db) = super::open_blocking_test_db("oversized_corrupt_sibling.db");
+
+    {
+        let conn = db.lock_writer();
+        conn.execute(
+            "INSERT INTO pending_approvals (id, json) VALUES (?1, ?2)",
+            rusqlite::params!["appr_corrupt_sibling", "{corrupt-approval-payload"],
+        )
+        .unwrap();
+    }
+
+    let first = make_oversized_batch(
+        "batch_ok_1",
+        "task_merge",
+        vec![make_oversized_item("k1", "a/first.mka", 150_000_000)],
+    );
+    db.save_pending_approval(&first).unwrap();
+
+    let second = make_oversized_batch(
+        "batch_ok_2",
+        "task_merge",
+        vec![make_oversized_item("k2", "b/second.mka", 250_000_000)],
+    );
+    db.save_pending_approval(&second).unwrap();
+
+    // Corrupt sibling row must remain untouched while valid OversizedMeta batches merge cleanly.
+    let corrupt_count: i64 = db
+        .read_conn()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM pending_approvals WHERE id = 'appr_corrupt_sibling'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(corrupt_count, 1);
+    assert!(db.get_pending_approval("batch_ok_1").unwrap().is_none());
+
+    let merged = db
+        .get_pending_approval("batch_ok_2")
+        .unwrap()
+        .expect("merged oversized batch must exist");
+    assert_eq!(merged.oversized_meta_items.len(), 2);
+    assert_eq!(merged.oversized_meta_items[0].item_key, "k2");
+    assert_eq!(merged.oversized_meta_items[1].item_key, "k1");
+}

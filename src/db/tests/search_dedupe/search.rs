@@ -716,3 +716,154 @@ fn test_search_drive_nodes_unicode_special_chars_and_empty_sets() {
     );
     assert_fts5_integrity(&db);
 }
+
+#[test]
+fn test_search_drive_nodes_cjk_fullwidth_quotes_and_like_fallback_parity() {
+    let tmp = TempDir::new().unwrap();
+    let fts_path = tmp.path().join("search_cjk_fts.db");
+    let like_path = tmp.path().join("search_cjk_like.db");
+
+    let drive = sample_drive("drv_cjk_fw", "中文媒体库");
+    let nodes = vec![
+        sample_node("d_cjk", "drv_cjk_fw", "drv_cjk_fw", "【字幕组】合集", true),
+        sample_node(
+            "f_fw_cn",
+            "drv_cjk_fw",
+            "d_cjk",
+            "【字幕组】《流浪地球》（2026）100％版.mkv",
+            false,
+        ),
+        sample_node(
+            "f_hw_pct",
+            "drv_cjk_fw",
+            "d_cjk",
+            "【字幕组】《流浪地球》100%版.mkv",
+            false,
+        ),
+        sample_node(
+            "f_jp_dot",
+            "drv_cjk_fw",
+            "d_cjk",
+            "Re：ゼロから始める異世界生活・第01話～序章.mp4",
+            false,
+        ),
+        sample_node(
+            "f_trad",
+            "drv_cjk_fw",
+            "d_cjk",
+            "進擊的巨人 最終季.zh-Hant.ass",
+            false,
+        ),
+        sample_node(
+            "f_quotes",
+            "drv_cjk_fw",
+            "d_cjk",
+            "a\"b\"\"c \"\"\"Quoted\"\"\".nfo",
+            false,
+        ),
+    ];
+
+    // Seed FTS5-enabled DB.
+    let fts_db = Database::open(&fts_path).unwrap().blocking();
+    assert!(fts_db.inner.fts5_trigram_enabled);
+    fts_db.upsert_drive(&drive).unwrap();
+    fts_db.replace_drive_tree(&drive, &nodes).unwrap();
+
+    // Seed an identical DB forced into LIKE-fallback mode (plain non-FTS5 gd_nodes_fts table
+    // with a pre-existing gd_nodes row so init_gd_nodes_fts5 attempts rebuild and falls back).
+    {
+        let raw = Connection::open(&like_path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE gd_nodes (
+                id TEXT PRIMARY KEY,
+                drive_id TEXT NOT NULL,
+                parent_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                is_dir INTEGER NOT NULL,
+                size INTEGER NOT NULL DEFAULT 0,
+                md5_checksum TEXT NOT NULL DEFAULT '',
+                modified_time INTEGER NOT NULL DEFAULT 0,
+                shortcut_target_id TEXT NOT NULL DEFAULT '',
+                shortcut_target_mime TEXT NOT NULL DEFAULT '',
+                trashed INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO gd_nodes VALUES
+                ('seed_row', 'drv_cjk_fw', '', 'Seed', 'application/vnd.google-apps.folder', 1, 0, '', 0, '', '', 0);
+            CREATE TABLE gd_nodes_fts (name TEXT);",
+        )
+        .unwrap();
+    }
+    let like_db = Database::open(&like_path).unwrap().blocking();
+    assert!(
+        !like_db.inner.fts5_trigram_enabled,
+        "fallback DB must run with fts5_trigram_enabled = false"
+    );
+    like_db.upsert_drive(&drive).unwrap();
+    like_db.replace_drive_tree(&drive, &nodes).unwrap();
+
+    let queries = [
+        "【字幕组】",
+        "《流浪地球》",
+        "（2026）",
+        "100％",
+        "100%",
+        " 流浪 ",   // trims to 2-char CJK -> LIKE path
+        " 流浪地 ", // trims to 3-char CJK -> FTS5 trigram path
+        "ゼロから",
+        "第01話～序章",
+        "進擊的巨人",
+        "\"",
+        "\"\"",
+        "\"\"\"",
+        "a\"b\"\"c",
+    ];
+    let kinds = ["all", "dir", "video", "subtitle", "meta"];
+
+    for q in queries {
+        for kind in kinds {
+            let expected = reference_baseline_search(&fts_db, "drv_cjk_fw", q, kind, 50).unwrap();
+            let fts_actual = fts_db
+                .search_drive_nodes("drv_cjk_fw", q, kind, 50)
+                .unwrap();
+            let like_actual = like_db
+                .search_drive_nodes("drv_cjk_fw", q, kind, 50)
+                .unwrap();
+
+            fn to_pairs(rows: &[(CloudNode, String)]) -> Vec<(&str, &str)> {
+                rows.iter()
+                    .map(|(n, p)| (n.id.as_str(), p.as_str()))
+                    .collect()
+            }
+            assert_eq!(
+                to_pairs(&fts_actual),
+                to_pairs(&expected),
+                "FTS5 mismatch for query={:?}, kind={:?}",
+                q,
+                kind
+            );
+            assert_eq!(
+                to_pairs(&like_actual),
+                to_pairs(&expected),
+                "LIKE fallback mismatch for query={:?}, kind={:?}",
+                q,
+                kind
+            );
+        }
+    }
+
+    // Confirm full-width percent and half-width percent remain distinct.
+    let fw_hits = fts_db
+        .search_drive_nodes("drv_cjk_fw", "100％", "video", 10)
+        .unwrap();
+    assert_eq!(fw_hits.len(), 1);
+    assert_eq!(fw_hits[0].0.id, "f_fw_cn");
+
+    let hw_hits = fts_db
+        .search_drive_nodes("drv_cjk_fw", "100%", "video", 10)
+        .unwrap();
+    assert_eq!(hw_hits.len(), 1);
+    assert_eq!(hw_hits[0].0.id, "f_hw_pct");
+
+    assert_fts5_integrity(&fts_db);
+}
