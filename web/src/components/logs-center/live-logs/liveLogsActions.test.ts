@@ -86,4 +86,87 @@ describe('liveLogsActions', () => {
       expect.objectContaining({ type: 'error', text: 'backend unavailable' })
     );
   });
+
+  it('cleans up anchor element and revokes object URL even when link.click throws', () => {
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectURL = vi.fn(() => 'blob:mock-throw');
+    const revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+      throw new Error('download blocked');
+    });
+
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectURL,
+    });
+
+    try {
+      const anchorsBefore = document.body.querySelectorAll('a').length;
+      exportVisibleLogs(SAMPLE_LOGS);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-throw');
+      expect(document.body.querySelectorAll('a').length).toBe(anchorsBefore);
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'download blocked' })
+      );
+    } finally {
+      clickSpy.mockRestore();
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origCreateObjectURL,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origRevokeObjectURL,
+      });
+    }
+  });
+
+  it('skips API call, state reset, and toasts when unmounted during clearLiveLogsBuffer', async () => {
+    const calls = installFetchRouter({
+      'POST /api/logs/clear-mem': () => ({ ok: true }),
+    });
+    const onBufferCleared = vi.fn();
+    let mounted = true;
+
+    const confirmAfterUnmount = vi.fn().mockImplementation(async () => {
+      mounted = false;
+      return true;
+    });
+    const toastsBefore = getToasts().length;
+    await clearLiveLogsBuffer(confirmAfterUnmount, onBufferCleared, {
+      isMounted: () => mounted,
+    });
+
+    expect(calls.filter((c) => c.url === '/api/logs/clear-mem')).toHaveLength(0);
+    expect(onBufferCleared).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(toastsBefore);
+
+    let resolveApi!: (val: { ok: boolean }) => void;
+    installFetchRouter({
+      'POST /api/logs/clear-mem': () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveApi = resolve;
+        }),
+    });
+    mounted = true;
+    const clearPromise = clearLiveLogsBuffer(vi.fn().mockResolvedValue(true), onBufferCleared, {
+      isMounted: () => mounted,
+    });
+    await Promise.resolve();
+    mounted = false;
+    resolveApi({ ok: true });
+    await clearPromise;
+
+    expect(onBufferCleared).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(toastsBefore);
+  });
 });

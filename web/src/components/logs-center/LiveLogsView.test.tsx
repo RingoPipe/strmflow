@@ -272,4 +272,41 @@ describe('LiveLogsView', () => {
       expect.objectContaining({ type: 'success', text: '已开启 Debug 调试日志模式' })
     );
   });
+
+  it('exposes aria-pressed on pause toggle and ignores post-unmount clear buffer completion', async () => {
+    const user = userEvent.setup();
+    let resolveClear!: (val: { ok: boolean }) => void;
+    installFetchRouter({
+      'POST /api/logs/clear-mem': () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveClear = resolve;
+        }),
+    });
+
+    seedSseLogs([
+      {
+        id: 1,
+        timestamp: '2026-01-02T10:00:00Z',
+        level: 'INFO',
+        scope: 'sync',
+        message: 'pending clear entry',
+      },
+    ]);
+
+    const { unmount } = renderLiveLogs();
+
+    const pauseBtn = screen.getByRole('button', { name: /暂停/ });
+    expect(pauseBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(pauseBtn);
+    expect(screen.getByRole('button', { name: /继续/ })).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByRole('button', { name: /清空缓冲/ }));
+    await user.click(await screen.findByRole('button', { name: '确认清空' }));
+
+    const toastsBefore = getToasts().length;
+    unmount();
+    resolveClear({ ok: true });
+    await Promise.resolve();
+    expect(getToasts()).toHaveLength(toastsBefore);
+  });
 });

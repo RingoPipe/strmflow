@@ -43,7 +43,7 @@ export function ExecutionBatchesMobileList({
         const { time: t, hasAny, previewLine, extraCount } = buildExecutionBatchRowMeta(ts, st);
         return (
           <div
-            key={i}
+            key={`${ts}-${st.task_name}-${i}`}
             data-testid={`batch-mobile-card-${i}`}
             onClick={() => onSelectDetail({ ts, st })}
             className="p-3.5 space-y-2 cursor-pointer hover:bg-surface-subtle/55 transition-colors"

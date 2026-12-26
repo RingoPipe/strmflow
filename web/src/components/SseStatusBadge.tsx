@@ -80,7 +80,7 @@ export function SseStatusBadge({ status: statusProp, variant = 'inline' }: SseSt
           <RefreshCw
             aria-hidden="true"
             data-status-icon="reconnecting"
-            className="relative h-3.5 w-3.5 text-ink-warning animate-spin"
+            className="relative h-3.5 w-3.5 text-ink-warning animate-spin motion-reduce:animate-none"
           />
         )}
         {status === 'disconnected' && (

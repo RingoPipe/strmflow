@@ -116,4 +116,24 @@ describe('SseStatusBadge', () => {
       });
     }
   });
+
+  it('cleans up SSE subscription on unmount and guards reconnecting spinner with motion-reduce', () => {
+    const { container, unmount } = render(<SseStatusBadge />);
+
+    act(() => {
+      syncSseConnection(true);
+    });
+    const spinner = container.querySelector('[data-status-icon="reconnecting"]');
+    expect(spinner).toHaveClass('animate-spin', 'motion-reduce:animate-none');
+
+    unmount();
+
+    expect(() => {
+      act(() => {
+        MockEventSource.instances[0].emitOpen();
+        MockEventSource.instances[0].emitError();
+        syncSseConnection(false);
+      });
+    }).not.toThrow();
+  });
 });

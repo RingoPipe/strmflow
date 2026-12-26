@@ -35,6 +35,10 @@ export function ExecutionDetailModal({
     const mb = Math.max(0, bytes) / (1024 * 1024);
     return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
   };
+  const parsedTimestamp = new Date(detail.ts);
+  const formattedTimestamp = Number.isNaN(parsedTimestamp.getTime())
+    ? detail.ts
+    : parsedTimestamp.toLocaleString();
   return (
     <Modal
       open={open}
@@ -46,7 +50,7 @@ export function ExecutionDetailModal({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
           <div className="flex items-center gap-2">
             <ExecutionModeBadge mode={detail.st.mode} dryRun={detail.st.dry_run} />
-            <span className="font-mono tabular-nums">{new Date(detail.ts).toLocaleString()}</span>
+            <span className="font-mono tabular-nums">{formattedTimestamp}</span>
           </div>
           <span className="font-mono tabular-nums">
             耗时 {formatDuration(detail.st.duration_ms)}
@@ -72,7 +76,7 @@ export function ExecutionDetailModal({
           </div>
           <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">元数据 下/传/GC</div>
-            <div className="mt-1 text-base font-bold text-slate-700 dark:text-zinc-200">
+            <div className="mt-1 text-base font-bold text-ink-primary">
               {detail.st.meta_downloaded} / {detail.st.meta_uploaded} /{' '}
               {detail.st.meta_deleted_or_gc}
             </div>

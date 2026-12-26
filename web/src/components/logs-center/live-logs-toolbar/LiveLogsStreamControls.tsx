@@ -58,6 +58,7 @@ export function LiveLogsStreamControls({
       )}
       <button
         type="button"
+        aria-pressed={paused}
         onClick={onTogglePause}
         className={paused ? COMPACT_WARNING_BTN_CLS : COMPACT_BTN_CLS}
       >
@@ -66,9 +67,15 @@ export function LiveLogsStreamControls({
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
             <span>继续</span>
             {pausedDelta > 0 && (
-              <span className="rounded bg-surface-warning-hover px-1 py-0.5 font-mono text-[10.5px] leading-none text-ink-warning tabular-nums">
-                +{pausedDelta}
-              </span>
+              <>
+                <span
+                  aria-hidden="true"
+                  className="rounded bg-surface-warning-hover px-1 py-0.5 font-mono text-[10.5px] leading-none text-ink-warning tabular-nums"
+                >
+                  +{pausedDelta}
+                </span>
+                <span className="sr-only">，暂停期间新增 {pausedDelta} 条日志</span>
+              </>
             )}
           </>
         ) : (

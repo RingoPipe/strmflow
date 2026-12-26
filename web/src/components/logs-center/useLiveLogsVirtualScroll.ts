@@ -26,13 +26,25 @@ export function useLiveLogsVirtualScroll({
   const programmaticScrollRef = useRef(false);
   const programmaticScrollRafRef = useRef<number | null>(null);
 
+  const cancelPendingScrollRaf = useCallback(() => {
+    if (programmaticScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(programmaticScrollRafRef.current);
+      programmaticScrollRafRef.current = null;
+    }
+    programmaticScrollRef.current = false;
+  }, []);
+
   useEffect(() => {
     return () => {
-      if (programmaticScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(programmaticScrollRafRef.current);
-      }
+      cancelPendingScrollRaf();
     };
-  }, []);
+  }, [cancelPendingScrollRaf]);
+
+  useEffect(() => {
+    if (newestFirst || !autoScrollLock || paused) {
+      cancelPendingScrollRaf();
+    }
+  }, [newestFirst, autoScrollLock, paused, cancelPendingScrollRaf]);
 
   const rowVirtualizer = useVirtualizer({
     count: filteredLogs.length,

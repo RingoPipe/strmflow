@@ -68,7 +68,7 @@ export function ExecutionBatchesDesktopTable({
             const { time: t, hasAny, previewLine, extraCount } = buildExecutionBatchRowMeta(ts, st);
             return (
               <tr
-                key={i}
+                key={`${ts}-${st.task_name}-${i}`}
                 onClick={() => onSelectDetail({ ts, st })}
                 className="group/row cursor-pointer hover:bg-surface-subtle/55 transition-colors duration-100"
               >

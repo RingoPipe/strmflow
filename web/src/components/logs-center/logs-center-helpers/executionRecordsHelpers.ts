@@ -79,8 +79,8 @@ export function filterMediaActivities(
     const isAdd = r.action === 'added' || r.action === 'updated';
     if (mediaKindFilter === 'added' && !isAdd) return false;
     if (mediaKindFilter === 'deleted' && isAdd) return false;
-    if (mediaSearch.trim()) {
-      const q = mediaSearch.toLowerCase();
+    const q = mediaSearch.trim().toLowerCase();
+    if (q) {
       const hay = `${r.media_title} ${r.file_name} ${r.task_name} ${r.episode_label}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }

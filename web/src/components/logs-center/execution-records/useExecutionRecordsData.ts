@@ -26,12 +26,15 @@ export function useExecutionRecordsData(recordTab: RecordTabKey): ExecutionRecor
   const abortControllerRef = useRef<AbortController | null>(null);
   const mediaEnrichAbortRef = useRef<AbortController | null>(null);
   const mediaEnrichedRef = useRef(false);
+  const mountedRef = useRef(true);
   const historySeqRef = useRef(0);
   const mediaSeqRef = useRef(0);
 
   const loadRecords = useCallback((includeEmbyMedia = false) => {
+    if (!mountedRef.current) return;
     abortControllerRef.current?.abort();
     mediaEnrichAbortRef.current?.abort();
+    mediaEnrichAbortRef.current = null;
     const controller = new AbortController();
     abortControllerRef.current = controller;
     const historyReqId = ++historySeqRef.current;
@@ -42,11 +45,18 @@ export function useExecutionRecordsData(recordTab: RecordTabKey): ExecutionRecor
     void logsApi
       .listHistory({ signal: controller.signal })
       .then((hist) => {
-        if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          historySeqRef.current !== historyReqId
+        ) {
+          return;
+        }
         setHistory(hist);
       })
       .catch((e: unknown) => {
         if (
+          !mountedRef.current ||
           controller.signal.aborted ||
           historySeqRef.current !== historyReqId ||
           isAbortError(e)
@@ -56,7 +66,13 @@ export function useExecutionRecordsData(recordTab: RecordTabKey): ExecutionRecor
         notify('error', getErrorMessage(e));
       })
       .finally(() => {
-        if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          historySeqRef.current !== historyReqId
+        ) {
+          return;
+        }
         setLoading(false);
         setHasLoaded(true);
       });
@@ -73,7 +89,13 @@ export function useExecutionRecordsData(recordTab: RecordTabKey): ExecutionRecor
     }
     void fetchMedia
       .then((media) => {
-        if (controller.signal.aborted || mediaSeqRef.current !== mediaReqId) return;
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          mediaSeqRef.current !== mediaReqId
+        ) {
+          return;
+        }
         if (includeEmbyMedia || media.emby_connected) {
           mediaEnrichedRef.current = true;
         }
@@ -85,8 +107,10 @@ export function useExecutionRecordsData(recordTab: RecordTabKey): ExecutionRecor
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadRecords(false);
     return () => {
+      mountedRef.current = false;
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
       mediaEnrichAbortRef.current?.abort();
@@ -112,12 +136,14 @@ export function useExecutionRecordsData(recordTab: RecordTabKey): ExecutionRecor
       .getDashboardMedia({ limit: MEDIA_ACTIVITY_LIMIT, signal: controller.signal })
       .then((media) => {
         settled = true;
-        if (controller.signal.aborted || mediaSeqRef.current !== enrichSeq) return;
+        if (!mountedRef.current || controller.signal.aborted || mediaSeqRef.current !== enrichSeq) {
+          return;
+        }
         setMediaData(media);
       })
       .catch((err: unknown) => {
         settled = true;
-        if (controller.signal.aborted || isAbortError(err)) return;
+        if (!mountedRef.current || controller.signal.aborted || isAbortError(err)) return;
         mediaEnrichedRef.current = false;
       });
     return () => {
@@ -125,6 +151,9 @@ export function useExecutionRecordsData(recordTab: RecordTabKey): ExecutionRecor
         mediaEnrichedRef.current = false;
       }
       controller.abort();
+      if (mediaEnrichAbortRef.current === controller) {
+        mediaEnrichAbortRef.current = null;
+      }
     };
   }, [recordTab, mediaData]);
 

@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useCallback, useId, useRef } from 'react';
 import { reconnectSse } from '../../stores/sseLogStore';
 import { useConfirm } from '../ui/confirmContext';
 import { LiveLogsDisconnectedBanner } from './LiveLogsDisconnectedBanner';
@@ -15,6 +15,7 @@ import { useRuntimeLogLevel } from './useRuntimeLogLevel';
 export function LiveLogsView() {
   const logStreamHeadingId = useId();
   const confirm = useConfirm();
+  const clearBusyRef = useRef(false);
   const { logLevelStatus, logLevelBusy, changeRuntimeLogLevel } = useRuntimeLogLevel();
   const {
     sseStatus,
@@ -33,8 +34,19 @@ export function LiveLogsView() {
     handleToggleSortOrder,
     handleToggleAutoScrollLock,
     handleTogglePause,
+    isMounted,
     resetBufferState,
   } = useLiveLogsState();
+
+  const handleClearBuffer = useCallback(async () => {
+    if (clearBusyRef.current) return;
+    clearBusyRef.current = true;
+    try {
+      await clearLiveLogsBuffer(confirm, resetBufferState, { isMounted });
+    } finally {
+      clearBusyRef.current = false;
+    }
+  }, [confirm, isMounted, resetBufferState]);
 
   return (
     <div className="flex flex-1 min-h-0 flex-col gap-3">
@@ -61,7 +73,7 @@ export function LiveLogsView() {
           onTogglePause: handleTogglePause,
           onCopyVisible: () => void copyVisibleLogs(filteredLogs),
           onExportLogs: () => exportVisibleLogs(filteredLogs),
-          onClearBuffer: () => void clearLiveLogsBuffer(confirm, resetBufferState),
+          onClearBuffer: () => void handleClearBuffer(),
         }}
       />
 

@@ -38,7 +38,10 @@ export function ExecutionBatchesToolbar({
       left={
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 w-full sm:w-auto">
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
-            <Filter className="hidden sm:inline-block h-3.5 w-3.5 text-ink-muted shrink-0" />
+            <Filter
+              aria-hidden="true"
+              className="hidden sm:inline-block h-3.5 w-3.5 text-ink-muted shrink-0"
+            />
             <FilterSelect
               label="按任务筛选"
               value={taskFilter}

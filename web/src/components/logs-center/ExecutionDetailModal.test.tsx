@@ -233,4 +233,17 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText('该批次无文件变更样本')).toBeInTheDocument();
     expect(within(dialog).getByText('0')).toBeInTheDocument();
   });
+
+  it('preserves raw timestamp text instead of rendering Invalid Date when timestamp is malformed', async () => {
+    render(
+      <ExecutionDetailModal
+        detail={{ ts: 'not-a-valid-date', st: makeStats({ errors: [] }) }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(within(dialog).getByText('not-a-valid-date')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Invalid Date')).not.toBeInTheDocument();
+  });
 });
