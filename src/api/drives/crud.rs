@@ -8,6 +8,7 @@ use crate::db::DriveMetadataUpsert;
 use crate::models::{CloudProviderType, DriveRecord, OpenListSourceConfig};
 use axum::{
     extract::{Path as AxumPath, State},
+    http::StatusCode,
     Json,
 };
 use serde::Deserialize;
@@ -155,7 +156,15 @@ pub(super) async fn upsert_drive(
                 .map_err(|e| bad_request_err(format!("OpenList 服务地址校验失败: {}", e)))?;
             serde_json::to_string(&merged).map_err(internal_err)?
         }
-        CloudProviderType::GoogleDrive => "{}".to_string(),
+        CloudProviderType::GoogleDrive => {
+            if drive_id.is_empty() || req.account_id.trim().is_empty() {
+                return Err((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({ "error": "Google Drive 网盘必须提供 drive_id 和 account_id" })),
+                ));
+            }
+            "{}".to_string()
+        }
     };
 
     let rec = st

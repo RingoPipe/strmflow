@@ -52,6 +52,7 @@ pub(super) async fn execute_deferred_full_sync_mapping_meta_transfers(
                     stage_parent: base_strm_root,
                     lock_roots,
                     drive_id: &drive.drive_id,
+                    drive: Some(drive),
                     read_pool,
                     num_threads: task.num_threads,
                     meta_download_cap: task.meta_download_cap,

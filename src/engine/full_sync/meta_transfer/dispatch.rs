@@ -129,7 +129,11 @@ pub(in crate::engine::full_sync) async fn run_concurrent_meta_downloads(
         return empty_batch_outcome();
     }
 
-    if let Ok(Some(drive)) = coord.db.get_drive(req.drive_id).await {
+    if let Some(drive) = req.drive {
+        if drive.is_openlist() {
+            return run_openlist_meta_downloads(coord, drive, pending_meta_dls, &req).await;
+        }
+    } else if let Ok(Some(drive)) = coord.db.get_drive(req.drive_id).await {
         if drive.is_openlist() {
             return run_openlist_meta_downloads(coord, &drive, pending_meta_dls, &req).await;
         }
@@ -208,6 +212,7 @@ pub(in crate::engine::full_sync) async fn download_meta_to_stage(
         staged_items,
         ConcurrentMetaDownloadReq {
             drive_id: req.drive_id,
+            drive: req.drive,
             read_pool: req.read_pool,
             num_threads: req.num_threads,
             meta_download_cap: req.meta_download_cap,

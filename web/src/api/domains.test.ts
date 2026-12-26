@@ -145,6 +145,10 @@ describe('domain API modules', () => {
       clean_zero_byte_files: false,
       clean_empty_dirs: false,
     });
+    await drivesApi.testSource({
+      provider_type: 'open_list',
+      provider_config_json: '{"host":"http://127.0.0.1:5244"}',
+    });
 
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       'POST /api/drives/drv-1/pull-tree',
@@ -154,8 +158,10 @@ describe('domain API modules', () => {
       'GET /api/drives/drv-1/browse?parent_id=folder%2Fwith%20space%26id',
       'POST /api/drives/drv-1/incremental?dry_run=true',
       'POST /api/drives/drv-1/dedupe/start',
+      'POST /api/drives/test-source',
     ]);
     expect(calls[6].body.dry_run).toBe(false);
+    expect(calls[7].body.provider_type).toBe('open_list');
   });
 
   it('fileManagerApi builds query strings, raw URLs, and copy/move delete_source flags', async () => {

@@ -100,6 +100,7 @@ async fn stage_pending_meta_downloads(
                 stage_parent: &stage_parent,
                 lock_roots: ctx.lock_roots,
                 drive_id: &ctx.drive.drive_id,
+                drive: Some(ctx.drive),
                 read_pool,
                 num_threads: ctx.task.num_threads,
                 meta_download_cap: ctx.task.meta_download_cap,

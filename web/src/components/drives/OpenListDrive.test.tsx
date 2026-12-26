@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { drivesApi } from '../../api/drives';
@@ -12,8 +12,17 @@ import { switchTaskDrive } from '../tasks/dirs/taskDirsHelpers';
 import { AddDriveFormFields } from './add-drive/AddDriveFormFields';
 import { validateAddDriveDraft } from './add-drive/addDriveForm';
 import { createDefaultNewDrive } from './drive-tree/driveTreeForms';
+import {
+  buildUpdateDrivePayload,
+  isEditDriveDirty,
+  reconcileEditDriveFieldErrors,
+  validateEditDriveDraft,
+  type EditDriveDraft,
+} from './edit-drive/editDriveForm';
 import { getDriveTypeLabel, resolveDriveCarrierMeta } from './list/driveListHelpers';
+import { DriveListRow, DriveMobileCard } from './list/DriveListRow';
 import { DriveRowActionButtons } from './list/DriveRowActions';
+import { OpenListConfigFields } from './OpenListConfigFields';
 
 describe('OpenList drive UI support', () => {
   it('validates OpenList add-drive drafts without requiring a Google account', () => {
@@ -150,5 +159,211 @@ describe('OpenList drive UI support', () => {
     expect(next.strm_mode).toBe('cloud');
     expect(next.cloud_link_type).toBe('alist');
     expect(next.cloud_base_url).toBe('http://127.0.0.1:5244');
+  });
+
+  it('updates OpenListConfigFields inputs, switch, edit placeholders, and handles testSource errors', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const testSpy = vi
+      .spyOn(drivesApi, 'testSource')
+      .mockRejectedValueOnce(new Error('401 Unauthorized'));
+
+    const config = {
+      ...createDefaultOpenListConfig(),
+      host: 'http://127.0.0.1:5244',
+      token: '***',
+      root_path: '/Movies',
+      password: '',
+      qps_limit: 5,
+      prune_unchanged_dirs: true,
+    };
+
+    render(
+      <OpenListConfigFields config={config} driveIdForTest="ol-edit-1" isEdit onChange={onChange} />
+    );
+
+    expect(screen.getByPlaceholderText('***（不修改）')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('留空或保持 *** 表示不修改')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/OpenList 服务地址/, { selector: 'input' }), {
+      target: { value: 'https://alist.example.com' },
+    });
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ host: 'https://alist.example.com' })
+    );
+
+    fireEvent.change(screen.getByLabelText(/API Token/, { selector: 'input' }), {
+      target: { value: 'new-token' },
+    });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ token: 'new-token' }));
+
+    fireEvent.change(screen.getByLabelText(/浏览根目录/, { selector: 'input' }), {
+      target: { value: '/TV' },
+    });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ root_path: '/TV' }));
+
+    fireEvent.change(screen.getByLabelText(/目录访问密码/, { selector: 'input' }), {
+      target: { value: 'dir-pass' },
+    });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ password: 'dir-pass' }));
+
+    const qpsInput = screen.getByLabelText(/请求限速/, { selector: 'input' });
+    fireEvent.change(qpsInput, { target: { value: '8.5' } });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 8.5 }));
+    fireEvent.change(qpsInput, { target: { value: '' } });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 5 }));
+
+    await user.click(screen.getByRole('switch'));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ prune_unchanged_dirs: false })
+    );
+
+    await user.click(screen.getByRole('button', { name: /测试 OpenList 连接/ }));
+    expect(await screen.findByText('401 Unauthorized')).toBeInTheDocument();
+    testSpy.mockRestore();
+  });
+
+  it('validates, reconciles, detects dirty state, and builds update payloads for OpenList edit drafts', () => {
+    const originalCfg = {
+      ...createDefaultOpenListConfig(),
+      host: 'http://127.0.0.1:5244',
+      root_path: '/Media',
+    };
+    const original = makeDrive({
+      drive_id: 'ol-edit-2',
+      drive_name: 'OpenList Movies',
+      remark: 'initial',
+      account_id: '',
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify(originalCfg),
+    });
+    const baseDraft: EditDriveDraft = {
+      account_id: '',
+      watch_account_id: '',
+      pool_id: '',
+      pull_concurrency_mode: 'auto',
+      pull_concurrency: 0,
+      pull_stream_cap: 0,
+      drive_name: original.drive_name,
+      remark: original.remark,
+      provider_type: 'open_list',
+      openlist_config: originalCfg,
+      original,
+    };
+
+    expect(isEditDriveDirty(null)).toBe(false);
+    expect(isEditDriveDirty(baseDraft)).toBe(false);
+    expect(
+      isEditDriveDirty({
+        ...baseDraft,
+        openlist_config: { ...originalCfg, root_path: '/Shows' },
+      })
+    ).toBe(true);
+
+    expect(validateEditDriveDraft(baseDraft)).toEqual({});
+    expect(
+      validateEditDriveDraft({
+        ...baseDraft,
+        drive_name: '  ',
+        openlist_config: { ...originalCfg, host: '' },
+      })
+    ).toEqual({
+      openlist_host: '请填写 OpenList 服务地址',
+      drive_name: '请填写网盘名称',
+    });
+    expect(
+      validateEditDriveDraft({
+        ...baseDraft,
+        openlist_config: { ...originalCfg, host: 'ftp://invalid' },
+      }).openlist_host
+    ).toContain('http://');
+
+    const withEmptyHostErr = reconcileEditDriveFieldErrors({}, baseDraft, {
+      ...baseDraft,
+      openlist_config: { ...originalCfg, host: '' },
+    });
+    expect(withEmptyHostErr.openlist_host).toBe('请填写 OpenList 服务地址');
+
+    const withBadSchemeErr = reconcileEditDriveFieldErrors(
+      withEmptyHostErr,
+      { ...baseDraft, openlist_config: { ...originalCfg, host: '' } },
+      { ...baseDraft, openlist_config: { ...originalCfg, host: 'bad-host' } }
+    );
+    expect(withBadSchemeErr.openlist_host).toContain('http://');
+
+    const clearedHostErr = reconcileEditDriveFieldErrors(
+      withBadSchemeErr,
+      { ...baseDraft, openlist_config: { ...originalCfg, host: 'bad-host' } },
+      baseDraft
+    );
+    expect(clearedHostErr.openlist_host).toBeUndefined();
+
+    const payload = buildUpdateDrivePayload({
+      ...baseDraft,
+      drive_name: '  Updated OpenList  ',
+      remark: '  note  ',
+    });
+    expect(payload).toEqual({
+      drive_name: 'Updated OpenList',
+      remark: 'note',
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify(originalCfg),
+    });
+  });
+
+  it('renders OpenList DriveMobileCard and DriveListRow without Google cursor token', async () => {
+    const user = userEvent.setup();
+    const onEditDrive = vi.fn();
+    const olDrive = makeDrive({
+      drive_id: 'ol-row-1',
+      drive_name: 'OpenList 115',
+      remark: '115 mount',
+      account_id: '',
+      is_team_drive: false,
+      total_nodes: 321,
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({
+        host: 'http://192.168.1.20:5244',
+        root_path: '/115',
+        qps_limit: 3,
+      }),
+    });
+    const meta = resolveDriveCarrierMeta(olDrive, [], []);
+    const row = {
+      drive: olDrive,
+      hasWatch: false,
+      isBusy: false,
+      busyLabel: '',
+      progress: { hasTotal: false, percent: null },
+      carrierMeta: meta,
+    };
+    const actions = {
+      onFullTreePull: vi.fn(),
+      onIncrementalSync: vi.fn(),
+      onToggleWatch: vi.fn(),
+      onBrowse: vi.fn(),
+      onLoadDuplicates: vi.fn(),
+      onEditDrive,
+      onDeleteDrive: vi.fn(),
+      onControlJob: vi.fn(),
+    };
+
+    render(
+      <>
+        <DriveMobileCard row={row} jobsFetchedAt={0} actions={actions} />
+        <table>
+          <tbody>
+            <DriveListRow row={row} jobsFetchedAt={0} actions={actions} />
+          </tbody>
+        </table>
+      </>
+    );
+
+    expect(screen.getAllByText('OpenList').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('OpenList 轮询/手动').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/游标/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '备注：115 mount' }));
+    expect(onEditDrive).toHaveBeenCalledWith(olDrive);
   });
 });
