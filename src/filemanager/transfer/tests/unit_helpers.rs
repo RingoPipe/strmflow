@@ -208,4 +208,6 @@ async fn test_transfer_items_rejects_unsupported_medium_combination() {
     };
     let err = transfer_items(&coord, &req, false).await.unwrap_err();
     assert!(err.to_string().contains("不支持的跨介质传输组合"));
+
+    coord.shutdown_log_writer().await;
 }

@@ -47,7 +47,6 @@ pub(super) fn map_copy_io_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
 
     fn empty_result() -> FmOpResult {
         FmOpResult {
