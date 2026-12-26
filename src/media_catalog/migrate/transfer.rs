@@ -5,7 +5,7 @@ use crate::engine::media_migrate::FmMoveMigrationSummary;
 use crate::filemanager::{transfer_items_with_migration, FmOpResult, FmTransferReq};
 use crate::models::{CloudNode, SharedMetaSyncMode};
 
-pub(super) fn apply_transfer_result(
+pub(in crate::media_catalog) fn apply_transfer_result(
     out: &mut MediaCatalogMigrateResp,
     op_res: FmOpResult,
     migration_summary: Option<FmMoveMigrationSummary>,

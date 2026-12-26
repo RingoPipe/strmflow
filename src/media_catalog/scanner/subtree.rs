@@ -77,7 +77,7 @@ pub(in crate::media_catalog) fn group_bulk_subtree_into_raw_entries(
     entries
 }
 
-pub(super) fn resolve_task_root_cloud_and_local(
+pub(in crate::media_catalog) fn resolve_task_root_cloud_and_local(
     drive: &DriveRecord,
     task: &SyncTask,
 ) -> Option<(String, PathBuf)> {

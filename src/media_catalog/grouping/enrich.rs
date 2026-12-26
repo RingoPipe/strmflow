@@ -363,11 +363,7 @@ pub(crate) async fn enrich_scanned_entry(
             RemoteGroupingResolution {
                 available_groups: Vec::new(),
                 selected_group_detail: None,
-                selected_grouping: if tmdb_meta.tv_summary.is_some() {
-                    SelectedGrouping::TmdbDefault
-                } else {
-                    SelectedGrouping::LocalOnly
-                },
+                selected_grouping: SelectedGrouping::LocalOnly,
             }
         };
 

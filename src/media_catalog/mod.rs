@@ -10,7 +10,6 @@ mod types;
 mod version_merge;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod tests;
 
 pub use migrate::execute_catalog_migration;

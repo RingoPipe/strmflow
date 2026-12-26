@@ -284,11 +284,7 @@ pub(crate) fn build_card_from_cached_meta(
             )
         } else {
             CachedGroupingResolution {
-                selected_grouping: if tmdb_meta.tv_summary.is_some() {
-                    SelectedGrouping::TmdbDefault
-                } else {
-                    SelectedGrouping::LocalOnly
-                },
+                selected_grouping: SelectedGrouping::LocalOnly,
                 selected_group_detail: None,
             }
         };

@@ -7,21 +7,22 @@ use crate::media_catalog::types::{
     VersionEpisodeCell, VersionProgressRow,
 };
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
-pub(super) struct CardAssemblyContext<'a> {
-    pub(super) entry: &'a ScannedMediaEntry,
-    pub(super) tmdb_id: Option<i64>,
-    pub(super) bangumi_id: Option<i64>,
-    pub(super) movie_summary: Option<&'a TmdbMovieSummary>,
-    pub(super) tv_summary: Option<&'a TmdbTvSummary>,
-    pub(super) bangumi_title_fallback: Option<&'a BangumiSubjectDetail>,
-    pub(super) selected_grouping: &'a SelectedGrouping,
-    pub(super) series_ended: bool,
-    pub(super) seasons: &'a [SeasonCatalogDetail],
-    pub(super) movie_version_count: usize,
+pub(in crate::media_catalog) struct CardAssemblyContext<'a> {
+    pub(in crate::media_catalog) entry: &'a ScannedMediaEntry,
+    pub(in crate::media_catalog) tmdb_id: Option<i64>,
+    pub(in crate::media_catalog) bangumi_id: Option<i64>,
+    pub(in crate::media_catalog) movie_summary: Option<&'a TmdbMovieSummary>,
+    pub(in crate::media_catalog) tv_summary: Option<&'a TmdbTvSummary>,
+    pub(in crate::media_catalog) bangumi_title_fallback: Option<&'a BangumiSubjectDetail>,
+    pub(in crate::media_catalog) selected_grouping: &'a SelectedGrouping,
+    pub(in crate::media_catalog) series_ended: bool,
+    pub(in crate::media_catalog) seasons: &'a [SeasonCatalogDetail],
+    pub(in crate::media_catalog) movie_version_count: usize,
 }
 
-pub(super) fn build_catalog_poster_url(
+pub(in crate::media_catalog) fn build_catalog_poster_url(
     entry: &ScannedMediaEntry,
     tmdb_id: Option<i64>,
     bangumi_id: Option<i64>,
@@ -40,21 +41,23 @@ pub(super) fn build_catalog_poster_url(
     if !entry.title.trim().is_empty() {
         let enc_title: String =
             url::form_urlencoded::byte_serialize(entry.title.trim().as_bytes()).collect();
-        q.push_str(&format!("&title={}", enc_title));
+        let _ = write!(q, "&title={enc_title}");
     }
     if let Some(y) = entry.year {
-        q.push_str(&format!("&year={}", y));
+        let _ = write!(q, "&year={y}");
     }
     if let Some(tid) = tmdb_id {
-        q.push_str(&format!("&tmdb_id={}", tid));
+        let _ = write!(q, "&tmdb_id={tid}");
     }
     if let Some(bid) = bangumi_id {
-        q.push_str(&format!("&bangumi_id={}", bid));
+        let _ = write!(q, "&bangumi_id={bid}");
     }
     q
 }
 
-pub(super) fn build_movie_version_rows(entry: &ScannedMediaEntry) -> Vec<VersionProgressRow> {
+pub(in crate::media_catalog) fn build_movie_version_rows(
+    entry: &ScannedMediaEntry,
+) -> Vec<VersionProgressRow> {
     let mut grouped: BTreeMap<String, Vec<&ParsedEpisodeFile>> = BTreeMap::new();
     for mv in &entry.movie_versions {
         let vkey = build_version_key(&mv.release_group, &mv.quality);
@@ -98,7 +101,7 @@ pub(super) fn build_movie_version_rows(entry: &ScannedMediaEntry) -> Vec<Version
     out
 }
 
-pub(super) fn resolve_entry_overview(
+pub(in crate::media_catalog) fn resolve_entry_overview(
     entry: &ScannedMediaEntry,
     tv_summary: Option<&TmdbTvSummary>,
     movie_summary: Option<&TmdbMovieSummary>,
@@ -114,7 +117,9 @@ pub(super) fn resolve_entry_overview(
         .unwrap_or_else(|| entry.nfo_plot.clone())
 }
 
-pub(super) fn assemble_catalog_card(ctx: &CardAssemblyContext<'_>) -> MediaCatalogCard {
+pub(in crate::media_catalog) fn assemble_catalog_card(
+    ctx: &CardAssemblyContext<'_>,
+) -> MediaCatalogCard {
     let entry = ctx.entry;
     let seasons = ctx.seasons;
 
