@@ -4,7 +4,12 @@ import { drivesApi } from '../../api/drives';
 import { tasksApi } from '../../api/tasks';
 import type { AppConfig } from '../../types/config';
 import { setOverviewSnapshot } from '../overviewStore';
-import { clearDomainErrorToast, handleDomainError, startDomainRequest } from './requests';
+import {
+  clearDomainErrorToast,
+  handleDomainError,
+  invalidateDomainRequest,
+  startDomainRequest,
+} from './requests';
 import { patchDomainState, setAppConfig } from './state';
 import type { AppDomainKey } from './types';
 
@@ -43,6 +48,7 @@ export async function saveAppConfig(
   opts?: { restore?: boolean }
 ): Promise<AppConfig> {
   const saved = await authApi.saveConfig(next, opts);
+  invalidateDomainRequest('config');
   setAppConfig(saved);
   await refreshOverview();
   return saved;

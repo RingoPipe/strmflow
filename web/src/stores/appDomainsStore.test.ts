@@ -293,5 +293,52 @@ describe('appDomainsStore', () => {
       abortAppDomainRequests();
       await Promise.race([pendingOverview, Promise.resolve()]);
     });
+
+    it('invalidates an in-flight refreshConfig when saveAppConfig commits newer config', async () => {
+      const staleConfig = makeConfig({
+        server: { ...makeConfig().server, debounce_seconds: 1 },
+      });
+      const savedConfig = makeConfig({
+        server: { ...makeConfig().server, debounce_seconds: 42 },
+      });
+      const overview = makeOverview();
+
+      let resolveStaleRefresh!: (resp: Response) => void;
+      let refreshSignal: AbortSignal | undefined;
+      fetchMock.mockImplementation((input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'GET' && url === '/api/config') {
+          refreshSignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => {
+            resolveStaleRefresh = resolve;
+          });
+        }
+        if (method === 'PUT' && url === '/api/config') {
+          return Promise.resolve(jsonResponse(savedConfig));
+        }
+        if (method === 'GET' && url === '/api/overview') {
+          return Promise.resolve(jsonResponse(overview));
+        }
+        return Promise.resolve(jsonResponse({}));
+      });
+
+      const { result, unmount } = renderHook(() => useAppConfig());
+      const staleRefreshPromise = refreshConfig();
+
+      await act(async () => {
+        await saveAppConfig(savedConfig);
+      });
+      expect(refreshSignal?.aborted).toBe(true);
+      expect(result.current?.server.debounce_seconds).toBe(42);
+
+      // Even if the stale GET /api/config resolves late, it must not clobber savedConfig
+      await act(async () => {
+        resolveStaleRefresh(jsonResponse(staleConfig));
+        await staleRefreshPromise;
+      });
+      expect(result.current?.server.debounce_seconds).toBe(42);
+      unmount();
+    });
   });
 });

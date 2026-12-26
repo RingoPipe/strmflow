@@ -72,4 +72,31 @@ describe('useInert', () => {
 
     expect(() => rerender(<ConditionalRegion mounted={false} inert={false} />)).not.toThrow();
   });
+
+  it('clears inert on the previous DOM node when the callback ref moves to a different element', () => {
+    function SwitchableRegion({ target, inert }: { target: 'a' | 'b'; inert: boolean }) {
+      const ref = useInert(inert);
+      return (
+        <div>
+          <div ref={target === 'a' ? ref : undefined} data-testid="region-a" />
+          <div ref={target === 'b' ? ref : undefined} data-testid="region-b" />
+        </div>
+      );
+    }
+
+    const { rerender } = render(<SwitchableRegion target="a" inert={true} />);
+    const regionA = screen.getByTestId('region-a');
+    const regionB = screen.getByTestId('region-b');
+
+    expect(regionA.inert).toBe(true);
+    expect(regionA.hasAttribute('inert')).toBe(true);
+    expect(Boolean(regionB.inert)).toBe(false);
+    expect(regionB.hasAttribute('inert')).toBe(false);
+
+    rerender(<SwitchableRegion target="b" inert={true} />);
+    expect(regionA.inert).toBe(false);
+    expect(regionA.hasAttribute('inert')).toBe(false);
+    expect(regionB.inert).toBe(true);
+    expect(regionB.hasAttribute('inert')).toBe(true);
+  });
 });

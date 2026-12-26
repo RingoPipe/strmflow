@@ -117,6 +117,12 @@ export function handleDomainError(
   notify('error', `刷新${DOMAIN_LABELS[domain]}失败: ${detail}`);
 }
 
+export function invalidateDomainRequest(domain: AppDomainKey): void {
+  controllers.get(domain)?.abort();
+  controllers.delete(domain);
+  reqSeq[domain] += 1;
+}
+
 export function abortAppDomainRequests(): void {
   for (const ctrl of controllers.values()) {
     ctrl.abort();

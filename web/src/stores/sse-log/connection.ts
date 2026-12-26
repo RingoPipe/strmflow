@@ -69,9 +69,16 @@ function scheduleReconnect() {
   }, delay);
 }
 
+function closeEventSource(es: EventSource) {
+  es.onopen = null;
+  es.onerror = null;
+  es.onmessage = null;
+  es.close();
+}
+
 function openEventSource() {
   if (activeEventSource) {
-    activeEventSource.close();
+    closeEventSource(activeEventSource);
     activeEventSource = null;
   }
 
@@ -95,7 +102,7 @@ function openEventSource() {
   es.onerror = () => {
     if (activeEventSource !== es) return;
     if (es.readyState === EventSource.CLOSED) {
-      es.close();
+      closeEventSource(es);
       activeEventSource = null;
       activeUrl = null;
       setStatus('disconnected');
@@ -130,7 +137,7 @@ export function syncSseConnection(enabled: boolean) {
     abortBackfill();
     cancelPendingFlush();
     if (activeEventSource) {
-      activeEventSource.close();
+      closeEventSource(activeEventSource);
       activeEventSource = null;
       activeUrl = null;
     }
@@ -155,6 +162,7 @@ export function syncSseConnection(enabled: boolean) {
 export function reconnectSse() {
   connectionEnabled = true;
   clearReconnectTimer();
+  abortBackfill();
   retryAttempt = 0;
   openEventSource();
 }

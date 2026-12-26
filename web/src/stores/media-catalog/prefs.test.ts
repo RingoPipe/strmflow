@@ -65,6 +65,15 @@ describe('media-catalog prefs', () => {
 
     window.localStorage.setItem(PREFS_STORAGE_KEY, '{not-json');
     expect(readStoredPrefs()).toEqual({});
+
+    window.localStorage.setItem(PREFS_STORAGE_KEY, 'null');
+    expect(readStoredPrefs()).toEqual({});
+
+    window.localStorage.setItem(PREFS_STORAGE_KEY, '["wall"]');
+    expect(readStoredPrefs()).toEqual({});
+
+    window.localStorage.setItem(PREFS_STORAGE_KEY, '42');
+    expect(readStoredPrefs()).toEqual({});
   });
 
   it('tolerates localStorage exceptions during write and clear', () => {

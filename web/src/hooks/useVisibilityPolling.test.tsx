@@ -202,4 +202,35 @@ describe('useVisibilityPolling', () => {
     });
     expect(onPoll).toHaveBeenCalledTimes(4);
   });
+
+  it('defers polling when enabled while hidden, ignores manual trigger while hidden, and polls once visible', async () => {
+    setVisibilityState('hidden');
+    const onPoll = vi.fn();
+
+    let handle!: { trigger: () => void; abort: () => void };
+    function HandleHarness(props: UseVisibilityPollingOptions) {
+      handle = useVisibilityPolling(props);
+      return null;
+    }
+
+    render(<HandleHarness enabled={true} intervalMs={2000} immediate={true} onPoll={onPoll} />);
+    expect(onPoll).toHaveBeenCalledTimes(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    act(() => {
+      handle.trigger();
+    });
+    expect(onPoll).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      setVisibilityState('visible');
+      await Promise.resolve();
+    });
+    expect(onPoll).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(onPoll).toHaveBeenCalledTimes(2);
+  });
 });

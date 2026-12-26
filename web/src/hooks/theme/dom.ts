@@ -28,6 +28,7 @@ export function getActiveSyncPreference(): ThemePreference | null {
 }
 
 export function applyThemeToDocument(theme: ThemeId, mode: ThemeMode = 'fixed'): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
   const preset = getThemePreset(theme);
   document.documentElement.classList.toggle('dark', preset.isDark);
   document.documentElement.setAttribute('data-theme', preset.id);

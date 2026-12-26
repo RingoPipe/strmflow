@@ -25,6 +25,7 @@ let state: MediaCatalogStoreState = createInitialState();
 const listeners = new Set<() => void>();
 let catalogAbort: AbortController | null = null;
 let catalogReqSeq = 0;
+let tasksReqSeq = 0;
 let rulesReqSeq = 0;
 
 function emit(): void {
@@ -76,6 +77,14 @@ export function clearCatalogAbort(): void {
   catalogAbort = null;
 }
 
+export function nextTasksRequestSeq(): number {
+  return ++tasksReqSeq;
+}
+
+export function isCurrentTasksRequest(seq: number): boolean {
+  return seq === tasksReqSeq;
+}
+
 export function nextRulesRequestSeq(): number {
   return ++rulesReqSeq;
 }
@@ -86,6 +95,7 @@ export function isCurrentRulesRequest(seq: number): boolean {
 
 export function resetMediaCatalogStore(clearPrefs = false): void {
   abortInFlightCatalog();
+  tasksReqSeq += 1;
   rulesReqSeq += 1;
   if (clearPrefs) {
     clearStoredPrefs();

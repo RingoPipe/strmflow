@@ -287,4 +287,52 @@ describe('mediaCatalogStore', () => {
     expect(getMediaCatalogState().rules).toHaveLength(1);
     expect(notifyMock).not.toHaveBeenCalled();
   });
+
+  it('discards in-flight ensureMediaMigrationTasks responses after resetMediaCatalogStore and supersedes in-flight rules loads on local mutation', async () => {
+    const notifyMock = vi.mocked(notify);
+    notifyMock.mockClear();
+
+    let resolveTasks!: (tasks: never[]) => void;
+    const listEntriesSpy = vi
+      .spyOn(mediaCatalogApi, 'listEntries')
+      .mockResolvedValue(makeListResp('t1', 'ShouldNotLoad'));
+    vi.spyOn(tasksApi, 'listTasks').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTasks = resolve;
+        })
+    );
+
+    const tasksPromise = ensureMediaMigrationTasks(true);
+    resetMediaCatalogStore(true);
+
+    resolveTasks([{ id: 't1', name: 'Stale Task' } as never]);
+    await tasksPromise;
+
+    expect(getMediaCatalogState().tasksLoaded).toBe(false);
+    expect(getMediaCatalogState().tasks).toEqual([]);
+    expect(listEntriesSpy).not.toHaveBeenCalled();
+
+    // Local setMediaMigrationRules supersedes an in-flight loadMediaMigrationRules
+    let resolveRules!: (rules: never[]) => void;
+    vi.spyOn(mediaCatalogApi, 'listRules').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRules = resolve;
+        })
+    );
+
+    const rulesLoadPromise = loadMediaMigrationRules(true);
+    expect(getMediaCatalogState().rulesLoading).toBe(true);
+
+    setMediaMigrationRules(() => [{ id: 'r-local', name: '本地规则' } as never]);
+    expect(getMediaCatalogState().rulesLoading).toBe(false);
+    expect(getMediaCatalogState().rules).toHaveLength(1);
+
+    resolveRules([{ id: 'r-stale', name: '过期规则' } as never]);
+    await rulesLoadPromise;
+
+    expect(getMediaCatalogState().rules?.[0]?.id).toBe('r-local');
+    expect(getMediaCatalogState().rulesLoading).toBe(false);
+  });
 });

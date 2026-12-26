@@ -39,6 +39,9 @@ export function syncDocumentFavicon(id: BrandIconId, isDark?: boolean): void {
   let link = document.getElementById('strmflow-favicon-svg') as HTMLLinkElement | null;
   if (!link) {
     link = document.querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]');
+    if (link) {
+      link.id = 'strmflow-favicon-svg';
+    }
   }
   if (!link) {
     link = document.createElement('link');
