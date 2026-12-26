@@ -2,6 +2,8 @@ use super::super::SyncCoordinator;
 use super::resolve::collect_ordered_pool_accounts;
 use crate::models::*;
 
+const MAX_POOL_COOLDOWN_BASE_SECS: u64 = 86_400;
+
 impl SyncCoordinator {
     /// Checks whether `acc` is eligible for write operations on `drive_id`,
     /// combining `enabled`, `!read_only_lock`, and any cached Google Drive role probe.
@@ -43,6 +45,8 @@ impl SyncCoordinator {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        let explicit_pid_for_fallback = explicit_pid.clone();
+
         self.db
             .run_blocking(move |db| {
                 let role_map = db
@@ -70,7 +74,8 @@ impl SyncCoordinator {
                         accts,
                         format!("write:{}", pool.id),
                         pool.strategy,
-                        pool.cooldown_base_secs.max(5),
+                        pool.cooldown_base_secs
+                            .clamp(5, MAX_POOL_COOLDOWN_BASE_SECS),
                     ))
                 };
 
@@ -115,13 +120,16 @@ impl SyncCoordinator {
                 }
             })
             .await
-            .unwrap_or_else(|_| {
-                (
-                    Vec::new(),
-                    format!("write:drive:{}", drive.drive_id),
-                    PoolScheduleStrategy::Failover,
-                    15,
-                )
+            .unwrap_or_else(|err| {
+                tracing::warn!(
+                    drive_id = %drive.drive_id,
+                    error = %err,
+                    "Failed to resolve drive write pool from DB; returning empty write pool"
+                );
+                let fallback_key = explicit_pid_for_fallback
+                    .map(|pid| format!("write:{}", pid))
+                    .unwrap_or_else(|| format!("write:drive:{}", drive.drive_id));
+                (Vec::new(), fallback_key, PoolScheduleStrategy::Failover, 15)
             })
     }
 }

@@ -48,6 +48,9 @@ impl StrmDirLockManager {
     }
 
     pub(in crate::engine) fn paths_overlap(a: &str, b: &str) -> bool {
+        if a.is_empty() || b.is_empty() {
+            return false;
+        }
         if a == b {
             return true;
         }
@@ -218,6 +221,9 @@ mod tests {
         assert!(!StrmDirLockManager::paths_overlap("c:", "c:/foo"));
         assert!(!StrmDirLockManager::paths_overlap("c:", "c:.."));
         assert!(!StrmDirLockManager::paths_overlap("c:", "c:../foo"));
+        assert!(!StrmDirLockManager::paths_overlap("", "/media/a"));
+        assert!(!StrmDirLockManager::paths_overlap("/media/a", ""));
+        assert!(!StrmDirLockManager::paths_overlap("", ""));
     }
 
     #[test]
@@ -313,5 +319,42 @@ mod tests {
             .await
             .expect("wakeup waiter should join")
             .expect("child lock should acquire once parent guard drops");
+    }
+
+    #[tokio::test]
+    async fn lock_dirs_cancellable_avoids_abba_deadlock_across_overlapping_multi_root_sets() {
+        let mgr = StrmDirLockManager::new();
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
+        let sets = [
+            vec![PathBuf::from("/media/a"), PathBuf::from("/media/b/sub")],
+            vec![PathBuf::from("/media/b"), PathBuf::from("/media/a/sub")],
+            vec![PathBuf::from("/media/b/sub"), PathBuf::from("/media/c")],
+            vec![PathBuf::from("/media/c/sub"), PathBuf::from("/media/a")],
+        ];
+
+        let mut handles = Vec::with_capacity(sets.len());
+        for dirs in sets {
+            let m = mgr.clone();
+            let b = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                b.wait().await;
+                for _ in 0..8 {
+                    let guard = m
+                        .lock_dirs_cancellable(&dirs, None)
+                        .await
+                        .expect("multi-root lock acquisition should succeed");
+                    tokio::task::consume_budget().await;
+                    drop(guard);
+                }
+            }));
+        }
+
+        for h in handles {
+            tokio::time::timeout(Duration::from_millis(600), h)
+                .await
+                .expect("concurrent multi-root locks must not deadlock")
+                .expect("worker task should not panic");
+        }
+        assert!(mgr.active.lock().is_empty());
     }
 }

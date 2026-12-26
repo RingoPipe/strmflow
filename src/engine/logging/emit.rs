@@ -1,3 +1,4 @@
+use super::redact::{bound_log_message, redact_sensitive_text, sanitize_disk_log_fragment};
 use crate::engine::SyncCoordinator;
 use crate::logging::LogWriteEntry;
 use crate::models::RealtimeLogEvent;
@@ -15,7 +16,8 @@ impl SyncCoordinator {
     }
 
     pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
-        let msg = message.into();
+        let raw_msg = message.into();
+        let msg = bound_log_message(redact_sensitive_text(&raw_msg));
         let level_upper: Cow<'_, str> = match level {
             "ERROR" | "WARN" | "WARNING" | "INFO" | "SUCCESS" | "DEBUG" | "TRACE" => {
                 Cow::Borrowed(level)
@@ -102,12 +104,23 @@ impl SyncCoordinator {
         }
         let timestamp = Utc::now();
         let disk_entry = match disk_log_plan {
-            Some((Ok(validated_dir), _log_dir, max_size_mb)) => Some(LogWriteEntry {
-                log_dir: validated_dir,
-                date: timestamp.format("%Y-%m-%d").to_string(),
-                line: format!("{} [{}][{}] {}", timestamp.to_rfc3339(), level, scope, msg),
-                max_size_bytes: max_size_mb.saturating_mul(1024 * 1024),
-            }),
+            Some((Ok(validated_dir), _log_dir, max_size_mb)) => {
+                let safe_level = sanitize_disk_log_fragment(level);
+                let safe_scope = sanitize_disk_log_fragment(scope);
+                let safe_msg = sanitize_disk_log_fragment(&msg);
+                Some(LogWriteEntry {
+                    log_dir: validated_dir,
+                    date: timestamp.format("%Y-%m-%d").to_string(),
+                    line: format!(
+                        "{} [{}][{}] {}",
+                        timestamp.to_rfc3339(),
+                        safe_level,
+                        safe_scope,
+                        safe_msg
+                    ),
+                    max_size_bytes: max_size_mb.saturating_mul(1024 * 1024),
+                })
+            }
             Some((Err(err), log_dir, _max_size_mb)) => {
                 if !self.log_dir_warning_emitted.swap(true, Ordering::Relaxed) {
                     tracing::warn!(
