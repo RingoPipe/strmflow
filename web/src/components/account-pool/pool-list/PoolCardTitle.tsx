@@ -8,6 +8,7 @@ import type { PoolDriveSelection } from './poolListHelpers';
 interface PoolCardTitleProps {
   pool: AccountPool;
   isCollapsed: boolean;
+  bodyId?: string;
   healthyCount: number;
   memberCount: number;
   boundDrivesCount: number;
@@ -19,6 +20,7 @@ interface PoolCardTitleProps {
 export function PoolCardTitle({
   pool,
   isCollapsed,
+  bodyId,
   healthyCount,
   memberCount,
   boundDrivesCount,
@@ -32,8 +34,9 @@ export function PoolCardTitle({
         type="button"
         onClick={() => onToggleCollapsed(pool.id)}
         aria-expanded={!isCollapsed}
+        aria-controls={bodyId}
         title={isCollapsed ? '点击展开号池成员明细' : '点击折叠号池成员明细'}
-        className="inline-flex items-center gap-1.5 rounded-md -ml-1.5 px-1.5 py-0.5 text-left hover:bg-surface-subtle transition-colors"
+        className="inline-flex items-center gap-1.5 min-h-6 max-lg:min-h-[44px] max-lg:py-2 rounded-md -ml-1.5 px-1.5 py-0.5 text-left hover:bg-surface-subtle transition-colors"
       >
         <DisclosureChevron expanded={!isCollapsed} className="text-ink-muted" />
         <span className="font-semibold text-ink-primary">{pool.name}</span>

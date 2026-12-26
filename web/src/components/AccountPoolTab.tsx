@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { ChevronsDownUp, ChevronsUpDown, Plus, RefreshCw } from 'lucide-react';
 import type {
   AccountDriveRole,
@@ -44,6 +45,7 @@ export function AccountPoolTab({
   drives?: DriveRecord[];
   activeJobs?: ActiveJob[];
 }) {
+  const poolListId = useId();
   const ctrl = useAccountPools({
     accounts,
     pools,
@@ -70,6 +72,7 @@ export function AccountPoolTab({
                 onClick={ctrl.toggleAllPoolsCollapsed}
                 className={btnSecondaryCls}
                 aria-expanded={!ctrl.allCollapsed}
+                aria-controls={poolListId}
                 title={ctrl.allCollapsed ? '展开全部号池分组' : '折叠全部号池分组'}
               >
                 {ctrl.allCollapsed ? (
@@ -85,10 +88,16 @@ export function AccountPoolTab({
             )}
             <button
               type="button"
-              onClick={() => void refreshAccountsDomain()}
+              disabled={ctrl.refreshing}
+              aria-busy={ctrl.refreshing || undefined}
+              onClick={() => void ctrl.handleRefreshAll()}
               className={btnSecondaryCls}
             >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷新状态
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${ctrl.refreshing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />{' '}
+              刷新状态
             </button>
             <button type="button" onClick={ctrl.openNewPool} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 新建号池
@@ -97,7 +106,7 @@ export function AccountPoolTab({
         }
       />
 
-      <PoolListSection ctrl={ctrl} />
+      <PoolListSection id={poolListId} ctrl={ctrl} />
 
       <LazyModalPresence data={ctrl.editingPool}>
         {(editingPool, open) => (

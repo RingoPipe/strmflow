@@ -117,6 +117,14 @@ describe('usePoolDeleteAction', () => {
     expect(deleteSpy).toHaveBeenCalledTimes(1);
     expect(result.current.deletingPoolBusy).toBe(true);
 
+    // Dismissing modal or toggling options while deletion is in flight is ignored
+    act(() => {
+      result.current.setDeletingPool(null);
+      result.current.setDeletePoolIncludeLocalSas(true);
+    });
+    expect(result.current.deletingPool).toEqual(pool);
+    expect(result.current.deletePoolIncludeLocalSas).toBe(false);
+
     unmount();
     resolveDelete({ ok: true, deleted_sa_count: 1 });
     await act(async () => {

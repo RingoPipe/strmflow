@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useId, useMemo } from 'react';
 import type { AccountPool } from '../../../types/accounts';
 import { Panel } from '../../ui/Layout';
 import type { AccountPoolsController } from '../useAccountPools';
@@ -28,6 +28,7 @@ export function PoolCard({ pool, ctrl }: PoolCardProps) {
     testingPoolId,
     setAuditingPool,
     probingRolesPoolId,
+    resettingPoolId,
     selectedRoleDriveByPool,
     setSelectedRoleDriveByPool,
     collapsedPools,
@@ -60,16 +61,19 @@ export function PoolCard({ pool, ctrl }: PoolCardProps) {
     [drives]
   );
   const roleBreakdown = computeRoleBreakdown(members, activeRoleDriveId, roleMap);
+  const bodyId = useId();
   const isCollapsed = Boolean(collapsedPools[pool.id]);
 
   return (
     <Panel
       noPad
+      headingLevel="h3"
       collapsed={isCollapsed}
       title={
         <PoolCardTitle
           pool={pool}
           isCollapsed={isCollapsed}
+          bodyId={bodyId}
           healthyCount={healthyCount}
           memberCount={members.length}
           boundDrivesCount={boundDrives.length}
@@ -86,6 +90,7 @@ export function PoolCard({ pool, ctrl }: PoolCardProps) {
           probingRoles={probingRolesPoolId === pool.id}
           loadingCopy={loadingCopyPoolId === pool.id}
           testing={testingPoolId === pool.id}
+          resettingHealth={resettingPoolId === pool.id}
           onProbeRoles={handleProbePoolRoles}
           onOpenAuthModal={handleOpenAuthModal}
           onOpenCopyEmails={handleOpenCopyEmails}
@@ -100,31 +105,33 @@ export function PoolCard({ pool, ctrl }: PoolCardProps) {
         />
       }
     >
-      {selectableDrives.length > 0 && members.length > 0 && (
-        <PoolRoleSummaryBar
-          selectableDrives={selectableDrives}
+      <div id={bodyId}>
+        {selectableDrives.length > 0 && members.length > 0 && (
+          <PoolRoleSummaryBar
+            selectableDrives={selectableDrives}
+            activeRoleDriveId={activeRoleDriveId}
+            activeRoleDrive={activeRoleDrive}
+            roleBreakdown={roleBreakdown}
+            onSelectDrive={(driveId) =>
+              setSelectedRoleDriveByPool((prev) => ({
+                ...prev,
+                [pool.id]: driveId,
+              }))
+            }
+          />
+        )}
+
+        {report && <PoolTestReportBanner report={report} />}
+
+        <PoolMemberTable
+          members={members}
           activeRoleDriveId={activeRoleDriveId}
           activeRoleDrive={activeRoleDrive}
-          roleBreakdown={roleBreakdown}
-          onSelectDrive={(driveId) =>
-            setSelectedRoleDriveByPool((prev) => ({
-              ...prev,
-              [pool.id]: driveId,
-            }))
-          }
+          driveNamesById={driveNamesById}
+          healthMap={healthMap}
+          roleMap={roleMap}
         />
-      )}
-
-      {report && <PoolTestReportBanner report={report} />}
-
-      <PoolMemberTable
-        members={members}
-        activeRoleDriveId={activeRoleDriveId}
-        activeRoleDrive={activeRoleDrive}
-        driveNamesById={driveNamesById}
-        healthMap={healthMap}
-        roleMap={roleMap}
-      />
+      </div>
     </Panel>
   );
 }

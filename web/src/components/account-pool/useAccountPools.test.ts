@@ -704,4 +704,49 @@ describe('useAccountPools', () => {
       expect.objectContaining({ type: 'error', text: 'refresh after probe failed' })
     );
   });
+
+  it('guards handleRefreshAll against concurrent refreshes, surfaces errors, and suppresses post-unmount toasts', async () => {
+    const first = createDeferred<void>();
+    const second = createDeferred<void>();
+    const refreshSpy = vi
+      .spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(new Error('刷新接口超时'))
+      .mockReturnValueOnce(second.promise);
+
+    const { result, unmount } = renderHook(() => useAccountPools(makeParams()));
+
+    let req1!: Promise<void>;
+    act(() => {
+      req1 = result.current.handleRefreshAll();
+      void result.current.handleRefreshAll();
+    });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.refreshing).toBe(true);
+
+    await act(async () => {
+      first.resolve(undefined);
+      await req1;
+    });
+    expect(result.current.refreshing).toBe(false);
+
+    await act(async () => {
+      await result.current.handleRefreshAll();
+    });
+    expect(result.current.refreshing).toBe(false);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '刷新接口超时' })
+    );
+
+    let req3!: Promise<void>;
+    act(() => {
+      req3 = result.current.handleRefreshAll();
+    });
+    unmount();
+    await act(async () => {
+      second.reject(new Error('unmounted refresh error'));
+      await req3;
+    });
+    expect(getToasts()).toHaveLength(1);
+  });
 });

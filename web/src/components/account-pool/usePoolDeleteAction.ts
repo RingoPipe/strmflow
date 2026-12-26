@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { accountsApi } from '../../api/accounts';
 import { refreshAccountsDomain } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';
@@ -7,9 +7,13 @@ import { getErrorMessage } from '../../utils/error';
 import { formatDeletePoolToast } from './accountPoolHelpers';
 
 export function usePoolDeleteAction() {
-  const [deletingPool, setDeletingPool] = useState<AccountPool | null>(null);
-  const [deletePoolIncludeLocalSas, setDeletePoolIncludeLocalSas] = useState(false);
+  const [deletingPool, setDeletingPoolState] = useState<AccountPool | null>(null);
+  const [deletePoolIncludeLocalSas, setDeletePoolIncludeLocalSasState] = useState(false);
   const [deletingPoolBusy, setDeletingPoolBusy] = useState(false);
+  const deletingPoolRef = useRef<AccountPool | null>(deletingPool);
+  deletingPoolRef.current = deletingPool;
+  const includeLocalSasRef = useRef(deletePoolIncludeLocalSas);
+  includeLocalSasRef.current = deletePoolIncludeLocalSas;
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -20,17 +24,30 @@ export function usePoolDeleteAction() {
     };
   }, []);
 
+  const setDeletingPool = useCallback((next: AccountPool | null) => {
+    if (busyRef.current) return;
+    deletingPoolRef.current = next;
+    setDeletingPoolState(next);
+  }, []);
+
+  const setDeletePoolIncludeLocalSas = useCallback((next: boolean) => {
+    if (busyRef.current) return;
+    includeLocalSasRef.current = next;
+    setDeletePoolIncludeLocalSasState(next);
+  }, []);
+
   const handleConfirmDeletePool = async () => {
-    if (!deletingPool || busyRef.current) return;
-    const targetPool = deletingPool;
-    const includeLocalSas = deletePoolIncludeLocalSas;
+    const targetPool = deletingPoolRef.current;
+    if (!targetPool || busyRef.current) return;
+    const includeLocalSas = includeLocalSasRef.current;
     busyRef.current = true;
     setDeletingPoolBusy(true);
     try {
       const res = await accountsApi.deletePool(targetPool.id, includeLocalSas);
       notify('info', formatDeletePoolToast(targetPool.name, includeLocalSas, res.deleted_sa_count));
+      deletingPoolRef.current = null;
       if (mountedRef.current) {
-        setDeletingPool(null);
+        setDeletingPoolState(null);
       }
       await refreshAccountsDomain();
     } catch (e: unknown) {

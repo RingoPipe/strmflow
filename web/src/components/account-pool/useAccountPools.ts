@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AccountDriveRole,
   AccountHealthSnapshot,
@@ -8,6 +8,7 @@ import type {
 import type { DriveRecord } from '../../types/drives';
 import { refreshAccountsDomain } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';
+import { getErrorMessage } from '../../utils/error';
 import { buildAccountMap, buildHealthMap, buildRoleMap } from './accountPoolHelpers';
 import { useCollapsedPools } from './useCollapsedPools';
 import { usePoolActions } from './usePoolActions';
@@ -32,6 +33,35 @@ export function useAccountPools({
   const roleMap = useMemo(() => buildRoleMap(driveRoles), [driveRoles]);
   const accountMap = useMemo(() => buildAccountMap(accounts), [accounts]);
 
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleRefreshAll = useCallback(async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    try {
+      await refreshAccountsDomain();
+    } catch (e: unknown) {
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e, '刷新号池状态失败'));
+      }
+    } finally {
+      refreshingRef.current = false;
+      if (mountedRef.current) {
+        setRefreshing(false);
+      }
+    }
+  }, []);
+
   const editor = usePoolEditor(accounts);
   const { collapsedPools, togglePoolCollapsed, expandPool, allCollapsed, toggleAllPoolsCollapsed } =
     useCollapsedPools(pools);
@@ -42,6 +72,8 @@ export function useAccountPools({
     pools,
     drives,
     onRefreshAll: refreshAccountsDomain,
+    refreshing,
+    handleRefreshAll,
     notify,
     healthMap,
     roleMap,
@@ -55,6 +87,7 @@ export function useAccountPools({
     auditingPool: actions.auditingPool,
     setAuditingPool: actions.setAuditingPool,
     probingRolesPoolId: actions.probingRolesPoolId,
+    resettingPoolId: actions.resettingPoolId,
     selectedRoleDriveByPool: actions.selectedRoleDriveByPool,
     setSelectedRoleDriveByPool: actions.setSelectedRoleDriveByPool,
     collapsedPools,

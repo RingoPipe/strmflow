@@ -16,6 +16,7 @@ export function usePoolActions({ expandPool }: UsePoolActionsParams) {
     auditingPool: modals.auditingPool,
     setAuditingPool: modals.setAuditingPool,
     probingRolesPoolId: diagnostics.probingRolesPoolId,
+    resettingPoolId: diagnostics.resettingPoolId,
     selectedRoleDriveByPool: diagnostics.selectedRoleDriveByPool,
     setSelectedRoleDriveByPool: diagnostics.setSelectedRoleDriveByPool,
     copyEmailsModal: modals.copyEmailsModal,

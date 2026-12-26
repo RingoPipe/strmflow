@@ -22,6 +22,7 @@ interface PoolCardActionsProps {
   probingRoles: boolean;
   loadingCopy: boolean;
   testing: boolean;
+  resettingHealth?: boolean;
   onProbeRoles: (pool: AccountPool) => Promise<void>;
   onOpenAuthModal: (pool: AccountPool, initialTab?: 'grant' | 'cleanup') => void;
   onOpenCopyEmails: (pool: AccountPool) => Promise<void>;
@@ -39,6 +40,7 @@ export function PoolCardActions({
   probingRoles,
   loadingCopy,
   testing,
+  resettingHealth = false,
   onProbeRoles,
   onOpenAuthModal,
   onOpenCopyEmails,
@@ -78,8 +80,13 @@ export function PoolCardActions({
     },
     {
       key: 'reset',
-      label: '重置冷却',
-      icon: <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />,
+      label: resettingHealth ? '重置冷却中...' : '重置冷却',
+      icon: resettingHealth ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+      ) : (
+        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+      ),
+      disabled: resettingHealth,
       onSelect: () => {
         void onResetHealth(pool);
       },
@@ -101,7 +108,7 @@ export function PoolCardActions({
   ];
 
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
       <button
         type="button"
         disabled={probingRoles || memberCount === 0 || drivesCount === 0}

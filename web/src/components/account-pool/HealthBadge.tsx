@@ -45,13 +45,16 @@ export function HealthBadge({ health, activeDriveId, driveNamesById }: HealthBad
     );
   }
   if (health.status === 'cooling') {
+    const remainingSecs = Number.isFinite(health.cooldown_remaining_secs)
+      ? Math.max(0, Math.round(health.cooldown_remaining_secs))
+      : 0;
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-warning tabular-nums">
         <span
           aria-hidden="true"
           className="h-1.5 w-1.5 rounded-full bg-amber-600 dark:bg-amber-400 shrink-0"
         />
-        冷却中 {health.cooldown_remaining_secs}s
+        冷却中 {remainingSecs}s
       </span>
     );
   }

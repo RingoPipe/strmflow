@@ -2,7 +2,7 @@ import type { AccountPoolsController } from './useAccountPools';
 import { PoolCard } from './pool-list/PoolCard';
 import { PoolListEmptyState } from './pool-list/PoolListEmptyState';
 
-export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
+export function PoolListSection({ ctrl, id }: { ctrl: AccountPoolsController; id?: string }) {
   const { pools, openNewPool } = ctrl;
 
   if (pools.length === 0) {
@@ -10,7 +10,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
   }
 
   return (
-    <div className="space-y-4">
+    <div id={id} className="space-y-4">
       {pools.map((pool) => (
         <PoolCard key={pool.id} pool={pool} ctrl={ctrl} />
       ))}

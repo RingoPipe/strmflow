@@ -41,6 +41,7 @@ describe('useCollapsedPools', () => {
       result.current.expandPool('pool-1');
     });
     expect(result.current.collapsedPools).toEqual({});
+    expect(setItemSpy).not.toHaveBeenCalled();
 
     act(() => {
       result.current.togglePoolCollapsed('pool-1');
@@ -51,7 +52,19 @@ describe('useCollapsedPools', () => {
       result.current.expandPool('pool-1');
     });
     expect(result.current.collapsedPools['pool-1']).toBe(false);
-    expect(setItemSpy).toHaveBeenCalled();
+    expect(setItemSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats toggleAllPoolsCollapsed as a no-op when pools list is empty', () => {
+    const setItemSpy = vi.spyOn(localStorage, 'setItem');
+    const { result } = renderHook(() => useCollapsedPools([]));
+
+    act(() => {
+      result.current.toggleAllPoolsCollapsed();
+    });
+    expect(result.current.collapsedPools).toEqual({});
+    expect(result.current.allCollapsed).toBe(false);
+    expect(setItemSpy).not.toHaveBeenCalled();
   });
 
   it('toggles all pools collapsed and expanded and tolerates storage write failures', () => {
