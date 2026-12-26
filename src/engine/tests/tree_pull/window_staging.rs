@@ -475,3 +475,160 @@ async fn test_resolve_drive_read_pool_uses_o1_sqlite_queries_and_preserves_order
     assert_eq!(qstats.get_drive_calls, 0);
     assert_eq!(qstats.list_drives_calls, 0);
 }
+
+#[test]
+fn test_stage_window_changes_skips_pure_attribute_touch_and_marks_deleted_dir() {
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("stage_attr_dir.db")).unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_attr".into(),
+        drive_name: "AttrDrive".into(),
+        account_id: "acc1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
+    };
+    let initial_nodes = vec![
+        CloudNode {
+            id: "dir_show".into(),
+            drive_id: "drv_attr".into(),
+            parent_id: "drv_attr".into(),
+            name: "Show".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "dir_obsolete".into(),
+            drive_id: "drv_attr".into(),
+            parent_id: "drv_attr".into(),
+            name: "Obsolete".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "file_same".into(),
+            drive_id: "drv_attr".into(),
+            parent_id: "dir_show".into(),
+            name: "Ep01.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 4096,
+            md5_checksum: "md5_same".into(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+    ];
+    let bdb = db.blocking();
+    bdb.upsert_drive(&drive).unwrap();
+    bdb.replace_drive_tree(&drive, &initial_nodes).unwrap();
+
+    let changes = vec![
+        // Pure attribute touch: only modified_time changed, path/md5/size identical.
+        DriveChangeEntry {
+            file_id: "file_same".into(),
+            removed_or_trashed: false,
+            node: Some(CloudNode {
+                id: "file_same".into(),
+                drive_id: "drv_attr".into(),
+                parent_id: "dir_show".into(),
+                name: "Ep01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 4096,
+                md5_checksum: "md5_same".into(),
+                modified_time: 999,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            }),
+        },
+        // Deleting a known directory marks deleted_dir_ids and emits is_dir=true hint.
+        DriveChangeEntry {
+            file_id: "dir_obsolete".into(),
+            removed_or_trashed: true,
+            node: None,
+        },
+    ];
+
+    let (overlay, hints, changed_paths, unresolved_del) =
+        SyncCoordinator::stage_window_changes(&bdb, changes).unwrap();
+    assert!(!unresolved_del);
+    assert_eq!(overlay.deleted_dir_ids, vec!["dir_obsolete".to_string()]);
+    assert!(overlay.deleted_file_ids.is_empty());
+    assert_eq!(changed_paths, vec!["/AttrDrive/Obsolete".to_string()]);
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].path, "/AttrDrive/Obsolete");
+    assert!(hints[0].is_dir);
+    assert!(hints[0].is_deleted);
+}
+
+#[test]
+fn test_select_affected_tasks_supports_multiple_folder_mappings_and_non_matching_paths() {
+    let mut multi_task = SyncTask {
+        id: "multi".into(),
+        name: "Multi".into(),
+        enabled: true,
+        drive_id: "drv1".into(),
+        ..Default::default()
+    };
+    multi_task.folder_mappings = vec![
+        TaskFolderMapping {
+            cloud_path: "/DriveA/Movies".into(),
+            cloud_folder_id: String::new(),
+            local_mount_path: "/mnt/movies".into(),
+            strm_sub_dir: "/strm/movies".into(),
+        },
+        TaskFolderMapping {
+            cloud_path: "/DriveA/Series".into(),
+            cloud_folder_id: String::new(),
+            local_mount_path: "/mnt/series".into(),
+            strm_sub_dir: "/strm/series".into(),
+        },
+    ];
+
+    let matched = SyncCoordinator::select_affected_tasks_for_window_changes(
+        std::slice::from_ref(&multi_task),
+        "DriveA",
+        &["/DriveA/Series/S01/E01.mkv".to_string()],
+        false,
+    );
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].id, "multi");
+
+    let unmatched = SyncCoordinator::select_affected_tasks_for_window_changes(
+        &[multi_task],
+        "DriveA",
+        &["/DriveA/Music/Track01.flac".to_string()],
+        false,
+    );
+    assert!(unmatched.is_empty());
+}

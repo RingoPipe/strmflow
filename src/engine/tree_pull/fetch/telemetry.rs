@@ -105,3 +105,112 @@ pub(super) async fn persist_calibrated_concurrency(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        format_pull_progress_phase, format_pull_start_log, persist_calibrated_concurrency,
+    };
+    use crate::db::Database;
+    use crate::engine::SyncCoordinator;
+    use crate::gdrive::{GoogleDriveHub, PooledPullPlan};
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::DriveRecord;
+
+    fn sample_drive() -> DriveRecord {
+        DriveRecord {
+            drive_id: "drv-tel".to_string(),
+            account_id: "acc-1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "TelDrive".to_string(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn format_pull_logs_and_progress_cover_all_modes() {
+        let drive = sample_drive();
+
+        let cal_plan = PooledPullPlan {
+            fixed_workers: 4,
+            max_streams: 12,
+            calibrate: true,
+        };
+        assert!(format_pull_start_log(&drive, &cal_plan, 6, 2, false, false)
+            .contains("自动快速探顶校对"));
+        assert!(
+            format_pull_start_log(&drive, &cal_plan, 6, 2, false, true).contains("分轮续探校对")
+        );
+
+        let multi_plan = PooledPullPlan {
+            fixed_workers: 6,
+            max_streams: 12,
+            calibrate: false,
+        };
+        assert!(
+            format_pull_start_log(&drive, &multi_plan, 6, 2, true, false).contains("手动指定 6 流")
+        );
+        assert!(
+            format_pull_start_log(&drive, &multi_plan, 6, 2, false, false).contains("已锁定 6 流")
+        );
+
+        let single_plan = PooledPullPlan {
+            fixed_workers: 1,
+            max_streams: 1,
+            calibrate: false,
+        };
+        assert!(format_pull_start_log(&drive, &single_plan, 1, 1, false, false).contains("单流"));
+
+        assert!(format_pull_progress_phase(3, 150, 4, true).contains("探顶中 4 流"));
+        assert!(format_pull_progress_phase(3, 150, 4, false).contains("4 流并发"));
+        let single_phase = format_pull_progress_phase(3, 150, 1, false);
+        assert!(single_phase.contains("已拉取 3 页"));
+        assert!(!single_phase.contains("并发"));
+    }
+
+    #[tokio::test]
+    async fn persist_calibrated_concurrency_records_finalized_and_provisional_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("telemetry.db")).unwrap();
+        let drive = sample_drive();
+        db.upsert_drive(&drive).await.unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        persist_calibrated_concurrency(&coord, &drive, 8, false, 16).await;
+        assert!(coord
+            .get_buffered_logs()
+            .iter()
+            .any(|ev| ev.level == "SUCCESS" && ev.message.contains("继续探顶")));
+
+        coord.clear_buffered_logs();
+        persist_calibrated_concurrency(&coord, &drive, 10, true, 16).await;
+        assert!(coord
+            .get_buffered_logs()
+            .iter()
+            .any(|ev| ev.level == "SUCCESS" && ev.message.contains("已最终锁定最优流数 10 流")));
+
+        let saved = db.get_drive(&drive.drive_id).await.unwrap().unwrap();
+        assert_eq!(saved.pull_concurrency, 10);
+
+        coord.shutdown_log_writer().await;
+    }
+}

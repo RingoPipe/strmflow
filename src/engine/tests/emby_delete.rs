@@ -848,3 +848,181 @@ async fn test_emby_circuit_breaker_scan_uses_bulk_timeout_instead_of_interactive
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_emby_delete_returns_shutting_down_and_semaphore_closed_outcomes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_closed_shutdown.db")).unwrap();
+
+    let strm_root = tmp.path().join("task_strm");
+    std::fs::create_dir_all(&strm_root).unwrap();
+    let target_strm = strm_root.join("Closed.strm");
+    std::fs::write(&target_strm, "/mnt/Closed.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let mut task = make_test_meta_task("drv_closed", &strm_root, tmp.path());
+    task.id = "task_closed".into();
+    db.upsert_task(&task).await.unwrap();
+
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(true);
+    let coord_shutdown = make_emby_test_coord(db.clone()).with_shutdown_rx(shutdown_rx);
+    let out_shutdown = coord_shutdown
+        .handle_emby_strm_delete(&cfg, &target_strm, &coord_shutdown.blocking_fs_semaphore())
+        .await
+        .unwrap();
+    assert_eq!(out_shutdown, EmbyDeleteOutcome::ShuttingDown);
+    assert!(target_strm.exists());
+    coord_shutdown.shutdown_log_writer().await;
+
+    let closed_sem = Arc::new(tokio::sync::Semaphore::new(1));
+    closed_sem.close();
+    let coord_closed =
+        make_emby_test_coord(db.clone()).with_blocking_fs_semaphore(Arc::clone(&closed_sem));
+    let out_closed = coord_closed
+        .handle_emby_strm_delete(&cfg, &target_strm, &closed_sem)
+        .await
+        .unwrap();
+    assert_eq!(out_closed, EmbyDeleteOutcome::SemaphoreClosed);
+    assert!(target_strm.exists());
+    coord_closed.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_emby_blocking_propagates_worker_panic_as_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_panic.db")).unwrap();
+    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+    let coord = make_emby_test_coord(db).with_blocking_fs_semaphore(Arc::clone(&sem));
+
+    let err = coord
+        .run_emby_blocking_with_timeout::<(), _>(
+            &sem,
+            Duration::from_secs(2),
+            "panic_permit",
+            "panic_exec",
+            "emby_worker_join_err",
+            || panic!("simulated worker panic"),
+        )
+        .await
+        .err()
+        .expect("worker panic must surface as JoinError");
+    assert!(
+        err.to_string().contains("emby_worker_join_err"),
+        "expected join_err_label in error message, got: {}",
+        err
+    );
+    assert_eq!(
+        sem.available_permits(),
+        1,
+        "semaphore permit must be released after worker panic"
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_emby_circuit_breaker_disabled_and_count_threshold_skip_disk_scan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("emby_breaker_skip_scan.db")).unwrap();
+
+    let strm_root = tmp.path().join("task_strm");
+    std::fs::create_dir_all(&strm_root).unwrap();
+    let target_strm = strm_root.join("Ep01.strm");
+    std::fs::write(&target_strm, "/mnt/Ep01.mkv").unwrap();
+
+    let zero_sem = Arc::new(tokio::sync::Semaphore::new(0));
+    let coord = make_emby_test_coord(db.clone())
+        .with_blocking_fs_semaphore(Arc::clone(&zero_sem))
+        .with_blocking_fs_timeouts(Duration::from_millis(50), Duration::from_millis(50));
+
+    // Disabled breaker returns Ok(None) without touching the semaphore or DB.
+    let disabled_scope = EmbyBreakerScope {
+        task_id: "task_disabled".to_string(),
+        task_name: "DisabledTask".to_string(),
+        circuit_breaker_enabled: false,
+        max_delete_count: 1,
+        max_delete_ratio: 0.1,
+        strm_roots: vec![strm_root.clone()],
+    };
+    assert_eq!(
+        coord
+            .check_emby_circuit_breaker(&disabled_scope, &target_strm, &zero_sem)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Count threshold already exceeded -> NotNeeded skips disk scan even with 0 semaphore permits.
+    coord
+        .record_task_deletes("task_count_trip", 2)
+        .await
+        .unwrap();
+    let count_scope = EmbyBreakerScope {
+        task_id: "task_count_trip".to_string(),
+        task_name: "CountTripTask".to_string(),
+        circuit_breaker_enabled: true,
+        max_delete_count: 2,
+        max_delete_ratio: 0.9,
+        strm_roots: vec![strm_root],
+    };
+    let outcome = coord
+        .check_emby_circuit_breaker(&count_scope, &target_strm, &zero_sem)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            Some(EmbyDeleteOutcome::CircuitBreakerTriggered { .. })
+        ),
+        "count-threshold trigger must bypass disk scan and trip immediately, got: {:?}",
+        outcome
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_emby_delete_propagates_record_task_deletes_sqlite_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("emby_record_err.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let strm_root = tmp.path().join("task_strm");
+    std::fs::create_dir_all(&strm_root).unwrap();
+    let target_strm = strm_root.join("PostDeleteErr.strm");
+    std::fs::write(&target_strm, "/mnt/PostDeleteErr.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let mut task = make_test_meta_task("drv_record_err", &strm_root, tmp.path());
+    task.id = "task_record_err".into();
+    task.circuit_breaker_enabled = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let coord = make_emby_test_coord(db.clone());
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        raw_conn
+            .execute_batch("DROP TABLE task_delete_events;")
+            .unwrap();
+    }
+
+    let err = coord
+        .handle_emby_strm_delete(&cfg, &target_strm, &coord.blocking_fs_semaphore())
+        .await
+        .expect_err("record_task_deletes SQLite failure must propagate as Err");
+    assert!(!err.to_string().is_empty());
+    assert!(!target_strm.exists());
+    assert!(coord
+        .log_ring
+        .lock()
+        .iter()
+        .any(|entry| entry.level == "WARN" && entry.scope == "DeleteGuard"));
+
+    coord.shutdown_log_writer().await;
+}

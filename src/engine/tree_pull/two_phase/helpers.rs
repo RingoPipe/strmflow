@@ -55,9 +55,9 @@ pub(super) async fn load_drive_and_watch_account(
             let watch_acc =
                 if cur_drive_pre.effective_watch_account_id() != cur_drive_pre.account_id {
                     db.get_account(cur_drive_pre.effective_watch_account_id())?
-                        .unwrap_or_else(|| cur_acc.clone())
+                        .unwrap_or(cur_acc)
                 } else {
-                    cur_acc.clone()
+                    cur_acc
                 };
             Ok((cur_drive_pre, watch_acc))
         })
