@@ -34,6 +34,7 @@ export function StoragePanelHeaderActions({
           <button
             type="button"
             disabled={refreshingRclone}
+            aria-busy={refreshingRclone || undefined}
             onClick={() => void onRefreshAllRclone()}
             className={btnSecondaryCls}
           >
@@ -71,6 +72,7 @@ export function StoragePanelHeaderActions({
     <button
       type="button"
       disabled={saving || !isDirty}
+      aria-busy={saving || undefined}
       onClick={() => void onSaveSharedRegex()}
       className={btnPrimaryCls}
     >

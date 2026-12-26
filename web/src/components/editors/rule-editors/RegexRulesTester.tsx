@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Play } from 'lucide-react';
 import type { RegexMappingRule } from '../../../types/common';
 import { integrationsApi } from '../../../api/integrations';
@@ -18,10 +18,18 @@ export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) 
     null
   );
   const [previewErr, setPreviewErr] = useState('');
+  const [testing, setTesting] = useState(false);
   const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      requestSeqRef.current += 1;
+    };
+  }, []);
 
   const runPreview = async () => {
     const reqId = ++requestSeqRef.current;
+    setTesting(true);
     setPreviewErr('');
     try {
       const res = await integrationsApi.previewRegexRules({
@@ -33,12 +41,17 @@ export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) 
       setPreviewOut(res);
     } catch (e: unknown) {
       if (reqId !== requestSeqRef.current) return;
+      setPreviewOut(null);
       setPreviewErr(getErrorMessage(e));
+    } finally {
+      if (reqId === requestSeqRef.current) {
+        setTesting(false);
+      }
     }
   };
 
   return (
-    <div className="relative rounded-md border border-border-default bg-slate-50/70 dark:bg-surface-canvas/60 p-2.5 space-y-1.5 max-w-2xl">
+    <div className="relative rounded-md border border-border-default bg-surface-subtle/70 dark:bg-surface-canvas/60 p-2.5 space-y-1.5 max-w-2xl">
       <div className="flex flex-col sm:flex-row gap-1.5">
         <input
           value={samplePath}
@@ -47,7 +60,12 @@ export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) 
           aria-label="测试路径"
           className={`${inputCls} font-mono lg:text-xs flex-1`}
         />
-        <button type="button" onClick={runPreview} className={btnSecondaryCls}>
+        <button
+          type="button"
+          aria-busy={testing || undefined}
+          onClick={runPreview}
+          className={btnSecondaryCls}
+        >
           <Play className="h-3.5 w-3.5" aria-hidden="true" /> 测试匹配
         </button>
       </div>
@@ -68,7 +86,7 @@ export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) 
             >
               [{previewOut.matched ? '命中' : '未命中'}]
             </span>
-            <span className="truncate">{previewOut.output_path}</span>
+            <span className="min-w-0 truncate">{previewOut.output_path}</span>
           </>
         )}
       </LiveStatus>

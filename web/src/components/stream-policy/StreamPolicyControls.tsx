@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { DisclosureButton } from '../ui/DisclosureButton';
 import { DisclosureChevron } from '../ui/CollapsiblePanel';
 import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
@@ -9,9 +10,7 @@ const segmentWrapCls =
 
 const segmentBtnCls = (active: boolean) =>
   `px-2.5 py-1 rounded text-xs font-medium transition-colors ${
-    active
-      ? 'bg-surface-info text-ink-info'
-      : 'text-ink-muted hover:text-slate-900 dark:hover:text-zinc-200'
+    active ? 'bg-surface-info text-ink-info' : 'text-ink-muted hover:text-ink-primary'
   }`;
 
 interface StreamModeHeaderProps {
@@ -60,7 +59,7 @@ export function StreamModeHeader({
           expanded={capOpen}
           controlsId={capControlsId}
           onClick={onToggleCap}
-          className="inline-flex items-center gap-0.5 rounded text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
+          className="inline-flex items-center gap-0.5 rounded text-xs text-ink-muted hover:text-ink-primary transition-colors"
         >
           <span>高级上限</span>
           <DisclosureChevron expanded={capOpen} sizeCls="h-3.5 w-3.5" />
@@ -85,24 +84,25 @@ export function ManualStreamInput({
   perAccountLoad,
   onChange,
 }: ManualStreamInputProps) {
+  const hintId = useId();
   return (
     <div className="flex flex-wrap items-center gap-2">
       <input
         type="number"
         aria-label={ariaLabel}
+        aria-describedby={hintId}
         min={1}
         max={effCap}
         value={value}
         onChange={(e) => onChange(parsePositiveStreamInput(e.target.value))}
         className={`${inputCls} w-24 lg:h-8 font-mono text-xs`}
       />
-      <span className="text-xs text-ink-muted">
+      <span id={hintId} className="text-xs text-ink-muted">
         流
         {perAccountLoad && (
           <>
             {' '}
-            · 均摊{' '}
-            <span className="font-mono text-slate-700 dark:text-zinc-200">{perAccountLoad}</span>
+            · 均摊 <span className="font-mono text-ink-primary">{perAccountLoad}</span>
           </>
         )}{' '}
         · 上限 {effCap} 流
@@ -130,8 +130,9 @@ export function CustomStreamCapSection({
   hardCap,
   onStreamCapChange,
 }: CustomStreamCapSectionProps) {
+  const hintId = useId();
   return (
-    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-slate-600 dark:text-zinc-300">
+    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-ink-secondary">
       <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
         <input
           type="checkbox"
@@ -146,13 +147,16 @@ export function CustomStreamCapSection({
           <input
             type="number"
             aria-label={inputAriaLabel}
+            aria-describedby={hintId}
             min={1}
             max={hardCap}
             value={streamCap}
             onChange={(e) => onStreamCapChange(clampCustomStreamCap(e.target.value, hardCap))}
             className={`${inputCls} w-20 lg:h-7 font-mono text-xs`}
           />
-          <span className="text-ink-muted">流（硬上限 {hardCap}）</span>
+          <span id={hintId} className="text-ink-muted">
+            流（硬上限 {hardCap}）
+          </span>
         </div>
       )}
     </div>

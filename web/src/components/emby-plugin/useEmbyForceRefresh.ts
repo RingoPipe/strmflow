@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EmbyServerConfig } from '../../types/config';
 import {
   type CloudMetaSyncPolicy,
@@ -42,6 +42,15 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectError, setInspectError] = useState('');
   const [inspectNonce, setInspectNonce] = useState(0);
+  const mountedRef = useRef(true);
+  const forcingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const trimmedForcePath = forcePath.trim();
 
@@ -88,6 +97,7 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
   };
 
   const runForceRefresh = async () => {
+    if (forcingRef.current) return;
     const selectedServer = forceServerId ? servers.find((s) => s.id === forceServerId) : undefined;
     if (selectedServer && !selectedServer.enabled) {
       notify('error', `服务器「${selectedServer.name}」已禁用，请先启用或切换目标服务器`);
@@ -110,6 +120,7 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
       notify('error', inspectResult.reason || '当前路径无可拉取的网盘元数据');
       return;
     }
+    forcingRef.current = true;
     setForcing(true);
     try {
       const isRefreshMetadata = refreshMode === 'refresh_metadata';
@@ -123,6 +134,7 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
         sync_external_subtitles: syncExternalSubtitles,
         extract_missing_media_info: extractMissingMediaInfo,
       });
+      if (!mountedRef.current) return;
       setForceLogs(res.results);
       if (cloudMetaSync !== 'none') {
         setInspectNonce((n) => n + 1);
@@ -134,9 +146,14 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
         notify('success', '已下发刷新指令');
       }
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
     } finally {
-      setForcing(false);
+      forcingRef.current = false;
+      if (mountedRef.current) {
+        setForcing(false);
+      }
     }
   };
 

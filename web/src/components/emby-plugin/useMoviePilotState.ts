@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, MoviePilotConfig, MpTemplateParseResult } from '../../types/config';
 import { integrationsApi } from '../../api/integrations';
 import { useAbortableRequest } from '../../hooks/useAbortableRequest';
@@ -34,20 +34,38 @@ export function useMoviePilotState({ config, onSaveConfig }: UseMoviePilotStateP
     runSave: runSaveMp,
   } = useConfigDraft(normalizedMp);
   const [savingMp, setSavingMp] = useState(false);
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
   const { loading: testingMp, run: runTestMpConnection } = useAbortableRequest();
   const { loading: syncingMp, run: runSyncMpTemplates } = useAbortableRequest();
   const { loading: testingParse, run: runTestMpParse } = useAbortableRequest();
   const [parseResult, setParseResult] = useState<MpTemplateParseResult | null>(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const saveMpConfig = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSavingMp(true);
     try {
       await runSaveMp(() => onSaveConfig({ ...config, moviepilot: mpCfg }));
-      notify('success', '识别模板与 MoviePilot 配置已保存');
+      if (mountedRef.current) {
+        notify('success', '识别模板与 MoviePilot 配置已保存');
+      }
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
     } finally {
-      setSavingMp(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSavingMp(false);
+      }
     }
   };
 

@@ -248,4 +248,36 @@ describe('useEmbyForceRefresh', () => {
     rerender({ servers: [serverA] });
     expect(result.current.forceServerId).toBe('');
   });
+
+  it('guards runForceRefresh against double submission and skips post-unmount updates', async () => {
+    let resolveRefresh!: (val: { results: string[] }) => void;
+    const forceSpy = vi.spyOn(integrationsApi, 'embyForceRefresh').mockImplementation(
+      () =>
+        new Promise<{ results: string[] }>((resolve) => {
+          resolveRefresh = resolve;
+        })
+    );
+
+    const { result, unmount } = renderHook(() => useEmbyForceRefresh([makeServer()]));
+
+    act(() => {
+      result.current.setForcePath('/mnt/strm/Anime');
+    });
+
+    let p1: Promise<void> | undefined;
+    let p2: Promise<void> | undefined;
+    act(() => {
+      p1 = result.current.runForceRefresh();
+      p2 = result.current.runForceRefresh();
+    });
+    expect(result.current.forcing).toBe(true);
+    expect(forceSpy).toHaveBeenCalledTimes(1);
+
+    unmount();
+    resolveRefresh({ results: ['[OK] late'] });
+    await act(async () => {
+      await Promise.all([p1, p2]);
+    });
+    expect(getToasts()).toEqual([]);
+  });
 });

@@ -15,7 +15,7 @@ export function EmbyRefreshPathPickerFooter({
 }: EmbyRefreshPathPickerFooterProps) {
   return (
     <div className="flex w-full items-center justify-between gap-2">
-      <div className="text-xs font-mono text-ink-muted truncate">
+      <div className="min-w-0 text-xs font-mono text-ink-muted truncate">
         当前目录：{currentPath || '-'}
       </div>
       <div className="flex items-center gap-2 shrink-0">

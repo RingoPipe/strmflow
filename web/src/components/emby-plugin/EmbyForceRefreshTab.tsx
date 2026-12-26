@@ -70,6 +70,7 @@ export function EmbyForceRefreshTab({
           <button
             type="button"
             disabled={forcing || selectedServerDisabled}
+            aria-busy={forcing || undefined}
             onClick={actions.onForceRefresh}
             className={btnPrimaryCls}
           >

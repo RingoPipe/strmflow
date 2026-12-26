@@ -174,4 +174,51 @@ describe('useRcloneTargetsState', () => {
       []
     );
   });
+
+  it('guards refreshAllRclone and testRclone against double submission and unmount', async () => {
+    let resolveRefresh!: (val: { results: string[] }) => void;
+    let resolveTest!: (val: { message: string }) => void;
+    const calls = installFetchRouter({
+      'POST /api/actions/rclone-full-refresh': () =>
+        new Promise<{ results: string[] }>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+      'POST /api/test/rclone': () =>
+        new Promise<{ message: string }>((resolve) => {
+          resolveTest = resolve;
+        }),
+    });
+
+    const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
+    const target = makeRclone();
+    const config = makeConfig({ rclone_targets: [target] });
+
+    const { result, unmount } = renderHook(() => useRcloneTargetsState({ config, onSaveConfig }), {
+      wrapper,
+    });
+
+    let p1: Promise<void> | undefined;
+    let p2: Promise<void> | undefined;
+    act(() => {
+      p1 = result.current.refreshAllRclone();
+      p2 = result.current.refreshAllRclone();
+    });
+    expect(calls.filter((c) => c.url.includes('rclone-full-refresh'))).toHaveLength(1);
+
+    let t1: Promise<void> | undefined;
+    let t2: Promise<void> | undefined;
+    act(() => {
+      t1 = result.current.testRclone(target);
+      t2 = result.current.testRclone(target);
+    });
+    expect(result.current.testingRclone).toBe(true);
+    expect(calls.filter((c) => c.url.includes('/api/test/rclone'))).toHaveLength(1);
+
+    unmount();
+    resolveRefresh({ results: ['OK'] });
+    resolveTest({ message: 'OK' });
+    await act(async () => {
+      await Promise.all([p1, p2, t1, t2]);
+    });
+  });
 });

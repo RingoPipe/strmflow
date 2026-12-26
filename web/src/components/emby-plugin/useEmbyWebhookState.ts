@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppConfig } from '../../types/config';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { notify } from '../../stores/toastStore';
@@ -23,16 +23,34 @@ export function useEmbyWebhookState({ config, onSaveConfig }: UseEmbyWebhookStat
     runSave: runSaveWebhook,
   } = useConfigDraft(config.emby_webhook);
   const [savingWebhook, setSavingWebhook] = useState(false);
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const saveWebhookConfig = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSavingWebhook(true);
     try {
       await runSaveWebhook(() => onSaveConfig({ ...config, emby_webhook: webhookCfg }));
-      notify('success', 'Emby Webhook 配置已保存');
+      if (mountedRef.current) {
+        notify('success', 'Emby Webhook 配置已保存');
+      }
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
     } finally {
-      setSavingWebhook(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSavingWebhook(false);
+      }
     }
   };
 

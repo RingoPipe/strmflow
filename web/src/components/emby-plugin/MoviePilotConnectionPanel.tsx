@@ -90,6 +90,7 @@ export function MoviePilotConnectionPanel({
             <button
               type="button"
               disabled={testingMp || !mpCfg.host.trim()}
+              aria-busy={testingMp || undefined}
               onClick={onTestConnection}
               className={btnSecondaryCls}
             >
@@ -103,6 +104,7 @@ export function MoviePilotConnectionPanel({
             <button
               type="button"
               disabled={syncingMp || !mpCfg.host.trim()}
+              aria-busy={syncingMp || undefined}
               onClick={onSyncTemplates}
               className={btnSecondaryCls}
             >

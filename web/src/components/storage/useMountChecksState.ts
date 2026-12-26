@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { AppConfig, CloudStatusRule } from '../../types/config';
 import type { SyncTask } from '../../types/tasks';
 import { integrationsApi } from '../../api/integrations';
@@ -21,6 +22,15 @@ interface UseMountChecksStateArgs {
 
 export function useMountChecksState({ config, tasks, onSaveConfig }: UseMountChecksStateArgs) {
   const confirmDialog = useConfirm();
+  const mountedRef = useRef(true);
+  const testingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const {
     editing: editMount,
@@ -59,7 +69,7 @@ export function useMountChecksState({ config, tasks, onSaveConfig }: UseMountChe
           message: `掉盘检测${label}当前正被以下同步任务绑定：${boundTaskNames.join('、')}。\n禁用后，这些任务的同步执行将被安全拦截并中止，确定要继续禁用吗？`,
           confirmLabel: '确认禁用',
         });
-        if (!confirmed) {
+        if (!confirmed || !mountedRef.current) {
           return;
         }
       }
@@ -75,11 +85,19 @@ export function useMountChecksState({ config, tasks, onSaveConfig }: UseMountChe
   };
 
   const testMount = async (mount: CloudStatusRule) => {
+    if (testingRef.current) return;
+    testingRef.current = true;
     try {
       const res = await integrationsApi.testMountCheck(mount);
-      notify('success', res.message);
+      if (mountedRef.current) {
+        notify('success', res.message);
+      }
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
+    } finally {
+      testingRef.current = false;
     }
   };
 
@@ -99,7 +117,8 @@ export function useMountChecksState({ config, tasks, onSaveConfig }: UseMountChe
         title: '删除掉盘检测',
         message: `删除掉盘检测${label}？`,
         confirmLabel: '确认删除',
-      }))
+      })) ||
+      !mountedRef.current
     ) {
       return;
     }
