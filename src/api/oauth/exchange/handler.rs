@@ -22,15 +22,22 @@ pub(in super::super) async fn exchange_oauth_code_manual(
 ) -> ApiResult<GoogleAccount> {
     let raw = req.code_or_url.trim();
     let (extracted_code, extracted_state) = parse_manual_oauth_code_and_state(raw)?;
-    let effective_state = extracted_state.or_else(|| {
-        req.state
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    });
+    let body_state = req
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (Some(url_state), Some(req_state)) = (extracted_state.as_deref(), body_state) {
+        if url_state != req_state {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "OAuth state 参数不匹配，请重新发起授权",
+            ));
+        }
+    }
+    let effective_state = extracted_state.as_deref().or(body_state);
 
-    let pending_draft = effective_state.as_deref().and_then(|state_key| {
+    let pending_draft = effective_state.and_then(|state_key| {
         let now = Utc::now();
         let mut states = st.oauth_states.lock();
         prune_oauth_states(&mut states, now, MAX_OAUTH_STATES);
@@ -125,5 +132,45 @@ mod unit_tests {
             .oauth_states
             .lock()
             .contains_key("pending-blank-creds"));
+    }
+
+    #[tokio::test]
+    async fn manual_exchange_rejects_mismatched_url_and_body_state_without_consuming_either() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+        let now = Utc::now();
+        {
+            let mut states = state.oauth_states.lock();
+            states.insert(
+                "state-from-url".into(),
+                PendingOAuthState {
+                    draft: OAuthAppDraft::default(),
+                    created_at: now,
+                },
+            );
+            states.insert(
+                "state-from-body".into(),
+                PendingOAuthState {
+                    draft: OAuthAppDraft::default(),
+                    created_at: now,
+                },
+            );
+        }
+
+        let err = exchange_oauth_code_manual(
+            State(state.clone()),
+            Json(ManualCodeExchangeReq {
+                code_or_url: "https://example.com/cb?code=abc&state=state-from-url".into(),
+                draft: None,
+                state: Some("state-from-body".into()),
+            }),
+        )
+        .await
+        .expect_err("mismatched URL and body state must fail closed with 400");
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+        let states = state.oauth_states.lock();
+        assert!(states.contains_key("state-from-url"));
+        assert!(states.contains_key("state-from-body"));
     }
 }

@@ -20,6 +20,8 @@ pub(super) async fn generate_oauth_url(
         } else if !cfg.oauth_draft.redirect_uri.trim().is_empty() {
             draft.redirect_uri = cfg.oauth_draft.redirect_uri.trim().to_string();
         }
+    } else {
+        draft.redirect_uri = draft.redirect_uri.trim().to_string();
     }
     if draft.client_id.trim().is_empty() || draft.client_secret.trim().is_empty() {
         return Err(err_resp(
@@ -42,14 +44,9 @@ pub(super) async fn generate_oauth_url(
     }
 
     let state_token = Uuid::new_v4().simple().to_string();
-    let now = Utc::now();
-    {
-        let mut states = st.oauth_states.lock();
-        insert_oauth_state(&mut states, state_token.clone(), draft.clone(), now);
-    }
-
     let resolved_scope =
         crate::gdrive::resolve_oauth_scopes(&draft.scope_mode, &draft.custom_scopes);
+    // Build the authorization URL before recording state so URL errors cannot leak pending entries.
     let url = crate::gdrive::build_oauth_authorize_url_with_options(
         &draft.client_id,
         &draft.redirect_uri,
@@ -60,21 +57,24 @@ pub(super) async fn generate_oauth_url(
     )
     .map_err(internal_err)?;
 
-    st.coord.emit_log(
-        "INFO",
-        "OAuth",
-        if is_reauth {
-            format!(
-                "已为账号 {} 生成原位重新授权链接 (scopes={})",
-                draft.target_account_id, resolved_scope
-            )
-        } else {
-            format!(
-                "已生成 Google OAuth 在线授权跳转链接 (scope={})",
-                draft.scope_mode
-            )
-        },
-    );
+    let log_msg = if is_reauth {
+        format!(
+            "已为账号 {} 生成原位重新授权链接 (scopes={})",
+            draft.target_account_id, resolved_scope
+        )
+    } else {
+        format!(
+            "已生成 Google OAuth 在线授权跳转链接 (scope={})",
+            draft.scope_mode
+        )
+    };
+    let now = Utc::now();
+    {
+        let mut states = st.oauth_states.lock();
+        insert_oauth_state(&mut states, state_token.clone(), draft, now);
+    }
+
+    st.coord.emit_log("INFO", "OAuth", log_msg);
     Ok(Json(json!({
         "url": url,
         "state": state_token,
@@ -157,5 +157,28 @@ mod unit_tests {
         let persisted = state.coord.db.load_config().unwrap().oauth_draft;
         assert_eq!(persisted.client_id, "global-cid");
         assert!(persisted.target_account_id.is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_oauth_url_trims_explicit_redirect_uri_and_records_state() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.server.oauth_redirect_uri = "https://server.example.com/api/oauth/callback".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let draft = OAuthAppDraft {
+            client_id: "cid-trim".into(),
+            client_secret: "sec-trim".into(),
+            redirect_uri: "  https://custom.example.com/cb  ".into(),
+            scope_mode: "readonly".into(),
+            ..Default::default()
+        };
+        let Json(body) = generate_oauth_url(State(state.clone()), Json(draft))
+            .await
+            .expect("url generation should succeed");
+        let state_token = body["state"].as_str().expect("state token");
+        let states = state.oauth_states.lock();
+        let stored = states.get(state_token).expect("pending state recorded");
+        assert_eq!(stored.draft.redirect_uri, "https://custom.example.com/cb");
     }
 }

@@ -46,6 +46,8 @@ pub(super) fn oauth_callback_html_response(
         [
             (header::CONTENT_SECURITY_POLICY, OAUTH_CALLBACK_CSP),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
         ],
         Html(body.into()),
     )
@@ -102,9 +104,15 @@ fn parse_oauth_callback_query(raw_query: Option<&str>) -> OAuthCallbackQuery {
     if let Some(qs) = raw_query {
         for (k, v) in url::form_urlencoded::parse(qs.as_bytes()) {
             match k.as_ref() {
-                "code" => query.code = v.into_owned(),
-                "state" => query.state = v.into_owned(),
-                "error" => query.error = v.into_owned(),
+                "code" if query.code.trim().is_empty() && !v.trim().is_empty() => {
+                    query.code = v.into_owned();
+                }
+                "state" if query.state.trim().is_empty() && !v.trim().is_empty() => {
+                    query.state = v.into_owned();
+                }
+                "error" if query.error.trim().is_empty() && !v.trim().is_empty() => {
+                    query.error = v.into_owned();
+                }
                 _ => {}
             }
         }
@@ -166,16 +174,18 @@ pub(super) async fn handle_oauth_callback(
     State(st): State<ApiState>,
     Query(q): Query<OAuthCallbackQuery>,
 ) -> Response {
-    if !q.error.is_empty() {
+    let error = q.error.trim();
+    if !error.is_empty() {
         return oauth_callback_html_response(
             StatusCode::OK,
             format!(
                 "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
-                escape_html(&q.error)
+                escape_html(error)
             ),
         );
     }
-    if q.code.is_empty() {
+    let code = q.code.trim();
+    if code.is_empty() {
         return oauth_callback_html_response(
             StatusCode::BAD_REQUEST,
             "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>",
@@ -206,7 +216,7 @@ pub(super) async fn handle_oauth_callback(
     let draft = pending.draft;
 
     let is_reauth = !draft.target_account_id.trim().is_empty();
-    match finish_oauth_exchange(&st, &draft, &q.code).await {
+    match finish_oauth_exchange(&st, &draft, code).await {
         Ok(acc) => oauth_callback_html_response(
             StatusCode::OK,
             render_oauth_success_html(is_reauth, &acc.name, &acc.email),
@@ -247,18 +257,55 @@ mod unit_tests {
     }
 
     #[test]
-    fn parse_oauth_callback_query_decodes_known_fields_and_ignores_others() {
+    fn parse_oauth_callback_query_decodes_known_fields_and_preserves_first_non_empty() {
         let empty = parse_oauth_callback_query(None);
         assert!(empty.code.is_empty());
         assert!(empty.state.is_empty());
         assert!(empty.error.is_empty());
 
         let parsed = parse_oauth_callback_query(Some(
-            "foo=1&code=4%2Fabc+def&state=st-9&error=access_denied",
+            "foo=1&code=%20&code=4%2Fabc+def&code=&state=st-9&state=st-other&error=access_denied",
         ));
         assert_eq!(parsed.code, "4/abc def");
         assert_eq!(parsed.state, "st-9");
         assert_eq!(parsed.error, "access_denied");
+    }
+
+    #[tokio::test]
+    async fn handle_oauth_callback_whitespace_code_preserves_pending_state_and_sets_headers() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+        state.oauth_states.lock().insert(
+            "keep-me".into(),
+            PendingOAuthState {
+                draft: OAuthAppDraft::default(),
+                created_at: Utc::now(),
+            },
+        );
+
+        let resp = handle_oauth_callback(
+            State(state.clone()),
+            Query(OAuthCallbackQuery {
+                code: "   ".into(),
+                state: "keep-me".into(),
+                error: "   ".into(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        assert!(state.oauth_states.lock().contains_key("keep-me"));
     }
 
     #[tokio::test]

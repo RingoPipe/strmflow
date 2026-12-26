@@ -33,10 +33,10 @@ pub(in super::super) async fn finish_oauth_exchange(
         .gdrive
         .auth()
         .exchange_oauth_code(
-            &draft.client_id,
-            &draft.client_secret,
-            &draft.redirect_uri,
-            code,
+            draft.client_id.trim(),
+            draft.client_secret.trim(),
+            draft.redirect_uri.trim(),
+            code.trim(),
         )
         .await
         .map_err(OAuthExchangeError::Client)?;
@@ -56,8 +56,9 @@ pub(in super::super) async fn finish_oauth_exchange(
 
     let mut acc = apply_oauth_exchange_to_account(existing, draft, refresh, granted_scope);
     if let Ok(email) = st.coord.gdrive.auth().fetch_account_email(&acc).await {
-        if !email.trim().is_empty() {
-            acc.email = email;
+        let trimmed = email.trim();
+        if !trimmed.is_empty() {
+            acc.email = trimmed.to_string();
         }
     }
     st.coord
