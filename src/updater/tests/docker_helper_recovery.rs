@@ -341,8 +341,6 @@ async fn test_helper_surfaces_rollback_delete_new_container_failure() {
 
 #[tokio::test]
 async fn test_helper_restarts_container_on_post_stop_inspect_non_200_and_bad_json() {
-    use tracing::instrument::WithSubscriber;
-
     for (label, inspect_resp) in [
         ("non_200", (500u16, b"inspect unavailable".to_vec())),
         ("malformed_json", (200u16, b"{bad-json".to_vec())),
@@ -377,13 +375,15 @@ async fn test_helper_restarts_container_on_post_stop_inspect_non_200_and_bad_jso
             .with_writer(TestLogWriter(Arc::clone(&captured)))
             .finish();
 
+        // Keep thread-local subscriber active across awaits so parallel tests cannot cache Interest::never().
+        let _guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
         let res = docker::run_docker_self_update_helper_with_timings(
             &server.socket_str(),
             "oldcid123456",
             "ghcr.io/ringopipe/strmflow:latest",
             fast_timings(),
         )
-        .with_subscriber(subscriber)
         .await;
         assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
         match res.expect("post-stop inspect error with verified restart should exit 0") {
@@ -418,8 +418,6 @@ async fn test_helper_restarts_container_on_post_stop_inspect_non_200_and_bad_jso
 
 #[tokio::test]
 async fn test_helper_restarts_container_on_post_stop_inspect_timeout() {
-    use tracing::instrument::WithSubscriber;
-
     let temp_dir = tempfile::tempdir().expect("create tempdir for timeout mock socket");
     let socket_path = temp_dir.path().join("docker-timeout.sock");
     let listener = UnixListener::bind(&socket_path).expect("bind timeout mock unix socket");
@@ -482,6 +480,9 @@ async fn test_helper_restarts_container_on_post_stop_inspect_timeout() {
         .with_writer(TestLogWriter(Arc::clone(&captured)))
         .finish();
 
+    // Keep thread-local subscriber active across awaits so parallel tests cannot cache Interest::never().
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
     let mut timings = fast_timings();
     timings.stop_inspect_timeout = Duration::from_millis(80);
     let res = docker::run_docker_self_update_helper_with_timings(
@@ -490,7 +491,6 @@ async fn test_helper_restarts_container_on_post_stop_inspect_timeout() {
         "ghcr.io/ringopipe/strmflow:latest",
         timings,
     )
-    .with_subscriber(subscriber)
     .await;
     assert_eq!(docker::HelperOutcome::process_exit_code(&res), 0);
     match res.expect("post-stop inspect timeout with verified restart should exit 0") {

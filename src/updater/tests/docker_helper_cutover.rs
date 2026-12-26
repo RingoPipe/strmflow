@@ -406,7 +406,6 @@ async fn test_helper_no_healthcheck_requires_consecutive_running_checks() {
 #[tokio::test]
 async fn test_helper_post_cutover_cleanup_failure_warns_without_failing_update() {
     use std::io::Write;
-    use tracing::instrument::WithSubscriber;
 
     #[derive(Clone)]
     struct SharedBufWriter(Arc<Mutex<Vec<u8>>>);
@@ -468,13 +467,15 @@ async fn test_helper_post_cutover_cleanup_failure_warns_without_failing_update()
         .with_writer(SharedBufWriter(Arc::clone(&captured)))
         .finish();
 
+    // Keep thread-local subscriber active across awaits so parallel tests cannot cache Interest::never().
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
     docker::run_docker_self_update_helper_with_timings(
         &server.socket_str(),
         "oldcid123456",
         "ghcr.io/ringopipe/strmflow:latest",
         fast_timings(),
     )
-    .with_subscriber(subscriber)
     .await
     .expect("post-cutover old container delete failure should warn without failing update");
 
