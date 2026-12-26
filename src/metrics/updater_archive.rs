@@ -203,4 +203,38 @@ mod tests {
         let (bytes, _elapsed) = guard.finish("completed");
         assert_eq!(bytes, 1000);
     }
+
+    #[test]
+    fn archive_download_guard_drop_without_finish_records_error_and_updater_metrics_render() {
+        let handle = crate::metrics::install_prometheus_recorder().expect("install recorder");
+
+        // Dropping ArchiveDownloadGuard without finish() must record outcome="error".
+        {
+            let guard = ArchiveDownloadGuard::new("tar_unit", "partial_unit");
+            guard.byte_tracker().add(512);
+        }
+
+        record_archive_download_bytes("tar_unit", 0);
+        record_updater_check("  DEV ", "up_to_date_unit", Duration::from_millis(30));
+        record_updater_check("unknown-channel", "error_unit", Duration::from_millis(15));
+        record_updater_apply("native_unit", "ok_unit", Duration::from_millis(80));
+        record_updater_restart_lease_expiration();
+
+        let rendered = handle.render();
+        for expected in [
+            "strmflow_archive_downloads_active{format=\"tar_unit\"} 0",
+            "strmflow_archive_downloads_total{format=\"tar_unit\",mode=\"partial_unit\",outcome=\"error\"}",
+            "strmflow_archive_download_bytes_total{format=\"tar_unit\"} 512",
+            "strmflow_archive_download_duration_seconds_count{format=\"tar_unit\",mode=\"partial_unit\",outcome=\"error\"}",
+            "strmflow_updater_checks_total{channel=\"dev\",outcome=\"up_to_date_unit\"}",
+            "strmflow_updater_checks_total{channel=\"stable\",outcome=\"error_unit\"}",
+            "strmflow_updater_applies_total{capability=\"native_unit\",outcome=\"ok_unit\"}",
+            "strmflow_updater_restart_lease_expirations_total",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "expected {expected:?} in rendered Prometheus output"
+            );
+        }
+    }
 }
