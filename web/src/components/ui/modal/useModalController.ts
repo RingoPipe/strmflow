@@ -98,17 +98,24 @@ export function useModalController({
     );
   }, [busy, confirmDialog, dirty, dirtyConfirm]);
 
-  const handleOpenAutoFocus = useCallback(() => {
-    const active = document.activeElement;
-    if (
-      !previousFocusRef.current &&
-      active instanceof HTMLElement &&
-      active !== document.body &&
-      !contentRef.current?.contains(active)
-    ) {
-      previousFocusRef.current = active;
-    }
-  }, []);
+  const handleOpenAutoFocus = useCallback(
+    (event: Event) => {
+      const active = document.activeElement;
+      if (
+        !previousFocusRef.current &&
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        !contentRef.current?.contains(active)
+      ) {
+        previousFocusRef.current = active;
+      }
+      if (busy && contentRef.current) {
+        event.preventDefault();
+        contentRef.current.focus();
+      }
+    },
+    [busy]
+  );
 
   const handleCloseAutoFocus = useCallback((event: Event) => {
     const target = previousFocusRef.current;

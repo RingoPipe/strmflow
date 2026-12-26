@@ -9,6 +9,7 @@ import { useUnsavedChanges } from '../../hooks/useUnsavedChangesGuard';
 import { ConfirmProvider } from './ConfirmDialog';
 import { LazyModalPresence } from './LazyModalPresence';
 import { Modal } from './Modal';
+import { Tooltip } from './Tooltip';
 
 describe('Modal', () => {
   it('renders ARIA dialog semantics, heading title, body, footer, and passes axe checks', async () => {
@@ -638,5 +639,32 @@ describe('LazyModalPresence', () => {
       'overscroll-contain'
     );
     expect(scrollBody?.contains(subheader)).toBe(false);
+  });
+
+  it('focuses the dialog container instead of auto-focusing tooltip triggers when opened busy', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <Modal open busy title="保存中含提示" onClose={onClose}>
+        <Tooltip label="字段" text="说明内容" />
+      </Modal>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '保存中含提示' });
+    expect(dialog).toHaveFocus();
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+
+    rerender(
+      <Modal open busy={false} title="保存中含提示" onClose={onClose}>
+        <Tooltip label="字段" text="说明内容" />
+      </Modal>
+    );
+
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
