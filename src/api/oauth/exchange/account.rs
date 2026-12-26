@@ -69,3 +69,67 @@ pub(in super::super) fn apply_oauth_exchange_to_account(
         created_at: Utc::now(),
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn scope_has_drive_write_handles_case_and_fallback_precedence() {
+        assert!(scope_has_drive_write(
+            "https://www.googleapis.com/auth/userinfo.email HTTPS://WWW.GOOGLEAPIS.COM/AUTH/DRIVE",
+            "readonly",
+            &[]
+        ));
+        assert!(!scope_has_drive_write(
+            "https://www.googleapis.com/auth/drive.readonly",
+            "readwrite",
+            &[]
+        ));
+        assert!(scope_has_drive_write(
+            "   ",
+            "readonly",
+            &["https://www.googleapis.com/auth/drive".to_string()]
+        ));
+        assert!(!scope_has_drive_write(
+            "",
+            "readwrite",
+            &["https://www.googleapis.com/auth/drive.metadata.readonly".to_string()]
+        ));
+        assert!(scope_has_drive_write("", "full_admin_all", &[]));
+        assert!(!scope_has_drive_write("", "unknown_mode", &[]));
+    }
+
+    #[test]
+    fn apply_oauth_exchange_to_account_defaults_and_trims_fields() {
+        let draft = OAuthAppDraft {
+            account_remark: "   ".into(),
+            client_id: " cid-trim ".into(),
+            client_secret: " sec-trim ".into(),
+            scope_mode: "readonly".into(),
+            custom_scopes: vec!["https://www.googleapis.com/auth/drive".to_string()],
+            ..Default::default()
+        };
+        let created = apply_oauth_exchange_to_account(None, &draft, "rt-1".into(), "  ".into());
+        assert_eq!(created.name, "Google 授权账号");
+        assert_eq!(created.client_id, "cid-trim");
+        assert_eq!(created.client_secret, "sec-trim");
+        assert!(!created.read_only_lock);
+        assert!(created
+            .oauth_scopes
+            .contains("https://www.googleapis.com/auth/drive"));
+
+        // Reauth with blank remark preserves existing account name.
+        let mut prev = created;
+        prev.name = "Preserved Name".into();
+        let reauthed = apply_oauth_exchange_to_account(
+            Some(prev),
+            &draft,
+            "rt-2".into(),
+            "https://www.googleapis.com/auth/drive.readonly".into(),
+        );
+        assert_eq!(reauthed.name, "Preserved Name");
+        assert_eq!(reauthed.refresh_token, "rt-2");
+        assert!(reauthed.read_only_lock);
+    }
+}

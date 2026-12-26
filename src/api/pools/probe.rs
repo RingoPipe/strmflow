@@ -51,7 +51,7 @@ async fn probe_single_account(
                 "name": acc.name,
                 "email": mask_email(&acc.email),
                 "ok": true,
-                "latency_ms": started.elapsed().as_millis() as u64,
+                "latency_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "message": "令牌签发正常",
             })
         }
@@ -66,7 +66,7 @@ async fn probe_single_account(
                 "name": acc.name,
                 "email": mask_email(&acc.email),
                 "ok": false,
-                "latency_ms": started.elapsed().as_millis() as u64,
+                "latency_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "message": msg.chars().take(180).collect::<String>(),
             })
         }
@@ -106,7 +106,7 @@ pub(super) async fn test_pool_accounts(
         }
         let permit = tokio::select! {
             biased;
-            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+            () = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
                 join_set.abort_all();
                 break;
             }
@@ -134,7 +134,7 @@ pub(super) async fn test_pool_accounts(
         }
         tokio::select! {
             biased;
-            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+            () = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
                 join_set.abort_all();
                 break;
             }
@@ -152,7 +152,10 @@ pub(super) async fn test_pool_accounts(
     let mut results = Vec::with_capacity(indexed.len());
     let mut ok_count = 0usize;
     for (_, v) in indexed {
-        if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        if v.get("ok")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
             ok_count += 1;
         }
         results.push(v);
@@ -170,9 +173,7 @@ pub(super) async fn probe_pool_drive_roles(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<ProbePoolRolesReq>>,
 ) -> ApiResult<serde_json::Value> {
-    let req_drive_id = body
-        .map(|Json(b)| b.drive_id.trim().to_string())
-        .unwrap_or_default();
+    let req_drive_id = body.map_or_else(String::new, |Json(b)| b.drive_id.trim().to_string());
     let outcome = services::pools::probe_pool_drive_roles_service(
         &st.coord,
         &id,
@@ -188,4 +189,250 @@ pub(super) async fn probe_pool_drive_roles(
         "roles": outcome.roles,
         "summary_by_drive": outcome.summary_by_drive,
     })))
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::api::build_router;
+    use crate::api::test_support::{build_test_api_state, read_json_body};
+    use crate::models::{AccountPool, AppConfig, GoogleAuthType, PoolScheduleStrategy};
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use chrono::Utc;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn reset_pool_health_and_probe_roles_return_404_for_missing_pool() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "probe-404-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        for uri in [
+            "/api/pools/missing/reset-health",
+            "/api/pools/missing/test",
+            "/api/pools/missing/probe-roles",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, "Bearer probe-404-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "uri={uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_pool_health_clears_recorded_errors_and_handles_empty_pool() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "reset-health-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let acc = GoogleAccount {
+            id: "acc-health-1".into(),
+            name: "Health SA".into(),
+            email: "health@demo.iam.gserviceaccount.com".into(),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "proj-1".into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        };
+        state.coord.db.upsert_account(&acc).await.unwrap();
+
+        let pool = AccountPool {
+            id: "pool-health".into(),
+            name: "Health Pool".into(),
+            description: String::new(),
+            account_ids: vec![acc.id.clone()],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 4,
+            cooldown_base_secs: 30,
+            created_at: Utc::now(),
+        };
+        let empty_pool = AccountPool {
+            id: "pool-empty".into(),
+            name: "Empty Pool".into(),
+            description: String::new(),
+            account_ids: Vec::new(),
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 4,
+            cooldown_base_secs: 30,
+            created_at: Utc::now(),
+        };
+        state.coord.db.upsert_pool(&pool).await.unwrap();
+        state.coord.db.upsert_pool(&empty_pool).await.unwrap();
+
+        let guard = state.coord.gdrive.pool().begin_account_call(&acc.id);
+        guard.mark_error();
+        let kind = crate::gdrive::classify_error("429 rateLimitExceeded");
+        state
+            .coord
+            .gdrive
+            .pool()
+            .record_pool_error(&acc.id, "", kind, 30, "429 rateLimitExceeded");
+        let before = state
+            .coord
+            .gdrive
+            .pool()
+            .get_account_health_snapshots(std::slice::from_ref(&acc));
+        assert!(before[0].total_errors > 0 || before[0].consecutive_failures > 0);
+
+        let app = build_router(state.clone());
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pools/pool-health/reset-health")
+                    .header(header::AUTHORIZATION, "Bearer reset-health-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_body(resp).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["reset_count"], 1);
+
+        let after = state
+            .coord
+            .gdrive
+            .pool()
+            .get_account_health_snapshots(std::slice::from_ref(&acc));
+        assert_eq!(after[0].consecutive_failures, 0);
+
+        // Empty pool reset and test both return zero counts.
+        let empty_reset = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pools/pool-empty/reset-health")
+                    .header(header::AUTHORIZATION, "Bearer reset-health-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_reset.status(), StatusCode::OK);
+        assert_eq!(read_json_body(empty_reset).await["reset_count"], 0);
+
+        let empty_test = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pools/pool-empty/test")
+                    .header(header::AUTHORIZATION, "Bearer reset-health-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_test.status(), StatusCode::OK);
+        let empty_test_body = read_json_body(empty_test).await;
+        assert_eq!(empty_test_body["total"], 0);
+        assert_eq!(empty_test_body["ok_count"], 0);
+        assert_eq!(empty_test_body["results"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn test_pool_accounts_skips_missing_members_preserves_order_and_records_errors() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "probe-order-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Two invalid SA accounts (missing private key) fail fast without network I/O.
+        for (id, name, email) in [
+            ("sa-ord-1", "First SA", "first@demo.iam.gserviceaccount.com"),
+            (
+                "sa-ord-2",
+                "Second SA",
+                "second@demo.iam.gserviceaccount.com",
+            ),
+        ] {
+            let acc = GoogleAccount {
+                id: id.into(),
+                name: name.into(),
+                email: email.into(),
+                auth_type: GoogleAuthType::ServiceAccount,
+                client_id: String::new(),
+                client_secret: String::new(),
+                refresh_token: String::new(),
+                sa_private_key: String::new(),
+                sa_project_id: "proj-ord".into(),
+                sa_token_uri: String::new(),
+                oauth_scopes: String::new(),
+                qps_limit: None,
+                enabled: true,
+                read_only_lock: true,
+                created_at: Utc::now(),
+            };
+            state.coord.db.upsert_account(&acc).await.unwrap();
+        }
+
+        let pool = AccountPool {
+            id: "pool-order".into(),
+            name: "Order Pool".into(),
+            description: String::new(),
+            account_ids: vec![
+                "sa-ord-1".into(),
+                "deleted-account-id".into(),
+                "sa-ord-2".into(),
+            ],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 4,
+            cooldown_base_secs: 30,
+            created_at: Utc::now(),
+        };
+        state.coord.db.upsert_pool(&pool).await.unwrap();
+
+        let app = build_router(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pools/pool-order/test")
+                    .header(header::AUTHORIZATION, "Bearer probe-order-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_body(resp).await;
+        assert_eq!(body["total"], 2);
+        assert_eq!(body["ok_count"], 0);
+        let results = body["results"].as_array().unwrap();
+        assert_eq!(results[0]["account_id"], "sa-ord-1");
+        assert_eq!(results[1]["account_id"], "sa-ord-2");
+        assert_eq!(results[0]["ok"], false);
+        assert_ne!(
+            results[0]["email"].as_str().unwrap(),
+            "first@demo.iam.gserviceaccount.com"
+        );
+        assert!(results[0]["message"].as_str().unwrap().chars().count() <= 180);
+    }
 }
