@@ -1,5 +1,5 @@
 import { Suspense, useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -186,6 +186,7 @@ describe('WorkspacePanelRouter', () => {
       <WorkspacePanelRouter {...makeRouterProps({ actions: { onRetryBootstrap } })} />
     );
 
+    expect(screen.getByRole('alert')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: '初始化加载失败' })).toBeInTheDocument();
     expect(screen.getByText('502 Bad Gateway')).toBeInTheDocument();
 
@@ -199,10 +200,12 @@ describe('WorkspacePanelRouter', () => {
     });
     expect(results.violations).toEqual([]);
 
-    setAppDomainsStateForTest({
-      config: null,
-      bootstrapError: '502 Bad Gateway',
-      bootstrapping: true,
+    act(() => {
+      setAppDomainsStateForTest({
+        config: null,
+        bootstrapError: '502 Bad Gateway',
+        bootstrapping: true,
+      });
     });
     expect(await screen.findByRole('button', { name: '重试中...' })).toBeDisabled();
   });

@@ -134,4 +134,65 @@ describe('useNavPillRect', () => {
     );
     expect(screen.getByTestId('pill-rect')).toHaveTextContent('null');
   });
+
+  it('re-measures when document.fonts.ready resolves while mounted and skips after unmount', async () => {
+    let resolveFonts!: () => void;
+    const readyPromise = new Promise<void>((resolve) => {
+      resolveFonts = resolve;
+    });
+    const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { ready: readyPromise },
+    });
+
+    try {
+      const { unmount } = render(
+        <PillHarness
+          activeTab="dashboard"
+          navRect={{ top: 0, left: 0 }}
+          btnRect={{ top: 20, left: 8, width: 160, height: 32 }}
+        />
+      );
+
+      await act(async () => {
+        resolveFonts();
+        await readyPromise;
+      });
+      expect(screen.getByTestId('pill-rect')).toHaveTextContent(
+        JSON.stringify({ top: 20, left: 8, width: 160, height: 32 })
+      );
+
+      unmount();
+
+      // Verify resolving fonts.ready after unmount does not throw or update state.
+      let resolveAfterUnmount!: () => void;
+      const latePromise = new Promise<void>((resolve) => {
+        resolveAfterUnmount = resolve;
+      });
+      Object.defineProperty(document, 'fonts', {
+        configurable: true,
+        value: { ready: latePromise },
+      });
+
+      const rendered = render(
+        <PillHarness
+          activeTab="dashboard"
+          navRect={{ top: 0, left: 0 }}
+          btnRect={{ top: 20, left: 8, width: 160, height: 32 }}
+        />
+      );
+      rendered.unmount();
+      await act(async () => {
+        resolveAfterUnmount();
+        await latePromise;
+      });
+    } finally {
+      if (originalFonts) {
+        Object.defineProperty(document, 'fonts', originalFonts);
+      } else {
+        delete (document as { fonts?: unknown }).fonts;
+      }
+    }
+  });
 });

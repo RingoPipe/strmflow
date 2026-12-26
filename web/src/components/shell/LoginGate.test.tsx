@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -172,6 +172,7 @@ describe('LoginGate', () => {
     expect(passInput).toBeDisabled();
 
     await user.click(submitBtn);
+    fireEvent.submit(submitBtn.closest('form')!);
     expect(calls).toHaveLength(1);
 
     rejectLogin(new Error('网络错误'));

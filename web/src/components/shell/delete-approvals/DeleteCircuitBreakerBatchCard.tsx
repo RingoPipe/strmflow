@@ -41,9 +41,7 @@ export function DeleteCircuitBreakerBatchCard({
                 熔断删除
               </span>
             )}
-            <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
-              {batch.task_name}
-            </span>
+            <span className="text-xs font-semibold text-ink-primary">{batch.task_name}</span>
             {isEmbyWebhook && (
               <span className="inline-flex items-center rounded border border-border-info bg-surface-info px-1.5 py-0.5 text-[10px] font-medium text-ink-info">
                 Emby Webhook

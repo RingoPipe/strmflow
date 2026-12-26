@@ -1058,4 +1058,71 @@ describe('DeleteApprovalsModal', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('renders media_migration batches inside the modal and submits selected migration keys', async () => {
+    resetActiveJobsStore();
+    const user = userEvent.setup();
+    const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
+
+    const calls = installFetchRouter({
+      'POST /api/approvals/mig-1/approve/start': () => ({
+        started: true,
+        job_id: 'job-mig-1',
+        message: '已启动后台媒体迁移',
+      }),
+    });
+
+    const migrationBatch = makeApproval({
+      id: 'mig-1',
+      kind: 'media_migration',
+      task_id: 'task-mig',
+      task_name: '归档规则: 完结归档',
+      reason: '命中 1 项可迁移媒体',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      media_migration_items: [
+        {
+          item_key: 'season:f1:1',
+          rule_id: 'r1',
+          rule_name: '完结归档',
+          src_task_id: 't1',
+          dst_task_id: 't2',
+          dst_subpath: '',
+          folder_id: 'f1',
+          title: '葬送的芙莉莲 · Season 1',
+          granularity: 'season',
+          season_number: 1,
+          season_folder_id: 'sf1',
+          season_folder_name: 'Season 1',
+          summary: 'Season 1 完结',
+          conflict_policy: 'skip_existing',
+          refresh_emby: true,
+          refresh_rclone: true,
+        },
+      ],
+    });
+
+    setAppDomainsStateForTest({ approvals: [migrationBatch] });
+    render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal open onClose={vi.fn()} />
+      </>
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('自动归档审批')).toBeInTheDocument();
+    expect(within(dialog).getByText('葬送的芙莉莲 · Season 1')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /放行迁移 \(1\)/ }));
+    await waitFor(() => {
+      expect(onTriggerJobPoll).toHaveBeenCalledTimes(1);
+    });
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: '/api/approvals/mig-1/approve/start',
+      body: { selected_keys: ['season:f1:1'] },
+    });
+  });
 });
