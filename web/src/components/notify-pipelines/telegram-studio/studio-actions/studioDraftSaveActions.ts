@@ -5,6 +5,7 @@ import {
   getBlankTemplate,
   inlineButtonsEqual,
 } from '../../telegramTemplateHelpers';
+import { hasUnsafeTelegramButtonUrl } from '../draft-helpers/buttonHelpers';
 import { sanitizeButtonsDraft } from '../studioDraftHelpers';
 import type { UseTelegramStudioActionsParams } from './types';
 
@@ -34,7 +35,7 @@ type StartBlankParams = Pick<
 
 type ValidationParams = Pick<
   UseTelegramStudioActionsParams,
-  'validation' | 'activeTab' | 'handleSelectTab'
+  'validation' | 'buttonsDraft' | 'activeTab' | 'handleSelectTab'
 >;
 
 type SaveDraftParams = Pick<
@@ -103,17 +104,26 @@ export function startBlankTemplate(params: StartBlankParams): void {
 }
 
 function rejectInvalidDraft(params: ValidationParams, switchTab: boolean): boolean {
-  const { validation, activeTab, handleSelectTab } = params;
-  if (!validation || validation.valid) return false;
-  const total = validation.standard_errors.length + validation.rich_errors.length;
-  notify('error', `当前模板存在 ${total} 处语法错误，请修正后再保存`);
-  if (switchTab) {
-    if (validation.rich_errors.length > 0 && activeTab !== 'rich') handleSelectTab('rich');
-    else if (validation.standard_errors.length > 0 && activeTab !== 'standard') {
-      handleSelectTab('standard');
+  const { validation, buttonsDraft, activeTab, handleSelectTab } = params;
+  if (validation && !validation.valid) {
+    const total = validation.standard_errors.length + validation.rich_errors.length;
+    notify('error', `当前模板存在 ${total} 处语法错误，请修正后再保存`);
+    if (switchTab) {
+      if (validation.rich_errors.length > 0 && activeTab !== 'rich') handleSelectTab('rich');
+      else if (validation.standard_errors.length > 0 && activeTab !== 'standard') {
+        handleSelectTab('standard');
+      }
     }
+    return true;
   }
-  return true;
+  if (hasUnsafeTelegramButtonUrl(buttonsDraft)) {
+    notify('error', '底部按钮存在不合法的链接协议，请修正后再保存');
+    if (switchTab && activeTab !== 'buttons') {
+      handleSelectTab('buttons');
+    }
+    return true;
+  }
+  return false;
 }
 
 function getCustomButtonsValue(

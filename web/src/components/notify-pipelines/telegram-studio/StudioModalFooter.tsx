@@ -5,6 +5,7 @@ import type { TelegramScenarioSpec } from '../telegramTemplateHelpers';
 export interface StudioModalFooterProps {
   scenarios: TelegramScenarioSpec[];
   testingScenario: string;
+  busy?: boolean;
   canSaveAsTemplate: boolean;
   showSaveAsBar: boolean;
   applyDisabled: boolean;
@@ -18,6 +19,7 @@ export interface StudioModalFooterProps {
 export function StudioModalFooter({
   scenarios,
   testingScenario,
+  busy = false,
   canSaveAsTemplate,
   showSaveAsBar,
   applyDisabled,
@@ -27,6 +29,8 @@ export function StudioModalFooter({
   onRequestClose,
   onSave,
 }: StudioModalFooterProps) {
+  const isBusy = busy || testingScenario !== '';
+
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -34,7 +38,7 @@ export function StudioModalFooter({
           <button
             key={sc.key}
             type="button"
-            disabled={testingScenario !== ''}
+            disabled={isBusy}
             aria-busy={testingScenario === sc.key}
             onClick={() => onSendTest(sc.key)}
             className={btnSecondaryCls}
@@ -48,8 +52,9 @@ export function StudioModalFooter({
         {canSaveAsTemplate && !showSaveAsBar && (
           <button
             type="button"
+            disabled={isBusy}
             onClick={onOpenSaveAsBar}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary disabled:opacity-50 transition-colors"
           >
             <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
             另存为模板
@@ -57,16 +62,27 @@ export function StudioModalFooter({
         )}
         <button
           type="button"
+          disabled={isBusy}
           onClick={onResetCurrent}
-          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-subtle hover:text-ink-primary transition-colors"
+          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 transition-colors"
         >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           恢复预设
         </button>
-        <button type="button" onClick={onRequestClose} className={btnSecondaryCls}>
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={onRequestClose}
+          className={btnSecondaryCls}
+        >
           取消
         </button>
-        <button type="button" disabled={applyDisabled} onClick={onSave} className={btnPrimaryCls}>
+        <button
+          type="button"
+          disabled={applyDisabled || isBusy}
+          onClick={onSave}
+          className={btnPrimaryCls}
+        >
           应用模板
         </button>
       </div>

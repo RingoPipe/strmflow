@@ -19,7 +19,11 @@ export function TemplateDiagnosticsBar({
   }
 
   return (
-    <div className="shrink-0 border-t border-border-subtle bg-surface-subtle/50 px-4 py-2 text-xs">
+    <div
+      role="region"
+      aria-label="模板诊断信息"
+      className="shrink-0 border-t border-border-subtle bg-surface-subtle/50 px-4 py-2 text-xs"
+    >
       {validationError ? (
         <div className="flex items-center gap-1.5 text-ink-warning">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

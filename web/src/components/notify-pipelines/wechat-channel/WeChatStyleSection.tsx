@@ -14,10 +14,11 @@ import { WeChatMessagePreview } from './WeChatMessagePreview';
 
 export interface WeChatStyleSectionProps {
   value: WeChatConfig;
+  fieldErrors?: Partial<Record<'default_pic_url' | 'default_link_url', string>>;
   onPatch: (patch: Partial<WeChatConfig>) => void;
 }
 
-export function WeChatStyleSection({ value, onPatch }: WeChatStyleSectionProps) {
+export function WeChatStyleSection({ value, fieldErrors = {}, onPatch }: WeChatStyleSectionProps) {
   const [previewTab, setPreviewTab] = useState<WeChatPreviewTab>('emby');
   const msgType = normalizeWeChatMsgType(value.msg_type);
   const activeTypeMeta = getWeChatMsgTypeMeta(msgType);
@@ -48,7 +49,11 @@ export function WeChatStyleSection({ value, onPatch }: WeChatStyleSectionProps) 
                 ))}
               </FieldSelect>
             </FormRow>
-            <FormRow label="默认卡片封面" tip="可选公网图片 URL，用于图文卡片无封面时的默认横幅">
+            <FormRow
+              label="默认卡片封面"
+              tip="可选公网图片 URL，用于图文卡片无封面时的默认横幅"
+              error={fieldErrors.default_pic_url}
+            >
               <FieldInput
                 value={value.default_pic_url ?? ''}
                 onChange={(e) => onPatch({ default_pic_url: e.target.value })}
@@ -59,6 +64,7 @@ export function WeChatStyleSection({ value, onPatch }: WeChatStyleSectionProps) 
             <FormRow
               label="默认跳转链接"
               tip="可选，点击图文卡片时打开的默认地址（Emby 事件优先使用播放链接）"
+              error={fieldErrors.default_link_url}
             >
               <FieldInput
                 value={value.default_link_url ?? ''}

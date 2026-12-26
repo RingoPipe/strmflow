@@ -192,4 +192,111 @@ describe('useNotifyPipelinesState', () => {
       expect.objectContaining({ text: '延迟返回的测试结果' })
     );
   });
+
+  it('handles malformed testMessageNotify responses and suppresses stale toasts after discardChannelChanges', async () => {
+    const config = makeConfig();
+    config.telegram = { ...config.telegram, enabled: true, chat_id: '-100123' };
+
+    let resolveFirst!: (val: { message: string }) => void;
+    vi.spyOn(integrationsApi, 'testMessageNotify')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce(null as unknown as { message: string });
+
+    const { result } = renderHook(() => useNotifyPipelinesState(config), { wrapper });
+
+    let stalePromise!: Promise<void>;
+    act(() => {
+      stalePromise = result.current.testChannel('telegram');
+    });
+    expect(result.current.testing).toBe('telegram');
+
+    // Discarding changes invalidates the in-flight test sequence
+    act(() => {
+      result.current.discardChannelChanges();
+    });
+    expect(result.current.testing).toBe('');
+
+    const toastsBeforeStale = getToasts().length;
+    await act(async () => {
+      resolveFirst({ message: '应被忽略的旧测试结果' });
+      await stalePromise;
+    });
+    expect(getToasts().slice(toastsBeforeStale)).not.toContainEqual(
+      expect.objectContaining({ text: '应被忽略的旧测试结果' })
+    );
+
+    // Malformed null response falls back to safe default message instead of throwing
+    await act(async () => {
+      await result.current.testChannel('telegram');
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '测试消息已发送' })
+    );
+  });
+
+  it('rejects invalid URLs and headers on saveAll and sanitizes redacted secrets on submit', async () => {
+    const config = makeConfig();
+    config.telegram = {
+      ...config.telegram,
+      enabled: true,
+      chat_id: '-100123',
+      bot_token: '[REDACTED]',
+      tmdb_api_key: 'stale-temp-key',
+      clear_tmdb_api_key: true,
+      api_base_url: 'javascript:alert(1)',
+    };
+    config.custom_notify = {
+      ...config.custom_notify,
+      enabled: true,
+      url: 'https://hooks.example.com/notify',
+      headers: { Authorization: '[REDACTED]', 'Bad Header': 'val' },
+      body_template: '{"msg":"bad\u0000value"}',
+    };
+
+    vi.spyOn(authApi, 'getOverview').mockResolvedValue(makeOverview());
+    const saveSpy = vi.spyOn(authApi, 'saveConfig').mockImplementation(async (next) => next);
+
+    const { result } = renderHook(() => useNotifyPipelinesState(config), { wrapper });
+
+    await act(async () => {
+      await result.current.saveAll();
+    });
+
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(result.current.channelErrors['telegram.api_base_url']).toContain('http://');
+    expect(result.current.channelErrors['custom.headers']).toContain('非法字符');
+    expect(result.current.channelErrors['custom.body_template']).toContain('空字节');
+
+    // Fix invalid fields with compact nested Feishu JSON and verify redacted secrets are normalized
+    act(() => {
+      result.current.updateTelegram({
+        ...result.current.channelDraft.telegram,
+        api_base_url: 'https://api.telegram.org',
+      });
+      result.current.updateCustomNotify({
+        ...result.current.channelDraft.custom_notify,
+        headers: { Authorization: '[REDACTED]' },
+        body_template: '{"msg_type":"text","content":{"text":"{{title}}\\n{{content}}"}}',
+      });
+    });
+
+    expect(result.current.channelErrors['telegram.api_base_url']).toBeUndefined();
+    expect(result.current.channelErrors['custom.headers']).toBeUndefined();
+    expect(result.current.channelErrors['custom.body_template']).toBeUndefined();
+
+    await act(async () => {
+      await result.current.saveAll();
+    });
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    const saved = saveSpy.mock.calls[0][0];
+    expect(saved.telegram.bot_token).toBe('');
+    expect(saved.telegram.tmdb_api_key).toBe('');
+    expect(saved.custom_notify.headers.Authorization).toBe('');
+  });
 });

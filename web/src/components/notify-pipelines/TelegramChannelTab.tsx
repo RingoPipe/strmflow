@@ -26,7 +26,7 @@ export function TelegramChannelTab({
   onChange,
 }: {
   value: TelegramConfig;
-  fieldErrors?: Partial<Record<'chat_id', string>>;
+  fieldErrors?: Partial<Record<'chat_id' | 'api_base_url', string>>;
   onChange: (next: TelegramConfig) => void;
 }) {
   const actions = useTelegramTemplateActions({ value, onChange });
@@ -121,6 +121,7 @@ export function TelegramChannelTab({
 
       <TelegramAdvancedRoutingSection
         apiBaseUrl={value.api_base_url ?? ''}
+        apiBaseUrlError={fieldErrors?.api_base_url}
         messageThreadId={value.message_thread_id}
         embyAggregateWindowSecs={value.emby_aggregate_window_secs ?? 5}
         tmdbApiKey={value.tmdb_api_key ?? ''}

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { authApi } from '../api/auth';
 import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
@@ -506,5 +507,68 @@ describe('NotifyPipelinesPanel', () => {
       vi.resetModules();
       consoleErrorSpy.mockRestore();
     }
+  });
+
+  it('enforces URL/template validation with ARIA error associations, preserves redacted secrets on save, and passes axe', async () => {
+    const user = userEvent.setup();
+    const { container, onSaveConfig } = renderNotifyPanel({
+      config: makeConfig({
+        telegram: {
+          ...makeConfig().telegram,
+          enabled: true,
+          chat_id: '-100123456',
+          bot_token: '[REDACTED]',
+        },
+        custom_notify: {
+          ...makeConfig().custom_notify,
+          enabled: true,
+          method: 'POST',
+          url: 'https://hooks.example.com/notify',
+          headers: { Authorization: '[REDACTED]' },
+          body_template: '{"text":"{{content}}"}',
+        },
+      }),
+    });
+
+    await screen.findByRole('textbox', { name: /Chat ID/ }, { timeout: 5000 });
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+
+    // Switch to Custom Notify tab and enter an unsafe URL scheme + NUL byte in body template
+    await user.click(screen.getByRole('tab', { name: '自定义推送' }));
+    const urlInput = screen.getByLabelText(/请求 URL/);
+    await user.clear(urlInput);
+    await user.type(urlInput, 'javascript:alert(1)');
+
+    const bodyInput = screen.getByLabelText('Body 模板');
+    fireEvent.change(bodyInput, { target: { value: '{"msg":"bad\u0000value"}' } });
+
+    await user.click(screen.getAllByRole('button', { name: /保存配置/ })[0]);
+    expect(onSaveConfig).not.toHaveBeenCalled();
+    expect(urlInput).toHaveAttribute('aria-invalid', 'true');
+    expect(urlInput).toHaveAttribute('aria-describedby');
+    expect(bodyInput).toHaveAttribute('aria-invalid', 'true');
+    expect(bodyInput).toHaveAttribute('aria-describedby');
+
+    // Fix URL and use compact nested DingTalk JSON; saving normalizes redacted secrets to empty string
+    await user.clear(urlInput);
+    await user.type(urlInput, 'https://hooks.example.com/v2');
+    fireEvent.change(bodyInput, {
+      target: { value: '{"msgtype":"text","text":{"content":"{{title}}\\n{{content}}"}}' },
+    });
+
+    expect(urlInput).not.toHaveAttribute('aria-invalid', 'true');
+    expect(bodyInput).not.toHaveAttribute('aria-invalid', 'true');
+
+    await user.click(screen.getAllByRole('button', { name: /保存配置/ })[0]);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    const saved = onSaveConfig.mock.calls[0][0];
+    expect(saved.telegram.bot_token).toBe('');
+    expect(saved.custom_notify.headers.Authorization).toBe('');
+    expect(saved.custom_notify.url).toBe('https://hooks.example.com/v2');
   });
 });

@@ -59,7 +59,11 @@ export function OutboundWebhookModal({
         fieldErrors={fieldErrors}
         onUpdateItem={updateItem}
       />
-      <WebhookPayloadAndRulesSection item={editing.item} onUpdateItem={updateItem} />
+      <WebhookPayloadAndRulesSection
+        item={editing.item}
+        fieldErrors={fieldErrors}
+        onUpdateItem={updateItem}
+      />
       <WebhookSimulateTestSection item={editing.item} onTestingChange={setTesting} />
     </Modal>
   );

@@ -1,5 +1,6 @@
 import type { TelegramInlineButtonTemplate } from '../../../../types/config';
 import type { TelegramTemplateEventKey } from '../../telegramTemplateHelpers';
+import { isSafeTelegramButtonUrl } from '../../validationHelpers';
 
 export function sanitizeButtonsDraft(
   rows: TelegramInlineButtonTemplate[][]
@@ -15,6 +16,15 @@ export function sanitizeButtonsDraft(
         .filter((btn) => btn.text.length > 0 && btn.url.length > 0)
     )
     .filter((row) => row.length > 0);
+}
+
+export function hasUnsafeTelegramButtonUrl(rows: TelegramInlineButtonTemplate[][]): boolean {
+  return rows.some((row) =>
+    row.some((btn) => {
+      const url = btn.url.trim();
+      return url.length > 0 && !isSafeTelegramButtonUrl(url);
+    })
+  );
 }
 
 export function serializeButtons(rows: TelegramInlineButtonTemplate[][]): string {

@@ -50,15 +50,50 @@ describe('notify-pipelines-state channelHelpers', () => {
     expect(merged.outbound_webhooks).toBe(baseConfig.outbound_webhooks);
   });
 
-  it('validates outbound webhook required name and url fields', () => {
+  it('validates outbound webhook required name and url fields and allows empty or compact nested custom_body_template', () => {
     expect(validateOutboundWebhookFields(makeWebhook({ name: '  ', url: '' }))).toEqual({
       name: '请填写名称',
       url: '请填写接收 URL',
+      headers: undefined,
+      custom_body_template: undefined,
     });
     expect(validateOutboundWebhookFields(makeWebhook())).toEqual({
       name: undefined,
       url: undefined,
+      headers: undefined,
+      custom_body_template: undefined,
     });
+    expect(
+      validateOutboundWebhookFields(
+        makeWebhook({ format: 'custom_template', custom_body_template: '   ' })
+      )
+    ).toEqual({
+      name: undefined,
+      url: undefined,
+      headers: undefined,
+      custom_body_template: undefined,
+    });
+    expect(
+      validateOutboundWebhookFields(
+        makeWebhook({
+          format: 'custom_template',
+          custom_body_template: '{"event":{"action":"{{ACTION}}"}}',
+        })
+      )
+    ).toEqual({
+      name: undefined,
+      url: undefined,
+      headers: undefined,
+      custom_body_template: undefined,
+    });
+    expect(
+      validateOutboundWebhookFields(
+        makeWebhook({
+          format: 'custom_template',
+          custom_body_template: 'bad\u0000template',
+        })
+      ).custom_body_template
+    ).toContain('空字节');
   });
 
   it('builds delete confirmation dialog options with and without webhook name', () => {

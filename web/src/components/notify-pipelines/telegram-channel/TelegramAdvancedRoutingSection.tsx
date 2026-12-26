@@ -1,4 +1,4 @@
-import { memo, useId, useState } from 'react';
+import { memo, useEffect, useId, useState } from 'react';
 import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
 import { DisclosureButton } from '../../ui/DisclosureButton';
 import { Panel } from '../../ui/Layout';
@@ -10,6 +10,7 @@ import { TelegramCategoryRoutesEditor } from './advanced-routing/TelegramCategor
 
 export interface TelegramAdvancedRoutingSectionProps {
   apiBaseUrl: string;
+  apiBaseUrlError?: string;
   messageThreadId: number | null | undefined;
   embyAggregateWindowSecs: number;
   tmdbApiKey: string;
@@ -27,6 +28,7 @@ export interface TelegramAdvancedRoutingSectionProps {
 
 export const TelegramAdvancedRoutingSection = memo(function TelegramAdvancedRoutingSection({
   apiBaseUrl,
+  apiBaseUrlError,
   messageThreadId,
   embyAggregateWindowSecs,
   tmdbApiKey,
@@ -39,15 +41,23 @@ export const TelegramAdvancedRoutingSection = memo(function TelegramAdvancedRout
   onUpdateRoute,
 }: TelegramAdvancedRoutingSectionProps) {
   const advancedPanelId = useId();
-  const [showAdvanced, setShowAdvanced] = useState(() =>
-    hasConfiguredAdvancedRouting({
-      apiBaseUrl,
-      messageThreadId,
-      disableNotification,
-      protectContent,
-      categoryRoutes,
-    })
+  const [showAdvanced, setShowAdvanced] = useState(
+    () =>
+      Boolean(apiBaseUrlError) ||
+      hasConfiguredAdvancedRouting({
+        apiBaseUrl,
+        messageThreadId,
+        disableNotification,
+        protectContent,
+        categoryRoutes,
+      })
   );
+
+  useEffect(() => {
+    if (apiBaseUrlError) {
+      setShowAdvanced(true);
+    }
+  }, [apiBaseUrlError]);
 
   return (
     <Panel decorative>
@@ -70,6 +80,7 @@ export const TelegramAdvancedRoutingSection = memo(function TelegramAdvancedRout
         <div className="mt-4 pt-4 border-t border-border-subtle max-w-2xl space-y-1">
           <TelegramAdvancedDeliveryFields
             apiBaseUrl={apiBaseUrl}
+            apiBaseUrlError={apiBaseUrlError}
             messageThreadId={messageThreadId}
             embyAggregateWindowSecs={embyAggregateWindowSecs}
             tmdbApiKey={tmdbApiKey}

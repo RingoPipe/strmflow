@@ -6,6 +6,7 @@ import { clampEmbyAggregateWindowSecs, parseOptionalThreadId } from './advancedR
 
 export interface TelegramAdvancedDeliveryFieldsProps {
   apiBaseUrl: string;
+  apiBaseUrlError?: string;
   messageThreadId: number | null | undefined;
   embyAggregateWindowSecs: number;
   tmdbApiKey: string;
@@ -18,6 +19,7 @@ export interface TelegramAdvancedDeliveryFieldsProps {
 
 export function TelegramAdvancedDeliveryFields({
   apiBaseUrl,
+  apiBaseUrlError,
   messageThreadId,
   embyAggregateWindowSecs,
   tmdbApiKey,
@@ -32,6 +34,7 @@ export function TelegramAdvancedDeliveryFields({
       <FormRow
         label="API 代理地址"
         tip="留空默认 https://api.telegram.org；切换域名时须重新填写 Bot Token"
+        error={apiBaseUrlError}
       >
         <FieldInput
           value={apiBaseUrl}

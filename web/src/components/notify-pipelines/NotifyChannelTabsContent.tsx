@@ -64,7 +64,10 @@ export function NotifyChannelTabsContent({
           render={(TelegramChannelTab) => (
             <TelegramChannelTab
               value={channelDraft.telegram}
-              fieldErrors={{ chat_id: channelErrors['telegram.chat_id'] }}
+              fieldErrors={{
+                chat_id: channelErrors['telegram.chat_id'],
+                api_base_url: channelErrors['telegram.api_base_url'],
+              }}
               onChange={onChangeTelegram}
             />
           )}
@@ -77,6 +80,9 @@ export function NotifyChannelTabsContent({
           fieldErrors={{
             corpid: channelErrors['wechat.corpid'],
             agentid: channelErrors['wechat.agentid'],
+            proxy_url: channelErrors['wechat.proxy_url'],
+            default_pic_url: channelErrors['wechat.default_pic_url'],
+            default_link_url: channelErrors['wechat.default_link_url'],
           }}
           onChange={onChangeWeChat}
         />
@@ -85,7 +91,11 @@ export function NotifyChannelTabsContent({
       {tab === 'custom' && (
         <CustomNotifyTab
           value={channelDraft.custom_notify}
-          fieldErrors={{ url: channelErrors['custom.url'] }}
+          fieldErrors={{
+            url: channelErrors['custom.url'],
+            headers: channelErrors['custom.headers'],
+            body_template: channelErrors['custom.body_template'],
+          }}
           onChange={onChangeCustomNotify}
         />
       )}

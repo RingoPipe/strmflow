@@ -7,17 +7,19 @@ import type { UpdateOutboundWebhook } from './types';
 
 interface WebhookPayloadAndRulesSectionProps {
   item: OutboundWebhookConfig;
+  fieldErrors?: Record<string, string>;
   onUpdateItem: UpdateOutboundWebhook;
 }
 
 export function WebhookPayloadAndRulesSection({
   item,
+  fieldErrors = {},
   onUpdateItem,
 }: WebhookPayloadAndRulesSectionProps) {
   return (
     <>
       {item.format === 'custom_template' && (
-        <FormRow label="Body 模板">
+        <FormRow label="Body 模板" error={fieldErrors.custom_body_template}>
           <div className="space-y-1.5">
             <div role="group" aria-label="插入模板变量" className="flex flex-wrap gap-1">
               {WEBHOOK_TEMPLATE_VARS.map((v) => (
@@ -49,6 +51,7 @@ export function WebhookPayloadAndRulesSection({
         label="自定义请求头"
         tip="敏感请求头不回显，留空保留原值"
         extra="如 Authorization、Token、Key 等不会回显，留空保存将保留原值。"
+        error={fieldErrors.headers}
         group
       >
         <HeadersEditor

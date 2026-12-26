@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { integrationsApi } from '../../../../api/integrations';
 import { notify } from '../../../../stores/toastStore';
+import { extractApiMessage, normalizeSecretForSubmit } from '../../validationHelpers';
 import { buildTestTelegramConfig } from '../studioDraftHelpers';
 import type { UseTelegramStudioActionsParams } from './types';
 
@@ -74,6 +75,10 @@ export function useTelegramStudioRemoteActions(params: RemoteActionParams) {
         standard_template: stdDraft,
       });
       if (!mountedRef.current || sessionSeqRef.current !== seq) return;
+      if (!res || typeof res !== 'object' || typeof res.rich_html !== 'string') {
+        notify('error', '转译接口返回格式异常');
+        return;
+      }
       setRichDraft(res.rich_html);
       setActiveTab('rich');
       setLastCodeTab('rich');
@@ -97,13 +102,21 @@ export function useTelegramStudioRemoteActions(params: RemoteActionParams) {
     testingRef.current = true;
     setTestingScenario(scenario);
     try {
+      const sanitizedTelegram = {
+        ...telegramConfig,
+        bot_token: normalizeSecretForSubmit(telegramConfig.bot_token),
+        tmdb_api_key: normalizeSecretForSubmit(
+          telegramConfig.tmdb_api_key,
+          telegramConfig.clear_tmdb_api_key
+        ),
+      };
       const res = await integrationsApi.testTelegramTemplate({
         event,
         scenario,
         mode: previewCodeTab === 'rich' ? 'rich' : 'standard',
         telegram: buildTestTelegramConfig({
           event,
-          telegramConfig,
+          telegramConfig: sanitizedTelegram,
           stdDraft,
           richDraft,
           buttonsDraft,
@@ -114,7 +127,7 @@ export function useTelegramStudioRemoteActions(params: RemoteActionParams) {
         }),
       });
       if (!mountedRef.current || sessionSeqRef.current !== seq) return;
-      notify('success', res.message);
+      notify('success', extractApiMessage(res, '测试消息已发送'));
     } catch (e) {
       if (!mountedRef.current || sessionSeqRef.current !== seq) return;
       notify('error', e instanceof Error ? e.message : '发送测试消息失败');
