@@ -1,6 +1,6 @@
 use super::{
     default_log_dir_canonical, has_parent_dir_component, is_access_denied_error,
-    is_ancestor_of_data_dir_path, is_direct_symlink, is_in_data_dir_lexical, is_in_data_dir_path,
+    is_ancestor_of_data_dir_path, is_in_data_dir_lexical, is_in_data_dir_path,
     is_protected_canonical_path, is_protected_system_path, is_protected_system_path_lexical,
     lexical_normalize, overlaps_data_dir_path, path_to_display_slash, strip_trailing_separators,
     validate_single_name, ACCESS_DENIED_PREFIX,
@@ -176,6 +176,7 @@ fn test_strip_trailing_separators_and_lexical_normalize_edge_cases() {
 #[cfg(unix)]
 #[test]
 fn test_strip_trailing_separators_non_utf8_and_is_direct_symlink() {
+    use super::is_direct_symlink;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
