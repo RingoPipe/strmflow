@@ -1151,4 +1151,949 @@ mod tests {
         ol_srv.abort();
         tp_srv.abort();
     }
+
+    async fn spawn_mock_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{}", addr), handle)
+    }
+
+    fn sample_cloud_node(
+        id: &str,
+        parent_id: &str,
+        name: &str,
+        is_dir: bool,
+        modified: i64,
+    ) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "ol-test-drive".to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            mime_type: if is_dir {
+                FOLDER_MIME.to_string()
+            } else {
+                "video/x-matroska".to_string()
+            },
+            is_dir,
+            size: if is_dir { 0 } else { 1024 },
+            md5_checksum: String::new(),
+            modified_time: modified,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn test_openlist_url_path_time_header_and_error_helpers() {
+        assert_eq!(
+            join_openlist_url("  http://localhost:5244/// ", "/api/fs/list"),
+            "http://localhost:5244/api/fs/list"
+        );
+        assert_eq!(
+            join_openlist_url("http://localhost:5244", "api/fs/get"),
+            "http://localhost:5244/api/fs/get"
+        );
+
+        assert_eq!(join_remote_child_path("/", "Movies"), "/Movies");
+        assert_eq!(join_remote_child_path("///", " /Movies/ "), "/Movies");
+        assert_eq!(
+            join_remote_child_path("/Media/", "Dune.mkv"),
+            "/Media/Dune.mkv"
+        );
+        assert_eq!(join_remote_child_path("Media", "Sub"), "/Media/Sub");
+
+        assert_eq!(
+            parse_rfc3339_epoch(Some("2026-01-01T00:00:00Z")),
+            1_767_225_600
+        );
+        assert_eq!(
+            parse_rfc3339_epoch(Some(" 2026-01-01T08:00:00+08:00 ")),
+            1_767_225_600
+        );
+        assert_eq!(parse_rfc3339_epoch(None), 0);
+        assert_eq!(parse_rfc3339_epoch(Some("")), 0);
+        assert_eq!(parse_rfc3339_epoch(Some("not-a-timestamp")), 0);
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(parse_retry_after_header(&headers), None);
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"),
+        );
+        assert_eq!(parse_retry_after_header(&headers), None);
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static(" 7 "),
+        );
+        assert_eq!(
+            parse_retry_after_header(&headers),
+            Some(Duration::from_secs(7))
+        );
+
+        assert!(is_openlist_rate_limit(429, ""));
+        assert!(is_openlist_rate_limit(500, "Too Many Requests"));
+        assert!(is_openlist_rate_limit(500, "Rate Limit exceeded"));
+        assert!(is_openlist_rate_limit(500, "ratelimit hit"));
+        assert!(is_openlist_rate_limit(500, "QPS quota reached"));
+        assert!(is_openlist_rate_limit(500, "请求过于频繁"));
+        assert!(is_openlist_rate_limit(500, "上游触发限流"));
+        assert!(!is_openlist_rate_limit(500, "object not found"));
+
+        assert!(is_openlist_auth_error(401, ""));
+        assert!(is_openlist_auth_error(403, ""));
+        assert!(is_openlist_auth_error(500, "Unauthorized access"));
+        assert!(is_openlist_auth_error(500, "token is expired"));
+        assert!(is_openlist_auth_error(500, "Invalid Token"));
+        assert!(is_openlist_auth_error(500, "Forbidden directory"));
+        assert!(!is_openlist_auth_error(500, "internal server error"));
+
+        let entry_md5 = OpenListFsEntry {
+            name: "a.mkv".to_string(),
+            size: 10,
+            is_dir: false,
+            modified: None,
+            hash_info: Some(json!({"md5": "  abc123  ", "sha1": "def456"})),
+        };
+        assert_eq!(entry_md5.md5_checksum(), "abc123");
+
+        let entry_sha1 = OpenListFsEntry {
+            name: "b.mkv".to_string(),
+            size: 10,
+            is_dir: false,
+            modified: None,
+            hash_info: Some(json!({"sha1": "  deadbeef  "})),
+        };
+        assert_eq!(entry_sha1.md5_checksum(), "deadbeef");
+
+        let entry_none = OpenListFsEntry {
+            name: "c.mkv".to_string(),
+            size: 10,
+            is_dir: false,
+            modified: None,
+            hash_info: Some(json!({"md5": 12345})),
+        };
+        assert_eq!(entry_none.md5_checksum(), "");
+    }
+
+    #[test]
+    fn test_openlist_cached_tree_pruning_and_descendant_collection() {
+        let mut trashed_file = sample_cloud_node("trashed-1", "dir-a", "old.mkv", false, 100);
+        trashed_file.trashed = true;
+
+        let nodes = vec![
+            sample_cloud_node("dir-a", "ol-test-drive", "A", true, 500),
+            sample_cloud_node("dir-empty", "ol-test-drive", "Empty", true, 500),
+            sample_cloud_node("dir-b", "dir-a", "B", true, 600),
+            sample_cloud_node("file-1", "dir-b", "movie.mkv", false, 600),
+            trashed_file,
+        ];
+        let tree = OpenListCachedTree::from_nodes(nodes);
+
+        assert!(!tree.can_prune_dir("dir-a", 0));
+        assert!(!tree.can_prune_dir("dir-a", -1));
+        assert!(!tree.can_prune_dir("dir-a", 501));
+        assert!(!tree.can_prune_dir("missing", 500));
+        assert!(!tree.can_prune_dir("file-1", 600));
+        assert!(!tree.can_prune_dir("dir-empty", 500));
+        assert!(tree.can_prune_dir("dir-a", 500));
+
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        seen.insert("dir-a".to_string());
+        tree.collect_descendants("dir-a", &mut out, &mut seen);
+        let collected_ids: Vec<&str> = out.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(collected_ids, vec!["dir-b", "file-1"]);
+
+        // Cyclic parent references must terminate cleanly without duplicating nodes.
+        let cyclic = OpenListCachedTree::from_nodes(vec![
+            sample_cloud_node("cyc-1", "cyc-2", "C1", true, 100),
+            sample_cloud_node("cyc-2", "cyc-1", "C2", true, 100),
+        ]);
+        let mut cyc_out = Vec::new();
+        let mut cyc_seen = HashSet::new();
+        cyc_seen.insert("cyc-1".to_string());
+        cyclic.collect_descendants("cyc-1", &mut cyc_out, &mut cyc_seen);
+        assert_eq!(cyc_out.len(), 1);
+        assert_eq!(cyc_out[0].id, "cyc-2");
+    }
+
+    #[test]
+    fn test_openlist_provider_type_and_capabilities() {
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+        assert_eq!(provider.provider_type(), CloudProviderType::OpenList);
+        let caps = provider.capabilities();
+        assert!(!caps.supports_incremental_cursor);
+        assert!(!caps.supports_push_watch);
+        assert!(!caps.supports_cloud_dedupe);
+        assert!(caps.supports_direct_meta_download);
+    }
+
+    #[tokio::test]
+    async fn test_openlist_test_connection_error_and_fallback_paths() {
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+
+        let empty_err = provider
+            .test_connection_config(&OpenListSourceConfig::default())
+            .await
+            .unwrap_err();
+        assert!(empty_err.to_string().contains("服务地址"));
+
+        let mut bad_json_drive = sample_openlist_drive("http://127.0.0.1:1", "/");
+        bad_json_drive.provider_config_json = "{not-valid-json".to_string();
+        assert!(provider.test_connection(&bad_json_drive).await.is_err());
+
+        // Settings returns HTTP 502.
+        let (host_502, srv_502) = spawn_mock_server(Router::new().route(
+            "/api/public/settings",
+            get(|| async { (axum::http::StatusCode::BAD_GATEWAY, "bad gateway") }),
+        ))
+        .await;
+        let cfg_502 = OpenListSourceConfig {
+            host: host_502,
+            ..Default::default()
+        };
+        let err = provider.test_connection_config(&cfg_502).await.unwrap_err();
+        assert!(err.to_string().contains("HTTP 502"));
+        srv_502.abort();
+
+        // Settings returns non-200 code echoing secret token; error must redact it.
+        let (host_code, srv_code) = spawn_mock_server(Router::new().route(
+            "/api/public/settings",
+            get(|| async {
+                Json(json!({
+                    "code": 500,
+                    "message": "leak secret-openlist-token here"
+                }))
+            }),
+        ))
+        .await;
+        let cfg_code = OpenListSourceConfig {
+            host: host_code,
+            token: "secret-openlist-token".to_string(),
+            ..Default::default()
+        };
+        let err = provider
+            .test_connection_config(&cfg_code)
+            .await
+            .unwrap_err();
+        let err_msg = err.to_string();
+        assert!(err_msg.contains("code 500"));
+        assert!(!err_msg.contains("secret-openlist-token"));
+        srv_code.abort();
+
+        // Settings omits version (falls back to "unknown"); list returns HTTP 401.
+        let (host_401, srv_401) = spawn_mock_server(
+            Router::new()
+                .route(
+                    "/api/public/settings",
+                    get(|| async { Json(json!({ "code": 200, "data": {} })) }),
+                )
+                .route(
+                    "/api/fs/list",
+                    post(|| async { (axum::http::StatusCode::UNAUTHORIZED, "denied") }),
+                ),
+        )
+        .await;
+        let cfg_401 = OpenListSourceConfig {
+            host: host_401,
+            ..Default::default()
+        };
+        let err = provider.test_connection_config(&cfg_401).await.unwrap_err();
+        assert!(err.to_string().contains("HTTP 401"));
+        srv_401.abort();
+
+        // List returns envelope auth error and non-auth error, plus fallback sample_entries when total == 0.
+        let mode = Arc::new(AtomicUsize::new(0));
+        let mode_srv = Arc::clone(&mode);
+        let (host_list, srv_list) = spawn_mock_server(
+            Router::new()
+                .route(
+                    "/api/public/settings",
+                    get(|| async { Json(json!({ "code": 200, "data": {} })) }),
+                )
+                .route(
+                    "/api/fs/list",
+                    post(move || {
+                        let m = mode_srv.load(Ordering::SeqCst);
+                        async move {
+                            match m {
+                                0 => Json(json!({
+                                    "code": 500,
+                                    "message": "token is expired: secret-openlist-token"
+                                })),
+                                1 => Json(json!({
+                                    "code": 500,
+                                    "message": "storage error for secret-dir-password"
+                                })),
+                                _ => Json(json!({
+                                    "code": 200,
+                                    "message": "success",
+                                    "data": {
+                                        "total": 0,
+                                        "content": [
+                                            {"name": "a.mkv", "size": 1, "is_dir": false},
+                                            {"name": "b.mkv", "size": 2, "is_dir": false}
+                                        ]
+                                    }
+                                })),
+                            }
+                        }
+                    }),
+                ),
+        )
+        .await;
+        let cfg_list = OpenListSourceConfig {
+            host: host_list,
+            token: "secret-openlist-token".to_string(),
+            password: "secret-dir-password".to_string(),
+            ..Default::default()
+        };
+
+        mode.store(0, Ordering::SeqCst);
+        let err = provider
+            .test_connection_config(&cfg_list)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("认证失败"));
+        assert!(!err.to_string().contains("secret-openlist-token"));
+
+        mode.store(1, Ordering::SeqCst);
+        let err = provider
+            .test_connection_config(&cfg_list)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("访问失败"));
+        assert!(!err.to_string().contains("secret-dir-password"));
+
+        mode.store(2, Ordering::SeqCst);
+        let res = provider.test_connection_config(&cfg_list).await.unwrap();
+        assert_eq!(res.version, "unknown");
+        assert_eq!(res.sample_entries, 2);
+        srv_list.abort();
+    }
+
+    #[tokio::test]
+    async fn test_openlist_pull_tree_pagination_filtering_depth_and_callbacks() {
+        let app = Router::new().route(
+            "/api/fs/list",
+            post(|Json(body): Json<serde_json::Value>| async move {
+                let path = body.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+                let page = body.get("page").and_then(|v| v.as_u64()).unwrap_or(1);
+                match (path, page) {
+                    ("/root", 1) => Json(json!({
+                        "code": 200,
+                        "message": "success",
+                        "data": {
+                            "total": 4,
+                            "content": [
+                                {"name": "Level1", "size": 999, "is_dir": true, "modified": "2026-01-01T00:00:00Z", "hash_info": {"md5": "ignored"}},
+                                {"name": "movie.mkv", "size": -42, "is_dir": false, "modified": "2026-01-02T00:00:00Z", "hash_info": {"md5": "abc123"}}
+                            ]
+                        }
+                    })),
+                    ("/root", 2) => Json(json!({
+                        "code": 200,
+                        "message": "success",
+                        "data": {
+                            "total": 4,
+                            "content": [
+                                {"name": "movie.mkv", "size": 100, "is_dir": false},
+                                {"name": "../escape", "size": 10, "is_dir": false},
+                                {"name": "bad\\slash", "size": 10, "is_dir": false},
+                                {"name": "ctrl\nchar", "size": 10, "is_dir": false},
+                                {"name": "..", "size": 10, "is_dir": false},
+                                {"name": ".", "size": 10, "is_dir": false},
+                                {"name": "   ", "size": 10, "is_dir": false},
+                                {"name": "extra.nfo", "size": 55, "is_dir": false, "hash_info": {"sha1": "sha1hash"}}
+                            ]
+                        }
+                    })),
+                    ("/root/Level1", 1) => Json(json!({
+                        "code": 200,
+                        "message": "success",
+                        "data": {
+                            "total": 1,
+                            "content": [
+                                {"name": "Level2", "size": 0, "is_dir": true, "modified": "2026-01-01T00:00:00Z"}
+                            ]
+                        }
+                    })),
+                    _ => Json(json!({
+                        "code": 500,
+                        "message": "unexpected traversal beyond max_depth",
+                        "data": null
+                    })),
+                }
+            }),
+        );
+
+        let (host, srv) = spawn_mock_server(app).await;
+        let mut cfg: OpenListSourceConfig =
+            serde_json::from_str(&sample_openlist_drive(&host, "/root").provider_config_json)
+                .unwrap();
+        cfg.max_depth = 2;
+        cfg.per_page = 2;
+        let mut drive = sample_openlist_drive(&host, "/root");
+        drive.provider_config_json = serde_json::to_string(&cfg).unwrap();
+
+        let progress_calls = Arc::new(AtomicUsize::new(0));
+        let progress_cb_calls = Arc::clone(&progress_calls);
+
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+        let result = provider
+            .pull_tree(TreePullRequest {
+                drive: &drive,
+                control: None,
+                on_progress: Some(Arc::new(move |_pages, _nodes, _workers, _cal| {
+                    progress_cb_calls.fetch_add(1, Ordering::SeqCst);
+                })),
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Expected nodes: Level1, movie.mkv (deduped), extra.nfo, Level2 (not traversed further due to max_depth=2).
+        assert_eq!(result.nodes.len(), 4);
+        assert_eq!(progress_calls.load(Ordering::SeqCst), 3);
+
+        let level1 = result.nodes.iter().find(|n| n.name == "Level1").unwrap();
+        assert!(level1.is_dir);
+        assert_eq!(level1.size, 0);
+        assert_eq!(level1.md5_checksum, "");
+        assert_eq!(level1.mime_type, FOLDER_MIME);
+
+        let movie = result.nodes.iter().find(|n| n.name == "movie.mkv").unwrap();
+        assert_eq!(movie.size, 0, "negative size must clamp to 0");
+        assert_eq!(movie.md5_checksum, "abc123");
+
+        let extra = result.nodes.iter().find(|n| n.name == "extra.nfo").unwrap();
+        assert_eq!(extra.size, 55);
+        assert_eq!(extra.md5_checksum, "sha1hash");
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_openlist_pull_tree_force_refresh_disables_pruning_and_logs_when_pruned() {
+        let sub_calls = Arc::new(AtomicUsize::new(0));
+        let sub_calls_srv = Arc::clone(&sub_calls);
+        let app = Router::new().route(
+            "/api/fs/list",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let calls = Arc::clone(&sub_calls_srv);
+                async move {
+                    match body.get("path").and_then(|v| v.as_str()).unwrap_or("/") {
+                        "/root" => Json(json!({
+                            "code": 200,
+                            "data": {
+                                "total": 1,
+                                "content": [
+                                    {"name": "Sub", "size": 0, "is_dir": true, "modified": "2026-01-01T00:00:00Z"}
+                                ]
+                            }
+                        })),
+                        "/root/Sub" => {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            Json(json!({
+                                "code": 200,
+                                "data": {
+                                    "total": 1,
+                                    "content": [
+                                        {"name": "clip.mkv", "size": 128, "is_dir": false, "modified": "2026-01-01T00:00:00Z"}
+                                    ]
+                                }
+                            }))
+                        }
+                        _ => Json(json!({ "code": 404, "message": "not found" })),
+                    }
+                }
+            }),
+        );
+
+        let (host, srv) = spawn_mock_server(app).await;
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+        let drive = sample_openlist_drive(&host, "/root");
+
+        let first = provider
+            .pull_tree(TreePullRequest {
+                drive: &drive,
+                control: None,
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub_calls.load(Ordering::SeqCst), 1);
+
+        // With prune_unchanged_dirs=true and force_refresh=false, Sub is pruned and on_log is emitted.
+        let logs = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let logs_cb = Arc::clone(&logs);
+        let _ = provider
+            .pull_tree(TreePullRequest {
+                drive: &drive,
+                control: None,
+                on_progress: None,
+                on_log: Some(Arc::new(move |msg| logs_cb.lock().push(msg))),
+                gdrive_params: None,
+                openlist_cached_tree: Some(OpenListCachedTree::from_nodes(first.nodes.clone())),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            logs.lock().iter().any(|m| m.contains("剪枝跳过 1")),
+            "expected prune log message"
+        );
+
+        // With force_refresh=true, pruning is bypassed even with a matching cache.
+        let mut cfg: OpenListSourceConfig =
+            serde_json::from_str(&drive.provider_config_json).unwrap();
+        cfg.force_refresh = true;
+        let mut refresh_drive = drive.clone();
+        refresh_drive.provider_config_json = serde_json::to_string(&cfg).unwrap();
+
+        let _ = provider
+            .pull_tree(TreePullRequest {
+                drive: &refresh_drive,
+                control: None,
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: Some(OpenListCachedTree::from_nodes(first.nodes)),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub_calls.load(Ordering::SeqCst), 2);
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_openlist_pull_tree_rate_limit_retries_auth_failfast_and_cancel() {
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+
+        // Empty host is rejected immediately.
+        let empty_drive = sample_openlist_drive("", "/");
+        assert!(provider
+            .pull_tree(TreePullRequest {
+                drive: &empty_drive,
+                control: None,
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .is_err());
+
+        // HTTP 429 with Retry-After: 0 succeeds on second attempt; envelope rate limit recovers on third.
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+        let (host_retry, srv_retry) = spawn_mock_server(Router::new().route(
+            "/api/fs/list",
+            post(move || {
+                let n = attempts_srv.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let mut headers = axum::http::HeaderMap::new();
+                    headers.insert(
+                        axum::http::header::RETRY_AFTER,
+                        axum::http::HeaderValue::from_static("0"),
+                    );
+                    match n {
+                        0 => (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            headers,
+                            Json(json!({"code": 429, "message": "too many requests"})),
+                        ),
+                        1 => (
+                            axum::http::StatusCode::OK,
+                            headers,
+                            Json(json!({"code": 500, "message": "请求过于频繁"})),
+                        ),
+                        _ => (
+                            axum::http::StatusCode::OK,
+                            axum::http::HeaderMap::new(),
+                            Json(json!({
+                                "code": 200,
+                                "data": {
+                                    "total": 1,
+                                    "content": [{"name": "ok.mkv", "size": 10, "is_dir": false}]
+                                }
+                            })),
+                        ),
+                    }
+                }
+            }),
+        ))
+        .await;
+        let retry_drive = sample_openlist_drive(&host_retry, "/");
+        let res = provider
+            .pull_tree(TreePullRequest {
+                drive: &retry_drive,
+                control: None,
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.nodes.len(), 1);
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        srv_retry.abort();
+
+        // Exhausting HTTP 429 retries returns error after MAX_RATE_LIMIT_RETRIES + 1 attempts.
+        let exhaust_attempts = Arc::new(AtomicUsize::new(0));
+        let exhaust_srv = Arc::clone(&exhaust_attempts);
+        let (host_exhaust, srv_exhaust) = spawn_mock_server(Router::new().route(
+            "/api/fs/list",
+            post(move || {
+                exhaust_srv.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let mut headers = axum::http::HeaderMap::new();
+                    headers.insert(
+                        axum::http::header::RETRY_AFTER,
+                        axum::http::HeaderValue::from_static("0"),
+                    );
+                    (
+                        axum::http::StatusCode::TOO_MANY_REQUESTS,
+                        headers,
+                        "rate limited",
+                    )
+                }
+            }),
+        ))
+        .await;
+        let exhaust_drive = sample_openlist_drive(&host_exhaust, "/");
+        let err = provider
+            .pull_tree(TreePullRequest {
+                drive: &exhaust_drive,
+                control: None,
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .err()
+            .expect("exhausted 429 retries must fail");
+        assert!(err.to_string().contains("429"));
+        assert_eq!(
+            exhaust_attempts.load(Ordering::SeqCst),
+            MAX_RATE_LIMIT_RETRIES + 1
+        );
+        srv_exhaust.abort();
+
+        // HTTP 401 fails immediately without retrying.
+        let auth_attempts = Arc::new(AtomicUsize::new(0));
+        let auth_srv = Arc::clone(&auth_attempts);
+        let (host_auth, srv_auth) = spawn_mock_server(Router::new().route(
+            "/api/fs/list",
+            post(move || {
+                auth_srv.fetch_add(1, Ordering::SeqCst);
+                async move { (axum::http::StatusCode::UNAUTHORIZED, "unauthorized") }
+            }),
+        ))
+        .await;
+        let auth_drive = sample_openlist_drive(&host_auth, "/");
+        let err = provider
+            .pull_tree(TreePullRequest {
+                drive: &auth_drive,
+                control: None,
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .err()
+            .expect("HTTP 401 must fail immediately");
+        assert!(err.to_string().contains("HTTP 401"));
+        assert_eq!(auth_attempts.load(Ordering::SeqCst), 1);
+
+        // Pre-cancelled JobControl returns Ok(None) without invoking the server.
+        let ctrl = Arc::new(JobControl::new());
+        ctrl.cancel();
+        let cancelled_res = provider
+            .pull_tree(TreePullRequest {
+                drive: &auth_drive,
+                control: Some(ctrl),
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .unwrap();
+        assert!(cancelled_res.is_none());
+        assert_eq!(auth_attempts.load(Ordering::SeqCst), 1);
+        srv_auth.abort();
+    }
+
+    #[tokio::test]
+    async fn test_openlist_download_relative_fallback_errors_and_cancellation() {
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+        let tmp = tempfile::TempDir::new().unwrap();
+
+        // Empty host and pre-cancelled JobControl fail fast.
+        let empty_drive = sample_openlist_drive("", "/");
+        assert!(provider
+            .download_file_to_path(&empty_drive, "a.nfo", &tmp.path().join("a.nfo"), None)
+            .await
+            .is_err());
+
+        let pre_cancelled = Arc::new(JobControl::new());
+        pre_cancelled.cancel();
+        let dummy_drive = sample_openlist_drive("http://127.0.0.1:1", "/");
+        let err = provider
+            .download_file_to_path(
+                &dummy_drive,
+                "a.nfo",
+                &tmp.path().join("cancelled.nfo"),
+                Some(pre_cancelled),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("取消"));
+
+        let seen_rel_auth = Arc::new(parking_lot::Mutex::new(Option::<String>::None));
+        let seen_rel_auth_srv = Arc::clone(&seen_rel_auth);
+        let cancel_gate = Arc::new(tokio::sync::Notify::new());
+        let cancel_gate_srv = Arc::clone(&cancel_gate);
+        let cancel_ctrl = Arc::new(JobControl::new());
+        let cancel_ctrl_srv = Arc::clone(&cancel_ctrl);
+
+        let app = Router::new()
+            .route(
+                "/api/fs/get",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    let path = body.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                    match path {
+                        "/rel.nfo" => (
+                            axum::http::StatusCode::OK,
+                            Json(json!({
+                                "code": 200,
+                                "data": { "raw_url": "/raw/rel.nfo" }
+                            })),
+                        ),
+                        "/fallback/my movie.nfo" => (
+                            axum::http::StatusCode::OK,
+                            Json(json!({
+                                "code": 200,
+                                "data": { "raw_url": "" }
+                            })),
+                        ),
+                        "/err-code.nfo" => (
+                            axum::http::StatusCode::OK,
+                            Json(json!({
+                                "code": 500,
+                                "message": "failed with secret-openlist-token"
+                            })),
+                        ),
+                        "/err-http.nfo" => (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"code": 500})),
+                        ),
+                        "/missing-dl.nfo" => (
+                            axum::http::StatusCode::OK,
+                            Json(json!({
+                                "code": 200,
+                                "data": { "raw_url": "/raw/missing.nfo" }
+                            })),
+                        ),
+                        "/stream-cancel.nfo" => (
+                            axum::http::StatusCode::OK,
+                            Json(json!({
+                                "code": 200,
+                                "data": { "raw_url": "/raw/stream-cancel.nfo" }
+                            })),
+                        ),
+                        _ => (
+                            axum::http::StatusCode::NOT_FOUND,
+                            Json(json!({"code": 404, "message": "not found"})),
+                        ),
+                    }
+                }),
+            )
+            .route(
+                "/raw/rel.nfo",
+                get(move |headers: axum::http::HeaderMap| {
+                    let slot = Arc::clone(&seen_rel_auth_srv);
+                    async move {
+                        *slot.lock() = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        "relative-payload"
+                    }
+                }),
+            )
+            .route(
+                "/d/fallback/my%20movie.nfo",
+                get(|| async { "fallback-nfo" }),
+            )
+            .route(
+                "/raw/missing.nfo",
+                get(|| async { (axum::http::StatusCode::NOT_FOUND, "missing") }),
+            )
+            .route(
+                "/raw/stream-cancel.nfo",
+                get(move || {
+                    let gate = Arc::clone(&cancel_gate_srv);
+                    let ctrl = Arc::clone(&cancel_ctrl_srv);
+                    async move {
+                        let stream = async_stream_chunks(gate, ctrl);
+                        axum::body::Body::from_stream(stream)
+                    }
+                }),
+            );
+
+        let (host, srv) = spawn_mock_server(app).await;
+        let drive = sample_openlist_drive(&host, "/");
+
+        // Relative raw_url resolves against host and sends Authorization header.
+        let rel_dst = tmp.path().join("nested/dir/rel.nfo");
+        let written = provider
+            .download_file_to_path(&drive, "rel.nfo", &rel_dst, None)
+            .await
+            .unwrap();
+        assert_eq!(written, b"relative-payload".len() as u64);
+        assert_eq!(
+            std::fs::read_to_string(&rel_dst).unwrap(),
+            "relative-payload"
+        );
+        assert_eq!(
+            seen_rel_auth.lock().as_deref(),
+            Some("secret-openlist-token")
+        );
+
+        // Empty raw_url falls back to /d{encoded_full_remote}.
+        let fb_dst = tmp.path().join("fb.nfo");
+        let fb_written = provider
+            .download_file_to_path(&drive, "fallback/my movie.nfo", &fb_dst, None)
+            .await
+            .unwrap();
+        assert_eq!(fb_written, b"fallback-nfo".len() as u64);
+        assert_eq!(std::fs::read_to_string(&fb_dst).unwrap(), "fallback-nfo");
+
+        // Envelope error redacts token; HTTP 500 and download 404 propagate errors.
+        let code_err = provider
+            .download_file_to_path(&drive, "err-code.nfo", &tmp.path().join("e1.nfo"), None)
+            .await
+            .unwrap_err();
+        assert!(code_err.to_string().contains("code 500"));
+        assert!(!code_err.to_string().contains("secret-openlist-token"));
+
+        let http_err = provider
+            .download_file_to_path(&drive, "err-http.nfo", &tmp.path().join("e2.nfo"), None)
+            .await
+            .unwrap_err();
+        assert!(http_err.to_string().contains("HTTP 500"));
+
+        let dl_err = provider
+            .download_file_to_path(&drive, "missing-dl.nfo", &tmp.path().join("e3.nfo"), None)
+            .await
+            .unwrap_err();
+        assert!(dl_err.to_string().contains("HTTP 404"));
+
+        // Mid-stream cancellation removes partial file and returns cancellation error.
+        let partial_dst = tmp.path().join("partial.nfo");
+        let cancel_err = provider
+            .download_file_to_path(
+                &drive,
+                "stream-cancel.nfo",
+                &partial_dst,
+                Some(Arc::clone(&cancel_ctrl)),
+            )
+            .await
+            .unwrap_err();
+        assert!(cancel_err.to_string().contains("取消"));
+        assert!(
+            !partial_dst.exists(),
+            "partial file must be removed when cancelled mid-stream"
+        );
+
+        srv.abort();
+    }
+
+    fn async_stream_chunks(
+        gate: Arc<tokio::sync::Notify>,
+        ctrl: Arc<JobControl>,
+    ) -> impl futures::Stream<Item = std::result::Result<axum::body::Bytes, std::io::Error>> {
+        futures::stream::unfold((0u8, gate, ctrl), |(step, gate, ctrl)| async move {
+            match step {
+                0 => Some((
+                    Ok(axum::body::Bytes::from_static(b"chunk-1")),
+                    (1, gate, ctrl),
+                )),
+                1 => {
+                    ctrl.cancel();
+                    gate.notify_one();
+                    Some((
+                        Ok(axum::body::Bytes::from_static(b"chunk-2")),
+                        (2, gate, ctrl),
+                    ))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn test_read_bounded_bytes_enforces_max_size() {
+        let (host, srv) = spawn_mock_server(
+            Router::new().route("/payload", get(|| async { "0123456789abcdef" })),
+        )
+        .await;
+        let client = reqwest::Client::new();
+
+        let ok_resp = client
+            .get(format!("{}/payload", host))
+            .send()
+            .await
+            .unwrap();
+        let bytes = read_bounded_bytes(ok_resp, 16).await.unwrap();
+        assert_eq!(bytes, b"0123456789abcdef");
+
+        let err_resp = client
+            .get(format!("{}/payload", host))
+            .send()
+            .await
+            .unwrap();
+        let err = read_bounded_bytes(err_resp, 8).await.unwrap_err();
+        assert!(err.to_string().contains("超过最大允许大小"));
+
+        srv.abort();
+    }
 }

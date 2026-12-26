@@ -107,3 +107,108 @@ impl CloudSourceProvider for GoogleDriveProvider {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_source::ProviderCapabilities;
+
+    fn sample_gdrive_record() -> DriveRecord {
+        DriveRecord {
+            drive_id: "0A-test-team-drive".to_string(),
+            account_id: "acc-1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies Team Drive".to_string(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            provider_type: CloudProviderType::GoogleDrive,
+            provider_config_json: "{}".to_string(),
+        }
+    }
+
+    fn build_test_provider() -> GoogleDriveProvider {
+        let hub = GoogleDriveHub::new("", 10.0).expect("build GoogleDriveHub");
+        GoogleDriveProvider::new(hub)
+    }
+
+    #[test]
+    fn test_gdrive_provider_type_and_capabilities() {
+        let provider = build_test_provider();
+        assert_eq!(provider.provider_type(), CloudProviderType::GoogleDrive);
+        assert_eq!(
+            provider.capabilities(),
+            ProviderCapabilities {
+                supports_incremental_cursor: true,
+                supports_push_watch: true,
+                supports_cloud_dedupe: true,
+                supports_direct_meta_download: true,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn test_gdrive_provider_test_connection_returns_drive_metadata() {
+        let provider = build_test_provider();
+        let drive = sample_gdrive_record();
+        let res = provider
+            .test_connection(&drive)
+            .await
+            .expect("test_connection succeeds");
+        assert!(res.ok);
+        assert_eq!(res.provider_type, CloudProviderType::GoogleDrive);
+        assert_eq!(res.version, "v3");
+        assert_eq!(res.root_path, drive.drive_id);
+        assert_eq!(res.sample_entries, 0);
+        assert!(res.message.contains(&drive.drive_name));
+    }
+
+    #[tokio::test]
+    async fn test_gdrive_provider_pull_tree_requires_gdrive_params() {
+        let provider = build_test_provider();
+        let drive = sample_gdrive_record();
+        let err = provider
+            .pull_tree(TreePullRequest {
+                drive: &drive,
+                control: None,
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .err()
+            .expect("pull_tree without gdrive_params must fail");
+        assert!(
+            err.to_string().contains("GoogleDrivePullParams"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[tokio::test]
+    async fn test_gdrive_provider_download_file_to_path_returns_pipeline_error() {
+        let provider = build_test_provider();
+        let drive = sample_gdrive_record();
+        let err = provider
+            .download_file_to_path(&drive, "/movie.nfo", Path::new("/tmp/movie.nfo"), None)
+            .await
+            .expect_err("direct download_file_to_path must be rejected for GoogleDriveProvider");
+        assert!(
+            err.to_string().contains("MetadataTransferPipeline"),
+            "unexpected error: {}",
+            err
+        );
+    }
+}
