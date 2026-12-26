@@ -135,15 +135,17 @@ fn is_windows_device_or_nt_namespace(p: &Path) -> bool {
     if lower == "/??" || lower.starts_with("/??/") {
         return true;
     }
-    if let Some(rest) = lower
-        .strip_prefix("//?/")
-        .or_else(|| lower.strip_prefix("//./"))
-    {
-        let has_standard_prefix = trimmed.starts_with(r"\\?\")
-            || trimmed.starts_with("//?/")
-            || trimmed.starts_with(r"\\.\")
-            || trimmed.starts_with("//./");
+    // Reject all Win32 device namespace paths (`\\.\`, `//./`, and mixed-slash variants)
+    // unconditionally; canonicalization only emits `\\?\`, never `\\.\`.
+    if lower == "//." || lower.starts_with("//./") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("//?/") {
+        let has_standard_prefix = trimmed.starts_with(r"\\?\") || trimmed.starts_with("//?/");
         if !has_standard_prefix {
+            return true;
+        }
+        if rest.split('/').any(|seg| seg == "..") {
             return true;
         }
         let bytes = rest.as_bytes();
@@ -151,7 +153,10 @@ fn is_windows_device_or_nt_namespace(p: &Path) -> bool {
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
             && (bytes.len() == 2 || bytes[2] == b'/');
-        let is_unc_target = has_windows_unc_device_prefix(trimmed);
+        let is_unc_target = has_windows_unc_device_prefix(trimmed)
+            && trimmed.get(8..).is_some_and(|unc_rest| {
+                !unc_rest.is_empty() && !unc_rest.starts_with('\\') && !unc_rest.starts_with('/')
+            });
         #[cfg(not(windows))]
         let is_unix_verbatim_target =
             rest.starts_with('/') && rest != "/??" && !rest.starts_with("/??/");

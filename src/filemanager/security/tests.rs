@@ -45,6 +45,8 @@ fn test_protected_system_path_guard() {
         r"\\?\UNC\server\share",
         r"\\.\UNC\server\share",
         "//./UNC/server/share",
+        r"\\.\C:\Media\strm\Anime",
+        r"\\.\UNC\nas\media\strm\movies",
         "//nas/media",
         r"\\nas\media\strm\..",
         "C:foo",
@@ -68,7 +70,6 @@ fn test_protected_system_path_guard() {
         r"C:\Media\strm",
         r"D:\WindowsMedia\movies",
         r"\\?\C:\Media\strm\Anime",
-        r"\\.\C:\Media\strm\Anime",
     ] {
         assert!(
             !is_protected_system_path(Path::new(allowed)),
@@ -86,7 +87,6 @@ fn test_protected_system_path_guard() {
     for allowed_unc in [
         r"\\nas\media\strm\movies",
         r"\\?\UNC\nas\media\strm\movies",
-        r"\\.\UNC\nas\media\strm\movies",
         "//nas/media/strm/movies",
     ] {
         assert!(

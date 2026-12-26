@@ -15,8 +15,8 @@ fn validate_archive_entry_path(raw: &Path) -> Result<PathBuf> {
     if raw_str.starts_with('/') || raw_str.starts_with('\\') {
         bail!("更新包包含非法绝对路径: {}", raw_str);
     }
-    if raw_str.len() >= 2 && raw_str.as_bytes()[1] == b':' {
-        bail!("更新包包含非法驱动器前缀路径: {}", raw_str);
+    if raw_str.contains(':') {
+        bail!("更新包包含非法驱动器前缀或冒号路径: {}", raw_str);
     }
     // Normalize backslashes as separators so Windows-style traversal payloads (e.g. `..\evil`)
     // are rejected uniformly on Unix hosts as well.

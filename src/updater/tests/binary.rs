@@ -615,6 +615,8 @@ fn test_extract_binary_edge_cases_formats_missing_target_special_entries_and_bud
     for (name, raw_path, expected_substr) in [
         ("bs_trav.tar.gz", &b"..\\evil"[..], "路径穿越"),
         ("drive.tar.gz", &b"C:\\strmflow.exe"[..], "驱动器前缀"),
+        ("rel_drive.tar.gz", &b"./D:evil.exe"[..], "驱动器前缀"),
+        ("ntfs_ads.tar.gz", &b"sub/file:ads"[..], "驱动器前缀"),
     ] {
         let bad_tgz = tmp_dir.path().join(name);
         let mut tar_bytes = Vec::new();
