@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import { getLogsSnapshot } from '../../stores/sse-log/state';
 import { seedSseLogs, syncSseConnection } from '../../stores/sseLogStore';
 import { installFetchRouter } from '../../test/fixtures';
 import { MockEventSource } from '../../test/setup';
@@ -276,7 +277,7 @@ describe('LiveLogsView', () => {
   it('exposes aria-pressed on pause toggle and ignores post-unmount clear buffer completion', async () => {
     const user = userEvent.setup();
     let resolveClear!: (val: { ok: boolean }) => void;
-    installFetchRouter({
+    const calls = installFetchRouter({
       'POST /api/logs/clear-mem': () =>
         new Promise<{ ok: boolean }>((resolve) => {
           resolveClear = resolve;
@@ -302,11 +303,61 @@ describe('LiveLogsView', () => {
 
     await user.click(screen.getByRole('button', { name: /清空缓冲/ }));
     await user.click(await screen.findByRole('button', { name: '确认清空' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === '/api/logs/clear-mem')).toBe(true);
+    });
 
     const toastsBefore = getToasts().length;
     unmount();
     resolveClear({ ok: true });
-    await Promise.resolve();
+    await waitFor(() => {
+      expect(getLogsSnapshot()).toEqual([]);
+    });
     expect(getToasts()).toHaveLength(toastsBefore);
+  });
+
+  it('deduplicates concurrent clear buffer clicks while clear request is in flight', async () => {
+    const user = userEvent.setup();
+    let resolveClear!: (val: { ok: boolean }) => void;
+    const calls = installFetchRouter({
+      'POST /api/logs/clear-mem': () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveClear = resolve;
+        }),
+    });
+
+    seedSseLogs([
+      {
+        id: 1,
+        timestamp: '2026-01-02T10:00:00Z',
+        level: 'INFO',
+        scope: 'sync',
+        message: 'in-flight clear entry',
+      },
+    ]);
+
+    renderLiveLogs();
+
+    const clearBtn = screen.getByRole('button', { name: /清空缓冲/ });
+    await user.click(clearBtn);
+    await user.click(await screen.findByRole('button', { name: '确认清空' }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.url === '/api/logs/clear-mem')).toHaveLength(1);
+    });
+
+    await user.click(clearBtn);
+    expect(screen.queryByRole('button', { name: '确认清空' })).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.url === '/api/logs/clear-mem')).toHaveLength(1);
+
+    resolveClear({ ok: true });
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已清空运行日志缓冲' })
+      );
+    });
+
+    await user.click(clearBtn);
+    expect(await screen.findByRole('button', { name: '确认清空' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
   });
 });

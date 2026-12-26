@@ -198,5 +198,17 @@ describe('useLiveLogsVirtualScroll', () => {
 
     rerender({ newestFirst: false, paused: true });
     expect(cancelSpy).toHaveBeenCalledWith(1);
+
+    rerender({ newestFirst: false, paused: false });
+    cancelSpy.mockClear();
+    const rafCallsBefore = rafSpy.mock.calls.length;
+    act(() => {
+      result.current.scrollToBottom();
+    });
+    expect(rafSpy).toHaveBeenCalledTimes(rafCallsBefore + 1);
+    const pendingRafId = queued.length;
+
+    rerender({ newestFirst: true, paused: false });
+    expect(cancelSpy).toHaveBeenCalledWith(pendingRafId);
   });
 });
