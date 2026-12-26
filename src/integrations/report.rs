@@ -110,4 +110,29 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn merge_empty_and_multiple_duplicate_failures_classify_accurately() {
+        assert!(DispatchReport::default().into_classified_logs().is_empty());
+
+        let mut report = DispatchReport::default();
+        report.record_failure("dup-err".to_string());
+        report.record_failure("dup-err".to_string());
+        report.record_success("dup-err".to_string());
+        report.merge(DispatchReport::default());
+
+        assert_eq!(report.succeeded, 1);
+        assert_eq!(
+            report.failed,
+            vec!["dup-err".to_string(), "dup-err".to_string()]
+        );
+        assert_eq!(
+            report.into_classified_logs(),
+            vec![
+                (true, "dup-err".to_string()),
+                (true, "dup-err".to_string()),
+                (false, "dup-err".to_string()),
+            ]
+        );
+    }
 }

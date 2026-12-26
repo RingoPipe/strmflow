@@ -4,6 +4,9 @@ mod request;
 mod response;
 mod retry;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) use circuit_breaker::{circuit_breaker_target_key, CircuitBreakerRegistry};
 #[cfg(test)]
 pub(super) use circuit_breaker::{CircuitBreakerPolicy, CIRCUIT_BREAKER_MAX_ENTRIES};

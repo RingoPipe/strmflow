@@ -1507,3 +1507,122 @@ async fn test_finalize_flushed_emby_batch_preserves_multiversion_suppression_and
     assert_eq!(out_pathless.release_group, "");
     assert!(out_pathless.suppress_path_spec_fallback);
 }
+
+#[tokio::test]
+async fn test_resolve_emby_local_roots_and_extra_item_id_dedup_and_cap() {
+    let mut cfg = AppConfig::default();
+    cfg.strm_defaults.default_strm_output_root = "  /srv/strm  ".to_string();
+    assert_eq!(
+        resolve_emby_local_roots(None, &cfg).await,
+        vec!["/srv/strm".to_string()]
+    );
+    cfg.strm_defaults.default_strm_output_root = "   ".to_string();
+    assert!(resolve_emby_local_roots(None, &cfg).await.is_empty());
+
+    let disp = IntegrationDispatcher::new().unwrap();
+    cfg.telegram.emby_aggregate_window_secs = 30;
+    for idx in 0..25u32 {
+        let ep_id = if idx == 2 {
+            "ep-0".to_string()
+        } else if idx == 3 {
+            "ep-1".to_string()
+        } else {
+            format!("ep-{}", idx)
+        };
+        let card = EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "Cap Show".into(),
+            series_id: "series-cap".into(),
+            season_number: Some(1),
+            episode_numbers: vec![idx + 1],
+            ..Default::default()
+        };
+        enqueue_deferred_emby_media_with_debounce(
+            &disp,
+            DeferredEmbyBatchInput {
+                cfg: cfg.clone(),
+                proxy_client: disp.lan_client.clone(),
+                card,
+                payload: serde_json::json!({ "Item": { "Id": ep_id } }),
+                uploaded_image: None,
+                db: None,
+                blocking_fs_semaphore: None,
+                local_cover_timeout: None,
+                server_id_hint: None,
+            },
+        );
+    }
+
+    let extra_ids = {
+        let map = disp.notify_runtime.emby_batches.lock();
+        let batch = map.values().next().expect("pending batch");
+        batch.enrichment.as_ref().unwrap().extra_item_ids.clone()
+    };
+    assert_eq!(extra_ids.len(), super::runtime::MAX_EXTRA_ENRICHMENT_IDS);
+    assert!(!extra_ids.contains(&"ep-0".to_string()));
+    assert_eq!(
+        extra_ids.iter().filter(|id| *id == "ep-1").count(),
+        1,
+        "duplicate extra item IDs must be deduplicated"
+    );
+    assert!(disp.shutdown_drain(Duration::from_secs(2)).await);
+}
+
+#[tokio::test]
+async fn test_shutdown_drain_timeout_aborts_blocked_worker_and_resets_depth() {
+    let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+    let (entered_tx, mut entered_rx) = watch::channel(false);
+    let app = Router::new().route(
+        "/stall",
+        post(move || {
+            let tx = entered_tx.clone();
+            async move {
+                let _ = tx.send(true);
+                std::future::pending::<StatusCode>().await
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let cfg = custom_notify_config(format!("http://{}/stall", addr), 0);
+    dispatcher.enqueue_notification(
+        cfg.clone(),
+        dispatcher.lan_client.clone(),
+        "sync_task".into(),
+        "Stall1".into(),
+        "Body".into(),
+    );
+    dispatcher.enqueue_notification(
+        cfg,
+        dispatcher.lan_client.clone(),
+        "sync_task".into(),
+        "Stall2".into(),
+        "Body".into(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        entered_rx.wait_for(|&entered| entered),
+    )
+    .await
+    .expect("worker should enter stalling handler")
+    .unwrap();
+
+    let drained = dispatcher.shutdown_drain(Duration::from_millis(60)).await;
+    assert!(
+        !drained,
+        "expected shutdown_drain to time out and abort blocked worker"
+    );
+    assert_eq!(
+        dispatcher
+            .notify_runtime
+            .queue_depth
+            .load(Ordering::Acquire),
+        0
+    );
+    assert!(dispatcher.is_notify_closed());
+}
