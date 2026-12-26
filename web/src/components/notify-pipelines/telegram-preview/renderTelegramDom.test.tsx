@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import {
   renderDomNode,
@@ -140,5 +140,33 @@ describe('renderTelegramDom', () => {
       lightCtx
     );
     expect(invalidContainer.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  it('renders dark-mode inline elements, blocks preview link navigation, and toggles spoiler via keyboard', () => {
+    const darkCtx: RenderCtx = { isDark: true, posterUrl: null, renderedTopPoster: false };
+    const { container } = renderHtml(
+      '<em>斜体</em><mark>高亮</mark><code>inline</code><a href="https://example.com">外链</a><tg-time>09:46</tg-time><tg-spoiler>键盘剧透</tg-spoiler>',
+      darkCtx
+    );
+
+    expect(container.querySelector('em')).toHaveClass('text-slate-300');
+    expect(container.querySelector('mark')).toHaveClass('text-amber-200');
+    expect(container.querySelector('code')).toHaveClass('text-[#9bd1ff]');
+
+    const link = screen.getByRole('link', { name: '外链' });
+    expect(link).toHaveClass('text-emerald-300');
+    const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
+    link.dispatchEvent(clickEvent);
+    expect(clickEvent.defaultPrevented).toBe(true);
+
+    const timeEl = screen.getByText('09:46');
+    expect(timeEl).not.toHaveAttribute('title');
+
+    const spoiler = screen.getByRole('button', { name: /键盘剧透/ });
+    expect(spoiler).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.keyDown(spoiler, { key: 'Enter' });
+    expect(spoiler).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.keyDown(spoiler, { key: ' ' });
+    expect(spoiler).toHaveAttribute('aria-pressed', 'false');
   });
 });

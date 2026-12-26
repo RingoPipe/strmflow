@@ -811,4 +811,35 @@ describe('TelegramTemplateStudioModal', () => {
     expect(richTab).toBeInTheDocument();
     expect(screen.queryByTestId('studio-tab-customized-rich')).not.toBeInTheDocument();
   });
+
+  it('opens save-as bar with default name and closes variable menu on Escape without closing modal', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <ConfirmProvider>
+        <TelegramTemplateStudioModal
+          open
+          event="emby_event"
+          initialTab="standard"
+          telegramConfig={makeTelegramConfig()}
+          onApply={vi.fn()}
+          onSaveAsTemplate={vi.fn()}
+          onClose={onClose}
+        />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /另存为模板/ }));
+    const nameInput = screen.getByLabelText('自定义模板名称');
+    expect(nameInput).toHaveValue('Emby 入库 · 自定义模板');
+
+    const varMenuBtn = screen.getByRole('button', { name: /插入变量/ });
+    await user.click(varMenuBtn);
+    expect(varMenuBtn).toHaveAttribute('aria-expanded', 'true');
+
+    await user.keyboard('{Escape}');
+    expect(varMenuBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

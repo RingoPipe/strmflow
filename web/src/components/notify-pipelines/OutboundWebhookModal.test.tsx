@@ -155,4 +155,41 @@ describe('OutboundWebhookModal', () => {
     expect(latest!.item.clear_secret).toBe(false);
     expect(within(dialog).getByRole('button', { name: '清除密钥' })).toBeInTheDocument();
   });
+
+  it('edits custom body template, regex rules, and path mapping rules', async () => {
+    const user = userEvent.setup();
+    let latest: ConfigArrayModalState<OutboundWebhookConfig> | null = null;
+
+    function Harness() {
+      const [editing, setEditing] = useState<ConfigArrayModalState<OutboundWebhookConfig>>({
+        idx: -1,
+        item: makeWebhook({
+          format: 'custom_template',
+          custom_body_template: '',
+        }),
+      });
+      latest = editing;
+      return (
+        <OutboundWebhookModal
+          editing={editing}
+          onChange={setEditing}
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const dialog = screen.getByRole('dialog', { name: '添加下游 Webhook' });
+
+    const bodyInput = within(dialog).getByLabelText('Body 模板');
+    await user.type(bodyInput, '{{"a":1}');
+    expect(latest!.item.custom_body_template).toBe('{"a":1}');
+
+    await user.click(within(dialog).getByRole('button', { name: /添加正则规则/ }));
+    expect(latest!.item.regex_mappings).toHaveLength(1);
+
+    await user.click(within(dialog).getByRole('button', { name: /添加前缀映射/ }));
+    expect(latest!.item.path_mappings).toHaveLength(1);
+  });
 });
