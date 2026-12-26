@@ -146,6 +146,10 @@ pub(super) fn schedule_media_migration_rules(
     scheduled_tasks: &mut tokio::task::JoinSet<()>,
     fired_rule_minutes: &mut std::collections::HashMap<String, String>,
 ) {
+    if rules.is_empty() {
+        fired_rule_minutes.clear();
+        return;
+    }
     let now_local = chrono::Local::now();
     let minute_key = now_local.format("%Y-%m-%d %H:%M").to_string();
     fired_rule_minutes.retain(|_, v| v == &minute_key);
@@ -166,7 +170,7 @@ pub(super) fn schedule_media_migration_rules(
         let rule_id = rule.id.clone();
         let rule_name = rule.name.clone();
         let key = format!("media_migration_rule:{}", rule_id);
-        in_flight.spawn_if_idle_on(&key, scheduled_tasks, async move {
+        in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
             match strmflow::media_catalog::run_media_migration_rule(&coord_bg, &rule_id, false)
                 .await
             {
@@ -231,5 +235,209 @@ pub(super) fn schedule_log_retention_cleanup(
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        schedule_media_migration_rules, schedule_move_stash_sweep, schedule_sqlite_maintenance,
+        should_run_self_uploads_prune, should_run_wal_maintenance, SqliteMaintenanceConfig,
+        SqliteMaintenanceState, MOVE_STASH_SWEEP_INTERVAL,
+    };
+    use crate::app::scheduler::in_flight::InFlightJobTracker;
+    use std::collections::HashMap;
+    use std::time::Duration;
+    use strmflow::db::Database;
+    use strmflow::engine::SyncCoordinator;
+    use strmflow::gdrive::GoogleDriveHub;
+    use strmflow::integrations::IntegrationDispatcher;
+    use strmflow::models::MediaMigrationRule;
+    use tokio::time::Instant;
+
+    fn make_coord(tmp: &tempfile::TempDir, name: &str) -> (Database, SyncCoordinator) {
+        let db = Database::open(&tmp.path().join(name)).unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled();
+        (db, coord)
+    }
+
+    #[test]
+    fn wal_and_self_uploads_predicates_handle_boundaries_and_clock_skew() {
+        let t0 = Instant::now();
+        let interval = Duration::from_secs(60);
+
+        // Threshold triggers even when last_run is None or elapsed < interval.
+        assert!(should_run_wal_maintenance(1024, None, t0, 1024, interval));
+        assert!(!should_run_wal_maintenance(1023, None, t0, 1024, interval));
+        assert!(!should_run_wal_maintenance(
+            0,
+            Some(t0),
+            t0 + Duration::from_secs(59),
+            1024,
+            interval
+        ));
+        assert!(should_run_wal_maintenance(
+            0,
+            Some(t0),
+            t0 + Duration::from_secs(60),
+            1024,
+            interval
+        ));
+        // Clock skew (now < last_run) saturates to zero and does not trigger.
+        assert!(!should_run_wal_maintenance(
+            0,
+            Some(t0 + Duration::from_secs(10)),
+            t0,
+            1024,
+            interval
+        ));
+
+        // Self-uploads prune runs immediately when last_run is None, then respects interval.
+        assert!(should_run_self_uploads_prune(None, t0, interval));
+        assert!(!should_run_self_uploads_prune(
+            Some(t0),
+            t0 + Duration::from_secs(59),
+            interval
+        ));
+        assert!(should_run_self_uploads_prune(
+            Some(t0),
+            t0 + Duration::from_secs(60),
+            interval
+        ));
+        assert!(!should_run_self_uploads_prune(
+            Some(t0 + Duration::from_secs(5)),
+            t0,
+            interval
+        ));
+    }
+
+    #[tokio::test]
+    async fn schedule_sqlite_maintenance_and_move_stash_respect_in_flight_locks() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (db, coord) = make_coord(&tmp, "maint_test.db");
+        let in_flight = InFlightJobTracker::default();
+        let mut tasks = tokio::task::JoinSet::new();
+        let t0 = Instant::now();
+
+        let cfg = SqliteMaintenanceConfig {
+            wal_threshold_bytes: 0,
+            wal_interval: Duration::from_secs(60),
+            wal_timeout: Duration::from_secs(1),
+            self_uploads_prune_interval: Duration::from_secs(60),
+            self_uploads_ttl_secs: 3600,
+        };
+        let mut state = SqliteMaintenanceState {
+            last_wal_checkpoint: None,
+            last_self_uploads_prune: None,
+        };
+
+        // Hold both keys in flight: neither timestamp should advance.
+        in_flight
+            .active
+            .lock()
+            .insert("sqlite_wal_checkpoint".to_string());
+        in_flight
+            .active
+            .lock()
+            .insert("sqlite_self_uploads_prune".to_string());
+        schedule_sqlite_maintenance(&db, &in_flight, &mut tasks, t0, &mut state, &cfg);
+        assert!(state.last_wal_checkpoint.is_none());
+        assert!(state.last_self_uploads_prune.is_none());
+        assert!(tasks.is_empty());
+        in_flight.active.lock().clear();
+
+        // Once idle, both jobs spawn and record timestamps.
+        schedule_sqlite_maintenance(&db, &in_flight, &mut tasks, t0, &mut state, &cfg);
+        assert_eq!(state.last_wal_checkpoint, Some(t0));
+        assert_eq!(state.last_self_uploads_prune, Some(t0));
+        assert_eq!(tasks.len(), 2);
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+
+        // Move stash sweep fires immediately when None, then skips until interval elapses.
+        let mut last_sweep = None;
+        schedule_move_stash_sweep(&coord, &in_flight, &mut tasks, t0, &mut last_sweep);
+        assert_eq!(last_sweep, Some(t0));
+        assert_eq!(tasks.len(), 1);
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+
+        schedule_move_stash_sweep(
+            &coord,
+            &in_flight,
+            &mut tasks,
+            t0 + Duration::from_secs(10),
+            &mut last_sweep,
+        );
+        assert!(tasks.is_empty());
+
+        let t_next = t0 + MOVE_STASH_SWEEP_INTERVAL;
+        schedule_move_stash_sweep(&coord, &in_flight, &mut tasks, t_next, &mut last_sweep);
+        assert_eq!(last_sweep, Some(t_next));
+        assert_eq!(tasks.len(), 1);
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+
+    #[tokio::test]
+    async fn schedule_media_migration_rules_filters_invalid_dedups_minute_and_clears_when_empty() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (_db, coord) = make_coord(&tmp, "maint_rules.db");
+        let in_flight = InFlightJobTracker::default();
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut fired = HashMap::new();
+        fired.insert("stale-rule".to_string(), "1999-01-01 00:00".to_string());
+
+        // Empty rules clear stale entries without spawning tasks.
+        schedule_media_migration_rules(&coord, &[], &in_flight, &mut tasks, &mut fired);
+        assert!(fired.is_empty());
+        assert!(tasks.is_empty());
+
+        let disabled = MediaMigrationRule {
+            id: "r-disabled".to_string(),
+            enabled: false,
+            cron_expr: "* * * * *".to_string(),
+            ..Default::default()
+        };
+
+        let blank_cron = MediaMigrationRule {
+            id: "r-blank".to_string(),
+            enabled: true,
+            cron_expr: "   ".to_string(),
+            ..Default::default()
+        };
+
+        let invalid_cron = MediaMigrationRule {
+            id: "r-invalid".to_string(),
+            enabled: true,
+            cron_expr: "not a cron".to_string(),
+            ..Default::default()
+        };
+
+        let matching = MediaMigrationRule {
+            id: "r-match".to_string(),
+            name: "Every Minute".to_string(),
+            enabled: true,
+            cron_expr: "* * * * *".to_string(),
+            ..Default::default()
+        };
+
+        let rules = vec![disabled, blank_cron, invalid_cron, matching];
+        schedule_media_migration_rules(&coord, &rules, &in_flight, &mut tasks, &mut fired);
+        assert_eq!(fired.len(), 1);
+        assert!(fired.contains_key("r-match"));
+        assert_eq!(tasks.len(), 1);
+
+        // Re-running within the same minute does not spawn a duplicate run.
+        schedule_media_migration_rules(&coord, &rules, &in_flight, &mut tasks, &mut fired);
+        assert_eq!(tasks.len(), 1);
+
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
     }
 }

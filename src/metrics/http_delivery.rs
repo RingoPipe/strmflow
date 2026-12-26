@@ -157,4 +157,43 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn http_delivery_metrics_render_and_escape_prometheus_labels() {
+        let handle = crate::metrics::install_prometheus_recorder().expect("install recorder");
+
+        // Special characters in route labels must be escaped in Prometheus exposition format.
+        let tricky_route = "/api/test/quote\"slash\\line\nend".to_string();
+        record_http_request("GET", tricky_route, "2xx", Duration::from_millis(25));
+        record_integration_request("emby_unit", "ok", Duration::from_millis(40));
+        inc_sse_active_clients();
+        dec_sse_active_clients();
+        record_sse_dropped_events(0);
+        record_sse_dropped_events(3);
+        set_notify_queue_depth(7);
+        record_notify_dropped("queue_full_unit");
+        record_notify_delivery("webhook_unit", "delivered");
+
+        let rendered = handle.render();
+        assert!(
+            rendered.contains(r#"route="/api/test/quote\"slash\\line\nend""#),
+            "expected escaped route label in Prometheus output"
+        );
+        for expected in [
+            "strmflow_http_requests_total{",
+            "strmflow_http_request_duration_seconds_count{",
+            "strmflow_integration_requests_total{target=\"emby_unit\",outcome=\"ok\"}",
+            "strmflow_integration_request_duration_seconds_count{target=\"emby_unit\",outcome=\"ok\"}",
+            "strmflow_sse_active_clients",
+            "strmflow_sse_dropped_events_total",
+            "strmflow_notify_queue_depth",
+            "strmflow_notify_dropped_total{reason=\"queue_full_unit\"}",
+            "strmflow_notify_delivery_total{job_kind=\"webhook_unit\",outcome=\"delivered\"}",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "expected {expected:?} in rendered Prometheus output"
+            );
+        }
+    }
 }

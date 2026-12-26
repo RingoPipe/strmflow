@@ -297,4 +297,25 @@ mod tests {
         assert!(stalled.is_empty());
         assert_eq!(sink.snapshot().len(), 1);
     }
+
+    #[test]
+    fn background_counters_render_with_expected_labels() {
+        let handle = crate::metrics::install_prometheus_recorder().expect("install recorder");
+
+        record_background_task_panic("bg_unit_pool");
+        record_background_error("bg_unit_comp", "bg_unit_kind");
+        record_watch_renewal("bg_unit_outcome");
+
+        let rendered = handle.render();
+        for expected in [
+            "strmflow_background_task_panics_total{pool=\"bg_unit_pool\"}",
+            "strmflow_background_errors_total{component=\"bg_unit_comp\",kind=\"bg_unit_kind\"}",
+            "strmflow_watch_renewals_total{outcome=\"bg_unit_outcome\"}",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "expected {expected:?} in rendered Prometheus output"
+            );
+        }
+    }
 }
