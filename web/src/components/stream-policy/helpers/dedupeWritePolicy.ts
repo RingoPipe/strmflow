@@ -26,7 +26,7 @@ export function computeDedupeWritePolicy({
     warningText = `超过当前上限 ${recWriteCap} 流，运行时将截断至 ${recWriteCap} 流；如需超配请展开「高级上限」启用「允许超过推荐上限」`;
   } else if (!isAuto && concurrency > hardWriteCap) {
     warningText = `超过硬上限 ${hardWriteCap} 流，运行时将截断至 ${hardWriteCap} 流`;
-  } else if (allowOverCap || (!isAuto && concurrency > recWriteCap)) {
+  } else if (allowOverCap) {
     warningText = `高于推荐上限 ${recWriteCap} 流易触发共享盘写锁冲突或退避`;
   }
 

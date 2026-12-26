@@ -161,5 +161,9 @@ export function CustomStreamCapSection({
 
 export function StreamPolicyWarning({ text }: { text: string }) {
   if (!text) return null;
-  return <div className="text-xs text-ink-warning">{text}</div>;
+  return (
+    <div role="status" className="text-xs text-ink-warning">
+      {text}
+    </div>
+  );
 }
