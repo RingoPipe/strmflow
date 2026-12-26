@@ -119,8 +119,8 @@ pub(crate) async fn run_server(
     )
     .with_graceful_shutdown(async move {
         tokio::select! {
-            _ = shutdown_signal() => {}
-            _ = strmflow::engine::wait_for_shutdown(&mut shutdown_rx_http) => {}
+            () = shutdown_signal() => {}
+            () = strmflow::engine::wait_for_shutdown(&mut shutdown_rx_http) => {}
         }
         *shutdown_started_at_sig.lock() = Some(Instant::now());
         let _ = shutdown_tx_sig.send(true);

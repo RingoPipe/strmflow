@@ -4,12 +4,10 @@ use strmflow::cli::CliArgs;
 use super::logging::init_startup_logging;
 use super::shutdown::{shutdown_runtime_bounded, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER};
 
-pub(crate) fn execute_docker_self_update_mode(
-    runtime: tokio::runtime::Runtime,
-    args: &CliArgs,
-) -> Result<()> {
-    let _log_filter_reloader = init_startup_logging(args.log_format, args.log_level.as_deref());
-
+fn resolve_docker_update_params<'a>(
+    args: &'a CliArgs,
+    docker_socket_env: Option<&str>,
+) -> Result<(&'a str, &'a str, String)> {
     let cid = args
         .container_id
         .as_deref()
@@ -20,10 +18,23 @@ pub(crate) fn execute_docker_self_update_mode(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("--image is required for --docker-self-update"))?;
-    let sock = std::env::var("STRMFLOW_DOCKER_SOCKET")
-        .ok()
+    let sock = docker_socket_env
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH.to_string());
+        .map_or_else(
+            || strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH.to_string(),
+            ToString::to_string,
+        );
+    Ok((cid, img, sock))
+}
+
+pub(crate) fn execute_docker_self_update_mode(
+    runtime: tokio::runtime::Runtime,
+    args: &CliArgs,
+) -> Result<()> {
+    let _log_filter_reloader = init_startup_logging(args.log_format, args.log_level.as_deref());
+
+    let sock_env = std::env::var("STRMFLOW_DOCKER_SOCKET").ok();
+    let (cid, img, sock) = resolve_docker_update_params(args, sock_env.as_deref())?;
 
     tracing::info!(
         component = "docker_updater",
@@ -50,8 +61,7 @@ pub(crate) fn execute_docker_self_update_mode(
                 "StrmFlow docker self-update failed; original container recovered"
             );
             eprintln!(
-                "StrmFlow docker self-update failed (original container recovered): {}",
-                reason
+                "StrmFlow docker self-update failed (original container recovered): {reason}"
             );
         }
         Ok(strmflow::updater::docker::HelperOutcome::Aborted(reason)) => {
@@ -63,7 +73,7 @@ pub(crate) fn execute_docker_self_update_mode(
                 reason = %reason,
                 "StrmFlow docker self-update aborted before cutover"
             );
-            eprintln!("StrmFlow docker self-update aborted: {}", reason);
+            eprintln!("StrmFlow docker self-update aborted: {reason}");
         }
         Err(err) => {
             tracing::error!(
@@ -74,11 +84,92 @@ pub(crate) fn execute_docker_self_update_mode(
                 error = %err,
                 "StrmFlow docker self-update helper failed"
             );
-            eprintln!("StrmFlow docker self-update helper failed: {}", err);
+            eprintln!("StrmFlow docker self-update helper failed: {err}");
         }
     }
     if exit_code != 0 {
         std::process::exit(exit_code);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_docker_update_params;
+    use clap::{builder::Resettable, CommandFactory, FromArgMatches};
+    use strmflow::cli::CliArgs;
+
+    fn parse_cli_args(argv: &[&str]) -> CliArgs {
+        let cmd = CliArgs::command().mut_args(|arg| arg.env(Resettable::Reset));
+        let matches = cmd.try_get_matches_from(argv).expect("parse cli args");
+        CliArgs::from_arg_matches(&matches).expect("convert cli args")
+    }
+
+    #[test]
+    fn resolve_docker_update_params_rejects_missing_or_blank_container_id() {
+        let missing = parse_cli_args(&["strmflow", "--docker-self-update", "--image", "img:v1"]);
+        let err = resolve_docker_update_params(&missing, None).unwrap_err();
+        assert!(err.to_string().contains("--container-id"));
+
+        let blank = parse_cli_args(&[
+            "strmflow",
+            "--docker-self-update",
+            "--container-id",
+            "  \t ",
+            "--image",
+            "img:v1",
+        ]);
+        let err = resolve_docker_update_params(&blank, None).unwrap_err();
+        assert!(err.to_string().contains("--container-id"));
+    }
+
+    #[test]
+    fn resolve_docker_update_params_rejects_missing_or_blank_image() {
+        let missing = parse_cli_args(&[
+            "strmflow",
+            "--docker-self-update",
+            "--container-id",
+            "cid-123",
+        ]);
+        let err = resolve_docker_update_params(&missing, None).unwrap_err();
+        assert!(err.to_string().contains("--image"));
+
+        let blank = parse_cli_args(&[
+            "strmflow",
+            "--docker-self-update",
+            "--container-id",
+            "cid-123",
+            "--image",
+            "   ",
+        ]);
+        let err = resolve_docker_update_params(&blank, None).unwrap_err();
+        assert!(err.to_string().contains("--image"));
+    }
+
+    #[test]
+    fn resolve_docker_update_params_uses_default_or_custom_socket() {
+        let args = parse_cli_args(&[
+            "strmflow",
+            "--docker-self-update",
+            "--container-id",
+            "cid-123",
+            "--image",
+            "ghcr.io/ringopipe/strmflow:v1",
+        ]);
+
+        let (cid, img, sock) = resolve_docker_update_params(&args, None).unwrap();
+        assert_eq!(cid, "cid-123");
+        assert_eq!(img, "ghcr.io/ringopipe/strmflow:v1");
+        assert_eq!(sock, strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH);
+
+        let (_, _, sock_blank) = resolve_docker_update_params(&args, Some("  \t ")).unwrap();
+        assert_eq!(
+            sock_blank,
+            strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH
+        );
+
+        let (_, _, sock_custom) =
+            resolve_docker_update_params(&args, Some("/run/custom-docker.sock")).unwrap();
+        assert_eq!(sock_custom, "/run/custom-docker.sock");
+    }
 }
