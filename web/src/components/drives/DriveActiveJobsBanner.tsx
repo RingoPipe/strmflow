@@ -76,7 +76,7 @@ export function DriveActiveJobsBanner({
     >
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 font-semibold text-ink-primary">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" aria-hidden="true" />
           <span>网盘同步进行中（{uniqueJobCount} 个活跃任务）</span>
         </div>
         <span className="text-[11px] text-ink-muted">

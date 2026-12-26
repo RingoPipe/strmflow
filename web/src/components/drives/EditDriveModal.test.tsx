@@ -286,4 +286,89 @@ describe('EditDriveModal', () => {
     await user.click(await screen.findByRole('button', { name: '放弃修改' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('edits OpenList drives, validates host protocol, and saves OpenList config payload', async () => {
+    const user = userEvent.setup();
+    const olDrive = makeDrive({
+      drive_id: 'ol-1',
+      drive_name: 'OpenList 115',
+      account_id: '',
+      is_team_drive: false,
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({
+        host: 'http://127.0.0.1:5244',
+        token: '***',
+        root_path: '/Media',
+        password: '',
+        qps_limit: 2,
+        prune_unchanged_dirs: false,
+        force_refresh: false,
+      }),
+    });
+    const updateSpy = vi.spyOn(drivesApi, 'updateDrive').mockResolvedValue({ drive: olDrive });
+    const notify = vi.fn();
+
+    render(<EditDriveHarness initialDrive={olDrive} notify={notify} />);
+
+    const dialog = screen.getByRole('dialog', { name: '编辑网盘 - OpenList 115' });
+    const hostInput = within(dialog).getByRole('textbox', { name: /OpenList 服务地址/ });
+    const saveBtn = within(dialog).getByRole('button', { name: '保存修改' });
+
+    // Invalid host scheme shows inline error on save attempt
+    await user.clear(hostInput);
+    expect(saveBtn).toBeDisabled();
+    await user.type(hostInput, 'ftp://invalid');
+    expect(within(dialog).getByText(/http:\/\//)).toBeInTheDocument();
+    await user.click(saveBtn);
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    // Valid host clears error and saves OpenList payload
+    await user.clear(hostInput);
+    await user.type(hostInput, 'https://alist.home.lan');
+    await user.click(saveBtn);
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        'ol-1',
+        expect.objectContaining({
+          drive_name: 'OpenList 115',
+          provider_type: 'open_list',
+          provider_config_json: expect.stringContaining('https://alist.home.lan'),
+        })
+      );
+    });
+    expect(notify).toHaveBeenCalledWith('success', '已保存网盘配置');
+  });
+
+  it('updates primary account and bound pool fields and surfaces calibration pull errors', async () => {
+    const user = userEvent.setup();
+    const drive = makeDrive({
+      drive_id: 'drv-team-2',
+      drive_name: 'Team Pool Drive',
+      is_team_drive: true,
+      pull_concurrency_mode: 'auto',
+      pull_concurrency: 6,
+      pull_calibrated_at: null,
+    });
+    vi.spyOn(drivesApi, 'updateDrive').mockResolvedValue({ drive });
+    vi.spyOn(drivesApi, 'pullTree').mockRejectedValue(new Error('探顶拉取启动失败'));
+    const notify = vi.fn();
+
+    render(<EditDriveHarness initialDrive={drive} notify={notify} />);
+
+    const dialog = screen.getByRole('dialog', { name: '编辑网盘 - Team Pool Drive' });
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: /所属授权账号/ }),
+      'acc-2'
+    );
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: /绑定并发读号池/ }),
+      'pool-1'
+    );
+
+    await user.click(within(dialog).getByRole('button', { name: '继续探顶' }));
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', '探顶拉取启动失败');
+    });
+  });
 });

@@ -204,14 +204,39 @@ describe('DriveDedupeModal', () => {
     unmount();
     render(
       <DedupeModalHarness
-        activeJobs={[makeDedupeJob({ state: 'cancelling', total: null, processed: 12 })]}
+        activeJobs={[makeDedupeJob({ state: 'cancelling', total: null, processed: 12, phase: '' })]}
       />
     );
     const cancellingDialog = screen.getByRole('dialog');
+    expect(within(cancellingDialog).getByText('正在后台执行一键整合去重...')).toBeInTheDocument();
     expect(within(cancellingDialog).getByText(/已处理 12/)).toBeInTheDocument();
     expect(
       within(cancellingDialog).queryByRole('button', { name: /停止任务/ })
     ).not.toBeInTheDocument();
+  });
+
+  it('updates concurrency and allow_over_cap options without clearing the existing dry-run report', async () => {
+    const user = userEvent.setup();
+    render(<DedupeModalHarness initialReport={makeReport()} />);
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('演练预览 (Dry-Run) 报告')).toBeInTheDocument();
+
+    // Switching to manual mode invokes onChangeOpts({ concurrency })
+    await user.click(within(dialog).getByRole('button', { name: '手动指定' }));
+    const manualInput = within(dialog).getByRole('spinbutton', { name: '手动指定写入流数' });
+    await user.clear(manualInput);
+    await user.type(manualInput, '2');
+
+    // Toggling allow_over_cap checkbox invokes onChangeOpts({ allow_over_cap })
+    const overCapCheckbox = within(dialog).getByRole('checkbox', {
+      name: /允许超过推荐上限/,
+      hidden: true,
+    });
+    await user.click(overCapCheckbox);
+
+    // Report stays visible because concurrency/cap changes use onChangeOpts rather than reset-report
+    expect(within(dialog).getByText('演练预览 (Dry-Run) 报告')).toBeInTheDocument();
   });
 
   it('disables preview and execute buttons while runningDedupe is true', () => {

@@ -7,7 +7,7 @@ import type { DriveRecord } from '../../types/drives';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
-import type { DriveTreeController } from './useDriveTree';
+import { createDefaultNewDrive, type DriveTreeController } from './useDriveTree';
 import { AddDriveModal } from './AddDriveModal';
 
 function AddDriveHarness({
@@ -25,14 +25,7 @@ function AddDriveHarness({
   notify?: DriveTreeController['notify'];
 }) {
   const [showAddModal, setShowAddModal] = useState(initialOpen);
-  const [newDrive, setNewDrive] = useState({
-    drive_id: '',
-    account_id: accounts[0]?.id || '',
-    watch_account_id: '',
-    drive_name: '',
-    remark: '',
-    is_team_drive: true,
-  });
+  const [newDrive, setNewDrive] = useState(() => createDefaultNewDrive(accounts[0]?.id || ''));
 
   const ctrl = {
     accounts,
@@ -249,5 +242,57 @@ describe('AddDriveModal', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
+  });
+
+  it('switches to OpenList provider, validates host/name inline, and submits OpenList payload', async () => {
+    const user = userEvent.setup();
+    const saveSpy = vi.spyOn(drivesApi, 'saveDrive').mockResolvedValue(makeDrive());
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const notify = vi.fn();
+
+    render(<AddDriveHarness accounts={[]} onRefreshAll={onRefreshAll} notify={notify} />);
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    const providerSelect = within(dialog).getByRole('combobox', { name: /网盘来源/ });
+    await user.selectOptions(providerSelect, 'open_list');
+
+    // Empty OpenList submit triggers inline errors for host and display name
+    await user.click(within(dialog).getByRole('button', { name: '确定' }));
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(within(dialog).getByText('请填写 OpenList 服务地址')).toBeInTheDocument();
+    expect(within(dialog).getByText('请填写显示名称')).toBeInTheDocument();
+
+    const hostInput = within(dialog).getByRole('textbox', { name: /OpenList 服务地址/ });
+    await user.type(hostInput, 'https://alist.example.com');
+    await user.type(within(dialog).getByRole('textbox', { name: /显示名称/ }), '  OpenList 115  ');
+    await user.type(
+      within(dialog).getByRole('textbox', { name: /自定义 Drive ID/ }),
+      '  ol-custom  '
+    );
+    await user.type(within(dialog).getByRole('textbox', { name: '备注' }), '  remote alist  ');
+
+    // Switching back to google_drive and back to open_list preserves OpenList config
+    await user.selectOptions(providerSelect, 'google_drive');
+    expect(within(dialog).getByRole('combobox', { name: /授权账号/ })).toBeInTheDocument();
+    await user.selectOptions(providerSelect, 'open_list');
+
+    await user.click(within(dialog).getByRole('button', { name: '确定' }));
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          drive_id: 'ol-custom',
+          account_id: '',
+          watch_account_id: '',
+          drive_name: 'OpenList 115',
+          remark: 'remote alist',
+          is_team_drive: false,
+          provider_type: 'open_list',
+          provider_config_json: expect.stringContaining('https://alist.example.com'),
+        })
+      );
+    });
+    expect(notify).toHaveBeenCalledWith('success', '已添加网盘');
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
   });
 });

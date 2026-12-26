@@ -165,4 +165,25 @@ describe('ImportBenchDbModal', () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  it('validates missing account_id when no accounts exist and supports form Enter submission', async () => {
+    const user = userEvent.setup();
+    const ctrl = {
+      accounts: [],
+      onRefreshAll: vi.fn().mockResolvedValue(undefined),
+      notify: vi.fn(),
+      showImportModal: true,
+      setShowImportModal: vi.fn(),
+      importForm: { sqlite_path: '/data/bench.db', account_id: '' },
+      setImportForm: vi.fn(),
+    } as unknown as DriveTreeController;
+
+    render(<ImportBenchDbModal ctrl={ctrl} />);
+
+    const pathInput = screen.getByRole('textbox', { name: /SQLite 路径/ });
+    await user.click(pathInput);
+    await user.keyboard('{Enter}');
+
+    expect(screen.getByRole('alert')).toHaveTextContent('请选择绑定账号');
+  });
 });
