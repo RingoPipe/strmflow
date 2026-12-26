@@ -115,13 +115,30 @@ describe('api/client helpers', () => {
     });
   });
 
-  it('throws ApiError(UNAUTHORIZED, 401) on HTTP 401 responses', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'session expired' }, 401));
+  it('throws ApiError(UNAUTHORIZED, 401) on HTTP 401 responses and drains the response body', async () => {
+    const resp = jsonResponse({ error: 'session expired' }, 401);
+    const textSpy = vi.spyOn(resp, 'text');
+    fetchMock.mockResolvedValueOnce(resp);
     await expect(req('/api/overview')).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(ApiError);
       const apiErr = err as ApiError;
       expect(apiErr.status).toBe(401);
       expect(apiErr.message).toBe('UNAUTHORIZED');
+      return true;
+    });
+    expect(textSpy).toHaveBeenCalledTimes(1);
+
+    // Body drain errors on 401 must not mask the ApiError('UNAUTHORIZED', 401).
+    fetchMock.mockResolvedValueOnce({
+      status: 401,
+      ok: false,
+      headers: new Headers(),
+      text: vi.fn().mockRejectedValueOnce(new Error('stream aborted')),
+    } as unknown as Response);
+    await expect(req('/api/overview')).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(401);
+      expect((err as ApiError).message).toBe('UNAUTHORIZED');
       return true;
     });
   });

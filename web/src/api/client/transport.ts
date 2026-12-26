@@ -204,6 +204,13 @@ export async function req<T>(path: string, init?: ReqInit): Promise<T> {
       if (!skipUnauthorizedHandler) {
         notifyUnauthorized();
       }
+      if (typeof res.text === 'function') {
+        try {
+          await res.text();
+        } catch {
+          // Ignore body read errors while draining an unauthorized response.
+        }
+      }
       throw new ApiError('UNAUTHORIZED', 401);
     }
     if (res.status === 204 || res.status === 205) {
