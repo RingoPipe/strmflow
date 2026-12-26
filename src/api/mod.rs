@@ -6,8 +6,11 @@ use crate::metrics::MetricsRuntimeOverrides;
 use axum::{
     body::Body,
     extract::{OriginalUri, State},
-    http::{header, HeaderMap, Request, StatusCode, Uri},
-    middleware,
+    http::{
+        header::{self, HeaderName, HeaderValue},
+        HeaderMap, Method, Request, StatusCode, Uri,
+    },
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     Json, Router,
 };
@@ -128,6 +131,12 @@ pub(super) fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json:
     }
 }
 
+const GENERIC_SERVICE_INTERNAL_ERR_MSG: &str = "内部服务错误，请查看服务端日志";
+const UI_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+const PERMISSIONS_POLICY_HEADER: HeaderName = HeaderName::from_static("permissions-policy");
+const PERMISSIONS_POLICY_VALUE: HeaderValue =
+    HeaderValue::from_static("camera=(), microphone=(), geolocation=()");
+
 fn service_err(err: services::ServiceError) -> (StatusCode, Json<serde_json::Value>) {
     match err {
         services::ServiceError::BadRequest(msg) => err_resp(StatusCode::BAD_REQUEST, msg),
@@ -140,7 +149,13 @@ fn service_err(err: services::ServiceError) -> (StatusCode, Json<serde_json::Val
         services::ServiceError::ServiceUnavailable(msg) => {
             err_resp(StatusCode::SERVICE_UNAVAILABLE, msg)
         }
-        services::ServiceError::Internal(msg) => internal_err(msg),
+        services::ServiceError::Internal(msg) => {
+            tracing::error!(error = %msg, "API service internal error");
+            err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                GENERIC_SERVICE_INTERNAL_ERR_MSG,
+            )
+        }
         services::ServiceError::FileManager(msg) => fm_err(msg),
     }
 }
@@ -157,6 +172,25 @@ fn webhook_status(outcome: services::webhooks::WebhookOutcome) -> StatusCode {
 
 pub(super) fn default_true_fn() -> bool {
     true
+}
+
+async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    // Preserve stricter per-route headers (such as OAuth callback or poster CSP) when already set.
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("strict-origin-when-cross-origin"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("DENY"));
+    headers
+        .entry(PERMISSIONS_POLICY_HEADER)
+        .or_insert(PERMISSIONS_POLICY_VALUE);
+    resp
 }
 
 pub fn build_router(state: ApiState) -> Router {
@@ -221,7 +255,21 @@ pub fn build_router_with_archive_token_config(
             state.clone(),
             auth::domain_restriction_middleware,
         ))
+        .layer(middleware::from_fn(security_headers_middleware))
         .with_state(state)
+}
+
+fn api_not_found_response() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "error": "Not Found" })),
+    )
+        .into_response()
+}
+
+fn is_api_namespace_path(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
 }
 
 async fn api_fallback_router(
@@ -234,7 +282,7 @@ async fn api_fallback_router(
     {
         return resp;
     }
-    StatusCode::NOT_FOUND.into_response()
+    api_not_found_response()
 }
 
 async fn fallback_router(
@@ -244,62 +292,54 @@ async fn fallback_router(
     req: Request<Body>,
 ) -> Response {
     let path = uri.path();
-    if let Some(resp) = oauth::maybe_handle_dynamic_oauth_callback(&st, req.method(), &uri).await {
+    let method = req.method();
+    if let Some(resp) = oauth::maybe_handle_dynamic_oauth_callback(&st, method, &uri).await {
         return resp;
     }
-    if req.method() == axum::http::Method::POST {
-        let cfg = match st.coord.db.load_config() {
-            Ok(cfg) => cfg,
-            Err(err) => {
-                tracing::error!(
-                    "Fallback router failed to load configuration; rejecting POST request fail-closed: {}",
-                    err
-                );
-                return err_resp(StatusCode::SERVICE_UNAVAILABLE, "配置不可用").into_response();
-            }
-        };
-        let is_current_webhook_path = path == cfg.server.gd_webhook_path;
-        let is_grace_webhook_path =
-            !is_current_webhook_path && st.webhook_grace.lock().matches_grace_path(path);
-        if is_current_webhook_path || is_grace_webhook_path {
-            return system::record_http_metrics_for_future(
-                req.method(),
-                "/gd-webhook",
-                drives::handle_gd_webhook(State(st), headers),
-            )
-            .await;
-        }
-        return (StatusCode::NOT_FOUND, "Not Found").into_response();
+    if is_api_namespace_path(path) {
+        return api_not_found_response();
     }
-
-    let rel = path.trim_start_matches('/');
-    let asset_key = if rel.is_empty() { "index.html" } else { rel };
-
-    if let Some(content) = EmbeddedUiAssets::get(asset_key) {
-        let mime = mime_guess::from_path(asset_key)
-            .first_or_octet_stream()
-            .essence_str()
-            .to_string();
-        let cache_control = if asset_key == "index.html"
-            || asset_key.starts_with("favicon")
-            || asset_key == "apple-touch-icon.png"
-        {
-            "no-cache, no-store, must-revalidate"
-        } else if asset_key.starts_with("assets/") {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        };
+    if *method == Method::POST {
+        return handle_fallback_post(st, headers, path, method).await;
+    }
+    if *method != Method::GET && *method != Method::HEAD {
         return (
+            StatusCode::METHOD_NOT_ALLOWED,
             [
-                (header::CONTENT_TYPE, mime),
-                (header::CACHE_CONTROL, cache_control.to_string()),
+                (header::ALLOW, "GET, HEAD"),
+                (header::CACHE_CONTROL, "no-store"),
             ],
-            content.data.into_owned(),
+            "Method Not Allowed",
         )
             .into_response();
     }
-    if is_static_asset_path(rel) {
+
+    let is_head = *method == Method::HEAD;
+    let Ok(rel) = normalize_static_asset_path(path) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            "Bad Request",
+        )
+            .into_response();
+    };
+    let asset_key = if rel.is_empty() {
+        "index.html"
+    } else {
+        rel.as_str()
+    };
+
+    if let Some(content) = EmbeddedUiAssets::get(asset_key) {
+        let content_type = static_asset_content_type(asset_key);
+        let cache_control = static_asset_cache_control(asset_key);
+        return build_static_asset_response(
+            content_type,
+            cache_control,
+            content.data.into_owned(),
+            is_head,
+        );
+    }
+    if is_static_asset_path(&rel) {
         return (
             StatusCode::NOT_FOUND,
             [(header::CACHE_CONTROL, "no-store")],
@@ -308,16 +348,147 @@ async fn fallback_router(
             .into_response();
     }
     if let Some(index) = EmbeddedUiAssets::get("index.html") {
-        return (
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
-            ],
+        return build_static_asset_response(
+            "text/html; charset=utf-8".to_string(),
+            "no-cache, no-store, must-revalidate",
             index.data.into_owned(),
-        )
-            .into_response();
+            is_head,
+        );
     }
-    (StatusCode::NOT_FOUND, "Not Found").into_response()
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CACHE_CONTROL, "no-store")],
+        "Not Found",
+    )
+        .into_response()
+}
+
+async fn handle_fallback_post(
+    st: ApiState,
+    headers: HeaderMap,
+    path: &str,
+    method: &Method,
+) -> Response {
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Fallback router failed to load configuration; rejecting POST request fail-closed: {}",
+                err
+            );
+            return err_resp(StatusCode::SERVICE_UNAVAILABLE, "配置不可用").into_response();
+        }
+    };
+    let is_current_webhook_path = path == cfg.server.gd_webhook_path;
+    let is_grace_webhook_path =
+        !is_current_webhook_path && st.webhook_grace.lock().matches_grace_path(path);
+    if is_current_webhook_path || is_grace_webhook_path {
+        return system::record_http_metrics_for_future(
+            method,
+            "/gd-webhook",
+            drives::handle_gd_webhook(State(st), headers),
+        )
+        .await;
+    }
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CACHE_CONTROL, "no-store")],
+        "Not Found",
+    )
+        .into_response()
+}
+
+fn build_static_asset_response(
+    content_type: String,
+    cache_control: &'static str,
+    bytes: Vec<u8>,
+    is_head: bool,
+) -> Response {
+    let content_len = bytes.len();
+    let is_html = content_type.starts_with("text/html");
+    let body = if is_head {
+        Body::empty()
+    } else {
+        Body::from(bytes)
+    };
+    let mut resp = Response::new(body);
+    let headers = resp.headers_mut();
+    let content_type_val = HeaderValue::from_str(&content_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    headers.insert(header::CONTENT_TYPE, content_type_val);
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(content_len));
+    if is_html {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(UI_CONTENT_SECURITY_POLICY),
+        );
+    }
+    resp
+}
+
+fn contains_encoded_path_separator(raw_path: &str) -> bool {
+    let bytes = raw_path.as_bytes();
+    bytes.windows(3).any(|w| {
+        w[0] == b'%'
+            && ((w[1] == b'2' && matches!(w[2], b'f' | b'F'))
+                || (w[1] == b'5' && matches!(w[2], b'c' | b'C')))
+    })
+}
+
+fn normalize_static_asset_path(raw_path: &str) -> Result<String, ()> {
+    if contains_encoded_path_separator(raw_path) {
+        return Err(());
+    }
+    let decoded = percent_encoding::percent_decode_str(raw_path)
+        .decode_utf8()
+        .map_err(|_| ())?;
+    if decoded.contains('\\') || decoded.contains("//") || decoded.chars().any(char::is_control) {
+        return Err(());
+    }
+    let rel = decoded.trim_start_matches('/');
+    if rel.is_empty() {
+        return Ok(String::new());
+    }
+    for segment in rel.trim_end_matches('/').split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(());
+        }
+    }
+    Ok(rel.to_string())
+}
+
+fn static_asset_content_type(asset_key: &str) -> String {
+    let essence = mime_guess::from_path(asset_key)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_string();
+    if essence.starts_with("text/")
+        || matches!(
+            essence.as_str(),
+            "application/javascript" | "application/json" | "image/svg+xml"
+        )
+    {
+        format!("{essence}; charset=utf-8")
+    } else {
+        essence
+    }
+}
+
+fn static_asset_cache_control(asset_key: &str) -> &'static str {
+    if asset_key == "index.html"
+        || asset_key.starts_with("favicon")
+        || asset_key == "apple-touch-icon.png"
+    {
+        "no-cache, no-store, must-revalidate"
+    } else if asset_key.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
 }
 
 fn is_static_asset_path(rel: &str) -> bool {
@@ -338,12 +509,24 @@ fn is_static_asset_path(rel: &str) -> bool {
             | "jpg"
             | "jpeg"
             | "webp"
+            | "avif"
             | "gif"
             | "ico"
             | "woff"
             | "woff2"
             | "ttf"
+            | "otf"
+            | "eot"
             | "json"
+            | "webmanifest"
             | "wasm"
+            | "html"
+            | "htm"
+            | "xml"
+            | "txt"
     )
 }
+
+#[cfg(test)]
+#[path = "tests/router_hardening.rs"]
+mod router_hardening_tests;
