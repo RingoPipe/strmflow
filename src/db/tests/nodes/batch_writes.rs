@@ -378,3 +378,179 @@ fn test_node_crud_empty_batches_single_mutations_and_drive_stats() {
     assert_eq!(drv_after_refresh.total_nodes, 3);
     assert!(drv_after_refresh.last_inc_sync_at.is_some());
 }
+
+#[tokio::test]
+async fn test_commit_cloud_transfer_batch_rolls_back_atomically_on_injected_failure() {
+    let (_tmp, db) = open_test_db("cloud_transfer_rollback.db");
+    let src_drive = sample_drive("drv_src_rb", "SrcRb");
+    let dst_drive = sample_drive("drv_dst_rb", "DstRb");
+    db.upsert_drive(&src_drive).await.unwrap();
+    db.upsert_drive(&dst_drive).await.unwrap();
+
+    db.replace_drive_tree(
+        &src_drive,
+        &[
+            sample_node("src_dir_rb", "drv_src_rb", "drv_src_rb", "Dir", true),
+            sample_node("src_file_rb", "drv_src_rb", "src_dir_rb", "a.mkv", false),
+        ],
+    )
+    .await
+    .unwrap();
+    db.replace_drive_tree(
+        &dst_drive,
+        &[
+            sample_node("dst_dir_a", "drv_dst_rb", "drv_dst_rb", "A", true),
+            sample_node("dst_dir_b", "drv_dst_rb", "drv_dst_rb", "B", true),
+            sample_node("dst_mv_rb", "drv_dst_rb", "dst_dir_a", "mv.mkv", false),
+        ],
+    )
+    .await
+    .unwrap();
+
+    {
+        let conn = db.lock_writer_raw();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_transfer_delete BEFORE DELETE ON gd_nodes
+             WHEN OLD.id = 'src_file_rb'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_transfer_fail');
+             END;",
+        )
+        .unwrap();
+    }
+
+    let batch = CloudTransferDbBatch {
+        upserts: vec![sample_node(
+            "dst_new_rb",
+            "drv_dst_rb",
+            "dst_dir_b",
+            "new.mkv",
+            false,
+        )],
+        parent_updates: vec![("dst_mv_rb".to_string(), "dst_dir_b".to_string())],
+        deleted_dir_ids: vec!["src_dir_rb".to_string()],
+        deleted_file_ids: vec![],
+        refresh_drive_ids: vec!["drv_src_rb".to_string(), "drv_dst_rb".to_string()],
+        resolve_path_ids: vec!["dst_new_rb".to_string()],
+    };
+    let err = db
+        .commit_cloud_transfer_batch(batch)
+        .await
+        .expect_err("injected delete abort must roll back entire cloud transfer batch");
+    assert!(err.to_string().contains("injected_transfer_fail"));
+
+    // All mutations inside the failed batch must be rolled back.
+    assert!(db.get_node("dst_new_rb").await.unwrap().is_none());
+    assert_eq!(
+        db.get_node("dst_mv_rb").await.unwrap().unwrap().parent_id,
+        "dst_dir_a"
+    );
+    assert!(db.get_node("src_dir_rb").await.unwrap().is_some());
+    assert!(db.get_node("src_file_rb").await.unwrap().is_some());
+    assert_eq!(
+        db.get_drive("drv_src_rb")
+            .await
+            .unwrap()
+            .unwrap()
+            .total_nodes,
+        2
+    );
+    assert_eq!(
+        db.get_drive("drv_dst_rb")
+            .await
+            .unwrap()
+            .unwrap()
+            .total_nodes,
+        3
+    );
+}
+
+#[test]
+fn test_commit_incremental_batch_rolls_back_atomically_on_injected_failure() {
+    let (_tmp, bdb) = open_blocking_test_db("incremental_rollback.db");
+    let mut drive = sample_drive("drv_inc_rb", "IncRb");
+    drive.start_page_token = "tok_before".to_string();
+    bdb.upsert_drive(&drive).unwrap();
+    bdb.replace_drive_tree(
+        &drive,
+        &[sample_node(
+            "keep_existing",
+            "drv_inc_rb",
+            "drv_inc_rb",
+            "keep.mkv",
+            false,
+        )],
+    )
+    .unwrap();
+
+    {
+        let conn = bdb.lock_writer();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_inc_token BEFORE UPDATE ON gd_drives
+             WHEN NEW.start_page_token = 'tok_abort'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_inc_fail');
+             END;",
+        )
+        .unwrap();
+    }
+
+    let err = bdb
+        .commit_incremental_batch(
+            "drv_inc_rb",
+            &[sample_node(
+                "inc_new",
+                "drv_inc_rb",
+                "drv_inc_rb",
+                "new.mkv",
+                false,
+            )],
+            &[],
+            &["keep_existing".to_string()],
+            Some("tok_abort"),
+            &IncrementalCommitSideEffects::default(),
+        )
+        .expect_err("injected token update abort must roll back incremental batch");
+    assert!(err.to_string().contains("injected_inc_fail"));
+
+    assert!(bdb.get_node("inc_new").unwrap().is_none());
+    assert!(bdb.get_node("keep_existing").unwrap().is_some());
+    let drv = bdb.get_drive("drv_inc_rb").unwrap().unwrap();
+    assert_eq!(drv.start_page_token, "tok_before");
+    assert_eq!(drv.total_nodes, 1);
+}
+
+#[test]
+fn test_upsert_nodes_batch_conflicting_duplicate_ids_and_unicode_special_names() {
+    let (_tmp, bdb) = open_blocking_test_db("batch_dup_unicode.db");
+    let drive = sample_drive("drv_uni", "媒體庫🎬");
+    bdb.upsert_drive(&drive).unwrap();
+    bdb.replace_drive_tree(&drive, &[]).unwrap();
+
+    let mut first = sample_node("dup_id", "drv_uni", "drv_uni", "初版.mkv", false);
+    first.size = 100;
+    let mut second = sample_node(
+        "dup_id",
+        "drv_uni",
+        "drv_uni",
+        "最終版 'Director\"s Cut' 🎬.mkv",
+        false,
+    );
+    second.size = 4096;
+
+    let special_dir = sample_node("dir_sp", "drv_uni", "drv_uni", "日本語/한국어", true);
+    let special_file = sample_node("file_sp", "drv_uni", "dir_sp", "Café naïve_100%.mkv", false);
+
+    bdb.upsert_nodes_batch(&[first, special_dir, special_file, second])
+        .unwrap();
+
+    let persisted = bdb.get_node("dup_id").unwrap().expect("dup_id must exist");
+    assert_eq!(persisted.name, "最終版 'Director\"s Cut' 🎬.mkv");
+    assert_eq!(persisted.size, 4096);
+
+    assert_eq!(
+        bdb.resolve_node_path("file_sp").unwrap().as_deref(),
+        Some("/媒體庫🎬/日本語\u{FF0F}한국어/Café naïve_100%.mkv")
+    );
+    assert_fts5_integrity(&bdb);
+}

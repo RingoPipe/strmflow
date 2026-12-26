@@ -380,3 +380,48 @@ fn test_path_resolution_and_folder_lookup_boundary_conditions() {
     assert_eq!(missing_drive.get("/Sub").unwrap(), &None);
     assert_eq!(missing_drive.get("/Sub/Deep").unwrap(), &None);
 }
+
+#[test]
+fn test_find_folder_id_by_path_unicode_slashes_and_trashed_sibling_precedence() {
+    let (_tmp, db) = open_blocking_test_db("path_lookup_unicode.db");
+    let drive = sample_drive("drv_u", "メディア");
+    db.upsert_drive(&drive).unwrap();
+
+    let mut trashed_dup = sample_node("dir_tr", "drv_u", "drv_u", "日本語", true);
+    trashed_dup.trashed = true;
+    db.replace_drive_tree(
+        &drive,
+        &[
+            trashed_dup,
+            sample_node("dir_ok", "drv_u", "drv_u", "日本語", true),
+            sample_node("dir_sub", "drv_u", "dir_ok", "映画 🎬", true),
+        ],
+    )
+    .unwrap();
+
+    // Empty and root-only paths normalize to the drive root id.
+    assert_eq!(
+        db.find_folder_id_by_path("drv_u", "").unwrap().as_deref(),
+        Some("drv_u")
+    );
+    assert_eq!(
+        db.find_folder_id_by_path("drv_u", "///")
+            .unwrap()
+            .as_deref(),
+        Some("drv_u")
+    );
+
+    // Repeated slashes and Unicode segments resolve to the active folder, never the trashed sibling.
+    assert_eq!(
+        db.find_folder_id_by_path("drv_u", "///メディア//日本語//")
+            .unwrap()
+            .as_deref(),
+        Some("dir_ok")
+    );
+    assert_eq!(
+        db.find_folder_id_by_path("drv_u", "/メディア/日本語/映画 🎬")
+            .unwrap()
+            .as_deref(),
+        Some("dir_sub")
+    );
+}

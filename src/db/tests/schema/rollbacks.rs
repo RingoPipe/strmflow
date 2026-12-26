@@ -369,3 +369,65 @@ fn test_multi_statement_write_helpers_roll_back_on_injected_failure() {
             .unwrap();
     }
 }
+
+#[test]
+fn test_multi_step_migration_failure_commits_prior_steps_and_rolls_back_failing_step() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    assert_eq!(read_user_version(&conn), 0);
+
+    let migrations = [
+        SchemaMigration {
+            version: 1,
+            apply: |tx| {
+                tx.execute_batch("CREATE TABLE step1_ok (id INTEGER PRIMARY KEY);")?;
+                Ok(())
+            },
+        },
+        SchemaMigration {
+            version: 2,
+            apply: |tx| {
+                tx.execute_batch("CREATE TABLE step2_partial (id INTEGER PRIMARY KEY);")?;
+                tx.execute_batch("THIS IS INVALID SQL TO FORCE ROLLBACK;")?;
+                Ok(())
+            },
+        },
+        SchemaMigration {
+            version: 3,
+            apply: |tx| {
+                tx.execute_batch("CREATE TABLE step3_unreachable (id INTEGER PRIMARY KEY);")?;
+                Ok(())
+            },
+        },
+    ];
+
+    let err = Database::run_migrations(&mut conn, &migrations)
+        .expect_err("step 2 SQL failure must abort migration run");
+    assert!(!err.to_string().is_empty());
+    assert_eq!(
+        read_user_version(&conn),
+        1,
+        "user_version must stay at last committed migration step"
+    );
+
+    let table_exists = |name: &str| -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            rusqlite::params![name],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            != 0
+    };
+    assert!(
+        table_exists("step1_ok"),
+        "committed step 1 table must remain"
+    );
+    assert!(
+        !table_exists("step2_partial"),
+        "rolled-back step 2 partial table must not persist"
+    );
+    assert!(
+        !table_exists("step3_unreachable"),
+        "step 3 must not execute after step 2 failure"
+    );
+}

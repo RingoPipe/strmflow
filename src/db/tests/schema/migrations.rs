@@ -72,6 +72,11 @@ fn test_fresh_and_legacy_databases_converge_to_schema_version_and_backfill_full_
         "workflow_runs",
         "gd_account_drive_roles",
         "task_delete_events",
+        "ignored_oversized_meta",
+        "cross_drive_move_stash",
+        "media_meta_cache",
+        "media_series_overrides",
+        "media_migration_rules",
     ];
     let expected_drive_cols = [
         "remark",
@@ -81,6 +86,8 @@ fn test_fresh_and_legacy_databases_converge_to_schema_version_and_backfill_full_
         "pull_calibrated_at",
         "watch_account_id",
         "pull_stream_cap",
+        "provider_type",
+        "provider_config_json",
     ];
 
     // Fresh database must converge to SCHEMA_VERSION with all expected tables and columns.
@@ -584,4 +591,101 @@ fn test_run_migrations_empty_slice_and_idempotent_rerun() {
     assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
     assert!(Database::migrate_on_conn(&mut conn).unwrap());
     assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+}
+
+#[test]
+fn test_v5_database_upgrades_to_v6_with_cross_drive_move_stash_and_indexes() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("upgrade_v5_to_v6.db");
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS cross_drive_move_stash;
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        assert_eq!(read_user_version(&conn), 5);
+    }
+
+    let upgraded = Database::open(&db_path).unwrap().blocking();
+    let conn = upgraded.inner.writer.lock();
+    assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+    assert!(sqlite_object_exists(
+        &conn,
+        "table",
+        "cross_drive_move_stash"
+    ));
+    for idx in [
+        "idx_move_stash_file_claimed",
+        "idx_move_stash_src_drive_rel",
+        "idx_move_stash_expires_claimed",
+    ] {
+        assert!(
+            sqlite_object_exists(&conn, "index", idx),
+            "v6 migration must create index {}",
+            idx
+        );
+    }
+}
+
+#[test]
+fn test_v6_database_upgrades_to_v7_with_media_catalog_tables_and_index() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("upgrade_v6_to_v7.db");
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS media_meta_cache;
+             DROP TABLE IF EXISTS media_series_overrides;
+             DROP TABLE IF EXISTS media_migration_rules;
+             PRAGMA user_version = 6;",
+        )
+        .unwrap();
+        assert_eq!(read_user_version(&conn), 6);
+    }
+
+    let upgraded = Database::open(&db_path).unwrap().blocking();
+    let conn = upgraded.inner.writer.lock();
+    assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+    for table in [
+        "media_meta_cache",
+        "media_series_overrides",
+        "media_migration_rules",
+    ] {
+        assert!(
+            sqlite_object_exists(&conn, "table", table),
+            "v7 migration must create table {}",
+            table
+        );
+    }
+    assert!(sqlite_object_exists(
+        &conn,
+        "index",
+        "idx_media_meta_cache_expires"
+    ));
+}
+
+#[test]
+fn test_database_open_rejects_corrupt_file_and_directory_path() {
+    let tmp = TempDir::new().unwrap();
+
+    let corrupt_path = tmp.path().join("not_a_sqlite_db.db");
+    std::fs::write(
+        &corrupt_path,
+        b"this is definitely not a valid sqlite database header",
+    )
+    .unwrap();
+    assert!(
+        Database::open(&corrupt_path).is_err(),
+        "Database::open must fail on non-SQLite corrupt bytes"
+    );
+
+    let dir_path = tmp.path().join("dir_instead_of_file");
+    std::fs::create_dir(&dir_path).unwrap();
+    assert!(
+        Database::open(&dir_path).is_err(),
+        "Database::open must fail when target path is a directory"
+    );
 }
