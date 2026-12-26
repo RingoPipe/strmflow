@@ -1,0 +1,50 @@
+import { Modal } from '../../ui/Modal';
+import type { RuleEvalReport } from '../../../types/mediaCatalog';
+
+interface RulePreviewModalProps {
+  report: RuleEvalReport | null;
+  onClose: () => void;
+}
+
+export function RulePreviewModal({ report, onClose }: RulePreviewModalProps) {
+  return (
+    <Modal
+      open={report !== null}
+      title={`模拟演练结果：${report?.rule_name ?? ''}`}
+      widthCls="max-w-lg"
+      onClose={onClose}
+      footer={
+        <button
+          type="button"
+          onClick={onClose}
+          className="sf-btn-primary rounded-lg border px-4 py-1.5 text-xs font-semibold"
+        >
+          关闭
+        </button>
+      }
+    >
+      {report && (
+        <div className="space-y-3 text-xs">
+          <div className="text-ink-secondary">
+            共命中 <strong className="text-ink-primary tabular-nums">{report.matched_count}</strong>{' '}
+            项可归档媒体（演练模式未改动网盘和本地文件）。
+          </div>
+          {report.candidates.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-border-default p-6 text-center text-ink-muted">
+              当前暂无满足完结与多版本齐集条件的条目
+            </div>
+          ) : (
+            <ul className="divide-y divide-border-subtle rounded-xl border border-border-default bg-surface-subtle/40">
+              {report.candidates.map((c) => (
+                <li key={c.item_key} className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="font-medium text-ink-primary truncate">{c.title}</span>
+                  <span className="shrink-0 text-ink-muted">{c.summary}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
