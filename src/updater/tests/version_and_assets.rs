@@ -235,3 +235,119 @@ fn test_sha256_sums_strips_leading_dot_slash_and_binary_marker() {
         "corrupted payload must still fail verification"
     );
 }
+
+#[test]
+fn test_semver_and_channel_edge_cases() {
+    assert_eq!(parse_semver("V2.3"), Some((2, 3, 0)));
+    assert_eq!(parse_semver("  v1.2.3+build.99  "), Some((1, 2, 3)));
+    assert_eq!(parse_semver("0.0.0-alpha.1+meta"), Some((0, 0, 0)));
+    assert_eq!(parse_semver(""), None);
+    assert_eq!(parse_semver("v"), None);
+    assert_eq!(parse_semver("1"), None);
+    assert_eq!(parse_semver("1.two.3"), None);
+    assert_eq!(parse_semver("9999999999999999999999999.0.0"), None);
+
+    assert!(is_newer_semver("0.3.1", "0.3.0"));
+    assert!(is_newer_semver("0.4.0", "0.3.9"));
+    assert!(!is_newer_semver("0.3.0-rc.2", "0.3.0-rc.1"));
+    assert!(!is_newer_semver("0.3.1", "not-a-semver"));
+
+    assert_eq!(
+        split_image_repo_and_tag("strmflow"),
+        ("strmflow".into(), "latest".into())
+    );
+    assert_eq!(
+        split_image_repo_and_tag("localhost:5000/ringopipe/strmflow"),
+        ("localhost:5000/ringopipe/strmflow".into(), "latest".into())
+    );
+    assert_eq!(
+        split_image_repo_and_tag("ghcr.io/ringopipe/strmflow@sha256:abcdef"),
+        ("ghcr.io/ringopipe/strmflow".into(), "latest".into())
+    );
+    assert_eq!(
+        split_image_repo_and_tag("   "),
+        (String::new(), "latest".into())
+    );
+
+    assert_eq!(infer_channel_from_image_tag("   "), None);
+    assert_eq!(
+        infer_channel_from_image_tag("ghcr.io/ringopipe/strmflow:DEV").as_deref(),
+        Some("dev")
+    );
+    assert_eq!(
+        infer_channel_from_image_tag("ghcr.io/ringopipe/strmflow:DEV-1234abcd").as_deref(),
+        Some("dev")
+    );
+    assert_eq!(
+        infer_channel_from_image_tag("ghcr.io/ringopipe/strmflow:v0.3.3").as_deref(),
+        Some("stable")
+    );
+
+    assert_eq!(resolve_effective_channel(" STABLE ", "dev"), "stable");
+    assert_eq!(resolve_effective_channel("dev", "stable"), "dev");
+    assert_eq!(resolve_effective_channel("auto", "dev"), "dev");
+    assert_eq!(resolve_effective_channel("", "stable"), "stable");
+    assert_eq!(resolve_effective_channel("unknown", "custom"), "stable");
+
+    assert_eq!(
+        build_target_image_for_channel("", "dev"),
+        "ghcr.io/ringopipe/strmflow:dev"
+    );
+    assert_eq!(
+        build_target_image_for_channel("   ", "stable"),
+        "ghcr.io/ringopipe/strmflow:latest"
+    );
+    assert_eq!(
+        build_target_image_for_channel("localhost:5000/org/strmflow:v0.3.2", "dev"),
+        "localhost:5000/org/strmflow:dev"
+    );
+    assert_eq!(
+        build_target_image_for_channel("localhost:5000/org/strmflow:dev-abc", "stable"),
+        "localhost:5000/org/strmflow:latest"
+    );
+
+    assert!(!is_pinned_version_tag(""));
+    assert!(!is_pinned_version_tag("latest"));
+    assert!(!is_pinned_version_tag("DEV"));
+    assert!(!is_pinned_version_tag("nightly"));
+    assert!(is_pinned_version_tag("DEV-abc1234"));
+    assert!(is_pinned_version_tag("v0.3.3"));
+    assert!(is_pinned_version_tag("2026.01"));
+
+    assert!(compose_drift_warning_for_channel("   ", "stable").is_none());
+    let dev_pin_warn =
+        pinned_tag_warning_for_image("ghcr.io/ringopipe/strmflow:dev-abc1234", "dev")
+            .expect("dev-sha tag must trigger pinned warning");
+    assert!(dev_pin_warn.contains(":dev-abc1234"));
+    assert!(dev_pin_warn.contains(":dev"));
+}
+
+#[test]
+fn test_sha256_sums_case_insensitivity_and_malformed_lines() {
+    use sha2::Digest;
+
+    let data = b"deterministic-checksum-payload";
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(data);
+    let lower_hex = format!("{:x}", hasher.finalize());
+    let upper_hex = lower_hex.to_ascii_uppercase();
+    let filename = "strmflow-v0.3.3-linux-amd64.tar.gz";
+
+    let sums_with_noise = format!(
+        "\n# comment line\nshort_hash {filename}\n{non_hex}  {filename}\n{upper_hex}  {filename}\n",
+        non_hex = "g".repeat(64),
+    );
+    binary::verify_sha256_sums(&sums_with_noise, filename, data)
+        .expect("valid uppercase hash after malformed lines should pass");
+    binary::verify_sha256_hex(&sums_with_noise, filename, &format!("  {} \n", upper_hex))
+        .expect("actual_hex should be trimmed and case-insensitive");
+
+    let only_malformed = format!(
+        "{short}  {filename}\n{non_hex}  {filename}\nonly_one_column\n",
+        short = "a".repeat(63),
+        non_hex = "z".repeat(64),
+    );
+    let err = binary::verify_sha256_sums(&only_malformed, filename, data)
+        .expect_err("malformed checksum lines must not match");
+    assert!(err.to_string().contains("未找到"));
+}

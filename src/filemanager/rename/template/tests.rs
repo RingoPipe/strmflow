@@ -153,3 +153,66 @@ fn test_template_mode_preserves_dotfiles_and_bracketed_years() {
         "Spirited Away (2001).mkv"
     );
 }
+
+#[test]
+fn test_template_mode_edge_cases_empty_tokens_overrides_sanitization_and_clamping() {
+    // Empty template_tokens returns original stem + ext unchanged.
+    let empty_rule = base_template_rule(Vec::new());
+    assert_eq!(
+        apply_template_tokens_rule("Raw.Title", ".mkv", 0, &empty_rule),
+        "Raw.Title.mkv"
+    );
+
+    // Non-optional empty field preserves its prefix/suffix, while optional empty field is omitted.
+    let mut rule = base_template_rule(vec![
+        tok_field("title", "", "", false),
+        tok_field("unknown_key", "[", "]", false),
+        tok_field("year", " (", ")", true),
+        tok_field("season_episode", " - ", "", true),
+        tok_field("index", " #", "", false),
+        tok_field("ext", "", "", false),
+    ]);
+    rule.ep_pad = 0; // clamps to 1
+    rule.step = 0; // clamps to 1
+    rule.start_num = 5;
+    // Episode without season defaults to S01 in season_episode.
+    assert_eq!(
+        apply_template_tokens_rule("Anime EP03", ".mkv", 2, &rule),
+        "Anime[] - S01E3 #7.mkv"
+    );
+
+    // ext override without leading dot auto-prepends '.'; blank override falls back to auto value.
+    rule.ep_pad = 99; // clamps to 6
+    rule.field_overrides.insert("ext".into(), "mp4".into());
+    rule.field_overrides.insert("title".into(), "   ".into());
+    assert_eq!(
+        apply_template_tokens_rule("Show S02E04", ".mkv", 0, &rule),
+        "Show[] - S02E000004 #000005.mp4"
+    );
+
+    // Illegal path characters and control chars are stripped, and repeated spaces are collapsed.
+    let sanitize_rule = base_template_rule(vec![
+        tok_text("  Bad:/\\*?\"<>|\x07   Name  "),
+        tok_field("ext", "", "", false),
+    ]);
+    assert_eq!(
+        apply_template_tokens_rule("ignored", ".mkv", 0, &sanitize_rule),
+        "Bad Name .mkv"
+    );
+    let outer_trim_rule = base_template_rule(vec![tok_text("  Clean:/\\*?\"<>|\x07   Title  ")]);
+    assert_eq!(
+        apply_template_tokens_rule("ignored", "", 0, &outer_trim_rule),
+        "Clean Title"
+    );
+
+    // Technical suffixes like -1080p or -HEVC must not be misparsed as release_group.
+    let group_rule = base_template_rule(vec![
+        tok_field("title", "", "", false),
+        tok_field("release_group", ".", "", true),
+        tok_field("ext", "", "", false),
+    ]);
+    assert_eq!(
+        apply_template_tokens_rule("Movie.2024.1080p-HEVC", ".mkv", 0, &group_rule),
+        "Movie.mkv"
+    );
+}

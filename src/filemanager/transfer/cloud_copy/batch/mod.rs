@@ -72,6 +72,13 @@ fn partition_batch_jobs(
     (dir_jobs, file_jobs)
 }
 
+pub(in super::super) struct CloudCopyBatchRequest<'a> {
+    pub(in super::super) src_drive_id: &'a str,
+    pub(in super::super) item_ids: &'a [String],
+    pub(in super::super) nodes_map: &'a HashMap<String, (CloudNode, Option<String>)>,
+    pub(in super::super) migration: Option<&'a FmMoveMigrationOpts>,
+}
+
 #[cfg(test)]
 pub(super) async fn copy_cloud_items_batch(
     coord: &SyncCoordinator,
@@ -82,22 +89,33 @@ pub(super) async fn copy_cloud_items_batch(
     out: &mut FmOpResult,
 ) {
     let _ = copy_cloud_items_batch_with_migration(
-        coord, ctx, "", item_ids, nodes_map, None, hints, out,
+        coord,
+        ctx,
+        CloudCopyBatchRequest {
+            src_drive_id: "",
+            item_ids,
+            nodes_map,
+            migration: None,
+        },
+        hints,
+        out,
     )
     .await;
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in super::super) async fn copy_cloud_items_batch_with_migration(
     coord: &SyncCoordinator,
     ctx: &CloudTransferContext,
-    src_drive_id: &str,
-    item_ids: &[String],
-    nodes_map: &HashMap<String, (CloudNode, Option<String>)>,
-    migration: Option<&FmMoveMigrationOpts>,
+    req: CloudCopyBatchRequest<'_>,
     hints: &mut Vec<RcloneRefreshHint>,
     out: &mut FmOpResult,
 ) -> Option<FmMoveMigrationSummary> {
+    let CloudCopyBatchRequest {
+        src_drive_id,
+        item_ids,
+        nodes_map,
+        migration,
+    } = req;
     let (dir_jobs, file_jobs) = partition_batch_jobs(item_ids, nodes_map, out);
     let mut state = BatchDestinationState::default();
     let has_trash_pool = ctx.src_trash_pool.is_some();

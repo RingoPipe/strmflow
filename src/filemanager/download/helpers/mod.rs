@@ -2,7 +2,7 @@ mod archive_size;
 mod paths;
 mod range;
 
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(super) use archive_size::round_up_512;
 pub(super) use archive_size::{
     compute_exact_archive_size, is_precompressed_media_ext, should_use_zip64,

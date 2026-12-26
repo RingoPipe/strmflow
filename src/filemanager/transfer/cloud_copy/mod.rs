@@ -7,7 +7,7 @@ mod reconcile;
 #[allow(clippy::too_many_lines)]
 mod tests;
 
-pub(super) use batch::copy_cloud_items_batch_with_migration;
+pub(super) use batch::{copy_cloud_items_batch_with_migration, CloudCopyBatchRequest};
 
 #[cfg(test)]
 pub(super) use accounts::filter_accounts_by_source_roles;
