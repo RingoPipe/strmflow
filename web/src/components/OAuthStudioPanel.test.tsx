@@ -385,5 +385,8 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
     await user.click(screen.getByRole('tab', { name: /号池与调度/ }));
     expect(screen.queryByRole('button', { name: /检测无效账号/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /添加 OAuth 账号/ })).not.toBeInTheDocument();
+    // Await lazy AccountPoolTab and PoolListSection mount so vite-node finishes module execution
+    // before worker V8 coverage collection records startOffset.
+    expect(await screen.findByText('暂未配置号池分组')).toBeInTheDocument();
   });
 });
