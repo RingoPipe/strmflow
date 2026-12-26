@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { accountsApi } from '../../../../api/accounts';
 import { useFieldErrors } from '../../../../hooks/useFieldErrors';
 import { refreshAccountsDomain } from '../../../../stores/appDomainsStore';
@@ -58,6 +58,15 @@ export function usePoolGrantForm({
   const [authRunReport, setAuthRunReport] = useState<SaProvisionRunReport | null>(null);
   const [grantSubmitError, setGrantSubmitError] = useState('');
   const grantFieldErrors = useFieldErrors<PoolGrantField>();
+  const mountedRef = useRef(true);
+  const grantBusyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const formValue: SaAuthFormValue = {
     authMode,
@@ -96,6 +105,7 @@ export function usePoolGrantForm({
   };
 
   const handleRunPoolGrant = async () => {
+    if (grantBusyRef.current) return;
     const ok = grantFieldErrors.validate(() => getPoolGrantFieldErrors(formValue));
     if (!ok) {
       const toastMsg = getPoolGrantValidationToast(formValue);
@@ -104,13 +114,16 @@ export function usePoolGrantForm({
       }
       return;
     }
+    grantBusyRef.current = true;
     setGrantSubmitError('');
     setGrantBusy(true);
     setAuthRunReport(null);
     try {
       const res = await accountsApi.runSaProvision(buildPoolGrantPayload(pool.id, formValue));
+      if (!mountedRef.current) return;
       setAuthRunReport(res);
       await refreshAccountsDomain();
+      if (!mountedRef.current) return;
       notify(
         res.errors.length === 0 ? 'success' : 'info',
         res.errors.length === 0
@@ -118,11 +131,15 @@ export function usePoolGrantForm({
           : `操作结束，含 ${res.errors.length} 条告警或错误`
       );
     } catch (e: unknown) {
+      if (!mountedRef.current) return;
       const msg = getErrorMessage(e);
       setGrantSubmitError(msg);
       notify('error', msg);
     } finally {
-      setGrantBusy(false);
+      grantBusyRef.current = false;
+      if (mountedRef.current) {
+        setGrantBusy(false);
+      }
     }
   };
 

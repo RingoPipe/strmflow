@@ -42,6 +42,7 @@ export function InvalidAccountAuditModal({
       open={open}
       title={poolId ? `无效账号巡检与清理 · 号池「${poolName}」` : '全部账号 · 无效账号巡检与清理'}
       widthCls="max-w-5xl"
+      busy={cleaning}
       onClose={() => !cleaning && onClose()}
       footer={
         <AuditModalFooter
@@ -61,7 +62,7 @@ export function InvalidAccountAuditModal({
       <div className="space-y-3 text-xs">
         {loading && !audit ? (
           <div className="space-y-3">
-            <div className="text-ink-muted">
+            <div className="text-ink-muted" role="status" aria-live="polite">
               正在并发实测每个账号的 Google 令牌签发状态（12 并发，通常 2–4 秒完成）...
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
@@ -122,7 +123,19 @@ export function InvalidAccountAuditModal({
               onToggleAccount={toggleAccountSelection}
             />
           </>
-        ) : null}
+        ) : (
+          <div
+            role="alert"
+            className="rounded-lg border border-border-warning bg-surface-warning/70 px-4 py-6 text-center space-y-2"
+          >
+            <div className="font-medium text-ink-warning">
+              未能获取账号巡检结果，请检查网络连接或后端状态后重试。
+            </div>
+            <div className="text-[11px] text-ink-muted">
+              可点击下方「重新检测」按钮重新发起并发检测。
+            </div>
+          </div>
+        )}
       </div>
     </Modal>
   );

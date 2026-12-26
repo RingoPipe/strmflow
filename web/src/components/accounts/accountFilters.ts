@@ -1,6 +1,24 @@
 import type { GoogleAccount } from '../../types/accounts';
 import type { DriveRecord } from '../../types/drives';
 
+function getScopeTokens(acc: GoogleAccount): string[] {
+  return (acc.oauth_scopes || '')
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.toLowerCase())
+    .filter(Boolean);
+}
+
+function hasDriveFullToken(tokens: string[]): boolean {
+  return tokens.some((t) => t === 'https://www.googleapis.com/auth/drive' || t === '/auth/drive');
+}
+
+function hasDriveReadonlyToken(tokens: string[]): boolean {
+  return tokens.some(
+    (t) => t === 'https://www.googleapis.com/auth/drive.readonly' || t === 'drive.readonly'
+  );
+}
+
 export function isOAuthAccount(acc: GoogleAccount): boolean {
   return (acc.auth_type || 'oauth') === 'oauth';
 }
@@ -10,19 +28,24 @@ export function isServiceAccount(acc: GoogleAccount): boolean {
 }
 
 export function hasGcpScope(acc: GoogleAccount): boolean {
-  return (acc.oauth_scopes || '').toLowerCase().includes('cloud-platform');
+  return getScopeTokens(acc).some(
+    (t) => t === 'https://www.googleapis.com/auth/cloud-platform' || t === 'cloud-platform'
+  );
 }
 
 export function hasOrgGroupScope(acc: GoogleAccount): boolean {
-  const sc = (acc.oauth_scopes || '').toLowerCase();
-  return sc.includes('admin.directory.group') || sc.includes('cloud-identity.groups');
+  return getScopeTokens(acc).some(
+    (t) =>
+      t === 'https://www.googleapis.com/auth/admin.directory.group' ||
+      t === 'https://www.googleapis.com/auth/cloud-identity.groups' ||
+      t === 'admin.directory.group' ||
+      t === 'cloud-identity.groups'
+  );
 }
 
 export function hasDriveWriteScope(acc: GoogleAccount): boolean {
-  const sc = (acc.oauth_scopes || '').toLowerCase();
-  return (
-    (sc.includes('/auth/drive') && !sc.includes('drive.readonly')) || (!sc && !acc.read_only_lock)
-  );
+  const tokens = getScopeTokens(acc);
+  return hasDriveFullToken(tokens) || (tokens.length === 0 && !acc.read_only_lock);
 }
 
 export function filterOAuthAccounts(accounts: GoogleAccount[]): GoogleAccount[] {
@@ -55,11 +78,11 @@ export function filterSharedDrives(drives: DriveRecord[], excludeRoot = false): 
 }
 
 export function getAccountScopeTags(acc: GoogleAccount): string[] {
-  const raw = (acc.oauth_scopes || '').toLowerCase();
+  const tokens = getScopeTokens(acc);
   const tags: string[] = [];
   if (hasGcpScope(acc)) tags.push('GCP建号');
   if (hasOrgGroupScope(acc)) tags.push('组织群组');
-  if (raw.includes('/auth/drive') && !raw.includes('drive.readonly')) tags.push('Drive读写');
-  else if (raw.includes('drive.readonly')) tags.push('Drive只读');
+  if (hasDriveFullToken(tokens)) tags.push('Drive读写');
+  else if (hasDriveReadonlyToken(tokens)) tags.push('Drive只读');
   return tags;
 }

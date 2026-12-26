@@ -93,6 +93,13 @@ describe('driveRoleHelpers', () => {
       expect(unknownCustom.label).toBe('检测失败');
       expect(unknownCustom.title).toBe('timeout');
     });
+
+    it('omits timestamp suffix when checked_at is an invalid date string', () => {
+      const meta = driveRoleMeta(makeRole({ role: 'viewer', checked_at: 'not-a-valid-date' }));
+      expect(meta.label).toBe('查看者');
+      expect(meta.title).not.toContain('检测于');
+      expect(meta.title).not.toContain('Invalid Date');
+    });
   });
 
   describe('formatDriveRoleBadge', () => {

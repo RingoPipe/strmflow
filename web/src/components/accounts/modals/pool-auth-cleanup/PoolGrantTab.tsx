@@ -39,11 +39,17 @@ export function PoolGrantTab({
       />
 
       <div className="flex justify-end pt-1">
-        <button type="button" disabled={busy} onClick={onSubmit} className={btnPrimaryCls}>
+        <button
+          type="button"
+          disabled={busy}
+          aria-busy={grantBusy || undefined}
+          onClick={onSubmit}
+          className={btnPrimaryCls}
+        >
           {grantBusy ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <KeyRound className="h-3.5 w-3.5" />
+            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           执行授权
         </button>

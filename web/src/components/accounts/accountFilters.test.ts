@@ -161,4 +161,31 @@ describe('accountFilters', () => {
     expect(getAccountScopeTags(roAcc)).toEqual(['Drive只读']);
     expect(getAccountScopeTags(emptyAcc)).toEqual([]);
   });
+
+  it('uses exact token matching so partial or readonly scope suffixes do not misclassify accounts', () => {
+    const combinedDrive = makeAccount({
+      oauth_scopes:
+        'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/drive.readonly',
+      read_only_lock: true,
+    });
+    const metadataOnly = makeAccount({
+      oauth_scopes: 'https://www.googleapis.com/auth/drive.metadata.readonly',
+      read_only_lock: false,
+    });
+    const gcpReadonly = makeAccount({
+      oauth_scopes: 'https://www.googleapis.com/auth/cloud-platform.read-only',
+    });
+    const orgReadonly = makeAccount({
+      oauth_scopes: 'https://www.googleapis.com/auth/admin.directory.group.readonly',
+    });
+
+    expect(hasDriveWriteScope(combinedDrive)).toBe(true);
+    expect(getAccountScopeTags(combinedDrive)).toEqual(['Drive读写']);
+
+    expect(hasDriveWriteScope(metadataOnly)).toBe(false);
+    expect(getAccountScopeTags(metadataOnly)).toEqual([]);
+
+    expect(hasGcpScope(gcpReadonly)).toBe(false);
+    expect(hasOrgGroupScope(orgReadonly)).toBe(false);
+  });
 });

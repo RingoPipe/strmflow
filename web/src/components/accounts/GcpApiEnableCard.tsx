@@ -104,7 +104,7 @@ export function GcpApiEnableCard({
                   key={item.id}
                   href={buildUrl(item.id)}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className={`group flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors ${
                     isFailed
                       ? 'border-border-danger bg-surface-danger hover:bg-surface-danger-hover'

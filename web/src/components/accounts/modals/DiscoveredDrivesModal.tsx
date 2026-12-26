@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DriveRecord } from '../../../types/drives';
 import { drivesApi } from '../../../api/drives';
 import { refreshAccountsDomain } from '../../../stores/appDomainsStore';
@@ -29,22 +29,43 @@ export function DiscoveredDrivesModal({
   const confirmDialog = useConfirm();
   const [addingAll, setAddingAll] = useState(false);
   const [addingDriveIds, setAddingDriveIds] = useState<Set<string>>(() => new Set());
+  const [removingDriveIds, setRemovingDriveIds] = useState<Set<string>>(() => new Set());
+  const mountedRef = useRef(true);
+  const addingAllRef = useRef(false);
+  const addingDriveIdsRef = useRef<Set<string>>(new Set());
+  const removingDriveIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const existingDriveIds = useMemo(() => new Set(drives.map((d) => d.drive_id)), [drives]);
   const pendingDrives = useMemo(
     () => discovered.shared_drives.filter((sd) => !existingDriveIds.has(sd.id)),
     [discovered.shared_drives, existingDriveIds]
   );
+  const isBusy = addingAll || addingDriveIds.size > 0 || removingDriveIds.size > 0;
 
   const handleAddAll = async () => {
-    if (addingAll || addingDriveIds.size > 0) {
+    if (
+      addingAllRef.current ||
+      addingDriveIdsRef.current.size > 0 ||
+      removingDriveIdsRef.current.size > 0 ||
+      pendingDrives.length === 0
+    ) {
       return;
     }
+    addingAllRef.current = true;
     setAddingAll(true);
     let added = 0;
     let failed = 0;
     let lastError = '';
     try {
       for (const sd of pendingDrives) {
+        if (!mountedRef.current) break;
         try {
           await drivesApi.saveDrive({
             drive_id: sd.id,
@@ -58,6 +79,7 @@ export function DiscoveredDrivesModal({
           lastError = getErrorMessage(e);
         }
       }
+      if (!mountedRef.current) return;
       if (failed === 0) {
         notify('success', `已批量添加 ${added} 个共享盘`);
       } else if (added > 0) {
@@ -68,17 +90,27 @@ export function DiscoveredDrivesModal({
       try {
         await refreshAccountsDomain();
       } catch (e: unknown) {
-        notify('error', getErrorMessage(e));
+        if (mountedRef.current) {
+          notify('error', getErrorMessage(e));
+        }
       }
     } finally {
-      setAddingAll(false);
+      addingAllRef.current = false;
+      if (mountedRef.current) {
+        setAddingAll(false);
+      }
     }
   };
 
   const handleAddSingle = async (sd: { id: string; name: string }) => {
-    if (addingAll || addingDriveIds.has(sd.id)) {
+    if (
+      addingAllRef.current ||
+      addingDriveIdsRef.current.has(sd.id) ||
+      removingDriveIdsRef.current.has(sd.id)
+    ) {
       return;
     }
+    addingDriveIdsRef.current.add(sd.id);
     setAddingDriveIds((prev) => {
       const next = new Set(prev);
       next.add(sd.id);
@@ -93,13 +125,59 @@ export function DiscoveredDrivesModal({
       });
       await refreshAccountsDomain();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
     } finally {
-      setAddingDriveIds((prev) => {
+      addingDriveIdsRef.current.delete(sd.id);
+      if (mountedRef.current) {
+        setAddingDriveIds((prev) => {
+          const next = new Set(prev);
+          next.delete(sd.id);
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleRemoveDrive = async (sd: { id: string; name: string }) => {
+    if (addingAllRef.current || removingDriveIdsRef.current.has(sd.id)) {
+      return;
+    }
+    removingDriveIdsRef.current.add(sd.id);
+    try {
+      if (
+        !(await confirmDialog({
+          title: '移除共享盘',
+          message: `确认移除共享盘「${sd.name}」？`,
+          confirmLabel: '确认移除',
+        }))
+      ) {
+        return;
+      }
+      if (!mountedRef.current) return;
+      setRemovingDriveIds((prev) => {
         const next = new Set(prev);
-        next.delete(sd.id);
+        next.add(sd.id);
         return next;
       });
+      await drivesApi.deleteDrive(sd.id);
+      if (!mountedRef.current) return;
+      notify('info', `已移除共享盘「${sd.name}」`);
+      await refreshAccountsDomain();
+    } catch (e: unknown) {
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
+    } finally {
+      removingDriveIdsRef.current.delete(sd.id);
+      if (mountedRef.current) {
+        setRemovingDriveIds((prev) => {
+          const next = new Set(prev);
+          next.delete(sd.id);
+          return next;
+        });
+      }
     }
   };
 
@@ -108,11 +186,13 @@ export function DiscoveredDrivesModal({
       open={open}
       title={`可访问共享盘 - ${discovered.email} (${discovered.shared_drives.length})`}
       widthCls="max-w-2xl"
-      onClose={onClose}
+      busy={isBusy}
+      onClose={() => !isBusy && onClose()}
       footer={
         <button
           type="button"
-          disabled={addingAll || addingDriveIds.size > 0 || pendingDrives.length === 0}
+          disabled={isBusy || pendingDrives.length === 0}
+          aria-busy={addingAll || undefined}
           onClick={() => void handleAddAll()}
           className={btnPrimaryCls}
         >
@@ -135,56 +215,51 @@ export function DiscoveredDrivesModal({
           </tr>
         </thead>
         <tbody className="sf-tbody">
-          {discovered.shared_drives.map((sd) => {
-            const exists = existingDriveIds.has(sd.id);
-            const isAdding = addingDriveIds.has(sd.id);
-            return (
-              <tr key={sd.id}>
-                <td className={tableTdCls}>{sd.name}</td>
-                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{sd.id}</td>
-                <td className={`${tableTdCls} text-right`}>
-                  {exists ? (
-                    <div className="inline-flex items-center gap-2">
-                      <span className="text-xs text-ink-success">已添加</span>
+          {discovered.shared_drives.length === 0 ? (
+            <tr>
+              <td colSpan={3} className="py-8 text-center text-xs text-ink-muted">
+                当前账号未发现可访问的共享盘
+              </td>
+            </tr>
+          ) : (
+            discovered.shared_drives.map((sd) => {
+              const exists = existingDriveIds.has(sd.id);
+              const isAdding = addingDriveIds.has(sd.id);
+              const isRemoving = removingDriveIds.has(sd.id);
+              return (
+                <tr key={sd.id}>
+                  <td className={tableTdCls}>{sd.name}</td>
+                  <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{sd.id}</td>
+                  <td className={`${tableTdCls} text-right`}>
+                    {exists ? (
+                      <div className="inline-flex items-center gap-2">
+                        <span className="text-xs text-ink-success">已添加</span>
+                        <button
+                          type="button"
+                          disabled={addingAll || isRemoving}
+                          aria-busy={isRemoving || undefined}
+                          onClick={() => void handleRemoveDrive(sd)}
+                          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs text-ink-muted hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50"
+                        >
+                          {isRemoving ? '移除中...' : '移除'}
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        onClick={async () => {
-                          if (
-                            !(await confirmDialog({
-                              title: '移除共享盘',
-                              message: `确认移除共享盘「${sd.name}」？`,
-                              confirmLabel: '确认移除',
-                            }))
-                          ) {
-                            return;
-                          }
-                          try {
-                            await drivesApi.deleteDrive(sd.id);
-                            notify('info', `已移除共享盘「${sd.name}」`);
-                            await refreshAccountsDomain();
-                          } catch (e: unknown) {
-                            notify('error', getErrorMessage(e));
-                          }
-                        }}
-                        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs text-ink-muted hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                        disabled={addingAll || isAdding}
+                        aria-busy={isAdding || undefined}
+                        onClick={() => void handleAddSingle(sd)}
+                        className={btnSecondaryCls}
                       >
-                        移除
+                        {isAdding ? '添加中...' : '添加'}
                       </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={addingAll || isAdding}
-                      onClick={() => void handleAddSingle(sd)}
-                      className={btnSecondaryCls}
-                    >
-                      {isAdding ? '添加中...' : '添加'}
-                    </button>
-                  )}
-                </td>
-              </tr>
-            );
-          })}
+                    )}
+                  </td>
+                </tr>
+              );
+            })
+          )}
         </tbody>
       </ScrollableTable>
     </Modal>

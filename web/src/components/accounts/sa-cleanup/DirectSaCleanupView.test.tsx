@@ -292,4 +292,16 @@ describe('DirectSaCleanupView', () => {
     expect(screen.getByText('1/2')).toBeInTheDocument();
     expect(screen.getByText('已删除 1 个本地 SA')).toBeInTheDocument();
   });
+
+  it('does not render free group manage link when report URL uses an unsafe protocol', () => {
+    const unsafeReport = makeReport({
+      dry_run: true,
+      is_free_google_group: true,
+      org_group_email: 'team@googlegroups.com',
+      free_group_manage_url: 'javascript:alert(1)',
+    });
+    render(<DirectSaCleanupView ctrl={makeController({ report: unsafeReport })} />);
+
+    expect(screen.queryByRole('link', { name: /打开该群成员页/ })).not.toBeInTheDocument();
+  });
 });

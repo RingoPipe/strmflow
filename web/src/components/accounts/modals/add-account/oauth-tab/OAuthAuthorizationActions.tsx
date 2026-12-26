@@ -1,11 +1,13 @@
 import { ExternalLink } from 'lucide-react';
 import { FieldInput, FormRow } from '../../../../ui/FormControls';
 import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../../../../ui/styles';
+import type { AddAccountBusyState } from '../types';
 
 interface OAuthAuthorizationActionsProps {
   callbackUrlInput: string;
   onCallbackUrlChange: (value: string) => void;
   callbackUrlError?: string;
+  busy: AddAccountBusyState;
   isBusy: boolean;
   onOpenOAuth: () => void;
   onExchangeCode: () => void;
@@ -15,6 +17,7 @@ export function OAuthAuthorizationActions({
   callbackUrlInput,
   onCallbackUrlChange,
   callbackUrlError,
+  busy,
   isBusy,
   onOpenOAuth,
   onExchangeCode,
@@ -22,8 +25,14 @@ export function OAuthAuthorizationActions({
   return (
     <>
       <FormRow label="Google 授权" group>
-        <button type="button" disabled={isBusy} onClick={onOpenOAuth} className={btnPrimaryCls}>
-          <ExternalLink className="h-3.5 w-3.5" /> 打开 Google 授权页
+        <button
+          type="button"
+          disabled={isBusy}
+          aria-busy={busy === 'oauth' || undefined}
+          onClick={onOpenOAuth}
+          className={btnPrimaryCls}
+        >
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> 打开 Google 授权页
         </button>
       </FormRow>
       <FormRow
@@ -41,6 +50,7 @@ export function OAuthAuthorizationActions({
           <button
             type="button"
             disabled={isBusy}
+            aria-busy={busy === 'exchange' || undefined}
             onClick={onExchangeCode}
             className={btnSecondaryCls}
           >

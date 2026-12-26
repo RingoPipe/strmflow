@@ -4,6 +4,7 @@ import {
   extractDisabledApiFromError,
   extractGcpProjectFromClientOrError,
   isGcpApiDisabledError,
+  toSafeHttpUrl,
 } from './gcpApiHelpers';
 
 describe('gcpApiHelpers', () => {
@@ -88,6 +89,36 @@ describe('gcpApiHelpers', () => {
       expect(isGcpApiDisabledError()).toBe(false);
       expect(isGcpApiDisabledError('')).toBe(false);
       expect(isGcpApiDisabledError('network timeout')).toBe(false);
+    });
+  });
+
+  describe('toSafeHttpUrl', () => {
+    it('accepts http and https URLs and trims surrounding whitespace', () => {
+      expect(toSafeHttpUrl('  https://groups.google.com/g/team/members  ')).toBe(
+        'https://groups.google.com/g/team/members'
+      );
+      expect(toSafeHttpUrl('http://localhost:8080/callback')).toBe(
+        'http://localhost:8080/callback'
+      );
+    });
+
+    it('rejects non-http protocols, embedded credentials, control chars, whitespace, triple-slash, malformed URLs, and empty values', () => {
+      expect(toSafeHttpUrl('javascript:alert(1)')).toBe('');
+      expect(toSafeHttpUrl('data:text/html,<script>alert(1)</script>')).toBe('');
+      expect(toSafeHttpUrl('https://user:pass@groups.google.com/g/team')).toBe('');
+      expect(toSafeHttpUrl('https://user@groups.google.com/g/team')).toBe('');
+      expect(toSafeHttpUrl('https://groups.google.com/g/\r\nteam')).toBe('');
+      expect(toSafeHttpUrl('https://groups.google.com/g/\tteam')).toBe('');
+      expect(toSafeHttpUrl('https://groups.google.com/g/\x00team')).toBe('');
+      expect(toSafeHttpUrl('https://groups.google.com/g/\x7fteam')).toBe('');
+      expect(toSafeHttpUrl('https://groups.google.com/g/my team')).toBe('');
+      expect(toSafeHttpUrl('https:///evil.com')).toBe('');
+      expect(toSafeHttpUrl('http:///evil.com')).toBe('');
+      expect(toSafeHttpUrl('https://\\evil.com')).toBe('');
+      expect(toSafeHttpUrl('not a url')).toBe('');
+      expect(toSafeHttpUrl('')).toBe('');
+      expect(toSafeHttpUrl(null)).toBe('');
+      expect(toSafeHttpUrl(undefined)).toBe('');
     });
   });
 });

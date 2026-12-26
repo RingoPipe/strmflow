@@ -6,6 +6,7 @@ import { OAuthScopeSelector } from './OAuthScopeSelector';
 import { OAuthAuthorizationActions } from './oauth-tab/OAuthAuthorizationActions';
 import { OAuthCredentialsFields } from './oauth-tab/OAuthCredentialsFields';
 import { OAuthRedirectUriField } from './oauth-tab/OAuthRedirectUriField';
+import type { AddAccountBusyState } from './types';
 
 interface OAuthTabPanelProps {
   oauthAccounts: GoogleAccount[];
@@ -19,6 +20,7 @@ interface OAuthTabPanelProps {
   fieldErrors?: Partial<
     Record<'client_id' | 'client_secret' | 'redirect_uri' | 'callbackUrlInput', string>
   >;
+  busy: AddAccountBusyState;
   isBusy: boolean;
   onOpenOAuth: () => void;
   onExchangeCode: () => void;
@@ -34,6 +36,7 @@ export function OAuthTabPanel({
   callbackUrlInput,
   onCallbackUrlChange,
   fieldErrors = {},
+  busy,
   isBusy,
   onOpenOAuth,
   onExchangeCode,
@@ -71,6 +74,7 @@ export function OAuthTabPanel({
         callbackUrlInput={callbackUrlInput}
         onCallbackUrlChange={onCallbackUrlChange}
         callbackUrlError={fieldErrors.callbackUrlInput}
+        busy={busy}
         isBusy={isBusy}
         onOpenOAuth={onOpenOAuth}
         onExchangeCode={onExchangeCode}

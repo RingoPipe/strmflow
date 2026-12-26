@@ -49,7 +49,13 @@ export function driveRoleMeta(role?: AccountDriveRole): {
       title: '尚未检测该账号在目标网盘的权限，点击上方「检测网盘权限」即可识别',
     };
   }
-  const checkedAt = role.checked_at ? new Date(role.checked_at).toLocaleString() : '';
+  let checkedAt = '';
+  if (role.checked_at) {
+    const parsedDate = new Date(role.checked_at);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      checkedAt = parsedDate.toLocaleString();
+    }
+  }
   switch (normalizeDriveRole(role.role)) {
     case 'manager':
       return {

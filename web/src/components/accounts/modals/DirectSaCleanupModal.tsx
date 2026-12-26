@@ -39,6 +39,7 @@ export function DirectSaCleanupModal({
           open={open}
           title={`SA 单/多选联动清理流（已选 ${selectedSas.length} 个 SA · 无需建号池）`}
           widthCls="max-w-4xl"
+          busy={Boolean(busy)}
           onClose={() => !busy && onClose()}
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2 w-full">
@@ -57,23 +58,27 @@ export function DirectSaCleanupModal({
                 <button
                   type="button"
                   disabled={Boolean(busy)}
+                  aria-busy={busy === 'preview' || undefined}
                   onClick={() => void handlePreview()}
                   className={btnPrimaryCls}
                 >
-                  {busy === 'preview' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {busy === 'preview' && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  )}
                   演练预览 (Dry-Run)
                 </button>
                 {report && report.dry_run && (
                   <button
                     type="button"
                     disabled={Boolean(busy)}
+                    aria-busy={busy === 'execute' || undefined}
                     onClick={() => void handleExecute()}
                     className={btnDangerCls}
                   >
                     {busy === 'execute' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     ) : (
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
                     确认执行清理
                   </button>

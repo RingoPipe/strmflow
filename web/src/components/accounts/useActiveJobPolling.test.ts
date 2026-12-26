@@ -125,4 +125,37 @@ describe('useActiveJobPolling', () => {
     rerender({ activeJobs: [], preserveLastHit: true });
     expect(result.current.activeJob).toEqual(job);
   });
+
+  it('survives triggerJobPoll sync errors and rejected promises and cleans up timers on unmount', async () => {
+    const job = makeJob();
+    triggerJobPollMock.mockImplementationOnce(() => {
+      throw new Error('poll sync failure');
+    });
+
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }) =>
+        useActiveJobPolling({
+          enabled,
+          activeJobs: [job],
+          matchJob: (jobs) => jobs[0],
+          trackElapsed: true,
+        }),
+      { initialProps: { enabled: true } }
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(result.current.elapsedSec).toBe(1);
+
+    triggerJobPollMock.mockRejectedValueOnce(new Error('poll async failure'));
+    rerender({ enabled: false });
+    rerender({ enabled: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

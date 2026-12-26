@@ -100,5 +100,19 @@ describe('saImportHelpers', () => {
       pool_id: '',
       new_pool_name: '',
     });
+
+    for (const badQps of ['Infinity', '-Infinity', 'NaN', '-5']) {
+      expect(
+        buildSaImportPayload({
+          saText: '{}',
+          namePrefix: '',
+          readOnlyLock: true,
+          qpsLimit: badQps,
+          poolMode: 'none',
+          targetPoolId: '',
+          newPoolName: '',
+        }).qps_limit
+      ).toBeNull();
+    }
   });
 });

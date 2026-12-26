@@ -164,6 +164,9 @@ describe('editAccountHelpers', () => {
       expect(parseQpsLimit('0')).toBeNull();
       expect(parseQpsLimit('-2')).toBeNull();
       expect(parseQpsLimit('abc')).toBeNull();
+      expect(parseQpsLimit('Infinity')).toBeNull();
+      expect(parseQpsLimit('-Infinity')).toBeNull();
+      expect(parseQpsLimit('NaN')).toBeNull();
     });
   });
 

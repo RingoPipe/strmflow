@@ -653,6 +653,27 @@ describe('EditAccountModal', () => {
       );
     });
 
+    // Unsafe non-HTTPS reauth URLs are rejected up front
+    for (const unsafeUrl of [
+      'javascript:alert(1)',
+      'http://accounts.google.com/o/oauth2/auth?state=plain',
+    ]) {
+      generateOAuthUrlMock.mockResolvedValueOnce({
+        url: unsafeUrl,
+        state: 'unsafe-state',
+      });
+      await user.click(screen.getByRole('button', { name: '重新授权' }));
+      await waitFor(() => {
+        expect(getToasts()).toContainEqual(
+          expect.objectContaining({
+            type: 'error',
+            text: '生成的授权链接无效，请检查 OAuth 配置后重试',
+          })
+        );
+      });
+      expect(screen.queryByText(unsafeUrl)).not.toBeInTheDocument();
+    }
+
     // Manual exchange API error
     await user.click(
       screen.getByRole('button', { name: /桌面端 \/ rclone 客户端（localhost 回调）/ })

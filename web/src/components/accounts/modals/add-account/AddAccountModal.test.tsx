@@ -414,4 +414,63 @@ describe('AddAccountModal', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('invalid rclone conf');
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it('scopes aria-busy per OAuth action button (oauth vs exchange)', async () => {
+    const user = userEvent.setup();
+    let resolveOAuthUrl!: (value: Response) => void;
+    let resolveExchange!: (value: Response) => void;
+    installFetchRouter({
+      'POST /api/oauth/url': () =>
+        new Promise<Response>((resolve) => {
+          resolveOAuthUrl = resolve;
+        }),
+      'POST /api/oauth/exchange': () =>
+        new Promise<Response>((resolve) => {
+          resolveExchange = resolve;
+        }),
+    });
+    renderModal();
+
+    await user.type(screen.getByPlaceholderText('xxx.apps.googleusercontent.com'), 'cid-1');
+    await user.type(screen.getByLabelText(/Client Secret/), 'csec-1');
+
+    const openBtn = screen.getByRole('button', { name: /打开 Google 授权页/ });
+    const exchangeBtn = screen.getByRole('button', { name: '换取 Token' });
+
+    await user.click(openBtn);
+    await waitFor(() => {
+      expect(openBtn).toHaveAttribute('aria-busy', 'true');
+    });
+    expect(openBtn).toBeDisabled();
+    expect(exchangeBtn).toBeDisabled();
+    expect(exchangeBtn).not.toHaveAttribute('aria-busy');
+
+    resolveOAuthUrl(
+      jsonResponse({
+        url: 'https://accounts.google.com/o/oauth2/v2/auth?state=busy-test',
+        state: 'busy-test',
+      })
+    );
+    await waitFor(() => {
+      expect(openBtn).not.toBeDisabled();
+    });
+
+    await user.type(screen.getByPlaceholderText(/粘贴回调 URL/), '4/test-code');
+    await user.click(exchangeBtn);
+    await waitFor(() => {
+      expect(exchangeBtn).toHaveAttribute('aria-busy', 'true');
+    });
+    expect(openBtn).toBeDisabled();
+    expect(exchangeBtn).toBeDisabled();
+    expect(openBtn).not.toHaveAttribute('aria-busy');
+
+    resolveExchange(
+      jsonResponse(makeAccount({ id: 'acc-busy', name: 'Busy Acc', email: 'busy@example.com' }))
+    );
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已绑定账号 busy@example.com' })
+      );
+    });
+  });
 });

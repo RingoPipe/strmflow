@@ -23,28 +23,36 @@ export function PoolCleanupActionsBar({
       <button
         type="button"
         disabled={Boolean(busy)}
+        aria-busy={busy === 'preview' || undefined}
         onClick={() => void onPreview()}
         className={btnSecondaryCls}
       >
-        {busy === 'preview' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+        {busy === 'preview' ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+        ) : null}
         {busy === 'preview' ? `正在 Dry-Run 预览 (${elapsedSec}s)...` : '演练预览 (Dry-Run)'}
       </button>
       {report && !report.dry_run && report.errors.length === 0 ? (
-        <span className="inline-flex items-center gap-1.5 h-7 rounded-md border border-border-success bg-surface-success px-3 text-xs font-semibold text-ink-success">
-          <CheckCircle2 className="h-3.5 w-3.5" />
+        <span
+          role="status"
+          aria-live="polite"
+          className="inline-flex items-center gap-1.5 h-7 rounded-md border border-border-success bg-surface-success px-3 text-xs font-semibold text-ink-success"
+        >
+          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
           本次清理已执行完毕 ({report.total_executed}/{report.total_matched})
         </span>
       ) : (
         <button
           type="button"
           disabled={Boolean(busy) || !report || !report.dry_run || report.total_matched === 0}
+          aria-busy={busy === 'execute' || undefined}
           onClick={() => void onConfirmExecute()}
           className={btnDangerCls}
         >
           {busy === 'execute' ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <ShieldOff className="h-3.5 w-3.5" />
+            <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           {busy === 'execute'
             ? `正在执行云端清理 (${elapsedSec}s)...`

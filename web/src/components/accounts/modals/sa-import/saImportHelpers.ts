@@ -72,7 +72,7 @@ export function buildSaImportPayload({
     sa_json_text: saText,
     name_prefix: namePrefix.trim(),
     read_only_lock: readOnlyLock,
-    qps_limit: qpsNum && qpsNum > 0 ? qpsNum : null,
+    qps_limit: qpsNum !== null && Number.isFinite(qpsNum) && qpsNum > 0 ? qpsNum : null,
     pool_id: poolMode === 'existing' ? targetPoolId : '',
     new_pool_name: poolMode === 'new' ? newPoolName.trim() : '',
   };

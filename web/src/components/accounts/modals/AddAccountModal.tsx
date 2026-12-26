@@ -13,6 +13,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
     oauthAccounts,
     addTab,
     setAddTab,
+    busy,
     isBusy,
     isDirty,
     submitError,
@@ -72,6 +73,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
             callbackUrlInput={callbackUrlInput}
             onCallbackUrlChange={setCallbackUrlInput}
             fieldErrors={oauthErrors}
+            busy={busy}
             isBusy={isBusy}
             onOpenOAuth={handleOpenOAuth}
             onExchangeCode={handleExchangeCode}
