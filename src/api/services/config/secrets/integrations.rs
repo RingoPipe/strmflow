@@ -34,6 +34,10 @@ pub(super) fn prepare_notification_and_integration_secrets(
     if incoming.server.metrics_token.trim().is_empty() {
         incoming.server.metrics_token = existing.server.metrics_token.clone();
     }
+    incoming.telegram.api_base_url = merge_preserved_proxy_url(
+        &incoming.telegram.api_base_url,
+        &existing.telegram.api_base_url,
+    );
     if telegram_origin_matches(
         &incoming.telegram.api_base_url,
         &existing.telegram.api_base_url,
@@ -53,6 +57,8 @@ pub(super) fn prepare_notification_and_integration_secrets(
         incoming.strm_defaults.tmdb_api_key = existing.strm_defaults.tmdb_api_key.clone();
     }
     incoming.strm_defaults.clear_tmdb_api_key = false;
+    incoming.wechat.proxy_url =
+        merge_preserved_proxy_url(&incoming.wechat.proxy_url, &existing.wechat.proxy_url);
     if wechat_origin_matches(&incoming.wechat.proxy_url, &existing.wechat.proxy_url) {
         if incoming.wechat.appsecret.trim().is_empty() {
             incoming.wechat.appsecret = existing.wechat.appsecret.clone();
@@ -160,5 +166,39 @@ mod tests {
         assert!(!cross_origin.update.clear_watchtower_token);
         assert_eq!(cross_origin.update.channel, "auto");
         assert_eq!(cross_origin.update.check_interval_hours, 1);
+    }
+
+    #[test]
+    fn prepare_notification_and_integration_secrets_preserves_and_clears_proxy_url_credentials() {
+        let mut existing = AppConfig::default();
+        existing.telegram.api_base_url = "https://tguser:tgpass@tg.example.com".into();
+        existing.telegram.bot_token = "tg-bot".into();
+        existing.wechat.proxy_url = "https://wcuser:wcpass@wc.example.com:8443".into();
+        existing.wechat.appsecret = "wc-sec".into();
+        existing.wechat.bot_webhook_key = "wc-bot".into();
+
+        let mut redacted = AppConfig::default();
+        redacted.telegram.api_base_url = "https://tg.example.com".into();
+        redacted.wechat.proxy_url = "https://wc.example.com:8443".into();
+
+        prepare_notification_and_integration_secrets(&mut redacted, &existing);
+        assert_eq!(
+            redacted.telegram.api_base_url,
+            "https://tguser:tgpass@tg.example.com"
+        );
+        assert_eq!(redacted.telegram.bot_token, "tg-bot");
+        assert_eq!(
+            redacted.wechat.proxy_url,
+            "https://wcuser:wcpass@wc.example.com:8443"
+        );
+        assert_eq!(redacted.wechat.appsecret, "wc-sec");
+        assert_eq!(redacted.wechat.bot_webhook_key, "wc-bot");
+
+        let mut cleared = AppConfig::default();
+        cleared.telegram.api_base_url.clear();
+        cleared.wechat.proxy_url.clear();
+        prepare_notification_and_integration_secrets(&mut cleared, &existing);
+        assert!(cleared.telegram.api_base_url.is_empty());
+        assert!(cleared.wechat.proxy_url.is_empty());
     }
 }

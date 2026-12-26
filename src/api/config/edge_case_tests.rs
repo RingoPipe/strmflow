@@ -628,3 +628,158 @@ async fn test_config_http_routes_redaction_and_malformed_json_rejection() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_config_get_put_and_restore_round_trip_preserves_and_clears_proxy_credentials() {
+    use crate::api::build_router;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request, StatusCode};
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "cfg-roundtrip-token".into();
+    cfg.google.proxy_url = "http://alice:supersecret@proxy.example.com:8080".into();
+    cfg.telegram.api_base_url = "https://tguser:tgsecret@tg.example.com".into();
+    cfg.telegram.bot_token = "123456:telegram-secret".into();
+    cfg.wechat.proxy_url = "https://wcuser:wcsecret@wc.example.com:8443".into();
+    cfg.wechat.appsecret = "wc-appsecret".into();
+    cfg.wechat.bot_webhook_key = "wc-botkey".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state.clone());
+
+    let get_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/config")
+                .header(header::AUTHORIZATION, "Bearer cfg-roundtrip-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let body = to_bytes(get_resp.into_body(), usize::MAX).await.unwrap();
+    let mut redacted: AppConfig = serde_json::from_slice(&body).unwrap();
+    assert_eq!(redacted.google.proxy_url, "http://proxy.example.com:8080");
+    assert_eq!(redacted.telegram.api_base_url, "https://tg.example.com");
+    assert_eq!(redacted.wechat.proxy_url, "https://wc.example.com:8443");
+
+    // Standard UI GET -> PUT with an unrelated edit must preserve embedded proxy credentials.
+    redacted.server.debounce_seconds = 15;
+    let put_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::AUTHORIZATION, "Bearer cfg-roundtrip-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&redacted).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    let saved = state.coord.db.load_config().unwrap();
+    assert_eq!(saved.server.debounce_seconds, 15);
+    assert_eq!(
+        saved.google.proxy_url,
+        "http://alice:supersecret@proxy.example.com:8080"
+    );
+    assert_eq!(
+        saved.telegram.api_base_url,
+        "https://tguser:tgsecret@tg.example.com"
+    );
+    assert_eq!(saved.telegram.bot_token, "123456:telegram-secret");
+    assert_eq!(
+        saved.wechat.proxy_url,
+        "https://wcuser:wcsecret@wc.example.com:8443"
+    );
+    assert_eq!(saved.wechat.appsecret, "wc-appsecret");
+    assert_eq!(saved.wechat.bot_webhook_key, "wc-botkey");
+
+    // PUT /api/config?restore=true with redacted URLs must also preserve embedded credentials.
+    let restore_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::AUTHORIZATION, "Bearer cfg-roundtrip-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&redacted).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+    let restored = state.coord.db.load_config().unwrap();
+    assert_eq!(
+        restored.google.proxy_url,
+        "http://alice:supersecret@proxy.example.com:8080"
+    );
+    assert_eq!(
+        restored.telegram.api_base_url,
+        "https://tguser:tgsecret@tg.example.com"
+    );
+    assert_eq!(
+        restored.wechat.proxy_url,
+        "https://wcuser:wcsecret@wc.example.com:8443"
+    );
+
+    // Explicitly clearing proxy URLs on PUT /api/config must wipe the stored values.
+    let mut cleared_req = redacted.clone();
+    cleared_req.google.proxy_url.clear();
+    cleared_req.telegram.api_base_url.clear();
+    cleared_req.wechat.proxy_url.clear();
+    let clear_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::AUTHORIZATION, "Bearer cfg-roundtrip-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&cleared_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(clear_resp.status(), StatusCode::OK);
+    let cleared = state.coord.db.load_config().unwrap();
+    assert!(cleared.google.proxy_url.is_empty());
+    assert!(cleared.telegram.api_base_url.is_empty());
+    assert!(cleared.wechat.proxy_url.is_empty());
+
+    // Re-seed embedded credentials and verify ?restore=true with empty strings also clears them.
+    let mut reseed = cleared.clone();
+    reseed.google.proxy_url = "http://alice:supersecret@proxy.example.com:8080".into();
+    reseed.telegram.api_base_url = "https://tguser:tgsecret@tg.example.com".into();
+    reseed.wechat.proxy_url = "https://wcuser:wcsecret@wc.example.com:8443".into();
+    state.coord.db.save_config(&reseed).await.unwrap();
+
+    let restore_clear_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::AUTHORIZATION, "Bearer cfg-roundtrip-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&cleared_req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_clear_resp.status(), StatusCode::OK);
+    let restore_cleared = state.coord.db.load_config().unwrap();
+    assert!(restore_cleared.google.proxy_url.is_empty());
+    assert!(restore_cleared.telegram.api_base_url.is_empty());
+    assert!(restore_cleared.wechat.proxy_url.is_empty());
+
+    state.coord.shutdown_log_writer().await;
+}

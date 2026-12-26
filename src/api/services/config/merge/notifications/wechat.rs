@@ -1,5 +1,5 @@
 use super::super::merge_field;
-use crate::api::config::wechat_origin_matches;
+use crate::api::config::{merge_preserved_proxy_url, wechat_origin_matches};
 use crate::models::WeChatChannelConfig;
 
 pub(super) fn merge_wechat_diff(
@@ -9,15 +9,24 @@ pub(super) fn merge_wechat_diff(
     raw: &WeChatChannelConfig,
 ) {
     let prev_live_wc_proxy = live.proxy_url.clone();
-    let wc_proxy_changed = prep.proxy_url != existing.proxy_url;
     merge_field(&mut live.enabled, prep.enabled, &existing.enabled);
     merge_field(&mut live.mode, prep.mode, &existing.mode);
     merge_field(&mut live.corpid, prep.corpid, &existing.corpid);
     merge_field(&mut live.agentid, prep.agentid, &existing.agentid);
     merge_field(&mut live.touser, prep.touser, &existing.touser);
-    if wc_proxy_changed {
-        live.proxy_url = prep.proxy_url;
-    }
+    let wc_proxy_changed = if raw.proxy_url.trim().is_empty() {
+        if !existing.proxy_url.trim().is_empty() {
+            live.proxy_url.clear();
+            true
+        } else {
+            false
+        }
+    } else if prep.proxy_url != existing.proxy_url {
+        live.proxy_url = merge_preserved_proxy_url(&raw.proxy_url, &live.proxy_url);
+        true
+    } else {
+        false
+    };
     let wc_origin_changed =
         wc_proxy_changed && !wechat_origin_matches(&live.proxy_url, &prev_live_wc_proxy);
     if !raw.appsecret.trim().is_empty()

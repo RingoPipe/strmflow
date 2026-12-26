@@ -1,5 +1,6 @@
 use crate::api::config::{
-    merge_preserved_headers, target_origin_matches, telegram_origin_matches, wechat_origin_matches,
+    merge_preserved_headers, merge_preserved_proxy_url, target_origin_matches,
+    telegram_origin_matches, wechat_origin_matches,
 };
 use crate::api::{bad_request_err, ApiResult, ApiState};
 use crate::integrations::{
@@ -29,6 +30,10 @@ pub(super) async fn test_message_notify(
         return Err(bad_request_err("不支持的通知渠道类型"));
     }
     if let Ok(existing) = st.coord.db.load_config() {
+        req.config.telegram.api_base_url = merge_preserved_proxy_url(
+            &req.config.telegram.api_base_url,
+            &existing.telegram.api_base_url,
+        );
         if telegram_origin_matches(
             &req.config.telegram.api_base_url,
             &existing.telegram.api_base_url,
@@ -36,6 +41,8 @@ pub(super) async fn test_message_notify(
         {
             req.config.telegram.bot_token = existing.telegram.bot_token;
         }
+        req.config.wechat.proxy_url =
+            merge_preserved_proxy_url(&req.config.wechat.proxy_url, &existing.wechat.proxy_url);
         if wechat_origin_matches(&req.config.wechat.proxy_url, &existing.wechat.proxy_url) {
             if req.config.wechat.appsecret.trim().is_empty() {
                 req.config.wechat.appsecret = existing.wechat.appsecret;
@@ -155,6 +162,8 @@ pub(super) async fn test_telegram_template(
         return Err(bad_request_err("模板测试参数长度超限"));
     }
     if let Ok(existing) = st.coord.db.load_config() {
+        req.telegram.api_base_url =
+            merge_preserved_proxy_url(&req.telegram.api_base_url, &existing.telegram.api_base_url);
         if telegram_origin_matches(&req.telegram.api_base_url, &existing.telegram.api_base_url)
             && req.telegram.bot_token.trim().is_empty()
         {
@@ -228,6 +237,136 @@ mod notify_validation_tests {
         .expect_err("oversized event must fail");
         assert_eq!(oversized_transpile.0, StatusCode::BAD_REQUEST);
 
+        state.coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn notify_and_template_tests_restore_redacted_proxy_url_credentials() {
+        use axum::routing::{get as axum_get, post as axum_post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let tg_hits = Arc::clone(&hits);
+        let wc_token_hits = Arc::clone(&hits);
+        let wc_send_hits = Arc::clone(&hits);
+        let mock_app = axum::Router::new()
+            .route(
+                "/botTG_SECRET_TOK/sendMessage",
+                axum_post(move || {
+                    let h = Arc::clone(&tg_hits);
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "ok": true }))
+                    }
+                }),
+            )
+            .route(
+                "/cgi-bin/gettoken",
+                axum_get(move || {
+                    let h = Arc::clone(&wc_token_hits);
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "errcode": 0, "access_token": "wc-tok" }))
+                    }
+                }),
+            )
+            .route(
+                "/cgi-bin/message/send",
+                axum_post(move || {
+                    let h = Arc::clone(&wc_send_hits);
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut stored = AppConfig::default();
+        stored.server.block_private_outbound = false;
+        stored.telegram.enabled = true;
+        stored.telegram.api_base_url = format!("http://tguser:tgpass@{addr}");
+        stored.telegram.bot_token = "TG_SECRET_TOK".into();
+        stored.telegram.chat_id = "-100123".into();
+        stored.wechat.enabled = true;
+        stored.wechat.mode = "app".into();
+        stored.wechat.corpid = "corp-1".into();
+        stored.wechat.agentid = "10001".into();
+        stored.wechat.appsecret = "wc-secret".into();
+        stored.wechat.proxy_url = format!("http://wcuser:wcpass@{addr}");
+        let state = build_test_api_state(tmp.path(), &stored);
+
+        let mut redacted_cfg = AppConfig {
+            telegram: stored.telegram.clone(),
+            wechat: stored.wechat.clone(),
+            ..Default::default()
+        };
+        redacted_cfg.telegram.api_base_url = format!("http://{addr}");
+        redacted_cfg.telegram.bot_token.clear();
+        redacted_cfg.wechat.proxy_url = format!("http://{addr}");
+        redacted_cfg.wechat.appsecret.clear();
+
+        // Restoring the stored embedded credentials triggers outbound URL userinfo rejection
+        // instead of silently dispatching an unauthenticated request to the redacted URL.
+        let tg_err = test_message_notify(
+            State(state.clone()),
+            Json(TestNotifyReq {
+                channel: "telegram".into(),
+                config: redacted_cfg.clone(),
+            }),
+        )
+        .await
+        .expect_err("restored telegram credentials must reach outbound validation");
+        assert_eq!(tg_err.0, StatusCode::BAD_REQUEST);
+        assert!(tg_err.1["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("内嵌凭据"));
+
+        let wc_err = test_message_notify(
+            State(state.clone()),
+            Json(TestNotifyReq {
+                channel: "wechat".into(),
+                config: redacted_cfg.clone(),
+            }),
+        )
+        .await
+        .expect_err("restored wechat credentials must reach outbound validation");
+        assert_eq!(wc_err.0, StatusCode::BAD_REQUEST);
+        assert!(wc_err.1["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("内嵌凭据"));
+
+        let tmpl_err = test_telegram_template(
+            State(state.clone()),
+            Json(TestTelegramTemplateReq {
+                event: "realtime_strm".into(),
+                scenario: "default".into(),
+                mode: None,
+                telegram: redacted_cfg.telegram.clone(),
+            }),
+        )
+        .await
+        .expect_err("restored telegram template credentials must reach outbound validation");
+        assert_eq!(tmpl_err.0, StatusCode::BAD_REQUEST);
+        assert!(tmpl_err.1["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("内嵌凭据"));
+
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        srv.abort();
         state.coord.shutdown_log_writer().await;
     }
 }
