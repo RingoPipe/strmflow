@@ -4,6 +4,7 @@ import { notify } from '../../../stores/toastStore';
 import type { UpdateConfig, UpdateStatusSnapshot } from '../../../types/config';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { getErrorMessage } from '../../../utils/error';
+import { sanitizeErrorMessage } from '../systemSettingsHelpers';
 
 interface UseSystemUpdateActionsOptions {
   channel: UpdateConfig['channel'];
@@ -28,23 +29,36 @@ export function useSystemUpdateActions({
   activeChannelRef.current = channel;
   const checkingRef = useRef(false);
   const applyingRef = useRef(false);
+  const checkSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      checkSeqRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    checkSeqRef.current += 1;
+  }, [channel]);
 
   const handleCheck = async () => {
     if (checkingRef.current || applyingRef.current) return;
     const requestedChannel = channel;
+    const seq = ++checkSeqRef.current;
     checkingRef.current = true;
     setChecking(true);
     setConfirmDrift(false);
     try {
       const snap = await authApi.checkUpdate(requestedChannel);
-      if (!mountedRef.current || activeChannelRef.current !== requestedChannel) return;
+      if (
+        !mountedRef.current ||
+        seq !== checkSeqRef.current ||
+        activeChannelRef.current !== requestedChannel
+      ) {
+        return;
+      }
       setStatus(snap);
       if (snap.latest?.has_update) {
         notify('info', `发现新版本 ${snap.latest.latest_version}`);
@@ -52,8 +66,14 @@ export function useSystemUpdateActions({
         notify('success', `当前已是最新版本（v${snap.current_version}）`);
       }
     } catch (err: unknown) {
-      if (!mountedRef.current || activeChannelRef.current !== requestedChannel) return;
-      notify('error', getErrorMessage(err));
+      if (
+        !mountedRef.current ||
+        seq !== checkSeqRef.current ||
+        activeChannelRef.current !== requestedChannel
+      ) {
+        return;
+      }
+      notify('error', sanitizeErrorMessage(getErrorMessage(err)));
     } finally {
       checkingRef.current = false;
       if (mountedRef.current) {
@@ -77,8 +97,8 @@ export function useSystemUpdateActions({
         channel: requestedChannel,
         allow_channel_switch: allowDrift,
       });
-      notify(res.started ? 'success' : 'info', res.message);
       if (!mountedRef.current) return;
+      notify(res.started ? 'success' : 'info', sanitizeErrorMessage(res.message));
       if (res.will_restart) {
         startRestartPolling(status?.boot_id ?? null);
       } else {
@@ -86,7 +106,7 @@ export function useSystemUpdateActions({
       }
     } catch (err: unknown) {
       if (!mountedRef.current) return;
-      notify('error', getErrorMessage(err));
+      notify('error', sanitizeErrorMessage(getErrorMessage(err)));
     } finally {
       applyingRef.current = false;
       if (mountedRef.current) {

@@ -37,9 +37,6 @@ function SystemSettingsPanelContent({ config }: { config: AppConfig }) {
 
   return (
     <div className="space-y-4">
-      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {statusAnnouncement}
-      </div>
       <PageHeader
         title="系统设置"
         description="界面外观、登录鉴权、网络代理、默认同步策略与系统版本更新"
@@ -88,6 +85,10 @@ function SystemSettingsPanelContent({ config }: { config: AppConfig }) {
         onSave={handleSave}
         saveLabel="保存当前设置"
       />
+
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only !mt-0">
+        {statusAnnouncement}
+      </div>
     </div>
   );
 }

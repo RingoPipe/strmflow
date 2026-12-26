@@ -231,4 +231,129 @@ describe('useSystemUpdateActions', () => {
     expect(setStatus).not.toHaveBeenCalled();
     expect(result.current.checking).toBe(false);
   });
+
+  it('ignores stale checkUpdate after stable -> dev -> stable bounce and suppresses apply side effects after unmount', async () => {
+    let resolveCheck!: (snap: UpdateStatusSnapshot) => void;
+    vi.spyOn(authApi, 'checkUpdate').mockImplementation(
+      () =>
+        new Promise<UpdateStatusSnapshot>((resolve) => {
+          resolveCheck = resolve;
+        })
+    );
+    let resolveApply!: (res: {
+      started: boolean;
+      will_restart: boolean;
+      capability: 'docker_socket';
+      target_version: string;
+      message: string;
+    }) => void;
+    vi.spyOn(authApi, 'applyUpdate').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveApply = resolve;
+        })
+    );
+
+    const setStatus = vi.fn();
+    const startRestartPolling = vi.fn();
+
+    const { result, rerender, unmount } = renderHook(
+      ({ channel }: { channel: 'stable' | 'dev' }) =>
+        useSystemUpdateActions({
+          channel,
+          status: makeSnapshot({ boot_id: 'boot-1' }),
+          setStatus,
+          loadStatus: vi.fn().mockResolvedValue(undefined),
+          startRestartPolling,
+        }),
+      { initialProps: { channel: 'stable' as 'stable' | 'dev' } }
+    );
+
+    let checkPromise!: Promise<void>;
+    act(() => {
+      checkPromise = result.current.handleCheck();
+    });
+
+    // Bounce channel away and back before the first request settles
+    rerender({ channel: 'dev' });
+    rerender({ channel: 'stable' });
+
+    await act(async () => {
+      resolveCheck(makeSnapshot({ current_version: '0.1.0-bounced-stale' }));
+      await checkPromise;
+    });
+    expect(setStatus).not.toHaveBeenCalled();
+
+    // Start apply and unmount before it settles
+    let applyPromise!: Promise<void>;
+    act(() => {
+      applyPromise = result.current.handleApply(true);
+    });
+    unmount();
+
+    await act(async () => {
+      resolveApply({
+        started: true,
+        will_restart: true,
+        capability: 'docker_socket',
+        target_version: 'v0.3.4',
+        message: 'should not toast after unmount',
+      });
+      await applyPromise;
+    });
+    expect(startRestartPolling).not.toHaveBeenCalled();
+  });
+
+  it('still starts restart polling if channel changes while applyUpdate is in flight', async () => {
+    let resolveApply!: (res: {
+      started: boolean;
+      will_restart: boolean;
+      capability: 'docker_socket';
+      target_version: string;
+      message: string;
+    }) => void;
+    vi.spyOn(authApi, 'applyUpdate').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveApply = resolve;
+        })
+    );
+    const startRestartPolling = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ channel }: { channel: 'stable' | 'dev' }) =>
+        useSystemUpdateActions({
+          channel,
+          status: makeSnapshot({ boot_id: 'boot-2' }),
+          setStatus: vi.fn(),
+          loadStatus: vi.fn().mockResolvedValue(undefined),
+          startRestartPolling,
+        }),
+      { initialProps: { channel: 'stable' as 'stable' | 'dev' } }
+    );
+
+    let applyPromise!: Promise<void>;
+    act(() => {
+      applyPromise = result.current.handleApply(true);
+    });
+
+    // Change channel while applyUpdate is still in flight
+    rerender({ channel: 'dev' });
+
+    await act(async () => {
+      resolveApply({
+        started: true,
+        will_restart: true,
+        capability: 'docker_socket',
+        target_version: 'v0.3.4',
+        message: '已触发重启更新',
+      });
+      await applyPromise;
+    });
+
+    expect(startRestartPolling).toHaveBeenCalledWith('boot-2');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已触发重启更新' })
+    );
+  });
 });

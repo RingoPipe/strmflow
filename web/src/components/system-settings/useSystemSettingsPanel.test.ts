@@ -218,4 +218,80 @@ describe('useSystemSettingsPanel', () => {
     });
     expect(result.current.statusAnnouncement).toBe('已放弃未保存的修改');
   });
+
+  it('blocks save on invalid proxy/URL/cron/watchtower fields, scrubs secrets in errors, and guards restore during save', async () => {
+    const initial = makeConfig();
+    let resolveSave!: (cfg: AppConfig) => void;
+    const saveSpy = vi.spyOn(appDomainsStore, 'saveAppConfig').mockImplementation(
+      () =>
+        new Promise<AppConfig>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    const { result } = renderHook(() => useSystemSettingsPanel(initial));
+
+    // Invalid proxy URL switches to network tab and blocks save
+    act(() => {
+      result.current.setDraft((prev) => ({
+        ...prev,
+        google: { ...prev.google, proxy_url: 'ftp://bad-proxy:21' },
+      }));
+    });
+    await act(async () => {
+      await result.current.handleSave();
+    });
+    expect(result.current.sec).toBe('network');
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // Fix proxy, break Watchtower URL -> switches to update tab and blocks save
+    act(() => {
+      result.current.setDraft((prev) => ({
+        ...prev,
+        google: { ...prev.google, proxy_url: 'http://alice:super-secret@proxy.local:7890' },
+        update: { ...(prev.update || initial.update!), watchtower_url: 'javascript:alert(1)' },
+      }));
+    });
+    await act(async () => {
+      await result.current.handleSave();
+    });
+    expect(result.current.sec).toBe('update');
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // Fix Watchtower URL and trigger a failing save whose error leaks credentials & token
+    act(() => {
+      result.current.setDraft((prev) => ({
+        ...prev,
+        auth: { ...prev.auth, api_token: 'tok-secret-9999' },
+        update: { ...(prev.update || initial.update!), watchtower_url: '' },
+      }));
+    });
+    saveSpy.mockRejectedValueOnce(
+      new Error(
+        'connect failed via http://alice:super-secret@proxy.local:7890 with Bearer tok-secret-9999'
+      )
+    );
+    await act(async () => {
+      await result.current.handleSave();
+    });
+    expect(result.current.statusAnnouncement).not.toContain('super-secret');
+    expect(result.current.statusAnnouncement).not.toContain('tok-secret-9999');
+    const toasts = getToasts();
+    expect(toasts[toasts.length - 1]?.text).not.toContain('super-secret');
+    expect(toasts[toasts.length - 1]?.text).not.toContain('tok-secret-9999');
+
+    // Concurrent restore while save is in flight is rejected
+    let inFlightSave!: Promise<void>;
+    act(() => {
+      inFlightSave = result.current.handleSave();
+    });
+    await expect(result.current.handleRestoreConfig(makeConfig())).rejects.toThrow(
+      '当前有保存或恢复任务正在进行，请稍后重试'
+    );
+
+    await act(async () => {
+      resolveSave(initial);
+      await inFlightSave;
+    });
+  });
 });

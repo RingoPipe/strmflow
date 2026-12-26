@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../../types/config';
+import { getToasts } from '../../stores/toastStore';
 import { makeConfig } from '../../test/fixtures';
 import { AuthSecuritySection } from './AuthSecuritySection';
 
@@ -274,5 +275,46 @@ describe('AuthSecuritySection', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(axeResults.violations).toEqual([]);
+  });
+
+  it('shows an error toast instead of throwing when Web Crypto is unavailable during token regeneration', async () => {
+    const user = userEvent.setup();
+    const originalRandomUUID = crypto.randomUUID;
+    const originalGetRandomValues = crypto.getRandomValues;
+    Object.defineProperty(crypto, 'randomUUID', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    Object.defineProperty(crypto, 'getRandomValues', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    try {
+      const onChange = vi.fn();
+      render(<AuthSecuritySection draft={makeConfig()} onChange={onChange} />);
+
+      await user.click(screen.getByRole('button', { name: '重新生成' }));
+      expect(onChange).not.toHaveBeenCalled();
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('当前浏览器不支持安全随机数生成'),
+        })
+      );
+    } finally {
+      Object.defineProperty(crypto, 'randomUUID', {
+        configurable: true,
+        writable: true,
+        value: originalRandomUUID,
+      });
+      Object.defineProperty(crypto, 'getRandomValues', {
+        configurable: true,
+        writable: true,
+        value: originalGetRandomValues,
+      });
+    }
   });
 });
