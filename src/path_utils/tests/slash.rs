@@ -320,3 +320,78 @@ fn test_ancestor_prefix_set_relative_root_edge_cases() {
     assert!(root_like_space.has_strict_ancestor(" / /Child"));
     assert!(root_like_space.has_strict_ancestor(r" \ \Child"));
 }
+
+#[test]
+fn test_slash_root_classification_parent_and_descendant_boundaries() {
+    assert_eq!(
+        classify_slash_path_root(""),
+        SlashPathRoot::Relative { rest: "" }
+    );
+    assert_eq!(
+        classify_slash_path_root("//"),
+        SlashPathRoot::Posix { rest: "" }
+    );
+    assert_eq!(
+        classify_slash_path_root("//server/"),
+        SlashPathRoot::Posix { rest: "server/" }
+    );
+    assert_eq!(
+        classify_slash_path_root("//server//share"),
+        SlashPathRoot::Posix {
+            rest: "server//share"
+        }
+    );
+    assert_eq!(
+        classify_slash_path_root("//server/share///a/b"),
+        SlashPathRoot::Unc {
+            root: "//server/share",
+            server: "server",
+            share: "share",
+            rest: "a/b"
+        }
+    );
+    assert_eq!(
+        classify_slash_path_root("a:/foo"),
+        SlashPathRoot::WindowsDrive {
+            drive: "a:",
+            rest: "foo"
+        }
+    );
+    assert_eq!(
+        classify_slash_path_root("1:/foo"),
+        SlashPathRoot::Relative { rest: "1:/foo" }
+    );
+
+    assert!(is_absolute_path_str("  /strm  "));
+    assert!(is_absolute_path_str("c:/strm"));
+    assert!(is_absolute_path_str("//?/UNC/nas/share/dir"));
+    assert!(is_absolute_path_str(r"\\.\UNC\nas\share\dir"));
+    assert!(!is_absolute_path_str("   "));
+    assert!(!is_absolute_path_str("1:/foo"));
+
+    assert_eq!(parent_slash_path("a/b/c"), "a/b");
+    assert_eq!(parent_slash_path("C:foo/bar"), "C:foo");
+    assert_eq!(parent_slash_path("C:foo"), "");
+    assert_eq!(parent_slash_path("//server/share/"), "//server/share");
+
+    assert_eq!(posix_parent_dir("/a/b/./."), "/a");
+    assert_eq!(posix_parent_dir("/."), "/");
+    assert_eq!(posix_parent_dir("."), "");
+
+    assert!(is_strict_descendant_normalized("C:/Media", "C:/"));
+    assert!(!is_strict_descendant_normalized("C:/Media", "C:"));
+    assert!(is_strict_descendant_normalized("foo/bar", "foo/"));
+
+    // Relative-root AncestorPrefixSet treats slash-only paths as root and deduplicates inserts.
+    let mut rel_root = AncestorPrefixSet::new_relative_root();
+    rel_root.insert("///");
+    rel_root.insert("");
+    assert!(rel_root.has_ancestor_or_self(""));
+    assert!(rel_root.has_strict_ancestor("Show/Ep1"));
+
+    let mut rel_nested = AncestorPrefixSet::new_relative_root();
+    rel_nested.insert("/Anime/Show/");
+    rel_nested.insert(r"\Anime\Show\");
+    assert!(rel_nested.has_ancestor_or_self("Anime/Show"));
+    assert!(rel_nested.has_strict_ancestor(r"\Anime\Show\S01"));
+}
