@@ -324,4 +324,21 @@ describe('ExecutionBatchesTab', () => {
     );
     expect(document.activeElement).toBe(taskSelect);
   });
+
+  it('renders cleanly when optional errors array is omitted on execution stats', () => {
+    const partialStats = makeStats({
+      task_name: 'Legacy Sync',
+      strm_created: 1,
+      errors: undefined as unknown as string[],
+      meta_oversize_skipped: undefined,
+    });
+    renderTab({
+      historyCount: 1,
+      filteredHistory: [['2026-01-02T10:20:30Z', partialStats]],
+      onlyEffective: false,
+    });
+
+    expect(screen.getByText('+1 新增')).toBeInTheDocument();
+    expect(screen.queryByText(/异常/)).not.toBeInTheDocument();
+  });
 });

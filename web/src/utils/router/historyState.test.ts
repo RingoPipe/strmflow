@@ -92,4 +92,13 @@ describe('router historyState helpers', () => {
     clearSuppressNextPop();
     expect(isSuppressNextPopArmed()).toBe(false);
   });
+
+  it('returns null from getCurrentHistoryIdx when window is undefined (SSR)', () => {
+    vi.stubGlobal('window', undefined);
+    try {
+      expect(getCurrentHistoryIdx()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

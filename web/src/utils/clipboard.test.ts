@@ -123,4 +123,33 @@ describe('copyToClipboard', () => {
       bodySpy.mockRestore();
     }
   });
+
+  it('normalizes nullish runtime input and handles non-HTMLElement activeElement and pre-detached textarea', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    document.body.appendChild(svg);
+    const activeElSpy = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(svg);
+
+    let seenValue: string | null = null;
+    document.execCommand = vi.fn().mockImplementation(() => {
+      const ta = document.querySelector('textarea');
+      seenValue = ta?.value ?? null;
+      ta?.remove();
+      return true;
+    });
+
+    try {
+      const ok = await copyToClipboard(undefined as unknown as string);
+      expect(ok).toBe(true);
+      expect(seenValue).toBe('');
+      expect(document.querySelector('textarea')).toBeNull();
+    } finally {
+      activeElSpy.mockRestore();
+    }
+  });
 });

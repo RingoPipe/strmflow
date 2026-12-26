@@ -149,4 +149,27 @@ describe('pathTruncate', () => {
     expect(tightCjk).toContain('…');
     expect(measureVisualWidth(tightCjk)).toBeLessThanOrEqual(4);
   });
+
+  it('handles empty char width, fullwidth/supplementary CJK ranges, narrow heads, and zero stem budget', () => {
+    expect(charVisualWidth('')).toBe(1);
+    expect(charVisualWidth('￥')).toBe(2);
+    expect(charVisualWidth('𠀀')).toBe(2);
+
+    // Splits while preserving at least MIN_HEAD_VISUAL_UNITS (6) in head
+    const shortPrefixLongLeaf = 'ab/VeryLongFileName1234.mkv';
+    const splitRes = splitMiddlePath(shortPrefixLongLeaf);
+    expect(splitRes.head + splitRes.tail).toBe(shortPrefixLongLeaf);
+    expect(measureVisualWidth(splitRes.head)).toBeGreaterThanOrEqual(6);
+
+    // Multi-dot extension consumes the entire tail budget (stemBudget === 0)
+    const exactExtBudget = truncatePathMiddle('/dir/VeryLongSubtitleFileName.zh-Hans.ass', 23);
+    expect(exactExtBudget).toContain('…');
+    expect(exactExtBudget.endsWith('.zh-Hans.ass')).toBe(true);
+    expect(measureVisualWidth(exactExtBudget)).toBeLessThanOrEqual(23);
+
+    // Wide CJK leaf forces tail clamping when preserved tail exceeds available - 1
+    const cjkClamp = truncatePathMiddle('葬送的芙莉莲第一季全集高清收藏版', 5);
+    expect(cjkClamp).toContain('…');
+    expect(measureVisualWidth(cjkClamp)).toBeLessThanOrEqual(5);
+  });
 });

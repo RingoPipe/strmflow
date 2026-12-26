@@ -3,7 +3,7 @@ function fallbackCopyText(text: string): boolean {
     return false;
   }
 
-  const activeEl = document.activeElement as HTMLElement | null;
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const textarea = document.createElement('textarea');
   textarea.value = text;
   textarea.readOnly = true;
