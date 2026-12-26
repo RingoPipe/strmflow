@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { fulfillJson, installMockApi } from './fixtures';
+import { fulfillJson, getDesktopNav, installMockApi } from './fixtures';
 
 test.describe('Authentication lifecycle and 403 CSRF recovery', () => {
   test('handles initial 401 login, mid-session 401 expiry/re-login, and 403 CSRF error recovery', async ({
@@ -85,18 +85,20 @@ test.describe('Authentication lifecycle and 403 CSRF recovery', () => {
     rejectApprovalWithCsrf = false;
     await page.getByRole('button', { name: '放行执行' }).click();
     await expect(page.getByText('暂无待处理的审批批次')).toBeVisible();
-    await page.keyboard.press('Escape');
+    const approvalsDialog = page.getByRole('dialog');
+    await approvalsDialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(approvalsDialog).toHaveCount(0);
 
     // Expire session mid-session; switching tabs triggers 401 -> LoginGate -> re-login recovery.
+    const tasksNavBtn = getDesktopNav(page).getByRole('button', { name: '同步任务' });
+    await expect(tasksNavBtn).toBeVisible();
     authenticated = false;
-    await page
-      .locator('aside nav[aria-label="主导航"] button', { hasText: '同步任务' })
-      .first()
-      .click();
+    await tasksNavBtn.click();
     await expect(page.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeVisible();
 
-    await page.getByLabel('密码').fill('secret-pass');
-    await page.getByRole('button', { name: '登录' }).click();
+    const reloginPasswordInput = page.getByLabel('密码');
+    await reloginPasswordInput.fill('secret-pass');
+    await reloginPasswordInput.press('Enter');
     await expect(page.getByRole('heading', { level: 1, name: '同步任务' })).toBeVisible();
   });
 
@@ -107,11 +109,16 @@ test.describe('Authentication lifecycle and 403 CSRF recovery', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     let authenticated = false;
+    let simulateServerError = false;
 
     await installMockApi(page, {
       authEnabled: true,
       customHandler: async (route, method, pathname) => {
         if (method === 'POST' && pathname === '/api/auth/login') {
+          if (simulateServerError) {
+            await fulfillJson(route, { error: '鉴权服务暂时不可用' }, 500);
+            return true;
+          }
           const payload = route.request().postDataJSON() as { username: string; password: string };
           if (payload.password !== 'secret-pass') {
             await fulfillJson(route, { error: '用户名或密码错误' }, 400);
@@ -143,8 +150,14 @@ test.describe('Authentication lifecycle and 403 CSRF recovery', () => {
     await expect(usernameInput).toHaveAttribute('aria-invalid', 'true');
     await expect(passwordInput).toHaveAttribute('aria-invalid', 'true');
 
+    // Transient server 500 error also surfaces cleanly via alert banner without crashing.
+    simulateServerError = true;
     await passwordInput.fill('secret-pass');
-    await page.getByRole('button', { name: '登录' }).click();
+    await passwordInput.press('Enter');
+    await expect(alertBanner).toContainText('鉴权服务暂时不可用');
+    simulateServerError = false;
+
+    await passwordInput.press('Enter');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toHaveCount(0);
 

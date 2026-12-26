@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { fulfillJson, installMockApi } from './fixtures';
+import { fulfillJson, installMockApi, navigateDesktopModule } from './fixtures';
 
 test.describe('Notify & Webhook panel E2E flows', () => {
   test('configures Telegram, switches WeChat/Custom modes with error handling, and performs Outbound Webhook CRUD', async ({
@@ -28,8 +28,7 @@ test.describe('Notify & Webhook panel E2E flows', () => {
     });
 
     await page.goto('/');
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.getByRole('button', { name: '消息与 Webhook' }).click();
+    await navigateDesktopModule(page, '消息与 Webhook');
     await expect(page.getByRole('heading', { level: 1, name: '消息与 Webhook' })).toBeVisible();
 
     // Edit Telegram settings, test send, and save
@@ -120,8 +119,7 @@ test.describe('System settings panel E2E flows', () => {
     });
 
     await page.goto('/');
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.getByRole('button', { name: '系统设置' }).click();
+    await navigateDesktopModule(page, '系统设置');
     await expect(page.getByRole('heading', { level: 1, name: '系统设置' })).toBeVisible();
 
     const saveBtn = page.getByRole('button', { name: /保存当前设置/ }).first();

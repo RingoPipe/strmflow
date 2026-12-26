@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test } from './fixtures';
+import { expect, navigateDesktopModule, test } from './fixtures';
 
 test.describe('Full-stack STRM incremental sync', () => {
   test('creates and updates .strm files on disk and records sync history and metrics in SQLite', async ({
@@ -103,9 +103,7 @@ test.describe('Full-stack STRM incremental sync', () => {
     ]);
 
     await page.reload();
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await expect(sidebar).toBeVisible({ timeout: 15_000 });
-    await sidebar.locator('button', { hasText: '同步任务' }).first().click();
+    await navigateDesktopModule(page, '同步任务');
     await expect(page.getByText('Movies Incremental Task')).toBeVisible();
 
     const triggerIncrementalFromUi = async () => {

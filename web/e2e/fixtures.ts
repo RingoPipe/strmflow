@@ -285,6 +285,15 @@ export function buildMockFmEntry(
   };
 }
 
+export function getDesktopNav(page: Page) {
+  return page.getByRole('complementary').getByRole('navigation', { name: '主导航' });
+}
+
+export async function navigateDesktopModule(page: Page, label: string | RegExp): Promise<void> {
+  const nav = getDesktopNav(page);
+  await nav.getByRole('button', { name: label }).first().click();
+}
+
 export function fulfillJson(route: Route, body: unknown, status = 200) {
   return route.fulfill({
     status,

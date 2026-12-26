@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test } from './fixtures';
+import { expect, navigateDesktopModule, test } from './fixtures';
 
 test.describe('Full-stack File Manager local workspace operations and confinement', () => {
   test('browses local root, creates folder, renames, deletes on disk, and enforces root confinement', async ({
@@ -35,9 +35,7 @@ test.describe('Full-stack File Manager local workspace operations and confinemen
     expect(forbiddenRootBody.error).toContain('访问被拒绝');
 
     await page.reload();
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await expect(sidebar).toBeVisible({ timeout: 15_000 });
-    await sidebar.locator('button', { hasText: '文件管理' }).first().click();
+    await navigateDesktopModule(page, '文件管理');
     await expect(page.getByRole('heading', { level: 1, name: '文件管理' })).toBeVisible();
 
     const tbody = page.locator('tbody');

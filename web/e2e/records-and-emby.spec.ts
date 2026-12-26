@@ -4,6 +4,7 @@ import {
   buildMockHistoryEntry,
   fulfillJson,
   installMockApi,
+  navigateDesktopModule,
 } from './fixtures';
 
 test.describe('Execution records panel E2E flows', () => {
@@ -98,8 +99,7 @@ test.describe('Execution records panel E2E flows', () => {
     });
 
     await page.goto('/');
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.getByRole('button', { name: /执行记录/ }).click();
+    await navigateDesktopModule(page, /执行记录/);
     await expect(page.getByRole('heading', { level: 1, name: '执行记录' })).toBeVisible();
 
     const tbody = page.locator('tbody');
@@ -194,8 +194,7 @@ test.describe('Emby media server panel E2E flows', () => {
     });
 
     await page.goto('/');
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.getByRole('button', { name: '媒体服务器' }).click();
+    await navigateDesktopModule(page, '媒体服务器');
     await expect(page.getByRole('heading', { level: 1, name: '媒体服务器' })).toBeVisible();
     await expect(page.getByText('暂未添加 Emby / Jellyfin 服务器')).toBeVisible();
 

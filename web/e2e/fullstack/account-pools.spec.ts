@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { expect, navigateDesktopModule, test } from './fixtures';
 
 test.describe('Full-stack account pools management, health checks, and role probes', () => {
   test('creates, edits, probes roles, tests health, and persists pool state across reload', async ({
@@ -61,9 +61,7 @@ test.describe('Full-stack account pools management, health checks, and role prob
     expect(driveResp.status()).toBe(200);
 
     await page.reload();
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await expect(sidebar).toBeVisible({ timeout: 15_000 });
-    await sidebar.locator('button', { hasText: '账号授权' }).first().click();
+    await navigateDesktopModule(page, '账号授权');
     await page.getByRole('tab', { name: /号池与调度/ }).click();
 
     // Create pool with the first member.
@@ -116,8 +114,7 @@ test.describe('Full-stack account pools management, health checks, and role prob
 
     // Reload and verify persisted pool members and probed drive roles from SQLite.
     await page.reload();
-    await expect(sidebar).toBeVisible({ timeout: 15_000 });
-    await sidebar.locator('button', { hasText: '账号授权' }).first().click();
+    await navigateDesktopModule(page, '账号授权');
     await page.getByRole('tab', { name: /号池与调度/ }).click();
     await expect(page.getByText('Primary Sync Pool')).toBeVisible();
     await expect(page.getByText('Pool Alpha')).toBeVisible();

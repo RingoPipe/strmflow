@@ -1,10 +1,13 @@
 import { expect, test } from '@playwright/test';
-import { installMockApi } from './fixtures';
+import { installMockApi, navigateDesktopModule } from './fixtures';
 
 test.describe('Live SSE log stream ingestion', () => {
   test('ingests realtime SSE events into LogsCenterPanel while ignoring heartbeat comments', async ({
     page,
   }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
     let sseCalls = 0;
 
     await installMockApi(page, {
@@ -45,14 +48,13 @@ test.describe('Live SSE log stream ingestion', () => {
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
-    await page
-      .locator('aside nav[aria-label="主导航"] button', { hasText: '运行日志' })
-      .first()
-      .click();
+    await navigateDesktopModule(page, '运行日志');
     await expect(page.getByRole('heading', { level: 1, name: '运行日志' })).toBeVisible();
 
-    await expect(page.getByText('SSE realtime sync started for Movies')).toBeVisible();
-    await expect(page.getByText('SSE rate limit backoff triggered')).toBeVisible();
+    const logRegion = page.getByRole('log', { name: '实时运行日志' });
+    await expect(logRegion).toContainText('SSE realtime sync started for Movies');
+    await expect(logRegion).toContainText('SSE rate limit backoff triggered');
+    expect(pageErrors).toEqual([]);
   });
 
   test('renders empty state, recovers from SSE disconnect banner, and filters logs by level and keyword', async ({
@@ -91,10 +93,17 @@ test.describe('Live SSE log stream ingestion', () => {
               scope: 'gdrive',
               message: 'Drive quota warning threshold reached',
             });
+            const errorPayload = JSON.stringify({
+              id: 603,
+              timestamp: '2026-01-01T11:00:04Z',
+              level: 'ERROR',
+              scope: 'emby',
+              message: 'Emby refresh failed with HTTP 503',
+            });
             await route.fulfill({
               status: 200,
               contentType: 'text/event-stream',
-              body: `retry: 60000\ndata: ${infoPayload}\n\ndata: ${warnPayload}\n\n`,
+              body: `retry: 60000\ndata: ${infoPayload}\n\ndata: ${warnPayload}\n\ndata: ${errorPayload}\n\n`,
             });
             return true;
           }
@@ -114,33 +123,38 @@ test.describe('Live SSE log stream ingestion', () => {
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
-    await page
-      .locator('aside nav[aria-label="主导航"] button', { hasText: '运行日志' })
-      .first()
-      .click();
+    await navigateDesktopModule(page, '运行日志');
     await expect(page.getByRole('heading', { level: 1, name: '运行日志' })).toBeVisible();
 
     // Disconnected empty stream renders both the empty state and the disconnect alert banner.
     const logRegion = page.getByRole('log', { name: '实时运行日志' });
     await expect(logRegion).toContainText('暂无日志');
 
-    const disconnectAlert = page.locator('[role="alert"]', {
-      hasText: '实时日志流已断开，新日志暂不会自动推送。',
-    });
+    const disconnectAlert = page
+      .getByRole('alert')
+      .filter({ hasText: '实时日志流已断开，新日志暂不会自动推送。' });
     await expect(disconnectAlert).toBeVisible();
 
     sseMode = 'stream';
-    await disconnectAlert.getByRole('button', { name: '立即重连' }).click();
+    const reconnectBtn = disconnectAlert.getByRole('button', { name: '立即重连' });
+    await reconnectBtn.focus();
+    await expect(reconnectBtn).toBeFocused();
+    await page.keyboard.press('Enter');
     await page.clock.resume();
     await expect(disconnectAlert).toHaveCount(0);
     await expect(logRegion).toContainText('Recovered sync batch completed');
     await expect(logRegion).toContainText('Drive quota warning threshold reached');
+    await expect(logRegion).toContainText('Emby refresh failed with HTTP 503');
 
-    // Filter by level WARN.
+    // Filter by level WARN and ERROR.
     const levelSelect = page.getByLabel('按日志级别筛选');
     await levelSelect.selectOption('WARN');
     await expect(logRegion).toContainText('Drive quota warning threshold reached');
     await expect(logRegion).not.toContainText('Recovered sync batch completed');
+
+    await levelSelect.selectOption('ERROR');
+    await expect(logRegion).toContainText('Emby refresh failed with HTTP 503');
+    await expect(logRegion).not.toContainText('Drive quota warning threshold reached');
 
     // Non-matching keyword renders empty state; clearing filters restores all logs.
     const keywordInput = page.getByLabel('筛选模块或关键字');
@@ -151,6 +165,7 @@ test.describe('Live SSE log stream ingestion', () => {
     await levelSelect.selectOption('ALL');
     await expect(logRegion).toContainText('Recovered sync batch completed');
     await expect(logRegion).toContainText('Drive quota warning threshold reached');
+    await expect(logRegion).toContainText('Emby refresh failed with HTTP 503');
 
     expect(pageErrors).toEqual([]);
   });

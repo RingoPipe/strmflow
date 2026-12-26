@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { expect, test, type Page } from '@playwright/test';
-import { fulfillJson, installMockApi } from './fixtures';
+import { fulfillJson, installMockApi, navigateDesktopModule } from './fixtures';
 
 const require = createRequire(import.meta.url);
 const axePath = require.resolve('axe-core/axe.min.js');
@@ -57,6 +57,9 @@ test.describe('WCAG 2.2 SC 2.5.3 label-content-name-mismatch regression guard', 
   test('shell header passes in light and dark themes with pending approvals visible', async ({
     page,
   }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
     await installMockApi(page, { approvals: MOCK_APPROVALS });
 
     await page.goto('/');
@@ -72,13 +75,29 @@ test.describe('WCAG 2.2 SC 2.5.3 label-content-name-mismatch regression guard', 
 
     await expectNoLabelNameMismatch(page);
 
-    await toDarkBtn.click();
+    // Activate theme switch via keyboard Enter and verify accessible name updates cleanly.
+    await toDarkBtn.focus();
+    await expect(toDarkBtn).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(page.locator('html')).toHaveClass(/dark/);
     const toLightBtn = page.getByRole('button', { name: /^切浅色\s*主题$/ });
     await expect(toLightBtn).toBeVisible();
     await expect(toLightBtn).not.toHaveAttribute('aria-label');
 
     await expectNoLabelNameMismatch(page);
+
+    // Open pending approvals dialog via keyboard, verify axe check inside dialog, and restore focus on Escape.
+    await approvalsBtn.focus();
+    await expect(approvalsBtn).toBeFocused();
+    await page.keyboard.press('Enter');
+    const approvalsDialog = page.getByRole('dialog');
+    await expect(approvalsDialog).toBeVisible();
+    await expectNoLabelNameMismatch(page);
+    await page.keyboard.press('Escape');
+    await expect(approvalsDialog).toHaveCount(0);
+    await expect(approvalsBtn).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
   });
 
   test('Telegram template studio spoiler tool and batch rename token chips pass axe label-in-name check', async ({
@@ -146,9 +165,7 @@ test.describe('WCAG 2.2 SC 2.5.3 label-content-name-mismatch regression guard', 
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-
-    await sidebar.locator('button', { hasText: '消息与 Webhook' }).first().click();
+    await navigateDesktopModule(page, '消息与 Webhook');
     await expect(page.getByRole('heading', { level: 1, name: '消息与 Webhook' })).toBeVisible();
     await page.getByRole('button', { name: '打开模板工作台' }).click();
 
@@ -164,7 +181,7 @@ test.describe('WCAG 2.2 SC 2.5.3 label-content-name-mismatch regression guard', 
     await page.keyboard.press('Escape');
     await expect(studioDialog).toHaveCount(0);
 
-    await sidebar.locator('button', { hasText: '文件管理' }).first().click();
+    await navigateDesktopModule(page, '文件管理');
     await expect(page.getByRole('heading', { level: 1, name: '文件管理' })).toBeVisible();
 
     const fileRow = page.locator('tbody tr[data-index="0"]');

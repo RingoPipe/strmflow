@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { expect, navigateDesktopModule, test } from './fixtures';
 
 test.describe('Full-stack Workflows lifecycle and manual execution', () => {
   test('creates, edits, persists across reload, and executes a live workflow with run history in SQLite', async ({
@@ -8,9 +8,7 @@ test.describe('Full-stack Workflows lifecycle and manual execution', () => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await expect(sidebar).toBeVisible({ timeout: 15_000 });
-    await sidebar.locator('button', { hasText: '工作流编排' }).first().click();
+    await navigateDesktopModule(page, '工作流编排');
     await expect(page.getByRole('heading', { level: 1, name: '工作流编排' })).toBeVisible();
 
     // Create a blank workflow via UI and capture the created workflow ID from the live backend.
@@ -54,8 +52,7 @@ test.describe('Full-stack Workflows lifecycle and manual execution', () => {
 
     // Reload to verify the edited workflow and its connected nodes persisted in SQLite.
     await page.reload();
-    await expect(sidebar).toBeVisible({ timeout: 15_000 });
-    await sidebar.locator('button', { hasText: '工作流编排' }).first().click();
+    await navigateDesktopModule(page, '工作流编排');
     await expect(page.getByRole('heading', { level: 1, name: '工作流编排' })).toBeVisible();
     await expect(page.getByLabel('工作流名称')).toHaveValue('E2E Live Verification Flow');
     await expect(canvas.getByRole('button', { name: /节点：手动触发/ })).toBeVisible();

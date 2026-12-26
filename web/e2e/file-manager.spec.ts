@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { buildMockFmEntry, fulfillJson, installMockApi } from './fixtures';
+import { buildMockFmEntry, fulfillJson, installMockApi, navigateDesktopModule } from './fixtures';
 
 test.describe('Virtualized FilePaneTable in real Chromium', () => {
   test('measures real row heights, scrolls virtualized rows, sorts by size, and supports range selection', async ({
@@ -70,10 +70,7 @@ test.describe('Virtualized FilePaneTable in real Chromium', () => {
     });
 
     await page.goto('/');
-    await page
-      .locator('aside nav[aria-label="主导航"] button', { hasText: '文件管理' })
-      .first()
-      .click();
+    await navigateDesktopModule(page, '文件管理');
     await expect(page.getByRole('heading', { level: 1, name: '文件管理' })).toBeVisible();
 
     const firstRow = page.locator('tbody tr[data-index="0"]');
@@ -81,13 +78,14 @@ test.describe('Virtualized FilePaneTable in real Chromium', () => {
     await expect(firstRow).toContainText('00-Archive');
 
     // Verify real ResizeObserver geometry (non-zero row height) and virtual windowing (< 121 rows)
-    const rowBox = await firstRow.boundingBox();
-    expect(rowBox).not.toBeNull();
-    expect(rowBox!.height).toBeGreaterThanOrEqual(24);
+    await expect
+      .poll(async () => (await firstRow.boundingBox())?.height ?? 0)
+      .toBeGreaterThanOrEqual(24);
 
-    const renderedCount = await page.locator('tbody tr[data-index]').count();
-    expect(renderedCount).toBeGreaterThan(5);
-    expect(renderedCount).toBeLessThan(entries.length);
+    await expect.poll(() => page.locator('tbody tr[data-index]').count()).toBeGreaterThan(5);
+    await expect
+      .poll(() => page.locator('tbody tr[data-index]').count())
+      .toBeLessThan(entries.length);
 
     // Scroll container to reveal later virtualized rows
     const scrollBox = page.locator('table').locator('..');
@@ -101,10 +99,13 @@ test.describe('Virtualized FilePaneTable in real Chromium', () => {
     const secondRowAfterSort = page.locator('tbody tr[data-index="1"]');
     await expect(secondRowAfterSort).toContainText('Movie-120.mkv');
 
-    // Click row 1 then Shift+click row 3 -> 3 items selected
+    // Click row 1 then Shift+click row 3 -> 3 items selected and FloatingActionDock visible
     await secondRowAfterSort.click();
     await page.locator('tbody tr[data-index="3"]').click({ modifiers: ['Shift'] });
     await expect(page.locator('tbody tr input[type="checkbox"]:checked')).toHaveCount(3);
+    const selectionDock = page.getByRole('region', { name: '已选文件批量操作' });
+    await expect(selectionDock).toBeVisible();
+    await expect(selectionDock).toContainText('3');
   });
 });
 
@@ -122,6 +123,7 @@ test.describe('File manager mutation workflows', () => {
     ];
     let failMkdir = false;
     let failDelete = false;
+    let failList = false;
 
     await installMockApi(page, {
       customHandler: async (route, method, pathname) => {
@@ -155,6 +157,10 @@ test.describe('File manager mutation workflows', () => {
           return true;
         }
         if (pathname === '/api/fm/list' && method === 'GET') {
+          if (failList) {
+            await fulfillJson(route, { error: '读取目录列表失败：IO 超时' }, 500);
+            return true;
+          }
           const url = new URL(route.request().url());
           const reqPath = url.searchParams.get('path') ?? '/data/strm';
           if (reqPath.startsWith('/readonly')) {
@@ -226,10 +232,7 @@ test.describe('File manager mutation workflows', () => {
     });
 
     await page.goto('/');
-    await page
-      .locator('aside nav[aria-label="主导航"] button', { hasText: '文件管理' })
-      .first()
-      .click();
+    await navigateDesktopModule(page, '文件管理');
     await expect(page.getByRole('heading', { level: 1, name: '文件管理' })).toBeVisible();
 
     const tbody = page.locator('tbody');
@@ -257,6 +260,14 @@ test.describe('File manager mutation workflows', () => {
     await expect(errMkdirDialog).toHaveCount(0);
     await expect(tbody.getByText('ForbiddenDir')).toHaveCount(0);
     failMkdir = false;
+
+    // Escape dismisses rename dialog without mutating entries
+    await page.getByRole('button', { name: '重命名 Dune.strm' }).click();
+    const escapedRenameDialog = page.getByRole('dialog', { name: '重命名' });
+    await expect(escapedRenameDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(escapedRenameDialog).toHaveCount(0);
+    await expect(tbody.getByText('Dune.strm')).toBeVisible();
 
     // Single item rename updates entry name in place
     await page.getByRole('button', { name: '重命名 Dune.strm' }).click();
@@ -296,6 +307,14 @@ test.describe('File manager mutation workflows', () => {
     await expect(page.getByRole('button', { name: '新建文件夹' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '重命名 ArchiveNote.strm' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '删除 ArchiveNote.strm' })).toHaveCount(0);
+
+    // Listing error on medium switch surfaces alert feedback without crashing
+    failList = true;
+    await page.getByLabel('选择网盘或目录').selectOption('local:/data/strm');
+    await expect(
+      page.getByRole('alert').filter({ hasText: '读取目录列表失败：IO 超时' })
+    ).toBeVisible();
+    failList = false;
 
     expect(pageErrors).toEqual([]);
   });

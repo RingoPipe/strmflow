@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { expect, navigateDesktopModule, test } from './fixtures';
 
 test.describe('Full-stack system self-update check and safe apply flow', () => {
   test('checks GitHub Releases stub, renders release notes, and safely rejects unsigned apply', async ({
@@ -14,8 +14,7 @@ test.describe('Full-stack system self-update check and safe apply flow', () => {
       includeChecksums: false,
     });
 
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.locator('button', { hasText: '系统设置' }).first().click();
+    await navigateDesktopModule(page, '系统设置');
     await expect(page.getByRole('heading', { level: 1, name: '系统设置' })).toBeVisible();
 
     await page.getByRole('button', { name: '版本与系统更新' }).click();
