@@ -164,18 +164,29 @@ fn is_regular_non_symlink_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
 }
 
+pub(super) fn is_single_safe_filename(name: &str) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', ':', '\0'])
+        || name.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
 pub(crate) fn extract_binary_from_archive_with_limit(
     archive_path: &Path,
     extract_dir: &Path,
     binary_name: &str,
     max_output_bytes: u64,
 ) -> Result<PathBuf> {
-    if binary_name.is_empty()
-        || binary_name == "."
-        || binary_name == ".."
-        || binary_name.contains(['/', '\\', '\0'])
-        || binary_name.chars().any(|c| c.is_control())
-    {
+    if !is_single_safe_filename(binary_name) {
         bail!("无效的目标可执行文件名: {}", binary_name);
     }
     std::fs::create_dir_all(extract_dir)?;

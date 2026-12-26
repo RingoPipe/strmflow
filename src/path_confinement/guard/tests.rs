@@ -382,6 +382,13 @@ fn test_hardening_lexical_normalize_windows_namespaces_and_bidi_controls() {
         "/??/C:/Windows",
         r"\\?\GLOBALROOT\Device\HarddiskVolume1\Windows",
         r"\\.\GLOBALROOT\Device\HarddiskVolume1",
+        r"\\?\Global\C:\Windows\System32",
+        r"\\.\Global\pipe\docker_engine",
+        r"\\?\Global\GLOBALROOT\Device\HarddiskVolume1",
+        r"\\?\Device\HarddiskVolume1",
+        r"\\.\HarddiskVolume1",
+        r"\\.\COM1",
+        r"\\?\UNC",
         r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Windows",
         r"\\.\PhysicalDrive0",
         r"\\.\pipe\docker_engine",
@@ -390,6 +397,11 @@ fn test_hardening_lexical_normalize_windows_namespaces_and_bidi_controls() {
         assert!(
             is_protected_system_path_lexical(Path::new(blocked)),
             "expected Windows device/NT namespace to be blocked: {:?}",
+            blocked
+        );
+        assert!(
+            is_protected_system_path(Path::new(blocked)),
+            "expected Windows device/NT namespace to be blocked by full check: {:?}",
             blocked
         );
     }

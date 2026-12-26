@@ -555,6 +555,7 @@ async fn test_apply_native_binary_update_with_cancel_error_paths() {
 
 #[tokio::test]
 async fn test_updater_hardening_asset_name_fail_fast_checksum_and_partial_download_cleanup() {
+    use axum::body::Body;
     use axum::routing::get;
     use axum::Router;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -578,6 +579,15 @@ async fn test_updater_hardening_asset_name_fail_fast_checksum_and_partial_downlo
                     vec![b'x'; 256]
                 }
             }),
+        )
+        .route(
+            "/asset-stream",
+            get(|| async {
+                Body::from_stream(futures::stream::iter(vec![
+                    Ok::<_, std::io::Error>(vec![b'x'; 48]),
+                    Ok(vec![b'y'; 48]),
+                ]))
+            }),
         );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -593,6 +603,8 @@ async fn test_updater_hardening_asset_name_fail_fast_checksum_and_partial_downlo
         "../evil.tar.gz",
         "dir/evil.tar.gz",
         r"dir\evil.tar.gz",
+        "C:evil.tar.gz",
+        "D:strmflow-windows-amd64.zip",
         "evil\0.tar.gz",
         "evil\n.tar.gz",
     ] {
@@ -608,7 +620,7 @@ async fn test_updater_hardening_asset_name_fail_fast_checksum_and_partial_downlo
             None,
         )
         .await
-        .expect_err("traversal or control-char asset_name must be rejected");
+        .expect_err("traversal, drive-prefix, or control-char asset_name must be rejected");
         assert!(err.to_string().contains("无效的更新包文件名"));
     }
 
@@ -633,17 +645,21 @@ async fn test_updater_hardening_asset_name_fail_fast_checksum_and_partial_downlo
         "archive endpoint must not be fetched when SHA256SUMS.txt lacks the asset"
     );
 
-    // Partial download file must be removed when size limit is exceeded.
+    // Partial download file must be removed when streaming size limit is exceeded without Content-Length.
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("partial.tar.gz");
     let resp = client
-        .get(format!("http://{}/asset-hit", addr))
+        .get(format!("http://{}/asset-stream", addr))
         .send()
         .await
         .unwrap();
+    assert!(
+        resp.content_length().is_none(),
+        "chunked response must omit Content-Length to exercise streaming cap"
+    );
     let err = download_file_with_sha256(resp, &dest, 64, "test archive")
         .await
-        .expect_err("oversized download must fail");
+        .expect_err("oversized streamed download must fail");
     assert!(err.to_string().contains("超过上限"));
     assert!(!dest.exists(), "partial download file must be cleaned up");
 }
@@ -673,7 +689,16 @@ fn test_updater_hardening_archive_entry_cap_invalid_binary_name_and_symlink_roll
         .expect_err("archive exceeding entry cap must be rejected");
     assert!(err.to_string().contains("条目数量超过上限"));
 
-    for bad_bin in ["", ".", "..", "../evil", "a/b", "bad\nbin"] {
+    for bad_bin in [
+        "",
+        ".",
+        "..",
+        "../evil",
+        "a/b",
+        "C:evil.tar.gz",
+        "D:strmflow.exe",
+        "bad\nbin",
+    ] {
         let err = extract_binary_from_archive_with_limit(&tar_path, &extract_dir, bad_bin, 1024)
             .expect_err("invalid binary_name must be rejected");
         assert!(err.to_string().contains("无效的目标可执行文件名"));

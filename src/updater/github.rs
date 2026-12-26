@@ -220,6 +220,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_read_bounded_json_rejects_oversized_response() {
+        use axum::body::Body;
         use axum::routing::get;
         use axum::Router;
 
@@ -228,6 +229,15 @@ mod tests {
             .route(
                 "/large",
                 get(|| async { format!(r#"{{"body":"{}"}}"#, "a".repeat(256)) }),
+            )
+            .route(
+                "/large-stream",
+                get(|| async {
+                    Body::from_stream(futures::stream::iter(vec![
+                        Ok::<_, std::io::Error>(format!(r#"{{"body":"{}"#, "a".repeat(80))),
+                        Ok(format!(r#"{}"}}"#, "b".repeat(80))),
+                    ]))
+                }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -254,6 +264,20 @@ mod tests {
         let err = read_bounded_json(big_resp, 128, "parse")
             .await
             .expect_err("oversized JSON must be rejected");
+        assert!(err.to_string().contains("超过上限"));
+
+        let streamed_resp = client
+            .get(format!("http://{}/large-stream", addr))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            streamed_resp.content_length().is_none(),
+            "chunked JSON response must omit Content-Length to exercise streaming cap"
+        );
+        let err = read_bounded_json(streamed_resp, 128, "parse")
+            .await
+            .expect_err("oversized streamed JSON must be rejected");
         assert!(err.to_string().contains("超过上限"));
     }
 }

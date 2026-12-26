@@ -1,4 +1,4 @@
-use super::archive::extract_binary_from_archive;
+use super::archive::{extract_binary_from_archive, is_single_safe_filename};
 use super::assets::{find_expected_sha256, verify_sha256_hex};
 use super::cleanup::{SyncTempDirGuard, TempDirGuard, SELF_UPDATE_TEMP_DIR_PREFIX};
 use super::download::{
@@ -13,12 +13,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::time::Instant;
 
 fn validate_asset_filename(asset_name: &str) -> Result<String> {
-    if asset_name.is_empty()
-        || asset_name == "."
-        || asset_name == ".."
-        || asset_name.contains(['/', '\\', '\0'])
-        || asset_name.chars().any(|c| c.is_control())
-    {
+    if !is_single_safe_filename(asset_name) {
         bail!("无效的更新包文件名: {}", asset_name);
     }
     Ok(asset_name.to_string())
