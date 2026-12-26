@@ -85,6 +85,11 @@ export function DriveRowActionButtons({
           {activeJob.can_pause && activeJob.state !== 'cancelling' && (
             <button
               type="button"
+              aria-label={
+                activeJob.state === 'paused'
+                  ? `继续 ${drive.drive_name}`
+                  : `暂停 ${drive.drive_name}`
+              }
               onClick={() =>
                 void actions.onControlJob(
                   activeJob,
@@ -96,12 +101,10 @@ export function DriveRowActionButtons({
               {activeJob.state === 'paused' ? (
                 <>
                   <Play className="h-3 w-3 text-ink-success" aria-hidden="true" /> 继续
-                  <span className="sr-only"> {drive.drive_name}</span>
                 </>
               ) : (
                 <>
                   <Pause className="h-3 w-3 text-ink-warning" aria-hidden="true" /> 暂停
-                  <span className="sr-only"> {drive.drive_name}</span>
                 </>
               )}
             </button>
@@ -110,12 +113,12 @@ export function DriveRowActionButtons({
             <button
               type="button"
               disabled={activeJob.state === 'cancelling'}
+              aria-label={`${activeJob.state === 'cancelling' ? '停止中' : '停止'} ${drive.drive_name}`}
               onClick={() => void actions.onControlJob(activeJob, 'cancel')}
               className={btnDangerCls}
             >
               <Square className="h-3 w-3" aria-hidden="true" />
               {activeJob.state === 'cancelling' ? '停止中' : '停止'}
-              <span className="sr-only"> {drive.drive_name}</span>
             </button>
           )}
         </>
