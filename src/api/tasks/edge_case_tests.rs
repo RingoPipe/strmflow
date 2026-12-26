@@ -1,10 +1,12 @@
 use super::validation::{
-    normalize_task_mount_paths, validate_task_mount_check_group_against_rules,
+    normalize_task_fields, normalize_task_mount_paths, validate_resource_id_str,
+    validate_task_mount_check_group_against_rules, validate_task_payload,
 };
 use crate::api::build_router;
 use crate::api::test_support::build_test_api_state;
 use crate::models::{
-    AppConfig, CloudProviderType, CloudStatusRule, DriveRecord, OpenListSourceConfig, SyncTask,
+    AppConfig, ApprovalBatchKind, CloudProviderType, CloudStatusRule, DriveRecord,
+    OpenListSourceConfig, PendingApprovalBatch, PendingOversizedMetaItem, SyncTask,
     TaskFolderMapping,
 };
 use axum::body::{to_bytes, Body};
@@ -349,4 +351,270 @@ async fn test_approvals_missing_batch_and_reject_query_edge_cases() {
         .unwrap();
     assert_eq!(resp_reject.status(), StatusCode::OK);
     assert_eq!(response_json(resp_reject).await["ok"], true);
+}
+
+#[test]
+fn test_validate_resource_id_and_task_payload_boundaries() {
+    assert_eq!(
+        validate_resource_id_str("task_id", "  task-1  ").unwrap(),
+        "task-1"
+    );
+    for bad in ["", "   ", "a/b", r"a\b", "a..b", "bad\nid", "bad\0id"] {
+        assert!(
+            validate_resource_id_str("task_id", bad).is_err(),
+            "expected invalid resource id: {bad:?}"
+        );
+    }
+    assert!(validate_resource_id_str("task_id", &"a".repeat(129)).is_err());
+
+    let mut base = SyncTask {
+        id: "  task-ok  ".into(),
+        name: "  Valid Task  ".into(),
+        drive_id: "  drv-1  ".into(),
+        strm_output_dir: "  /tmp/strm  ".into(),
+        ..Default::default()
+    };
+    normalize_task_fields(&mut base);
+    assert_eq!(base.id, "task-ok");
+    assert_eq!(base.name, "Valid Task");
+    assert_eq!(base.drive_id, "drv-1");
+    assert_eq!(base.strm_output_dir, "/tmp/strm");
+    assert!(validate_task_payload(&base).is_ok());
+
+    let mut empty_name = base.clone();
+    empty_name.name = "   ".into();
+    assert!(validate_task_payload(&empty_name).is_err());
+
+    let mut long_name = base.clone();
+    long_name.name = "n".repeat(257);
+    assert!(validate_task_payload(&long_name).is_err());
+
+    let mut ctrl_suffix = base.clone();
+    ctrl_suffix.cloud_url_suffix = "?token=abc\r\ninjected".into();
+    assert!(validate_task_payload(&ctrl_suffix).is_err());
+
+    let mut huge_meta = base.clone();
+    huge_meta.max_meta_size_mb = 1_048_577;
+    assert!(validate_task_payload(&huge_meta).is_err());
+
+    let mut too_many_mappings = base.clone();
+    too_many_mappings.folder_mappings = vec![TaskFolderMapping::default(); 513];
+    assert!(validate_task_payload(&too_many_mappings).is_err());
+
+    let mut bad_id = base;
+    bad_id.id = "../escape".into();
+    assert!(validate_task_payload(&bad_id).is_err());
+}
+
+#[tokio::test]
+async fn test_tasks_crud_rejects_malformed_ids_and_invalid_payloads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_tmp = tempfile::tempdir().unwrap();
+    let strm_dir = strm_tmp.path().join("strm");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    let state = build_test_api_state(tmp.path(), &test_config());
+    let app = build_router(state);
+
+    let blank_name_task = SyncTask {
+        id: String::new(),
+        name: "   ".into(),
+        drive_id: "drv-1".into(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let resp = app
+        .clone()
+        .oneshot(authed_request(
+            "POST",
+            "/api/tasks",
+            Some(serde_json::to_value(&blank_name_task).unwrap()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let valid_task = SyncTask {
+        id: String::new(),
+        name: "Valid Name".into(),
+        drive_id: "drv-1".into(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let resp_put_blank_id = app
+        .clone()
+        .oneshot(authed_request(
+            "PUT",
+            "/api/tasks/%20%20",
+            Some(serde_json::to_value(&valid_task).unwrap()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp_put_blank_id.status(), StatusCode::BAD_REQUEST);
+
+    let resp_del_blank_id = app
+        .oneshot(authed_request("DELETE", "/api/tasks/%20%20", None))
+        .await
+        .unwrap();
+    assert_eq!(resp_del_blank_id.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_task_runs_full_tree_start_drive_check_blank_ids_and_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut state = build_test_api_state(tmp.path(), &test_config());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    state.shutdown_rx = shutdown_rx;
+
+    let missing_drive_task = SyncTask {
+        id: "task-missing-drv-start".into(),
+        name: "Missing Drive Start".into(),
+        drive_id: "drv-missing".into(),
+        strm_output_dir: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    state
+        .coord
+        .db
+        .upsert_task(&missing_drive_task)
+        .await
+        .unwrap();
+    let app = build_router(state);
+
+    // full_tree on run/start must validate drive existence just like /run.
+    let resp_full_tree = app
+        .clone()
+        .oneshot(authed_request(
+            "POST",
+            "/api/tasks/task-missing-drv-start/run/start",
+            Some(json!({ "mode": "full_tree" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp_full_tree.status(), StatusCode::BAD_REQUEST);
+
+    // Blank task_id and job_id return 400.
+    let resp_blank_task = app
+        .clone()
+        .oneshot(authed_request(
+            "POST",
+            "/api/tasks/%20%20/run/start",
+            Some(json!({ "mode": "full_local" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp_blank_task.status(), StatusCode::BAD_REQUEST);
+
+    let resp_blank_job = app
+        .clone()
+        .oneshot(authed_request("GET", "/api/tasks/runs/%20%20", None))
+        .await
+        .unwrap();
+    assert_eq!(resp_blank_job.status(), StatusCode::BAD_REQUEST);
+
+    // Shutdown returns 503 on both /run and /run/start.
+    shutdown_tx.send(true).unwrap();
+    for uri in [
+        "/api/tasks/task-missing-drv-start/run",
+        "/api/tasks/task-missing-drv-start/run/start",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(
+                "POST",
+                uri,
+                Some(json!({ "mode": "full_local" })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn test_approvals_conflict_payload_validation_and_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut state = build_test_api_state(tmp.path(), &test_config());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    state.shutdown_rx = shutdown_rx;
+    let coord = state.coord.clone();
+
+    let batch = PendingApprovalBatch {
+        id: "batch-edge-conflict".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: "task-1".into(),
+        task_name: "Task 1".into(),
+        created_at: chrono::Utc::now(),
+        reason: "oversized".into(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![PendingOversizedMetaItem {
+            item_key: "big.nfo".into(),
+            drive_id: "drv-1".into(),
+            file_id: "file-1".into(),
+            rel_path: "big.nfo".into(),
+            full_cloud_path: "/big.nfo".into(),
+            dst_path: tmp.path().join("big.nfo").to_string_lossy().to_string(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            file_size: 2 * 1024 * 1024,
+            limit_mb: 1,
+        }],
+        media_migration_items: Vec::new(),
+    };
+    coord.db.save_pending_approval(&batch).await.unwrap();
+    let app = build_router(state);
+
+    // Malformed IDs and invalid payload entries return 400.
+    for (method, uri, body) in [
+        ("POST", "/api/approvals/%20%20/approve", None),
+        ("POST", "/api/approvals/%20%20/approve/start", None),
+        ("DELETE", "/api/approvals/%20%20", None),
+        (
+            "POST",
+            "/api/approvals/batch-edge-conflict/approve",
+            Some(json!({ "selected_keys": ["   "] })),
+        ),
+        (
+            "POST",
+            "/api/approvals/batch-edge-conflict/approve/start",
+            Some(json!({ "merge_target_overrides": { "k1": "bad\nval" } })),
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(method, uri, body))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+    }
+
+    // Sync approve on an already-claimed batch returns 409 Conflict.
+    let claim_guard = coord
+        .try_claim_pending_approval(&batch.id)
+        .expect("claim batch");
+    let resp_conflict = app
+        .clone()
+        .oneshot(authed_request(
+            "POST",
+            "/api/approvals/batch-edge-conflict/approve",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp_conflict.status(), StatusCode::CONFLICT);
+    drop(claim_guard);
+
+    // Shutdown returns 503 on approve/start.
+    shutdown_tx.send(true).unwrap();
+    let resp_shutdown = app
+        .oneshot(authed_request(
+            "POST",
+            "/api/approvals/batch-edge-conflict/approve/start",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp_shutdown.status(), StatusCode::SERVICE_UNAVAILABLE);
 }

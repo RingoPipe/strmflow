@@ -4,12 +4,133 @@ use crate::models::{CloudStatusRule, SyncTask};
 use axum::{http::StatusCode, Json};
 use std::path::Path;
 
+const MAX_RESOURCE_ID_LEN: usize = 128;
+const MAX_TASK_NAME_LEN: usize = 256;
+const MAX_CLOUD_FOLDER_ID_LEN: usize = 256;
+const MAX_META_SIZE_MB: u64 = 1_048_576;
+const MAX_FOLDER_MAPPINGS: usize = 512;
+
+fn has_control_chars(raw: &str) -> bool {
+    raw.contains('\0') || raw.chars().any(char::is_control)
+}
+
+fn validate_no_control_chars(field: &str, raw: &str) -> Result<(), String> {
+    if has_control_chars(raw) {
+        return Err(format!("{} 包含非法控制字符", field));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_resource_id(
+    field: &str,
+    raw: &str,
+) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
+    validate_resource_id_str(field, raw).map_err(bad_request_err)
+}
+
+pub(super) fn validate_resource_id_str(field: &str, raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{} 不能为空", field));
+    }
+    if trimmed.chars().count() > MAX_RESOURCE_ID_LEN {
+        return Err(format!(
+            "{} 长度不能超过 {} 个字符",
+            field, MAX_RESOURCE_ID_LEN
+        ));
+    }
+    validate_no_control_chars(field, trimmed)?;
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+        return Err(format!("{} 包含非法路径字符", field));
+    }
+    Ok(trimmed.to_string())
+}
+
 pub(super) fn normalize_task_mount_paths(task: &mut SyncTask) {
     task.local_mount_root = task.local_mount_root.trim().to_string();
     task.mount_check_group_id = task.mount_check_group_id.trim().to_string();
     for mapping in &mut task.folder_mappings {
         mapping.local_mount_path = mapping.local_mount_path.trim().to_string();
     }
+}
+
+pub(super) fn normalize_task_fields(task: &mut SyncTask) {
+    task.id = task.id.trim().to_string();
+    task.name = task.name.trim().to_string();
+    task.drive_id = task.drive_id.trim().to_string();
+    task.strm_output_dir = task.strm_output_dir.trim().to_string();
+    task.cloud_monitor_path = task.cloud_monitor_path.trim().to_string();
+    task.cloud_monitor_folder_id = task.cloud_monitor_folder_id.trim().to_string();
+    normalize_task_mount_paths(task);
+    for mapping in &mut task.folder_mappings {
+        mapping.cloud_path = mapping.cloud_path.trim().to_string();
+        mapping.cloud_folder_id = mapping.cloud_folder_id.trim().to_string();
+        mapping.strm_sub_dir = mapping.strm_sub_dir.trim().to_string();
+    }
+}
+
+pub(super) fn validate_task_payload(task: &SyncTask) -> Result<(), String> {
+    let name = task.name.trim();
+    if name.is_empty() {
+        return Err("name 不能为空".to_string());
+    }
+    if name.chars().count() > MAX_TASK_NAME_LEN {
+        return Err(format!("name 长度不能超过 {} 个字符", MAX_TASK_NAME_LEN));
+    }
+    validate_no_control_chars("name", name)?;
+
+    if !task.id.trim().is_empty() {
+        validate_resource_id_str("id", &task.id)?;
+    }
+    if !task.drive_id.trim().is_empty() {
+        if task.drive_id.trim().chars().count() > MAX_RESOURCE_ID_LEN {
+            return Err(format!(
+                "drive_id 长度不能超过 {} 个字符",
+                MAX_RESOURCE_ID_LEN
+            ));
+        }
+        validate_no_control_chars("drive_id", &task.drive_id)?;
+    }
+    if task.cloud_monitor_folder_id.chars().count() > MAX_CLOUD_FOLDER_ID_LEN {
+        return Err(format!(
+            "cloud_monitor_folder_id 长度不能超过 {} 个字符",
+            MAX_CLOUD_FOLDER_ID_LEN
+        ));
+    }
+    validate_no_control_chars("cloud_monitor_folder_id", &task.cloud_monitor_folder_id)?;
+
+    if task.max_meta_size_mb > MAX_META_SIZE_MB {
+        return Err(format!("max_meta_size_mb 不能超过 {}", MAX_META_SIZE_MB));
+    }
+
+    for (field, value) in [
+        ("cloud_url_suffix", task.cloud_url_suffix.as_str()),
+        ("strm_strip_prefix", task.strm_strip_prefix.as_str()),
+        ("strm_exts", task.strm_exts.as_str()),
+        ("meta_exts", task.meta_exts.as_str()),
+        ("exclude_keywords", task.exclude_keywords.as_str()),
+        ("upload_meta_whitelist", task.upload_meta_whitelist.as_str()),
+    ] {
+        validate_no_control_chars(field, value)?;
+    }
+
+    if task.folder_mappings.len() > MAX_FOLDER_MAPPINGS {
+        return Err(format!(
+            "folder_mappings 数量不能超过 {}",
+            MAX_FOLDER_MAPPINGS
+        ));
+    }
+    for (idx, mapping) in task.folder_mappings.iter().enumerate() {
+        let field = format!("folder_mappings[{}].cloud_folder_id", idx);
+        if mapping.cloud_folder_id.chars().count() > MAX_CLOUD_FOLDER_ID_LEN {
+            return Err(format!(
+                "{} 长度不能超过 {} 个字符",
+                field, MAX_CLOUD_FOLDER_ID_LEN
+            ));
+        }
+        validate_no_control_chars(&field, &mapping.cloud_folder_id)?;
+    }
+    Ok(())
 }
 
 pub(super) fn validate_task_mount_check_group_against_rules(
@@ -84,7 +205,10 @@ pub(super) async fn validate_task_local_roots(
     for (idx, m) in task.folder_mappings.iter().enumerate() {
         let sub = m.strm_sub_dir.trim();
         if !sub.is_empty()
-            && (Path::new(sub).is_absolute() || Path::new(sub).has_root() || sub.contains(':'))
+            && (Path::new(sub).is_absolute()
+                || Path::new(sub).has_root()
+                || sub.starts_with('\\')
+                || sub.contains(':'))
         {
             paths_to_validate.push((
                 format!("folder_mappings[{}].strm_sub_dir", idx),
@@ -122,10 +246,13 @@ pub(super) async fn validate_task_local_roots(
         {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(fm_err(e)),
-            Err(join_err) => Err(internal_err(anyhow::anyhow!(
-                "任务目录校验任务异常: {}",
-                join_err
-            ))),
+            Err(join_err) => {
+                tracing::error!(error = %join_err, "Task local root validation worker failed");
+                Err(err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "任务目录校验内部异常",
+                ))
+            }
         }
     })
     .await;
@@ -134,7 +261,7 @@ pub(super) async fn validate_task_local_roots(
         Ok(Ok(())) => Ok(()),
         Ok(Err(err)) => Err(err),
         Err(_) => Err(err_resp(
-            StatusCode::BAD_REQUEST,
+            StatusCode::GATEWAY_TIMEOUT,
             "任务目录校验超时（12s，疑似挂载卡死）",
         )),
     }
