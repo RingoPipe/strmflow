@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { DriveDedupeOptions } from '../../../types/drives';
 import { StreamPolicyField } from '../../stream-policy/StreamPolicyFieldView';
 import { FieldInput, FormRow, Switch } from '../../ui/FormControls';
@@ -28,6 +29,8 @@ export function DriveDedupeOptionsForm({
   onChangeOptsAndResetReport,
   onChangeOpts,
 }: DriveDedupeOptionsFormProps) {
+  const idPrefix = useId();
+
   return (
     <>
       <FormRow label="限定目录前缀（可选）" tip="留空整理整盘，或填写指定子目录路径">
@@ -40,21 +43,25 @@ export function DriveDedupeOptionsForm({
       </FormRow>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-lg border border-border-default bg-surface-subtle/60 p-3">
-        {DEDUPE_TOGGLE_ITEMS.map((item) => (
-          <div key={item.key} className="flex items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
-                {item.title}
+        {DEDUPE_TOGGLE_ITEMS.map((item) => {
+          const descId = `${idPrefix}-${item.key}-desc`;
+          return (
+            <div key={item.key} className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-ink-primary">{item.title}</div>
+                <div id={descId} className="text-[11px] text-ink-muted">
+                  {item.desc}
+                </div>
               </div>
-              <div className="text-[11px] text-ink-muted">{item.desc}</div>
+              <Switch
+                checked={dedupeOpts[item.key]}
+                ariaLabel={item.title}
+                ariaDescribedBy={descId}
+                onChange={(v) => onChangeOptsAndResetReport({ [item.key]: v })}
+              />
             </div>
-            <Switch
-              checked={dedupeOpts[item.key]}
-              ariaLabel={item.title}
-              onChange={(v) => onChangeOptsAndResetReport({ [item.key]: v })}
-            />
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <FormRow

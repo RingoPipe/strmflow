@@ -83,10 +83,15 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={!dupDriveId || loadingDup}
               onClick={() => loadDuplicates(dupDriveId)}
               className={btnSecondaryCls}
             >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 重新扫描
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loadingDup ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />{' '}
+              重新扫描
             </button>
             <button
               type="button"
@@ -107,6 +112,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
           <button
             type="button"
+            aria-pressed={dupFilter === 'dir_duplicate'}
             onClick={() => setDupFilter('dir_duplicate')}
             className="text-left rounded-lg border border-border-subtle bg-surface-card px-3 py-2 hover:border-border-strong transition-colors"
           >
@@ -117,6 +123,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           </button>
           <button
             type="button"
+            aria-pressed={dupFilter === 'file_identical'}
             onClick={() => setDupFilter('file_identical')}
             className="text-left rounded-lg border border-border-default bg-surface-card px-3 py-2 hover:border-emerald-400 transition-colors"
           >
@@ -127,6 +134,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           </button>
           <button
             type="button"
+            aria-pressed={dupFilter === 'file_size_mismatch'}
             onClick={() => setDupFilter('file_size_mismatch')}
             className="text-left rounded-lg border border-border-default bg-surface-card px-3 py-2 hover:border-rose-400 transition-colors"
           >
@@ -137,6 +145,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           </button>
           <button
             type="button"
+            aria-pressed={dupFilter === 'file_has_zero_byte'}
             onClick={() => setDupFilter('file_has_zero_byte')}
             className="text-left rounded-lg border border-border-default bg-surface-card px-3 py-2 hover:border-amber-400 transition-colors"
           >

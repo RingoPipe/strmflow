@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { GoogleAccount } from '../../../types/accounts';
 import type { DriveRecord } from '../../../types/drives';
 import {
@@ -15,40 +15,43 @@ export function useDriveModalState({ accounts }: { accounts: GoogleAccount[] }) 
   const [savingEdit, setSavingEdit] = useState(false);
 
   const defaultAccountId = accounts[0]?.id || '';
+  const defaultAccountIdRef = useRef(defaultAccountId);
+  defaultAccountIdRef.current = defaultAccountId;
+
   const [newDrive, setNewDrive] = useState(() => createDefaultNewDrive(defaultAccountId));
   const [importForm, setImportForm] = useState(() => createDefaultImportForm(defaultAccountId));
 
-  const resetNewDrive = () => {
-    setNewDrive(createDefaultNewDrive(accounts[0]?.id || ''));
-  };
+  const resetNewDrive = useCallback(() => {
+    setNewDrive(createDefaultNewDrive(defaultAccountIdRef.current));
+  }, []);
 
-  const resetImportForm = () => {
-    setImportForm(createDefaultImportForm(accounts[0]?.id || ''));
-  };
+  const resetImportForm = useCallback(() => {
+    setImportForm(createDefaultImportForm(defaultAccountIdRef.current));
+  }, []);
 
-  const openAddDriveModal = () => {
+  const openAddDriveModal = useCallback(() => {
     resetNewDrive();
     setShowAddModal(true);
-  };
+  }, [resetNewDrive]);
 
-  const closeAddDriveModal = () => {
+  const closeAddDriveModal = useCallback(() => {
     setShowAddModal(false);
     resetNewDrive();
-  };
+  }, [resetNewDrive]);
 
-  const openImportBenchDbModal = () => {
+  const openImportBenchDbModal = useCallback(() => {
     resetImportForm();
     setShowImportModal(true);
-  };
+  }, [resetImportForm]);
 
-  const closeImportBenchDbModal = () => {
+  const closeImportBenchDbModal = useCallback(() => {
     setShowImportModal(false);
     resetImportForm();
-  };
+  }, [resetImportForm]);
 
-  const openEditDriveModal = (d: DriveRecord) => {
+  const openEditDriveModal = useCallback((d: DriveRecord) => {
     setEditDrive(createEditDriveState(d));
-  };
+  }, []);
 
   return {
     showAddModal,

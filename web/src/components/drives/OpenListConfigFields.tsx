@@ -1,5 +1,5 @@
 import { Loader2, PlugZap } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { drivesApi } from '../../api/drives';
 import type { OpenListSourceConfig, SourceTestResult } from '../../types/drives';
 import { getErrorMessage } from '../../utils/error';
@@ -23,14 +23,31 @@ export function OpenListConfigFields({
 }: OpenListConfigFieldsProps) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const testingRef = useRef(false);
+  const testSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      testSeqRef.current += 1;
+      testingRef.current = false;
+    };
+  }, []);
 
   const patch = (partial: Partial<OpenListSourceConfig>) => {
+    testSeqRef.current += 1;
+    testingRef.current = false;
+    setTesting(false);
     setTestResult(null);
     onChange({ ...config, ...partial });
   };
 
   const handleTestConnection = async () => {
-    if (testing) return;
+    if (testingRef.current || !config.host.trim()) return;
+    testingRef.current = true;
+    const seq = ++testSeqRef.current;
     setTesting(true);
     setTestResult(null);
     try {
@@ -39,17 +56,24 @@ export function OpenListConfigFields({
         provider_config_json: JSON.stringify(config),
         drive_id: driveIdForTest,
       });
+      if (!isMountedRef.current || testSeqRef.current !== seq) return;
       setTestResult({
         ok: true,
         text: `${res.message}（版本 ${res.version || '未知'}，抽样 ${res.sample_entries} 项）`,
       });
     } catch (err: unknown) {
+      if (!isMountedRef.current || testSeqRef.current !== seq) return;
       setTestResult({
         ok: false,
         text: getErrorMessage(err),
       });
     } finally {
-      setTesting(false);
+      if (testSeqRef.current === seq) {
+        testingRef.current = false;
+        if (isMountedRef.current) {
+          setTesting(false);
+        }
+      }
     }
   };
 
@@ -137,6 +161,7 @@ export function OpenListConfigFields({
           <button
             type="button"
             disabled={testing || !config.host.trim()}
+            aria-busy={testing || undefined}
             onClick={() => void handleTestConnection()}
             className={btnSecondaryCls}
           >
@@ -157,7 +182,7 @@ export function OpenListConfigFields({
               className={`text-xs break-words ${
                 testResult.ok ? 'text-ink-success' : 'text-ink-danger'
               }`}
-              role="status"
+              role={testResult.ok ? 'status' : 'alert'}
             >
               {testResult.text}
             </p>

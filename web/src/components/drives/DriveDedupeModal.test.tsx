@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { AccountDriveRole, AccountPool, GoogleAccount } from '../../types/accounts';
 import type { ActiveJob } from '../../types/common';
@@ -300,5 +301,60 @@ describe('DriveDedupeModal', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it('links toggle switches to descriptions via aria-describedby and passes axe audit', async () => {
+    render(<DedupeModalHarness initialReport={makeReport()} />);
+
+    const dialog = screen.getByRole('dialog');
+    const mergeSwitch = within(dialog).getByRole('switch', { name: '合并同名文件夹' });
+    const describedById = mergeSwitch.getAttribute('aria-describedby');
+    expect(describedById).toBeTruthy();
+    const descEl = describedById ? document.getElementById(describedById) : null;
+    expect(descEl).not.toBeNull();
+    expect(descEl?.textContent).toContain('同名目录');
+
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('blocks execution when bound pool accounts only have viewer role on the drive', () => {
+    const drive = makeDrive({
+      drive_id: 'drv-viewer',
+      account_id: 'acc-ro',
+      pool_id: 'pool-viewer',
+    });
+    const accounts = [
+      makeAccount({ id: 'acc-ro', name: 'RO Owner', read_only_lock: true }),
+      makeAccount({ id: 'acc-sa', name: 'Viewer SA', auth_type: 'service_account' }),
+    ];
+    const pools = [makePool({ id: 'pool-viewer', name: 'Viewer Pool', account_ids: ['acc-sa'] })];
+    const accountDriveRoles: AccountDriveRole[] = [
+      {
+        account_id: 'acc-sa',
+        drive_id: 'drv-viewer',
+        role: 'reader',
+        can_read: true,
+        can_upload: false,
+        can_trash_move: false,
+        checked_at: '2026-01-01T00:00:00Z',
+        error: '',
+      },
+    ];
+
+    render(
+      <DedupeModalHarness
+        drives={[drive]}
+        accounts={accounts}
+        pools={pools}
+        accountDriveRoles={accountDriveRoles}
+        initialReport={makeReport({ drive_id: 'drv-viewer' })}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: /确认执行整合/ })).toBeDisabled();
   });
 });

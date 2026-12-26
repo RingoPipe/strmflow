@@ -142,7 +142,27 @@ describe('DriveDuplicatesTab', () => {
     render(<DriveDuplicatesTab ctrl={ctrl} />);
 
     expect(screen.getByRole('button', { name: /一键整合/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /重新扫描/ })).toBeDisabled();
     expect(screen.queryByText('全盘 0B 空文件')).not.toBeInTheDocument();
     expect(screen.queryByText('全盘空目录')).not.toBeInTheDocument();
+  });
+
+  it('exposes aria-pressed on summary filter cards and disables rescan while loadingDup is true', () => {
+    const ctrl = makeCtrl({
+      dupFilter: 'file_size_mismatch',
+      loadingDup: true,
+    });
+
+    render(<DriveDuplicatesTab ctrl={ctrl} />);
+
+    expect(screen.getByRole('button', { name: /重新扫描/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /同名但大小不同/ })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: /同名目录（优先合并）/ })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
   });
 });

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { drivesApi } from '../../api/drives';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { getErrorMessage } from '../../utils/error';
@@ -35,6 +35,14 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const defaultAccountId = accounts[0]?.id || '';
   const isDirty = isAddDriveDirty(showAddModal, newDrive, defaultAccountId);
@@ -43,6 +51,11 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
     clearError(field);
     setSubmitError(null);
     setNewDrive(next);
+  };
+
+  const handleClearErrors = () => {
+    clearAll();
+    setSubmitError(null);
   };
 
   const closeAndReset = () => {
@@ -86,14 +99,20 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
               is_team_drive: newDrive.is_team_drive,
             };
       await drivesApi.saveDrive(payload);
-      closeAndReset();
+      if (isMountedRef.current) {
+        closeAndReset();
+      }
       notify('success', '已添加网盘');
       await onRefreshAll();
     } catch (err: unknown) {
-      setSubmitError(getErrorMessage(err));
+      if (isMountedRef.current) {
+        setSubmitError(getErrorMessage(err));
+      }
     } finally {
       submittingRef.current = false;
-      setSubmitting(false);
+      if (isMountedRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -134,6 +153,7 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
           fieldErrors={fieldErrors}
           onChange={setNewDrive}
           onValidatedFieldChange={handleValidatedFieldChange}
+          onClearErrors={handleClearErrors}
         />
       </form>
     </Modal>

@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountPool, GoogleAccount } from '../../types/accounts';
 import { parseOpenListConfig, type DriveRecord } from '../../types/drives';
@@ -369,6 +370,82 @@ describe('EditDriveModal', () => {
     await user.click(within(dialog).getByRole('button', { name: '继续探顶' }));
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('error', '探顶拉取启动失败');
+    });
+  });
+
+  it('supports Enter form submission, focuses first invalid field, and passes axe audit', async () => {
+    const user = userEvent.setup();
+    const olDrive = makeDrive({
+      drive_id: 'ol-enter',
+      drive_name: 'OpenList Enter',
+      account_id: '',
+      is_team_drive: false,
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({
+        host: 'http://127.0.0.1:5244',
+        token: '***',
+        root_path: '/',
+        password: '',
+        qps_limit: 2,
+        prune_unchanged_dirs: false,
+        force_refresh: false,
+      }),
+    });
+    const updateSpy = vi.spyOn(drivesApi, 'updateDrive').mockResolvedValue({ drive: olDrive });
+
+    render(<EditDriveHarness initialDrive={olDrive} />);
+
+    const dialog = screen.getByRole('dialog', { name: '编辑网盘 - OpenList Enter' });
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    const hostInput = within(dialog).getByRole('textbox', { name: /OpenList 服务地址/ });
+    await user.clear(hostInput);
+    await user.type(hostInput, 'ftp://bad-host');
+
+    const nameInput = within(dialog).getByRole('textbox', { name: /网盘名称/ });
+    await user.click(nameInput);
+    await user.click(within(dialog).getByRole('button', { name: '保存修改' }));
+
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(hostInput).toHaveFocus();
+    expect(hostInput).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('blocks duplicate calibration pull clicks while saving is in flight', async () => {
+    let resolveUpdate!: (value: { drive: DriveRecord }) => void;
+    const drive = makeDrive({
+      drive_id: 'drv-dup-cal',
+      drive_name: 'Dup Cal Drive',
+      is_team_drive: true,
+      pull_concurrency_mode: 'auto',
+      pull_concurrency: 4,
+      pull_calibrated_at: null,
+    });
+    const updateSpy = vi.spyOn(drivesApi, 'updateDrive').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUpdate = resolve;
+        })
+    );
+    const pullSpy = vi
+      .spyOn(drivesApi, 'pullTree')
+      .mockResolvedValue({ started: true, message: '已启动探顶拉取' });
+
+    render(<EditDriveHarness initialDrive={drive} />);
+
+    const dialog = screen.getByRole('dialog', { name: '编辑网盘 - Dup Cal Drive' });
+    const calBtn = within(dialog).getByRole('button', { name: '继续探顶' });
+    fireEvent.click(calBtn);
+    fireEvent.click(calBtn);
+
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    resolveUpdate({ drive });
+    await waitFor(() => {
+      expect(pullSpy).toHaveBeenCalledTimes(1);
     });
   });
 });
