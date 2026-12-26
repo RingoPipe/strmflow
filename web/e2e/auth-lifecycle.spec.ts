@@ -67,14 +67,14 @@ test.describe('Authentication lifecycle and 403 CSRF recovery', () => {
 
     await page.goto('/');
 
-    // 1. Initial 401 triggers LoginGate
+    // Initial 401 triggers LoginGate.
     await expect(page.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeVisible();
 
     await page.getByLabel('密码').fill('secret-pass');
     await page.getByRole('button', { name: '登录' }).click();
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
-    // 2. Trigger 403 CSRF validation failed on approval mutation and recover cleanly
+    // Trigger 403 CSRF validation failed on approval mutation and recover cleanly.
     await page.getByRole('button', { name: /待办审批/ }).click();
     await expect(page.getByText('净删除数量超过熔断阈值')).toBeVisible();
 
@@ -87,7 +87,7 @@ test.describe('Authentication lifecycle and 403 CSRF recovery', () => {
     await expect(page.getByText('暂无待处理的审批批次')).toBeVisible();
     await page.keyboard.press('Escape');
 
-    // 3. Expire session mid-session; switching tabs triggers 401 -> LoginGate -> re-login recovery
+    // Expire session mid-session; switching tabs triggers 401 -> LoginGate -> re-login recovery.
     authenticated = false;
     await page
       .locator('aside nav[aria-label="主导航"] button', { hasText: '同步任务' })
@@ -98,5 +98,56 @@ test.describe('Authentication lifecycle and 403 CSRF recovery', () => {
     await page.getByLabel('密码').fill('secret-pass');
     await page.getByRole('button', { name: '登录' }).click();
     await expect(page.getByRole('heading', { level: 1, name: '同步任务' })).toBeVisible();
+  });
+
+  test('displays inline alert banner on invalid credentials and recovers on valid login', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    let authenticated = false;
+
+    await installMockApi(page, {
+      authEnabled: true,
+      customHandler: async (route, method, pathname) => {
+        if (method === 'POST' && pathname === '/api/auth/login') {
+          const payload = route.request().postDataJSON() as { username: string; password: string };
+          if (payload.password !== 'secret-pass') {
+            await fulfillJson(route, { error: '用户名或密码错误' }, 400);
+            return true;
+          }
+          authenticated = true;
+          await fulfillJson(route, { ok: true, username: payload.username });
+          return true;
+        }
+        if (!authenticated && pathname !== '/api/events') {
+          await fulfillJson(route, { error: 'unauthorized' }, 401);
+          return true;
+        }
+        return false;
+      },
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeVisible();
+
+    const usernameInput = page.getByLabel('用户名');
+    const passwordInput = page.getByLabel('密码');
+    await passwordInput.fill('wrong-pass');
+    await page.getByRole('button', { name: '登录' }).click();
+
+    const alertBanner = page.getByRole('alert');
+    await expect(alertBanner).toBeVisible();
+    await expect(alertBanner).toContainText('用户名或密码错误');
+    await expect(usernameInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(passwordInput).toHaveAttribute('aria-invalid', 'true');
+
+    await passwordInput.fill('secret-pass');
+    await page.getByRole('button', { name: '登录' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
   });
 });

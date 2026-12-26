@@ -1,5 +1,12 @@
-import { expect, test } from '@playwright/test';
-import { fulfillJson, installMockApi } from './fixtures';
+import { expect, test, type Locator } from '@playwright/test';
+import { buildMockFmEntry, fulfillJson, installMockApi } from './fixtures';
+
+async function waitForElementAnimations(locator: Locator): Promise<void> {
+  await locator.evaluate(async (el) => {
+    const animations = el.getAnimations();
+    await Promise.allSettled(animations.map((animation) => animation.finished));
+  });
+}
 
 test.describe('Overlay centering and motion normalization', () => {
   test.use({ viewport: { width: 1280, height: 800 } });
@@ -15,14 +22,13 @@ test.describe('Overlay centering and motion normalization', () => {
     await sidebar.locator('button', { hasText: '同步任务' }).first().click();
     await expect(page.getByRole('heading', { level: 1, name: '同步任务' })).toBeVisible();
 
-    const viewEnterCount = await page.locator('#main-content .animate-view-enter').count();
-    expect(viewEnterCount).toBe(1);
+    await expect(page.locator('#main-content .animate-view-enter')).toHaveCount(1);
 
     await page.getByRole('button', { name: '跳转或执行命令...' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
 
-    await page.waitForTimeout(260);
+    await waitForElementAnimations(dialog);
     const box = await dialog.boundingBox();
     expect(box).not.toBeNull();
     const expectedCenterLeft = (1280 - box!.width) / 2;
@@ -32,20 +38,15 @@ test.describe('Overlay centering and motion normalization', () => {
     await expect(dialog).toHaveCount(0);
   });
 
-  test('keeps FloatingActionDock horizontally centered at t=0ms and t=250ms without horizontal snap', async ({
+  test('keeps FloatingActionDock horizontally centered at initial render and after enter animation settles without horizontal snap', async ({
     page,
   }) => {
-    const entries = Array.from({ length: 12 }, (_, i) => ({
-      id: `/data/strm/Item-${i + 1}.mkv`,
-      name: `Item-${i + 1}.mkv`,
-      path: `/data/strm/Item-${i + 1}.mkv`,
-      parent_id: '/data/strm',
-      is_dir: false,
-      size: (i + 1) * 1024 * 1024,
-      modified_time: 1700000000 + i * 60,
-      ext: '.mkv',
-      media_kind: 'video',
-    }));
+    const entries = Array.from({ length: 12 }, (_, i) =>
+      buildMockFmEntry(`Item-${i + 1}.mkv`, {
+        size: (i + 1) * 1024 * 1024,
+        modified_time: 1700000000 + i * 60,
+      })
+    );
 
     await installMockApi(page, {
       customHandler: async (route, _method, pathname) => {
@@ -97,17 +98,17 @@ test.describe('Overlay centering and motion normalization', () => {
     const dock = page.getByRole('region', { name: '已选文件批量操作' });
     await expect(dock).toBeVisible();
 
-    const t0Box = await dock.boundingBox();
-    expect(t0Box).not.toBeNull();
-    const t0CenterX = t0Box!.x + t0Box!.width / 2;
-    expect(Math.abs(t0CenterX - 640)).toBeLessThanOrEqual(1);
+    const initialBox = await dock.boundingBox();
+    expect(initialBox).not.toBeNull();
+    const initialCenterX = initialBox!.x + initialBox!.width / 2;
+    expect(Math.abs(initialCenterX - 640)).toBeLessThanOrEqual(1);
 
-    await page.waitForTimeout(250);
-    const t250Box = await dock.boundingBox();
-    expect(t250Box).not.toBeNull();
-    const t250CenterX = t250Box!.x + t250Box!.width / 2;
-    expect(Math.abs(t250CenterX - 640)).toBeLessThanOrEqual(1);
-    expect(Math.abs(t250CenterX - t0CenterX)).toBeLessThanOrEqual(1);
+    await waitForElementAnimations(dock);
+    const settledBox = await dock.boundingBox();
+    expect(settledBox).not.toBeNull();
+    const settledCenterX = settledBox!.x + settledBox!.width / 2;
+    expect(Math.abs(settledCenterX - 640)).toBeLessThanOrEqual(1);
+    expect(Math.abs(settledCenterX - initialCenterX)).toBeLessThanOrEqual(1);
   });
 
   test('supports roving arrow-key navigation in the AppHeader theme preset PopoverMenu', async ({

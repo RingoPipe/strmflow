@@ -54,4 +54,102 @@ test.describe('Live SSE log stream ingestion', () => {
     await expect(page.getByText('SSE realtime sync started for Movies')).toBeVisible();
     await expect(page.getByText('SSE rate limit backoff triggered')).toBeVisible();
   });
+
+  test('renders empty state, recovers from SSE disconnect banner, and filters logs by level and keyword', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    let sseMode: 'error' | 'stream' = 'error';
+    let deliveredStream = false;
+
+    await installMockApi(page, {
+      customHandler: async (route, _method, pathname) => {
+        if (pathname === '/api/events') {
+          if (sseMode === 'error') {
+            await route.fulfill({
+              status: 502,
+              contentType: 'application/json',
+              body: JSON.stringify({ error: 'upstream unavailable' }),
+            });
+            return true;
+          }
+          if (!deliveredStream) {
+            deliveredStream = true;
+            const infoPayload = JSON.stringify({
+              id: 601,
+              timestamp: '2026-01-01T11:00:00Z',
+              level: 'INFO',
+              scope: 'strm_sync',
+              message: 'Recovered sync batch completed',
+            });
+            const warnPayload = JSON.stringify({
+              id: 602,
+              timestamp: '2026-01-01T11:00:02Z',
+              level: 'WARN',
+              scope: 'gdrive',
+              message: 'Drive quota warning threshold reached',
+            });
+            await route.fulfill({
+              status: 200,
+              contentType: 'text/event-stream',
+              body: `retry: 60000\ndata: ${infoPayload}\n\ndata: ${warnPayload}\n\n`,
+            });
+            return true;
+          }
+          await route.fulfill({
+            status: 200,
+            contentType: 'text/event-stream',
+            body: 'retry: 60000\n: keepalive\n\n',
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
+
+    await page
+      .locator('aside nav[aria-label="主导航"] button', { hasText: '运行日志' })
+      .first()
+      .click();
+    await expect(page.getByRole('heading', { level: 1, name: '运行日志' })).toBeVisible();
+
+    // Disconnected empty stream renders both the empty state and the disconnect alert banner.
+    const logRegion = page.getByRole('log', { name: '实时运行日志' });
+    await expect(logRegion).toContainText('暂无日志');
+
+    const disconnectAlert = page.locator('[role="alert"]', {
+      hasText: '实时日志流已断开，新日志暂不会自动推送。',
+    });
+    await expect(disconnectAlert).toBeVisible();
+
+    // Recover via banner reconnect button and verify new events stream in.
+    sseMode = 'stream';
+    await disconnectAlert.getByRole('button', { name: '立即重连' }).click();
+    await expect(disconnectAlert).toHaveCount(0);
+    await expect(logRegion).toContainText('Recovered sync batch completed');
+    await expect(logRegion).toContainText('Drive quota warning threshold reached');
+
+    // Filter by level WARN.
+    const levelSelect = page.getByLabel('按日志级别筛选');
+    await levelSelect.selectOption('WARN');
+    await expect(logRegion).toContainText('Drive quota warning threshold reached');
+    await expect(logRegion).not.toContainText('Recovered sync batch completed');
+
+    // Non-matching keyword renders empty state; clearing filters restores all logs.
+    const keywordInput = page.getByLabel('筛选模块或关键字');
+    await keywordInput.fill('nonexistent-token-xyz');
+    await expect(logRegion).toContainText('暂无日志');
+
+    await keywordInput.fill('');
+    await levelSelect.selectOption('ALL');
+    await expect(logRegion).toContainText('Recovered sync batch completed');
+    await expect(logRegion).toContainText('Drive quota warning threshold reached');
+
+    expect(pageErrors).toEqual([]);
+  });
 });
