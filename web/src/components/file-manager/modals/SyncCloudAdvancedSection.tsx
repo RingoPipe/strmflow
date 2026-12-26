@@ -1,21 +1,16 @@
 import { useId } from 'react';
-import { ArrowDown, ArrowUp, SlidersHorizontal } from 'lucide-react';
-import type { CloudLinkType, StrmMode } from '../../../types/config';
+import { SlidersHorizontal } from 'lucide-react';
 import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
 import { DisclosureButton } from '../../ui/DisclosureButton';
-import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
-import { inputCls, selectCls } from '../../ui/styles';
-import type { SyncCloudFormFields, SyncCloudState } from './useSyncCloudModal';
+import { SyncCloudAdvancedFields } from './sync-cloud-advanced/SyncCloudAdvancedFields';
+import { SyncCloudResultPanel } from './sync-cloud-advanced/SyncCloudResultPanel';
+import type { SyncCloudAdvancedSectionProps } from './sync-cloud-advanced/types';
 
 export function SyncCloudAdvancedSection({
   state,
   setField,
   toggleAdvanced,
-}: {
-  state: SyncCloudState;
-  setField: <K extends keyof SyncCloudFormFields>(field: K, value: SyncCloudFormFields[K]) => void;
-  toggleAdvanced: () => void;
-}) {
+}: SyncCloudAdvancedSectionProps) {
   const advancedPanelId = useId();
 
   return (
@@ -35,162 +30,11 @@ export function SyncCloudAdvancedSection({
         </DisclosureButton>
 
         <CollapsiblePanel open={state.showAdvanced} id={advancedPanelId}>
-          <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-border-subtle">
-            <FormField label="STRM 模式">
-              <FieldSelect
-                value={state.strmMode}
-                onChange={(e) => setField('strmMode', e.target.value as StrmMode)}
-                className={selectCls}
-              >
-                <option value="local">本地挂载路径 (local)</option>
-                <option value="cloud">云端直链 URL (cloud)</option>
-              </FieldSelect>
-            </FormField>
-            {state.strmMode === 'cloud' && (
-              <>
-                <FormField label="直链格式">
-                  <FieldSelect
-                    value={state.cloudLinkType}
-                    onChange={(e) => setField('cloudLinkType', e.target.value as CloudLinkType)}
-                    className={selectCls}
-                  >
-                    <option value="cd2">CloudDrive2</option>
-                    <option value="alist">AList</option>
-                    <option value="fastemby_redia">FastEmby / Redia</option>
-                    <option value="custom">自定义</option>
-                  </FieldSelect>
-                </FormField>
-                <FormField label="直链基础 URL">
-                  <FieldInput
-                    value={state.cloudBaseUrl}
-                    onChange={(e) => setField('cloudBaseUrl', e.target.value)}
-                    placeholder="http://127.0.0.1:19798/static/..."
-                    className={`${inputCls} font-mono text-xs`}
-                  />
-                </FormField>
-                <FormField label="URL 后缀参数">
-                  <FieldInput
-                    value={state.cloudUrlSuffix}
-                    onChange={(e) => setField('cloudUrlSuffix', e.target.value)}
-                    className={`${inputCls} font-mono text-xs`}
-                  />
-                </FormField>
-              </>
-            )}
-            <FormField label="最小视频体积 (MB)">
-              <FieldInput
-                type="number"
-                min={0}
-                value={state.minVideoSizeMb}
-                onChange={(e) => setField('minVideoSizeMb', Number(e.target.value))}
-                className={inputCls}
-              />
-            </FormField>
-            <FormField label="路径剥离前缀">
-              <FieldInput
-                value={state.strmStripPrefix}
-                onChange={(e) => setField('strmStripPrefix', e.target.value)}
-                placeholder="选填"
-                className={`${inputCls} font-mono text-xs`}
-              />
-            </FormField>
-            <FormField label="视频扩展名" className="sm:col-span-2">
-              <FieldInput
-                value={state.strmExts}
-                onChange={(e) => setField('strmExts', e.target.value)}
-                className={`${inputCls} font-mono text-xs`}
-              />
-            </FormField>
-            <FormField label="排除关键词（逗号分隔）">
-              <FieldInput
-                value={state.excludeKeywords}
-                onChange={(e) => setField('excludeKeywords', e.target.value)}
-                placeholder="sample,trailer"
-                className={inputCls}
-              />
-            </FormField>
-            <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-5 pt-1">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={state.forceOverwriteStrm}
-                  onChange={(e) => setField('forceOverwriteStrm', e.target.checked)}
-                  className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
-                />
-                强制覆盖已存在的同名 STRM
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={state.skipBdmv}
-                  onChange={(e) => setField('skipBdmv', e.target.checked)}
-                  className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
-                />
-                跳过 BDMV / DVD 碎片文件
-              </label>
-            </div>
-          </div>
+          <SyncCloudAdvancedFields state={state} setField={setField} />
         </CollapsiblePanel>
       </div>
 
-      {state.result && (
-        <div className="rounded-lg border border-border-default overflow-hidden">
-          <div
-            role="status"
-            aria-live="polite"
-            className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium border-b border-border-default ${
-              state.result.dry_run
-                ? 'bg-surface-subtle text-ink-primary font-medium'
-                : 'bg-surface-success/70 text-ink-success'
-            }`}
-          >
-            <span>
-              {state.result.dry_run ? '预演结果（未写入磁盘）' : '同步执行完成'} · 目标：
-              {state.result.output_dir}
-            </span>
-            <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-              <span>
-                STRM +{state.result.strm_created}/~{state.result.strm_updated} · 元数据
-              </span>
-              <span className="inline-flex items-center gap-0.5">
-                <ArrowDown className="h-3 w-3 shrink-0" aria-hidden="true" />
-                {state.result.meta_downloaded}
-              </span>
-              <span>/</span>
-              <span className="inline-flex items-center gap-0.5">
-                <ArrowUp className="h-3 w-3 shrink-0" aria-hidden="true" />
-                {state.result.meta_uploaded}
-              </span>
-              <span>
-                · 跳过 {state.result.skipped}
-                {state.result.failed > 0 ? ` · 失败 ${state.result.failed}` : ''}
-              </span>
-            </span>
-          </div>
-          {(state.result.messages.length > 0 || state.result.errors.length > 0) && (
-            <div className="max-h-40 overflow-y-auto divide-y divide-border-subtle text-[11px] font-mono">
-              {state.result.errors.map((err, i) => (
-                <div
-                  key={`e-${i}`}
-                  role="alert"
-                  className="px-3.5 py-1.5 text-ink-danger bg-surface-danger"
-                >
-                  [失败] {err}
-                </div>
-              ))}
-              {state.result.messages.map((m, i) => {
-                const [line1, line2] = m.split('\n');
-                return (
-                  <div key={`m-${i}`} className="px-3.5 py-1.5 space-y-0.5">
-                    <div className="text-slate-700 dark:text-zinc-200 break-all">{line1}</div>
-                    {line2 && <div className="text-ink-success pl-3 break-all">{line2}</div>}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
+      {state.result && <SyncCloudResultPanel result={state.result} />}
     </>
   );
 }
