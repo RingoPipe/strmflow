@@ -104,6 +104,7 @@ test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
     await page.keyboard.press('Control+k');
     await expect(dialog).toBeVisible();
     await expect(combobox).toBeFocused();
+    await expect(combobox).toHaveAttribute('aria-activedescendant', /.+/);
     const initialActiveId = await combobox.getAttribute('aria-activedescendant');
     expect(initialActiveId).toBeTruthy();
 
@@ -113,7 +114,7 @@ test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
     await expect(combobox).toHaveAttribute('aria-activedescendant', initialActiveId!);
 
     await combobox.fill('执行记录');
-    await expect(dialog.getByRole('listbox', { name: '命令结果列表' })).toBeVisible();
+    await expect(dialog.getByRole('option', { name: /执行记录/ })).toBeVisible();
     await page.keyboard.press('Enter');
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole('heading', { level: 1, name: '执行记录' })).toBeVisible();

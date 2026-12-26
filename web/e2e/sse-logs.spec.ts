@@ -109,6 +109,7 @@ test.describe('Live SSE log stream ingestion', () => {
       },
     });
 
+    await page.clock.install();
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
@@ -127,9 +128,13 @@ test.describe('Live SSE log stream ingestion', () => {
     });
     await expect(disconnectAlert).toBeVisible();
 
-    // Recover via banner reconnect button and verify new events stream in.
+    // Freeze background reconnect timers before switching mock mode so manual reconnect is deterministic.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()));
+    await expect(disconnectAlert).toBeVisible();
+
     sseMode = 'stream';
     await disconnectAlert.getByRole('button', { name: '立即重连' }).click();
+    await page.clock.resume();
     await expect(disconnectAlert).toHaveCount(0);
     await expect(logRegion).toContainText('Recovered sync batch completed');
     await expect(logRegion).toContainText('Drive quota warning threshold reached');
