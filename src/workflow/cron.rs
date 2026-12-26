@@ -27,7 +27,7 @@ fn collect_due_cron_nodes(
             continue;
         }
         let dedup_key = format!("{}:{}", wf.id, n.id);
-        if fired_minutes.get(&dedup_key).map(|s| s.as_str()) == Some(minute_key) {
+        if fired_minutes.get(&dedup_key).map(String::as_str) == Some(minute_key) {
             continue;
         }
         if cron_matches_local(expr, now_local).unwrap_or(false) {
@@ -123,4 +123,99 @@ pub async fn tick_cron_workflows(
         }
     };
     tick_cron_workflows_with_loaded(coord, workflows, fired_minutes, shutdown_rx, tasks);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{WorkflowErrorPolicy, WorkflowNode};
+    use chrono::{TimeZone, Utc};
+
+    fn make_cron_node(id: &str, kind: &str, config: serde_json::Value) -> WorkflowNode {
+        WorkflowNode {
+            id: id.into(),
+            kind: kind.into(),
+            label: id.into(),
+            x: 0.0,
+            y: 0.0,
+            config,
+            on_error: WorkflowErrorPolicy::Stop,
+        }
+    }
+
+    fn make_workflow(id: &str, nodes: Vec<WorkflowNode>) -> WorkflowDefinition {
+        WorkflowDefinition {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes,
+            edges: Vec::new(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    }
+
+    #[test]
+    fn collect_due_cron_nodes_filters_dedups_and_advances_across_minutes() {
+        let wf = make_workflow(
+            "wf_cron",
+            vec![
+                make_cron_node("manual", "trigger_manual", json!({"cron": "* * * * *"})),
+                make_cron_node("empty_expr", "trigger_cron", json!({"cron": "   "})),
+                make_cron_node("missing_expr", "trigger_cron", json!({})),
+                make_cron_node(
+                    "invalid_expr",
+                    "trigger_cron",
+                    json!({"cron": "not a cron"}),
+                ),
+                make_cron_node("every_min", "trigger_cron", json!({"cron": "* * * * *"})),
+                make_cron_node(
+                    "quarter_hour",
+                    "trigger_cron",
+                    json!({"cron": " 15 10 * * * "}),
+                ),
+            ],
+        );
+
+        let dt_1015 = Local.with_ymd_and_hms(2026, 5, 10, 10, 15, 0).unwrap();
+        let mut fired = HashMap::new();
+
+        let first = collect_due_cron_nodes(&wf, &dt_1015, "2026-05-10 10:15", &mut fired);
+        assert_eq!(
+            first,
+            vec!["every_min".to_string(), "quarter_hour".to_string()]
+        );
+        assert_eq!(
+            fired.get("wf_cron:every_min").map(String::as_str),
+            Some("2026-05-10 10:15")
+        );
+        assert_eq!(
+            fired.get("wf_cron:quarter_hour").map(String::as_str),
+            Some("2026-05-10 10:15")
+        );
+        assert!(!fired.contains_key("wf_cron:invalid_expr"));
+        assert!(!fired.contains_key("wf_cron:empty_expr"));
+        assert!(!fired.contains_key("wf_cron:manual"));
+
+        // Re-running within the same minute must deduplicate all already-fired nodes.
+        let dup = collect_due_cron_nodes(&wf, &dt_1015, "2026-05-10 10:15", &mut fired);
+        assert!(dup.is_empty());
+
+        // Advancing to the next minute re-fires only matching nodes.
+        let dt_1016 = Local.with_ymd_and_hms(2026, 5, 10, 10, 16, 0).unwrap();
+        let next = collect_due_cron_nodes(&wf, &dt_1016, "2026-05-10 10:16", &mut fired);
+        assert_eq!(next, vec!["every_min".to_string()]);
+        assert_eq!(
+            fired.get("wf_cron:every_min").map(String::as_str),
+            Some("2026-05-10 10:16")
+        );
+        assert_eq!(
+            fired.get("wf_cron:quarter_hour").map(String::as_str),
+            Some("2026-05-10 10:15")
+        );
+    }
 }

@@ -20,8 +20,7 @@ fn matches_payload_filter(cfg: &Value, payload: &Value, key: &str) -> bool {
     payload
         .get(key)
         .and_then(|v| v.as_str())
-        .map(|actual| actual.trim() == filter_val)
-        .unwrap_or(false)
+        .is_some_and(|actual| actual.trim() == filter_val)
 }
 
 pub(crate) fn matches_event_trigger(
@@ -269,6 +268,62 @@ mod tests {
             None,
             None,
             &json!({"mount_rule_id": "rule-2"})
+        ));
+    }
+
+    #[test]
+    fn test_matches_event_trigger_kind_task_id_and_payload_edge_cases() {
+        let mut non_event = make_trigger_node(json!({"event_type": "task_done"}));
+        non_event.kind = "trigger_manual".to_string();
+        assert!(!matches_event_trigger(
+            &non_event,
+            "task_done",
+            None,
+            None,
+            &json!({})
+        ));
+
+        let task_node = make_trigger_node(json!({
+            "event_type": "task_done",
+            "task_id": " task-1 ",
+            "account_id": " acc-1 "
+        }));
+        assert!(!matches_event_trigger(
+            &task_node,
+            "other_event",
+            None,
+            Some("task-1"),
+            &json!({"account_id": "acc-1"})
+        ));
+        assert!(matches_event_trigger(
+            &task_node,
+            "task_done",
+            None,
+            Some("task-1"),
+            &json!({"account_id": "  acc-1  "})
+        ));
+        assert!(!matches_event_trigger(
+            &task_node,
+            "task_done",
+            None,
+            Some("task-2"),
+            &json!({"account_id": "acc-1"})
+        ));
+        // When event carries no task_id (None), optional filter does not reject it.
+        assert!(matches_event_trigger(
+            &task_node,
+            "task_done",
+            None,
+            None,
+            &json!({"account_id": "acc-1"})
+        ));
+        // Non-string payload value fails a configured payload filter.
+        assert!(!matches_event_trigger(
+            &task_node,
+            "task_done",
+            None,
+            Some("task-1"),
+            &json!({"account_id": 123})
         ));
     }
 }

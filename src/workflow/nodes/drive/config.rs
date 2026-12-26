@@ -91,3 +91,60 @@ pub(in crate::workflow::nodes) fn parse_dedupe_options(cfg: &Value) -> DriveDedu
             .unwrap_or(false),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_require_non_empty_field_and_flag_parsers() {
+        assert_eq!(
+            require_non_empty_field(&json!({"drive_id": "  drv-1  "}), "drive_id", "empty")
+                .unwrap(),
+            "drv-1"
+        );
+        assert_eq!(
+            require_non_empty_field(&json!({"drive_id": "   "}), "drive_id", "missing drive")
+                .unwrap_err()
+                .to_string(),
+            "missing drive"
+        );
+        assert!(require_non_empty_field(&json!({}), "drive_id", "missing drive").is_err());
+
+        assert!(!parse_dry_run(&json!({})));
+        assert!(!parse_dry_run(&json!({"dry_run": "true"})));
+        assert!(parse_dry_run(&json!({"dry_run": true})));
+
+        assert_eq!(
+            parse_task_sync_mode(&json!({"mode": "full_local"})),
+            SyncTriggerMode::FullLocal
+        );
+        assert_eq!(
+            parse_task_sync_mode(&json!({"mode": "incremental_api"})),
+            SyncTriggerMode::IncrementalApi
+        );
+        assert_eq!(
+            parse_task_sync_mode(&json!({"mode": "full_tree"})),
+            SyncTriggerMode::FullTree
+        );
+        assert_eq!(
+            parse_task_sync_mode(&json!({"mode": "unknown"})),
+            SyncTriggerMode::FullTree
+        );
+        assert_eq!(parse_task_sync_mode(&json!({})), SyncTriggerMode::FullTree);
+
+        assert_eq!(
+            parse_duplicate_policy(&json!({"duplicate_policy": "force_generate"})),
+            DuplicateStrmPolicy::ForceGenerate
+        );
+        assert_eq!(
+            parse_duplicate_policy(&json!({"duplicate_policy": "skip"})),
+            DuplicateStrmPolicy::Skip
+        );
+        assert_eq!(
+            parse_duplicate_policy(&json!({})),
+            DuplicateStrmPolicy::Skip
+        );
+    }
+}
