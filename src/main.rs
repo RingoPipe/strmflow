@@ -17,8 +17,6 @@ use app::shutdown::{
 };
 
 fn main() -> Result<()> {
-    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let canonical_exe = strmflow::updater::binary::resolve_canonical_current_exe();
     let args = CliArgs::parse();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -33,6 +31,8 @@ fn main() -> Result<()> {
         return execute_docker_self_update_mode(runtime, &args);
     }
 
+    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let canonical_exe = strmflow::updater::binary::resolve_canonical_current_exe();
     let startup_exe = canonical_exe.as_ref().ok().cloned();
     let run_result = runtime.block_on(run_server(args, startup_exe));
     match run_result {

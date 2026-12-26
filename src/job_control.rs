@@ -43,6 +43,10 @@ impl JobControl {
     /// Registers a child `JobControl` so that cancelling `self` immediately cancels `child`.
     /// If `self` is already cancelled, `child` is cancelled immediately with no TOCTOU gap.
     pub fn link_child(&self, child: &Arc<JobControl>) {
+        if self.is_cancelled() {
+            child.cancel();
+            return;
+        }
         {
             let mut guard = self.children.lock();
             guard.retain(|w| w.strong_count() > 0);
@@ -86,8 +90,7 @@ impl JobControl {
         if !was_cancelled {
             let children: Vec<Arc<JobControl>> = {
                 let mut guard = self.children.lock();
-                guard.retain(|w| w.strong_count() > 0);
-                guard.iter().filter_map(Weak::upgrade).collect()
+                guard.drain(..).filter_map(|w| w.upgrade()).collect()
             };
             for child in children {
                 child.cancel();
@@ -399,5 +402,132 @@ mod tests {
                 "every concurrently linked child must observe parent cancellation"
             );
         }
+    }
+
+    #[test]
+    fn test_job_control_drop_semantics_and_weak_pruning() {
+        // Dropping a parent without cancelling must leave linked children active.
+        let child = Arc::new(JobControl::new());
+        {
+            let parent = Arc::new(JobControl::new());
+            parent.link_child(&child);
+        }
+        assert!(!child.is_cancelled());
+        assert!(!child.is_paused());
+
+        // Dropping children before subsequent link_child prunes stale weak entries.
+        let parent = Arc::new(JobControl::new());
+        let dropped_a = Arc::new(JobControl::new());
+        let dropped_b = Arc::new(JobControl::new());
+        parent.link_child(&dropped_a);
+        parent.link_child(&dropped_b);
+        assert_eq!(parent.children.lock().len(), 2);
+        drop(dropped_a);
+        drop(dropped_b);
+
+        let survivor = Arc::new(JobControl::new());
+        parent.link_child(&survivor);
+        assert_eq!(
+            parent.children.lock().len(),
+            1,
+            "dropped children must be pruned on next link_child"
+        );
+
+        // Cancelling drains children and subsequent link_child does not retain new weak entries.
+        parent.cancel();
+        assert!(survivor.is_cancelled());
+        assert!(
+            parent.children.lock().is_empty(),
+            "cancel must drain registered weak children"
+        );
+
+        let late_child = Arc::new(JobControl::new());
+        parent.link_child(&late_child);
+        assert!(late_child.is_cancelled());
+        assert!(
+            parent.children.lock().is_empty(),
+            "linking to an already-cancelled parent must not retain weak entries"
+        );
+    }
+
+    #[test]
+    fn test_job_control_mutual_link_cycle_terminates_without_recursion_overflow() {
+        let a = Arc::new(JobControl::new());
+        let b = Arc::new(JobControl::new());
+        a.link_child(&b);
+        b.link_child(&a);
+
+        a.cancel();
+        assert!(a.is_cancelled());
+        assert!(b.is_cancelled());
+        assert!(a.children.lock().is_empty());
+        assert!(b.children.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_job_control_dropped_waiter_futures_do_not_break_notifications() {
+        let jc = Arc::new(JobControl::new());
+        jc.pause();
+
+        // Drop a wait_if_paused_or_cancelled future mid-wait via timeout.
+        let timed_out = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            jc.wait_if_paused_or_cancelled(),
+        )
+        .await
+        .is_err();
+        assert!(timed_out);
+
+        // Drop a cancelled() future mid-wait via timeout.
+        let cancel_timed_out =
+            tokio::time::timeout(std::time::Duration::from_millis(20), jc.cancelled())
+                .await
+                .is_err();
+        assert!(cancel_timed_out);
+
+        // Remaining waiters still observe resume and cancel cleanly.
+        let jc_resume = Arc::clone(&jc);
+        let resume_handle =
+            tokio::spawn(async move { jc_resume.wait_if_paused_or_cancelled().await });
+        let jc_cancel = Arc::clone(&jc);
+        let cancel_handle = tokio::spawn(async move {
+            jc_cancel.cancelled().await;
+        });
+
+        jc.resume();
+        let was_cancelled = tokio::time::timeout(std::time::Duration::from_secs(2), resume_handle)
+            .await
+            .expect("resume waiter should wake after dropped waiter")
+            .expect("resume waiter should not panic");
+        assert!(!was_cancelled);
+        assert!(!cancel_handle.is_finished());
+
+        jc.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(2), cancel_handle)
+            .await
+            .expect("cancelled waiter should wake after dropped waiter")
+            .expect("cancelled waiter should not panic");
+    }
+
+    #[tokio::test]
+    async fn test_wait_for_shutdown_pends_when_sender_dropped_while_awaiting() {
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_c = Arc::clone(&entered);
+
+        let waiter = tokio::spawn(async move {
+            entered_c.notify_one();
+            wait_for_shutdown(&mut rx).await;
+        });
+        entered.notified().await;
+        drop(tx);
+
+        let timed_out = tokio::time::timeout(std::time::Duration::from_millis(50), waiter)
+            .await
+            .is_err();
+        assert!(
+            timed_out,
+            "wait_for_shutdown must remain pending when sender is dropped mid-await"
+        );
     }
 }

@@ -22,16 +22,22 @@ fn emit_build_metadata() {
                 .filter(|s| !s.is_empty())
         })
         .unwrap_or_else(|| "unknown".to_string());
-    let short_commit: String = commit.chars().take(12).collect();
+    let short_commit = match commit.char_indices().nth(12) {
+        Some((idx, _)) => &commit[..idx],
+        None => commit.as_str(),
+    };
 
-    let channel = env::var("STRMFLOW_BUILD_CHANNEL")
+    let channel = match env::var("STRMFLOW_BUILD_CHANNEL")
         .ok()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| matches!(s.as_str(), "stable" | "dev"))
-        .unwrap_or_else(|| "stable".to_string());
+        .as_deref()
+        .map(str::trim)
+    {
+        Some(v) if v.eq_ignore_ascii_case("dev") => "dev",
+        _ => "stable",
+    };
 
-    println!("cargo:rustc-env=STRMFLOW_BUILD_COMMIT={}", short_commit);
-    println!("cargo:rustc-env=STRMFLOW_BUILD_CHANNEL={}", channel);
+    println!("cargo:rustc-env=STRMFLOW_BUILD_COMMIT={short_commit}");
+    println!("cargo:rustc-env=STRMFLOW_BUILD_CHANNEL={channel}");
 }
 
 const WINDOWS_LONG_PATH_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -76,7 +82,8 @@ fn main() {
     let manifest_dir = PathBuf::from(
         env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set by Cargo"),
     );
-    let ui_dist = manifest_dir.join("web").join("dist");
+    let web_dir = manifest_dir.join("web");
+    let ui_dist = web_dir.join("dist");
 
     if ui_dist.is_dir() {
         println!("cargo:rerun-if-changed=web/dist");
@@ -87,7 +94,7 @@ fn main() {
     // Watch `web` when `web/dist` does not exist yet so Cargo does not treat a
     // non-existent path as always dirty on every build, while still rerunning
     // `build.rs` when `web/dist` is created.
-    if manifest_dir.join("web").is_dir() {
+    if web_dir.is_dir() {
         println!("cargo:rerun-if-changed=web");
     } else {
         println!("cargo:rerun-if-changed=web/dist");
