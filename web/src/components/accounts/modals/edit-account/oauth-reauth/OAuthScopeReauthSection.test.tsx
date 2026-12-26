@@ -83,6 +83,26 @@ describe('OAuthScopeReauthSection', () => {
     );
   });
 
+  it('omits the external link in ReauthUrlPanel when reauthUrl uses a non-HTTP(S) protocol', () => {
+    render(
+      <OAuthScopeReauthSection
+        editingAcc={makeEditingAccount({
+          reauthUrl: 'javascript:alert(1)',
+        })}
+        editPermsChanged={true}
+        hasNoOAuthScopes={false}
+        busy=""
+        onPatch={vi.fn()}
+        onSelectDriveScope={vi.fn()}
+        onManualReauthExchange={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('link', { name: /打开 Google 授权页/ })).not.toBeInTheDocument();
+    expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /复制链接/ })).toBeInTheDocument();
+  });
+
   it('updates redirect URI directly and disables manual exchange button while exchanging', async () => {
     const user = userEvent.setup();
     const onPatch = vi.fn();
