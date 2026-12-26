@@ -399,7 +399,7 @@ mod tests {
 
         let task = SyncTask {
             strm_output_dir: root.to_string_lossy().to_string(),
-            strm_exts: ".mkv,.mp4".to_string(),
+            strm_exts: ".mkv,.mp4,.m2ts".to_string(),
             meta_exts: ".nfo".to_string(),
             exclude_keywords: "sample".to_string(),
             min_video_size_mb: 50,
@@ -443,12 +443,14 @@ mod tests {
         let unknown_strm = root.join("Movie").join("unknown_size.strm");
         let tiny_strm = root.join("Movie").join("tiny.strm");
         let sample_strm = root.join("Movie").join("sample.strm");
+        let bdmv_strm = root.join("BDMV").join("STREAM").join("00001.strm");
         let big_nfo = root.join("Movie").join("big.nfo");
 
         assert!(snap.is_strm_expected(&big_strm, &big_strm));
         assert!(snap.is_strm_expected(&unknown_strm, &unknown_strm));
         assert!(!snap.is_strm_expected(&tiny_strm, &tiny_strm));
         assert!(!snap.is_strm_expected(&sample_strm, &sample_strm));
+        assert!(!snap.is_strm_expected(&bdmv_strm, &bdmv_strm));
         assert!(snap.is_meta_expected(&big_nfo, &big_nfo));
         assert!(snap.folder_has_expected_media(&root.join("Movie"), &root.join("Movie")));
     }

@@ -97,7 +97,9 @@ mod tests {
 
     fn rules() -> FullSyncRules {
         FullSyncRules {
-            strm_exts: [".mkv".to_string()].into_iter().collect(),
+            strm_exts: [".mkv".to_string(), ".m2ts".to_string()]
+                .into_iter()
+                .collect(),
             meta_exts: [".nfo".to_string()].into_iter().collect(),
             upload_exts: HashSet::new(),
             exclude_kws: vec!["trailer".to_string()],
@@ -169,6 +171,9 @@ mod tests {
         assert!(!rebuilt
             .expected_strm_paths
             .contains(tmp.path().join("Movies/Film/trailer.strm")));
+        assert!(!rebuilt
+            .expected_strm_paths
+            .contains(tmp.path().join("Movies/BDMV/STREAM/00001.strm")));
         assert!(rebuilt
             .expected_meta_paths
             .contains(tmp.path().join("Movies/Film/film.nfo")));

@@ -176,12 +176,12 @@ mod tests {
     }
 
     fn make_ctx(
+        db_path: &Path,
         policy: DuplicateStrmPolicy,
         conflict_room: usize,
         sample_room: usize,
     ) -> TreeReconcileCtx {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = Database::open(&tmp.path().join("dup.db")).unwrap();
+        let db = Database::open(db_path).unwrap();
         let coord = SyncCoordinator::new(
             db,
             GoogleDriveHub::new("", 5.0).unwrap(),
@@ -265,14 +265,21 @@ mod tests {
         let dir1 = node("d1", "root", "Season 1", true);
         let dir2 = node("d2", "root", "Season 1", true);
         let child = node("c1", "d1", "ep1.mkv", false);
+        let child2 = node("c2", "d1", "ep2.mkv", false);
         let items = vec![
             (dir1, "Season 1".to_string()),
             (dir2, "Season 1".to_string()),
             (child.clone(), "Season 1/ep1.mkv".to_string()),
+            (child2.clone(), "Season 1/ep2.mkv".to_string()),
         ];
         let mut idx = build_subtree_duplicate_index(&items);
 
-        let skip_ctx = make_ctx(DuplicateStrmPolicy::Skip, 1, 1);
+        let skip_ctx = make_ctx(
+            &tmp.path().join("dup_skip.db"),
+            DuplicateStrmPolicy::Skip,
+            1,
+            1,
+        );
         let mut out = empty_outcome();
         assert!(should_skip_duplicate_conflict(
             &skip_ctx,
@@ -287,6 +294,18 @@ mod tests {
         assert!(out.duplicate_conflicts[0].skipped);
         assert_eq!(out.sample_actions.len(), 1);
 
+        // Second distinct duplicate conflict still skips, while conflict_room = 1 and sample_room = 1 cap recording.
+        assert!(should_skip_duplicate_conflict(
+            &skip_ctx,
+            &child2,
+            "Season 1/ep2.mkv",
+            &missing_sp,
+            &idx,
+            &mut out,
+        ));
+        assert_eq!(out.duplicate_conflicts.len(), 1);
+        assert_eq!(out.sample_actions.len(), 1);
+
         // Existing `.strm` on disk bypasses duplicate skip.
         assert!(!should_skip_duplicate_conflict(
             &skip_ctx,
@@ -298,7 +317,12 @@ mod tests {
         ));
 
         // ForceGenerate policy records conflict (when room allows) without skipping.
-        let force_ctx = make_ctx(DuplicateStrmPolicy::ForceGenerate, 5, 5);
+        let force_ctx = make_ctx(
+            &tmp.path().join("dup_force.db"),
+            DuplicateStrmPolicy::ForceGenerate,
+            5,
+            5,
+        );
         let mut out_ow = empty_outcome();
         assert!(!should_skip_duplicate_conflict(
             &force_ctx,
