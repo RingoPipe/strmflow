@@ -117,5 +117,23 @@ describe('episodeMatrixUtils', () => {
     expect(long.cellMinPx).toBe(12);
     expect(long.denseGrid).toBe(true);
     expect(long.stickyAction).toBe(true);
+
+    const boundary16 = computeMatrixLayout(makeSeason(16), true);
+    expect(boundary16.denseGrid).toBe(false);
+    expect(boundary16.cellMinPx).toBe(20);
+    expect(boundary16.stickyAction).toBe(false);
+
+    const boundary17 = computeMatrixLayout(makeSeason(17), true);
+    expect(boundary17.denseGrid).toBe(true);
+    expect(boundary17.cellMinPx).toBe(14);
+    expect(boundary17.stickyAction).toBe(false);
+
+    const boundary26 = computeMatrixLayout(makeSeason(26), true);
+    expect(boundary26.cellMinPx).toBe(14);
+    expect(boundary26.stickyAction).toBe(false);
+
+    const boundary27 = computeMatrixLayout(makeSeason(27), true);
+    expect(boundary27.cellMinPx).toBe(12);
+    expect(boundary27.stickyAction).toBe(true);
   });
 });

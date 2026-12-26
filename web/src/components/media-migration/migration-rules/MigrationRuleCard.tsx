@@ -30,7 +30,11 @@ export function MigrationRuleCard({
   onDelete,
 }: MigrationRuleCardProps) {
   return (
-    <div className="rounded-xl border border-border-default surface-card p-4 space-y-3">
+    <article
+      aria-label={rule.name}
+      aria-busy={busy || undefined}
+      className="rounded-xl border border-border-default surface-card p-4 space-y-3"
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -75,7 +79,7 @@ export function MigrationRuleCard({
         )}
         {rule.cron_expr && (
           <span className="inline-flex items-center gap-1 rounded-md bg-surface-subtle px-2 py-0.5 font-mono">
-            <Clock className="w-3 h-3" />
+            <Clock className="w-3 h-3" aria-hidden="true" />
             {rule.cron_expr}
           </span>
         )}
@@ -95,9 +99,9 @@ export function MigrationRuleCard({
           className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50"
         >
           {busy ? (
-            <Loader2 className="w-3 h-3 animate-spin" />
+            <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
           ) : (
-            <FlaskConical className="w-3 h-3" />
+            <FlaskConical className="w-3 h-3" aria-hidden="true" />
           )}
           模拟演练
         </button>
@@ -107,7 +111,7 @@ export function MigrationRuleCard({
           onClick={() => onRunNow(rule)}
           className="inline-flex items-center gap-1 rounded-lg border border-border-success bg-surface-success px-2.5 py-1 text-xs font-medium text-ink-success hover:bg-surface-success-hover disabled:opacity-50"
         >
-          <Play className="w-3 h-3" />
+          <Play className="w-3 h-3" aria-hidden="true" />
           立即执行
         </button>
         <button
@@ -115,7 +119,7 @@ export function MigrationRuleCard({
           onClick={() => onEdit(rule)}
           className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
         >
-          <Pencil className="w-3 h-3" />
+          <Pencil className="w-3 h-3" aria-hidden="true" />
           编辑
         </button>
         <button
@@ -123,10 +127,10 @@ export function MigrationRuleCard({
           onClick={() => onDelete(rule)}
           className="inline-flex items-center gap-1 rounded-lg border border-border-danger bg-surface-danger px-2.5 py-1 text-xs text-ink-danger hover:bg-surface-danger-hover"
         >
-          <Trash2 className="w-3 h-3" />
+          <Trash2 className="w-3 h-3" aria-hidden="true" />
           删除
         </button>
       </div>
-    </div>
+    </article>
   );
 }

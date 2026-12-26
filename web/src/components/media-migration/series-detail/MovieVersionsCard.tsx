@@ -19,7 +19,7 @@ export function MovieVersionsCard({
     <div className="rounded-xl border border-border-default surface-card overflow-hidden">
       <div className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-3.5 py-2 text-xs font-medium text-ink-secondary">
         <span className="inline-flex items-center gap-1.5">
-          <Layers className="w-3.5 h-3.5 text-ink-muted" />
+          <Layers className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
           电影版本文件（{versions.length} 个版本）
         </span>
       </div>
@@ -54,6 +54,7 @@ export function MovieVersionsCard({
               </div>
               <button
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => onSelectVersionForMigrate(v.version_key)}
                 className={cn(
                   'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors',
@@ -62,7 +63,7 @@ export function MovieVersionsCard({
                     : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
                 )}
               >
-                <ArrowRightLeft className="w-2.5 h-2.5 shrink-0" />
+                <ArrowRightLeft className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                 仅迁此版
               </button>
             </li>

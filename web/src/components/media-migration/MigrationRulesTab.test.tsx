@@ -199,4 +199,32 @@ describe('MigrationRulesTab', () => {
     fireEvent.click(screen.getByText('模拟演练'));
     await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'run failed'));
   });
+
+  it('ignores stale dry-run responses when unmounted before completion', async () => {
+    let resolveRun: (value: Awaited<ReturnType<typeof mediaCatalogApi.runRule>>) => void = () => {};
+    vi.spyOn(mediaCatalogApi, 'runRule').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRun = resolve;
+        })
+    );
+
+    const { unmount } = render(<MigrationRulesTab tasks={TASKS} />);
+    expect(await screen.findByText('完结新番归档')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('模拟演练'));
+    unmount();
+
+    resolveRun({
+      rule_id: 'rule-1',
+      rule_name: '完结新番归档',
+      dry_run: true,
+      matched_count: 1,
+      executed_count: 0,
+      approval_batch_id: null,
+      candidates: [],
+      errors: [],
+    });
+    await Promise.resolve();
+  });
 });

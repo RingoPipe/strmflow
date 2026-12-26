@@ -47,14 +47,18 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
           onClick={openCreate}
           className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
           新建自动归档规则
         </button>
       </div>
 
       {loading && cachedRules === null ? (
-        <div className="flex items-center justify-center py-12 text-sm text-ink-muted gap-2">
-          <Loader2 className="w-4 h-4 animate-spin" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-center py-12 text-sm text-ink-muted gap-2"
+        >
+          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
           加载自动归档规则...
         </div>
       ) : rules.length === 0 ? (

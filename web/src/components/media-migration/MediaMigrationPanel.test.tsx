@@ -564,4 +564,66 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
     fireEvent.click(screen.getByText('一键批量无损迁移'));
     await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'batch failed'));
   });
+
+  it('handles filtered select-all accurately across hidden selections and unmounts safely mid-batch migration', async () => {
+    const airingCard: MediaCatalogCard = {
+      ...MOCK_CARD,
+      folder_id: 'f-airing-only',
+      title: '仅连载条目',
+      original_title: 'Airing Only',
+      series_ended: false,
+      any_season_ended: false,
+      ready_for_archive: false,
+    };
+
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockResolvedValue({
+      task_id: 't-air',
+      task_name: '追新动漫',
+      drive_id: 'drv1',
+      has_tmdb_key: true,
+      tmdb_source: 'global',
+      bangumi_enabled: true,
+      items: [MOCK_CARD, airingCard],
+    });
+
+    let resolveMigrate: (
+      value: Awaited<ReturnType<typeof mediaCatalogApi.migrate>>
+    ) => void = () => {};
+    vi.spyOn(mediaCatalogApi, 'migrate').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveMigrate = resolve;
+        })
+    );
+
+    const { unmount } = render(<MediaMigrationPanel />);
+    expect(await screen.findByText('仅连载条目')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('选择 世界最强的魔女'));
+    expect(screen.getByRole('region', { name: '批量迁移操作栏' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '连载中' }));
+    const selectAllBtn = screen.getByRole('button', { name: /全选 \(1\)/ });
+    expect(selectAllBtn).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(selectAllBtn);
+    expect(selectAllBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('已选中 2 部条目')).toBeInTheDocument();
+
+    fireEvent.click(selectAllBtn);
+    expect(selectAllBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('已选中 1 部条目')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('一键批量无损迁移'));
+    unmount();
+
+    resolveMigrate({
+      migrated_items: 1,
+      moved_meta_files: 0,
+      regenerated_strms: 1,
+      skipped_conflicts: 0,
+      errors: [],
+    });
+    await Promise.resolve();
+  });
 });

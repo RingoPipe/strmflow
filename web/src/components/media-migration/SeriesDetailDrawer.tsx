@@ -67,12 +67,13 @@ export function SeriesDetailDrawer({
                 (ctrl.granularity === 'season' && !ctrl.canMigrateSeason) ||
                 (ctrl.granularity === 'version' && !ctrl.selectedVersion)
               }
+              aria-busy={ctrl.migrating || undefined}
               className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-4 py-1.5 text-xs font-semibold shadow-sm disabled:opacity-50"
             >
               {ctrl.migrating ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <ArrowRightLeft className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               {ctrl.primaryButtonLabel}
             </button>
@@ -81,8 +82,12 @@ export function SeriesDetailDrawer({
       }
     >
       {ctrl.loading && !ctrl.detail ? (
-        <div className="flex flex-col items-center justify-center py-16 text-sm text-ink-muted gap-3">
-          <Loader2 className="w-6 h-6 animate-spin text-ink-success" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-col items-center justify-center py-16 text-sm text-ink-muted gap-3"
+        >
+          <Loader2 className="w-6 h-6 animate-spin text-ink-success" aria-hidden="true" />
           <span>正在解析多版本分集进度与官方编集信息...</span>
         </div>
       ) : ctrl.detail ? (

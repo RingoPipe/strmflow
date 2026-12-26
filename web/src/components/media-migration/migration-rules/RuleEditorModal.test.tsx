@@ -172,4 +172,81 @@ describe('RuleEditorModal', () => {
     fireEvent.click(saveBtn);
     expect(onSave).toHaveBeenCalledTimes(1);
   });
+
+  it('validates identical src/dst tasks, clamps malformed quiet_days, disables cancel while saving, and submits on Enter', () => {
+    const onDraftChange = vi.fn();
+    const onClose = vi.fn();
+    const onSave = vi.fn();
+    const sameTaskDraft: MediaMigrationRule = {
+      ...emptyDraft(TASKS),
+      name: '无效规则',
+      src_task_id: 't1',
+      dst_task_id: 't1',
+      version_policy: 'any_version_quiet_days',
+      quiet_days: 7,
+    };
+
+    const { rerender } = render(
+      <RuleEditorModal
+        open={true}
+        draft={sameTaskDraft}
+        groupsText=""
+        saving={false}
+        tasks={TASKS}
+        onDraftChange={onDraftChange}
+        onGroupsTextChange={vi.fn()}
+        onClose={onClose}
+        onSave={onSave}
+      />
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('源同步任务与目标同步任务不能相同');
+    expect(screen.getByLabelText('源同步任务')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('目标同步任务')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: '保存规则' })).toBeDisabled();
+
+    const quietInput = screen.getByDisplayValue('7');
+    fireEvent.change(quietInput, { target: { value: '-5' } });
+    expect(onDraftChange).toHaveBeenCalledWith(expect.objectContaining({ quiet_days: 0 }));
+    fireEvent.change(quietInput, { target: { value: '180' } });
+    expect(onDraftChange).toHaveBeenCalledWith(expect.objectContaining({ quiet_days: 90 }));
+
+    fireEvent.submit(screen.getByLabelText('规则名称').closest('form')!);
+    expect(onSave).not.toHaveBeenCalled();
+
+    rerender(
+      <RuleEditorModal
+        open={true}
+        draft={{ ...sameTaskDraft, dst_task_id: 't2' }}
+        groupsText=""
+        saving={false}
+        tasks={TASKS}
+        onDraftChange={onDraftChange}
+        onGroupsTextChange={vi.fn()}
+        onClose={onClose}
+        onSave={onSave}
+      />
+    );
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.submit(screen.getByLabelText('规则名称').closest('form')!);
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <RuleEditorModal
+        open={true}
+        draft={{ ...sameTaskDraft, dst_task_id: 't2' }}
+        groupsText=""
+        saving={true}
+        tasks={TASKS}
+        onDraftChange={onDraftChange}
+        onGroupsTextChange={vi.fn()}
+        onClose={onClose}
+        onSave={onSave}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: '取消' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '保存规则' })).toHaveAttribute('aria-busy', 'true');
+  });
 });

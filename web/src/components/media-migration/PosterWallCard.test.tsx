@@ -209,5 +209,11 @@ describe('PosterWallCard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '详情与迁移' }));
     expect(onOpen).toHaveBeenCalledTimes(4);
+
+    expect(posterButton.contains(selectButton)).toBe(false);
+    const progressBar = screen.getByRole('progressbar', { name: '葬送的芙莉莲 入库进度' });
+    expect(progressBar).toHaveAttribute('aria-valuenow', '100');
+    expect(progressBar).toHaveAttribute('aria-valuemin', '0');
+    expect(progressBar).toHaveAttribute('aria-valuemax', '100');
   });
 });

@@ -27,10 +27,14 @@ export function MergeableClusterBanner({
   const canSubmit = choice !== '__custom__' || customValue.trim().length > 0;
 
   return (
-    <div className="rounded-xl border border-border-warning bg-surface-warning/75 p-3 space-y-2 text-xs">
+    <div
+      role="region"
+      aria-label="同源版本合并建议"
+      className="rounded-xl border border-border-warning bg-surface-warning/75 p-3 space-y-2 text-xs"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <GitMerge className="w-3.5 h-3.5 text-ink-warning shrink-0" />
+          <GitMerge className="w-3.5 h-3.5 text-ink-warning shrink-0" aria-hidden="true" />
           <span className="font-semibold text-ink-primary">检测到连接词不一致的同源版本：</span>
           <span className="text-ink-secondary truncate">
             {cluster.member_release_groups.join(' / ')}
@@ -71,6 +75,12 @@ export function MergeableClusterBanner({
               aria-label="自定义合并制作组名称"
               value={customValue}
               onChange={(e) => onCustomValueChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && canSubmit && !isMerging) {
+                  e.preventDefault();
+                  onMerge();
+                }
+              }}
               placeholder="输入目标制作组名"
               className="w-44 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2 py-1 text-xs text-ink-primary"
             />
@@ -78,13 +88,14 @@ export function MergeableClusterBanner({
           <button
             type="button"
             disabled={isMerging || !canSubmit}
+            aria-busy={isMerging || undefined}
             onClick={onMerge}
             className="sf-btn-primary inline-flex items-center gap-1 rounded-lg border px-3 py-1 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
           >
             {isMerging ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
+              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
             ) : (
-              <GitMerge className="w-3 h-3" />
+              <GitMerge className="w-3 h-3" aria-hidden="true" />
             )}
             就地规范合并
           </button>

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
 import { resetMediaCatalogStore } from '../../stores/mediaCatalogStore';
@@ -571,5 +571,101 @@ describe('SeriesDetailDrawer', () => {
       />
     );
     expect(await screen.findByRole('button', { name: '仅迁移 当前季' })).toBeDisabled();
+  });
+
+  it('aborts pending detail load on close, clears loading on cached reopen, and drops stale grouping overrides after card switch', async () => {
+    vi.mocked(notify).mockClear();
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(mediaCatalogApi, 'getEntryDetail').mockImplementationOnce(
+      (_taskId, _folderId, _force, opts) => {
+        capturedSignal = opts?.signal;
+        return new Promise(() => {});
+      }
+    );
+
+    const { rerender } = render(
+      <SeriesDetailDrawer
+        open={true}
+        card={TV_CARD}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('正在解析多版本分集进度与官方编集信息...');
+    expect(capturedSignal?.aborted).toBe(false);
+
+    rerender(
+      <SeriesDetailDrawer
+        open={false}
+        card={TV_CARD}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+    expect(capturedSignal?.aborted).toBe(true);
+
+    let resolveOverride: (value: MediaCatalogEntryDetail) => void = () => {};
+    vi.spyOn(mediaCatalogApi, 'getEntryDetail')
+      .mockResolvedValueOnce(TV_DETAIL)
+      .mockResolvedValueOnce(MOVIE_DETAIL);
+    vi.spyOn(mediaCatalogApi, 'saveOverride').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOverride = resolve;
+        })
+    );
+
+    rerender(
+      <SeriesDetailDrawer
+        open={true}
+        card={TV_CARD}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('剧集简介')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /TMDB #101/ })).toHaveAttribute(
+      'rel',
+      'noopener noreferrer'
+    );
+    expect(screen.getByRole('link', { name: /Bangumi #202/ })).toHaveAttribute(
+      'rel',
+      'noopener noreferrer'
+    );
+
+    fireEvent.change(screen.getByLabelText('集数编集基准'), { target: { value: 'tmdb_default' } });
+
+    rerender(
+      <SeriesDetailDrawer
+        open={true}
+        card={MOVIE_CARD}
+        tasks={TASKS}
+        defaultDstTaskId="t-dst"
+        onClose={vi.fn()}
+        onMigrated={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('电影简介')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveOverride({
+        ...TV_DETAIL,
+        overview: '过期剧集简介',
+        card: { ...TV_CARD, grouping_label: 'TMDB 默认季' },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('电影简介')).toBeInTheDocument();
+    expect(screen.queryByText('过期剧集简介')).not.toBeInTheDocument();
   });
 });

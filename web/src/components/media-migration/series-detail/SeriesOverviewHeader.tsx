@@ -43,7 +43,7 @@ export function SeriesOverviewHeader({
           />
         ) : (
           <div className="flex h-full w-full items-center justify-center bg-surface-subtle text-ink-muted">
-            <Clapperboard className="w-6 h-6" />
+            <Clapperboard className="w-6 h-6" aria-hidden="true" />
           </div>
         )}
       </div>
@@ -75,22 +75,22 @@ export function SeriesOverviewHeader({
             <a
               href={`https://www.themoviedb.org/${detail.card.media_kind === 'movie' ? 'movie' : 'tv'}/${detail.card.tmdb_id}`}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded-md bg-surface-card border border-border-default px-2 py-0.5 text-xs text-ink-secondary hover:text-ink-primary"
             >
               TMDB #{detail.card.tmdb_id}
-              <ExternalLink className="w-3 h-3" />
+              <ExternalLink className="w-3 h-3" aria-hidden="true" />
             </a>
           )}
           {detail.card.bangumi_id && (
             <a
               href={`https://bgm.tv/subject/${detail.card.bangumi_id}`}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded-md bg-surface-card border border-border-default px-2 py-0.5 text-xs text-ink-secondary hover:text-ink-primary"
             >
               Bangumi #{detail.card.bangumi_id}
-              <ExternalLink className="w-3 h-3" />
+              <ExternalLink className="w-3 h-3" aria-hidden="true" />
             </a>
           )}
           <button
@@ -99,7 +99,7 @@ export function SeriesOverviewHeader({
             disabled={loading}
             className="ml-auto inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
           >
-            <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} />
+            <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} aria-hidden="true" />
             刷新官方数据
           </button>
         </div>
@@ -116,7 +116,7 @@ export function SeriesOverviewHeader({
               htmlFor={groupingSelectId}
               className="text-xs font-medium text-ink-muted flex items-center gap-1.5"
             >
-              <Layers className="w-3.5 h-3.5" />
+              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
               集数编集基准:
             </label>
             <select
@@ -136,7 +136,13 @@ export function SeriesOverviewHeader({
               ))}
               {detail.bangumi_enabled && <option value="bangumi">Bangumi 番剧</option>}
             </select>
-            {savingGrouping && <Loader2 className="w-3.5 h-3.5 animate-spin text-ink-success" />}
+            {savingGrouping && (
+              <Loader2
+                role="status"
+                aria-label="正在保存编集方式"
+                className="w-3.5 h-3.5 animate-spin text-ink-success"
+              />
+            )}
           </div>
         )}
       </div>

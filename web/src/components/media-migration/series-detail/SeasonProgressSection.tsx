@@ -1,3 +1,4 @@
+import { useRef, type KeyboardEvent } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import type {
   MediaMigrationGranularity,
@@ -28,15 +29,40 @@ export function SeasonProgressSection({
   onSelectVersionForMigrate,
   onMergeCluster,
 }: SeasonProgressSectionProps) {
+  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const handleSeasonKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (seasons.length <= 1) return;
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIndex = (index + 1) % seasons.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + seasons.length) % seasons.length;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = seasons.length - 1;
+    }
+    if (nextIndex !== null) {
+      e.preventDefault();
+      onSelectSeason(seasons[nextIndex].season_number);
+      buttonRefs.current[nextIndex]?.focus();
+    }
+  };
+
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        {seasons.map((s) => (
+      <div role="group" aria-label="选择剧季" className="flex flex-wrap items-center gap-2">
+        {seasons.map((s, idx) => (
           <button
             key={s.season_number}
+            ref={(el) => {
+              buttonRefs.current[idx] = el;
+            }}
             type="button"
             aria-pressed={activeSeason === s.season_number}
             onClick={() => onSelectSeason(s.season_number)}
+            onKeyDown={(e) => handleSeasonKeyDown(e, idx)}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
               activeSeason === s.season_number
@@ -45,7 +71,9 @@ export function SeasonProgressSection({
             )}
           >
             <span>{s.season_name}</span>
-            {s.season_ended && <CheckCircle2 className="w-3 h-3 text-ink-success" />}
+            {s.season_ended && (
+              <CheckCircle2 className="w-3 h-3 text-ink-success" aria-hidden="true" />
+            )}
           </button>
         ))}
       </div>

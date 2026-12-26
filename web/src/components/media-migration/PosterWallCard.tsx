@@ -58,84 +58,90 @@ export function PosterWallCard({
           : 'border-border-default hover:border-border-strong hover:shadow-card-hover'
       )}
     >
-      <div
-        role="button"
-        tabIndex={0}
-        aria-label={`查看 ${card.title} 详情`}
-        onClick={() => onOpenDetail(card)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onOpenDetail(card);
-          }
-        }}
-        className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface-subtle cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
-      >
-        {posterSrc && !imgFailed ? (
-          <img
-            src={posterSrc}
-            alt={card.title}
-            loading="lazy"
-            decoding="async"
-            onError={() => setImgFailed(true)}
-            className="h-full w-full object-cover"
-          />
-        ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-surface-subtle p-3 text-center text-ink-muted">
-            <Clapperboard className="w-6 h-6 opacity-60" />
-            <span className="line-clamp-3 text-[11px] font-medium leading-snug text-ink-secondary">
-              {card.title}
-            </span>
-          </div>
-        )}
-
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/80 via-black/40 to-transparent" />
-
-        <span
-          className={cn(
-            'absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold shadow-sm backdrop-blur-sm',
-            statusBadge.tone
-          )}
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface-subtle">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label={`查看 ${card.title} 详情`}
+          onClick={() => onOpenDetail(card)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onOpenDetail(card);
+            }
+          }}
+          className="h-full w-full cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink-primary"
         >
-          {card.ready_for_archive && <CheckCircle2 className="w-2.5 h-2.5" />}
-          {statusBadge.label}
-        </span>
+          {posterSrc && !imgFailed ? (
+            <img
+              src={posterSrc}
+              alt={card.title}
+              loading="lazy"
+              decoding="async"
+              onError={() => setImgFailed(true)}
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-surface-subtle p-3 text-center text-ink-muted">
+              <Clapperboard className="w-6 h-6 opacity-60" aria-hidden="true" />
+              <span className="line-clamp-3 text-[11px] font-medium leading-snug text-ink-secondary">
+                {card.title}
+              </span>
+            </div>
+          )}
+
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/80 via-black/40 to-transparent" />
+
+          <span
+            className={cn(
+              'absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold shadow-sm backdrop-blur-sm',
+              statusBadge.tone
+            )}
+          >
+            {card.ready_for_archive && <CheckCircle2 className="w-2.5 h-2.5" aria-hidden="true" />}
+            {statusBadge.label}
+          </span>
+
+          <div className="absolute inset-x-2 bottom-1.5 text-white">
+            <div className="line-clamp-2 text-xs font-semibold leading-tight drop-shadow-sm">
+              {card.title}
+            </div>
+            <div className="mt-0.5 flex items-center justify-between gap-1.5 text-[10px] text-white/85 tabular-nums">
+              <span>{card.year ?? '未知年份'}</span>
+              {card.media_kind !== 'movie' && (
+                <span>
+                  {card.present_episodes}/{card.expected_episodes || '?'} 集
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
 
         <button
           type="button"
           aria-pressed={selected}
           aria-label={selected ? `取消选择 ${card.title}` : `选择 ${card.title}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleSelect(card.folder_id);
-          }}
+          onClick={() => onToggleSelect(card.folder_id)}
           className={cn(
-            'absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full border transition-colors',
+            'absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full border transition-colors',
             selected
               ? 'border-border-success bg-indicator-good text-white shadow-sm'
               : 'border-white/55 bg-surface-scrim/45 dark:bg-surface-scrim/65 text-transparent hover:bg-surface-scrim/70 hover:border-white'
           )}
         >
-          <Check className="w-3 h-3" />
+          <Check className="w-3 h-3" aria-hidden="true" />
         </button>
-
-        <div className="absolute inset-x-2 bottom-1.5 text-white">
-          <div className="line-clamp-2 text-xs font-semibold leading-tight drop-shadow-sm">
-            {card.title}
-          </div>
-          <div className="mt-0.5 flex items-center justify-between gap-1.5 text-[10px] text-white/85 tabular-nums">
-            <span>{card.year ?? '未知年份'}</span>
-            {card.media_kind !== 'movie' && (
-              <span>
-                {card.present_episodes}/{card.expected_episodes || '?'} 集
-              </span>
-            )}
-          </div>
-        </div>
       </div>
 
       <div className="mt-1.5 px-0.5 space-y-1">
-        <div className="h-1 w-full overflow-hidden rounded-full bg-surface-subtle">
+        <div
+          role="progressbar"
+          aria-valuenow={progressPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={`${card.title} 入库进度`}
+          className="h-1 w-full overflow-hidden rounded-full bg-surface-subtle"
+        >
           <div
             className={cn(
               'h-full rounded-full transition-[width] duration-300',
@@ -146,7 +152,7 @@ export function PosterWallCard({
         </div>
         <div className="flex items-center justify-between gap-1 text-[10.5px] text-ink-muted">
           <span className="inline-flex items-center gap-1 truncate" title={card.grouping_label}>
-            <Layers className="w-2.5 h-2.5 shrink-0" />
+            <Layers className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
             <span className="truncate tabular-nums">
               {card.season_count > 0 ? `${card.season_count}季·` : ''}
               {card.version_count > 0 ? `${card.version_count}组` : `${card.total_video_files}件`}

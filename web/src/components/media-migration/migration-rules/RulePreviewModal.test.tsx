@@ -69,4 +69,21 @@ describe('RulePreviewModal', () => {
     expect(screen.getByText('孤独摇滚')).toBeInTheDocument();
     expect(screen.getByText('全剧完结')).toBeInTheDocument();
   });
+
+  it('renders dry-run error warnings in an accessible alert region', () => {
+    render(
+      <RulePreviewModal
+        report={{
+          ...BASE_REPORT,
+          errors: ['源目录读取超时', 'TMDB 限流'],
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('演练警告（2）');
+    expect(alert).toHaveTextContent('源目录读取超时');
+    expect(alert).toHaveTextContent('TMDB 限流');
+  });
 });
