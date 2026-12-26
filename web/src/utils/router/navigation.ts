@@ -52,7 +52,11 @@ export function navigateToTab(tab: ModuleTabKey, options?: { replace?: boolean }
       }
       setCommittedHistoryIdx(nextIdx);
     } catch {
-      window.location.hash = targetHash;
+      try {
+        window.location.hash = targetHash;
+      } catch {
+        // Ignore location.hash failures in restricted environments
+      }
     }
     return;
   }
@@ -69,7 +73,11 @@ export function navigateToTab(tab: ModuleTabKey, options?: { replace?: boolean }
     }
     setCommittedHistoryIdx(nextIdx);
   } catch {
-    window.location.hash = getHashForTab(tab);
+    try {
+      window.location.hash = getHashForTab(tab);
+    } catch {
+      // Ignore location.hash failures in restricted environments
+    }
   }
 }
 
@@ -94,7 +102,7 @@ export function rollbackHistoryNavigation(
   const currentStateIdx = readHistoryIdx(window.history.state);
   const targetIdx =
     options && 'targetHistoryIdx' in options ? options.targetHistoryIdx : getCommittedHistoryIdx();
-  if (currentStateIdx !== null && targetIdx !== null && targetIdx !== undefined) {
+  if (currentStateIdx !== null && typeof targetIdx === 'number' && Number.isFinite(targetIdx)) {
     const delta = targetIdx - currentStateIdx;
     if (delta === 0) {
       clearSuppressNextPop();

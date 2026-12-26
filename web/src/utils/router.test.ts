@@ -367,4 +367,34 @@ describe('router helpers', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('strips query/fragment suffixes in hash routes and guards non-finite targetHistoryIdx', () => {
+    expect(parseTabFromLocation({ pathname: '/', hash: '#/tasks?tab=all&page=2' })).toBe('tasks');
+    expect(parseTabFromLocation({ pathname: '/', hash: '#/workflows#section-1' })).toBe(
+      'workflows'
+    );
+    expect(
+      parseTabFromLocation({
+        pathname: undefined as unknown as string,
+        hash: undefined as unknown as string,
+      })
+    ).toBe('dashboard');
+    expect(
+      shouldUseHashRouting({
+        protocol: 'https:',
+        pathname: undefined as unknown as string,
+        hash: undefined as unknown as string,
+      })
+    ).toBe(false);
+
+    navigateToTab('tasks');
+    const goSpy = vi.spyOn(window.history, 'go');
+    rollbackHistoryNavigation('drives', { targetHistoryIdx: Number.NaN });
+    expect(goSpy).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/drives');
+
+    rollbackHistoryNavigation('settings', { targetHistoryIdx: Number.POSITIVE_INFINITY });
+    expect(goSpy).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/settings');
+  });
 });

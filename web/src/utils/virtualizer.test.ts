@@ -124,5 +124,22 @@ describe('virtualizer helpers', () => {
     el.removeAttribute('data-index');
     expect(measureVirtualElement(el, undefined, instance)).toBe(30);
     expect(estimateSize).toHaveBeenLastCalledWith(0);
+
+    el.setAttribute('data-index', '-3');
+    expect(measureVirtualElement(el, undefined, instance)).toBe(30);
+    expect(estimateSize).toHaveBeenLastCalledWith(0);
+
+    el.setAttribute('data-index', '2.5');
+    expect(measureVirtualElement(el, undefined, instance)).toBe(30);
+    expect(estimateSize).toHaveBeenLastCalledWith(0);
+
+    el.setAttribute('data-index', 'Infinity');
+    expect(measureVirtualElement(el, undefined, instance)).toBe(30);
+    expect(estimateSize).toHaveBeenLastCalledWith(0);
+
+    const nanEntry = {
+      borderBoxSize: [{ blockSize: Number.NaN, inlineSize: 200 }],
+    } as unknown as ResizeObserverEntry;
+    expect(measureVirtualElement(el, nanEntry, instance)).toBe(30);
   });
 });

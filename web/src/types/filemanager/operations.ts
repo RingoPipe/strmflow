@@ -23,7 +23,7 @@ export interface FmMoveInspectReq {
   custom_dst_local_dir?: string;
 }
 
-export interface FmMoveTaskMatch {
+interface FmMoveTaskMatch {
   task_id: string;
   task_name: string;
   drive_id: string;
@@ -46,7 +46,7 @@ export interface FmMoveInspectResp {
   reason: string;
 }
 
-export interface FmMoveMigrationSummary {
+interface FmMoveMigrationSummary {
   enabled: boolean;
   moved_meta_files: number;
   regenerated_strms: number;

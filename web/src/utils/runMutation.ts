@@ -18,7 +18,11 @@ export async function runMutation<T>(
     if (isAbortError(e) || isUnauthorizedError(e)) {
       return undefined;
     }
-    notify('error', getErrorMessage(e, options?.fallbackMessage));
+    try {
+      notify('error', getErrorMessage(e, options?.fallbackMessage));
+    } catch {
+      // Ignore notification sink failures so mutations never leak unhandled rejections
+    }
     return undefined;
   }
 }

@@ -4,7 +4,7 @@ export function extractGcpProjectFromSaEmail(email: string): string | null {
   const m = (email || '')
     .trim()
     .toLowerCase()
-    .match(/@([a-z0-9-]+)\.iam\.gserviceaccount\.com$/);
+    .match(/^[^\s@]+@([a-z0-9-]+)\.iam\.gserviceaccount\.com$/);
   return m ? m[1] : null;
 }
 

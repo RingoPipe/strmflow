@@ -41,4 +41,19 @@ describe('getErrorMessage', () => {
     expect(getErrorMessage(Symbol('boom'))).toBe('Symbol(boom)');
     expect(getErrorMessage(BigInt(42))).toBe('42');
   });
+
+  it('handles hostile throwing message getters and null-prototype objects safely', () => {
+    const hostile = Object.defineProperty({}, 'message', {
+      enumerable: true,
+      get() {
+        throw new Error('getter exploded');
+      },
+    });
+    expect(getErrorMessage(hostile, '安全兜底')).toBe('安全兜底');
+
+    const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, {
+      message: 'null-proto error',
+    });
+    expect(getErrorMessage(nullProto)).toBe('null-proto error');
+  });
 });

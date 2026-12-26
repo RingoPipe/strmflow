@@ -97,8 +97,15 @@ describe('router historyState helpers', () => {
     vi.stubGlobal('window', undefined);
     try {
       expect(getCurrentHistoryIdx()).toBeNull();
+      expect(() => stampInitialHistoryState('tasks')).not.toThrow();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('does not spread array-shaped history.state when stamping initial history state', () => {
+    window.history.replaceState(['unexpected', 'array'], '', '/logs');
+    stampInitialHistoryState('logs');
+    expect(window.history.state).toEqual({ tab: 'logs', historyIdx: 0 });
   });
 });

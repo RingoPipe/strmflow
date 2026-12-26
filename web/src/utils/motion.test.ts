@@ -44,4 +44,16 @@ describe('prefersReducedMotion', () => {
 
     expect(prefersReducedMotion()).toBe(false);
   });
+
+  it('returns false when window.matchMedia throws in restricted environments', () => {
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation(() => {
+        throw new Error('matchMedia unsupported');
+      }),
+    });
+
+    expect(prefersReducedMotion()).toBe(false);
+  });
 });

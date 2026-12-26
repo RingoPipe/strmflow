@@ -38,7 +38,8 @@ export function previewStrmLine(task: SyncTask): string {
     target = `/${target}`;
   }
 
-  const base = (task.cloud_base_url || 'http://127.0.0.1:19798').trim().replace(/\/+$/, '');
+  const rawBase = (task.cloud_base_url || '').trim();
+  const base = (rawBase || 'http://127.0.0.1:19798').replace(/\/+$/, '');
   let suffix = (task.cloud_url_suffix || '').trim().replace(/\\/g, '/');
 
   if (task.cloud_link_type === 'cd2') {

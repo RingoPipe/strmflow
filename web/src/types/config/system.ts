@@ -35,7 +35,7 @@ export interface UpdateConfig {
 export type UpdateCapability =
   'docker_socket' | 'watchtower_api' | 'docker_manual' | 'native_binary';
 
-export interface UpdateCheckInfo {
+interface UpdateCheckInfo {
   channel: string;
   latest_version: string;
   latest_commit?: string | null;

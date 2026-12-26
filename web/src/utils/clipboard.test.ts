@@ -152,4 +152,38 @@ describe('copyToClipboard', () => {
       activeElSpy.mockRestore();
     }
   });
+
+  it('never throws when appendChild or activeElement focus restoration fails and coerces non-strings', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    const btn = document.createElement('button');
+    document.body.appendChild(btn);
+    btn.focus();
+    vi.spyOn(btn, 'focus').mockImplementation(() => {
+      throw new Error('focus blocked');
+    });
+
+    let copied = '';
+    document.execCommand = vi.fn().mockImplementation(() => {
+      copied = document.querySelector('textarea')?.value ?? '';
+      return true;
+    });
+
+    const ok = await copyToClipboard(12345 as unknown as string);
+    expect(ok).toBe(true);
+    expect(copied).toBe('12345');
+
+    const appendSpy = vi.spyOn(document.body, 'appendChild').mockImplementation(() => {
+      throw new Error('DOM mutation blocked');
+    });
+    try {
+      expect(await copyToClipboard('blocked')).toBe(false);
+    } finally {
+      appendSpy.mockRestore();
+    }
+  });
 });

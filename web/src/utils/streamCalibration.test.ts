@@ -29,6 +29,8 @@ describe('extractGcpProjectFromSaEmail', () => {
   it('returns null for non-service-account or empty emails', () => {
     expect(extractGcpProjectFromSaEmail('user@gmail.com')).toBeNull();
     expect(extractGcpProjectFromSaEmail('bad@proj_underscore.iam.gserviceaccount.com')).toBeNull();
+    expect(extractGcpProjectFromSaEmail('@proj-alpha.iam.gserviceaccount.com')).toBeNull();
+    expect(extractGcpProjectFromSaEmail('bad email@proj-alpha.iam.gserviceaccount.com')).toBeNull();
     expect(extractGcpProjectFromSaEmail('')).toBeNull();
   });
 });
@@ -298,5 +300,27 @@ describe('stream cap and auto concurrency calculations', () => {
     expect(formatPerAccountLoad(16, 4)).toBe('4 流/号');
     expect(formatPerAccountLoad(10, 3)).toBe('3.3 流/号');
     expect(formatPerAccountLoad(8, 0)).toBe('8 流/号');
+  });
+
+  it('sanitizes NaN, Infinity, and negative inputs across stream cap and load helpers', () => {
+    expect(recommendedTreeStreamCap(Number.NaN, Number.NaN)).toBe(16);
+    expect(recommendedTreeStreamCap(Number.POSITIVE_INFINITY, 2)).toBe(16);
+    expect(hardTreeStreamCap(Number.NaN)).toBe(36);
+    expect(hardTreeStreamCap(Number.POSITIVE_INFINITY)).toBe(36);
+
+    expect(recommendedMetaDownloadStreamCap(Number.NaN, -3)).toBe(24);
+    expect(hardMetaDownloadStreamCap(Number.NaN)).toBe(48);
+    expect(autoMetaDownloadStreams(Number.NaN, Number.NaN, false, Number.NaN)).toBe(16);
+    expect(autoMetaDownloadStreams(5, 1, false, Number.POSITIVE_INFINITY)).toBe(30);
+    expect(autoMetaDownloadStreams(5, 1, false, -10)).toBe(30);
+
+    expect(recommendedCloudWriteStreamCap(Number.NaN)).toBe(6);
+    expect(hardCloudWriteStreamCap(Number.NaN)).toBe(8);
+    expect(autoCloudWriteStreams(Number.NaN, Number.NaN)).toBe(4);
+    expect(autoCloudWriteStreams(4, -2)).toBe(8);
+
+    expect(formatPerAccountLoad(Number.NaN, 4)).toBe('0 流/号');
+    expect(formatPerAccountLoad(-8, 4)).toBe('0 流/号');
+    expect(formatPerAccountLoad(10, Number.NaN)).toBe('10 流/号');
   });
 });

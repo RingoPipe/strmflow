@@ -32,6 +32,9 @@ export function charVisualWidth(ch: string): number {
 }
 
 export function measureVisualWidth(text: string): number {
+  if (!text) {
+    return 0;
+  }
   let width = 0;
   for (const ch of text) {
     width += charVisualWidth(ch);
@@ -139,7 +142,7 @@ export function splitMiddlePath(value: string): MiddleSplitResult {
 }
 
 export function truncatePathMiddle(value: string, maxUnits: number): string {
-  if (!value || maxUnits <= 0) {
+  if (!value || !Number.isFinite(maxUnits) || maxUnits <= 0) {
     return value;
   }
 

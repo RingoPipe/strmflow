@@ -15,8 +15,8 @@ function fallbackCopyText(text: string): boolean {
   textarea.style.opacity = '0';
   textarea.style.pointerEvents = 'none';
 
-  document.body.appendChild(textarea);
   try {
+    document.body.appendChild(textarea);
     textarea.focus({ preventScroll: true });
     textarea.select();
     textarea.setSelectionRange(0, text.length);
@@ -28,7 +28,11 @@ function fallbackCopyText(text: string): boolean {
       textarea.parentNode.removeChild(textarea);
     }
     if (activeEl && activeEl.isConnected && typeof activeEl.focus === 'function') {
-      activeEl.focus({ preventScroll: true });
+      try {
+        activeEl.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus restoration errors in restricted environments
+      }
     }
   }
 }
@@ -39,7 +43,7 @@ function fallbackCopyText(text: string): boolean {
  * Never throws; returns true on success and false if both methods fail.
  */
 export async function copyToClipboard(text: string): Promise<boolean> {
-  const value = text ?? '';
+  const value = text == null ? '' : String(text);
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value);
