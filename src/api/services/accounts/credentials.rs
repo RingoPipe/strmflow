@@ -169,3 +169,128 @@ pub(in crate::api) async fn upsert_account_service(
     );
     Ok(acc)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_input() -> UpsertAccountInput {
+        UpsertAccountInput {
+            id: None,
+            name: "Test".into(),
+            auth_type: None,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: None,
+        }
+    }
+
+    fn existing_sa() -> GoogleAccount {
+        GoogleAccount {
+            id: "sa-1".into(),
+            name: "SA".into(),
+            email: "sa@proj.iam.gserviceaccount.com".into(),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: "sa-cid".into(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: "OLD-PEM".into(),
+            sa_project_id: "proj-1".into(),
+            sa_token_uri: "https://oauth2.googleapis.com/token".into(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn existing_oauth() -> GoogleAccount {
+        GoogleAccount {
+            id: "oa-1".into(),
+            name: "OAuth".into(),
+            email: "user@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "old-cid".into(),
+            client_secret: "old-csec".into(),
+            refresh_token: "old-rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn resolve_account_credentials_service_account_create_and_update() {
+        let missing =
+            resolve_account_credentials(GoogleAuthType::ServiceAccount, &empty_input(), None);
+        assert!(matches!(missing, Err(ServiceError::BadRequest(_))));
+
+        let ex = existing_sa();
+        let kept =
+            resolve_account_credentials(GoogleAuthType::ServiceAccount, &empty_input(), Some(&ex))
+                .ok()
+                .unwrap();
+        assert_eq!(kept.sa_private_key, "OLD-PEM");
+        assert_eq!(kept.client_id, "sa-cid");
+        assert_eq!(kept.sa_project_id, "proj-1");
+        assert_eq!(kept.sa_token_uri, "https://oauth2.googleapis.com/token");
+
+        let mut rotated_input = empty_input();
+        rotated_input.sa_private_key = "  NEW-PEM  ".into();
+        let rotated =
+            resolve_account_credentials(GoogleAuthType::ServiceAccount, &rotated_input, Some(&ex))
+                .ok()
+                .unwrap();
+        assert_eq!(rotated.sa_private_key, "NEW-PEM");
+        assert!(rotated.client_secret.is_empty());
+        assert!(rotated.refresh_token.is_empty());
+    }
+
+    #[test]
+    fn resolve_account_credentials_oauth_validates_required_fields_and_fallbacks() {
+        let mut input = empty_input();
+        assert!(matches!(
+            resolve_account_credentials(GoogleAuthType::OAuth, &input, None),
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        input.client_id = " cid ".into();
+        assert!(matches!(
+            resolve_account_credentials(GoogleAuthType::OAuth, &input, None),
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        input.client_secret = " csec ".into();
+        assert!(matches!(
+            resolve_account_credentials(GoogleAuthType::OAuth, &input, None),
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        input.refresh_token = " rt ".into();
+        let created = resolve_account_credentials(GoogleAuthType::OAuth, &input, None)
+            .ok()
+            .unwrap();
+        assert_eq!(created.client_id, "cid");
+        assert_eq!(created.client_secret, "csec");
+        assert_eq!(created.refresh_token, "rt");
+
+        let ex = existing_oauth();
+        let preserved =
+            resolve_account_credentials(GoogleAuthType::OAuth, &empty_input(), Some(&ex))
+                .ok()
+                .unwrap();
+        assert_eq!(preserved.client_id, "old-cid");
+        assert_eq!(preserved.client_secret, "old-csec");
+        assert_eq!(preserved.refresh_token, "old-rt");
+    }
+}

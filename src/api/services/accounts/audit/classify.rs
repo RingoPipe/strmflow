@@ -48,3 +48,94 @@ pub(super) fn account_is_drive_scoped(acc: &GoogleAccount) -> bool {
     let scopes = acc.oauth_scopes.trim().to_ascii_lowercase();
     scopes.is_empty() || scopes.contains("/auth/drive")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::GoogleAuthType;
+    use chrono::Utc;
+
+    fn sample_account(auth_type: GoogleAuthType, oauth_scopes: &str) -> GoogleAccount {
+        GoogleAccount {
+            id: "acc-1".into(),
+            name: "Account".into(),
+            email: "user@example.com".into(),
+            auth_type,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: oauth_scopes.into(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn classify_audit_token_error_covers_permanent_signatures_and_prefixes() {
+        let permanent_cases = [
+            "Account not found",
+            "INVALID_CLIENT",
+            "deleted_client",
+            "unauthorized_client",
+            "bad pkcs8 pem",
+            "missing private_key field",
+            "缺少 client_email",
+            "缺少 refresh_token",
+            "HTTP 401 Unauthorized",
+            "status 400 error",
+            "status 401 error",
+            "upstream failed (400)",
+            "upstream failed (401)",
+            "400 Bad Request",
+            "401 Unauthorized",
+        ];
+        for msg in permanent_cases {
+            let (st_sa, reason_sa) = classify_audit_token_error(true, msg);
+            assert_eq!(st_sa, "dead", "expected dead for SA msg: {}", msg);
+            assert!(reason_sa.starts_with("SA 凭证永久失效"));
+
+            let (st_oauth, reason_oauth) = classify_audit_token_error(false, msg);
+            assert_eq!(st_oauth, "dead", "expected dead for OAuth msg: {}", msg);
+            assert!(reason_oauth.starts_with("OAuth 凭证永久失效"));
+        }
+    }
+
+    #[test]
+    fn classify_audit_token_error_truncates_multibyte_snippet_safely() {
+        let long_msg = "错".repeat(250);
+        let (status, reason) = classify_audit_token_error(false, &long_msg);
+        assert_eq!(status, "transient_error");
+        let expected_snippet = "错".repeat(180);
+        assert!(reason.ends_with(&expected_snippet));
+        assert!(!reason.ends_with(&"错".repeat(181)));
+    }
+
+    #[test]
+    fn account_is_drive_scoped_distinguishes_sa_empty_drive_and_other_scopes() {
+        let sa = sample_account(
+            GoogleAuthType::ServiceAccount,
+            "https://www.googleapis.com/auth/cloud-platform",
+        );
+        assert!(account_is_drive_scoped(&sa));
+
+        let oauth_empty = sample_account(GoogleAuthType::OAuth, "   ");
+        assert!(account_is_drive_scoped(&oauth_empty));
+
+        let oauth_drive = sample_account(
+            GoogleAuthType::OAuth,
+            "openid https://www.googleapis.com/AUTH/DRIVE.readonly",
+        );
+        assert!(account_is_drive_scoped(&oauth_drive));
+
+        let oauth_other = sample_account(
+            GoogleAuthType::OAuth,
+            "openid email https://www.googleapis.com/auth/userinfo.profile",
+        );
+        assert!(!account_is_drive_scoped(&oauth_other));
+    }
+}

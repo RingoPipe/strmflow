@@ -85,3 +85,80 @@ pub(super) fn prepare_notification_and_integration_secrets(
     };
     incoming.update.check_interval_hours = incoming.update.check_interval_hours.clamp(1, 168);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_notification_and_integration_secrets_handles_origin_guards_clears_and_clamps() {
+        let mut existing = AppConfig::default();
+        existing.server.gd_webhook_secret = "gd-sec".into();
+        existing.server.metrics_token = "metrics-tok".into();
+        existing.emby_webhook.callback_secret = "emby-sec".into();
+        existing.moviepilot.host = "https://mp.example.com".into();
+        existing.moviepilot.api_key = "mp-key".into();
+        existing.telegram.api_base_url = "https://api.telegram.org".into();
+        existing.telegram.bot_token = "tg-bot".into();
+        existing.telegram.tmdb_api_key = "tg-tmdb".into();
+        existing.strm_defaults.tmdb_api_key = "strm-tmdb".into();
+        existing.wechat.proxy_url = "https://wc.example.com".into();
+        existing.wechat.appsecret = "wc-sec".into();
+        existing.wechat.bot_webhook_key = "wc-bot".into();
+        existing.update.watchtower_url = "https://wt.example.com".into();
+        existing.update.watchtower_token = "wt-tok".into();
+
+        // Same-origin empty secrets are preserved; channel & interval are normalized/clamped.
+        let mut same_origin = AppConfig::default();
+        same_origin.server.gd_webhook_secret.clear();
+        same_origin.emby_webhook.callback_secret.clear();
+        same_origin.moviepilot.host = "https://mp.example.com/api".into();
+        same_origin.telegram.api_base_url = "https://api.telegram.org".into();
+        same_origin.wechat.proxy_url = "https://wc.example.com/proxy".into();
+        same_origin.update.watchtower_url = "https://wt.example.com/v1".into();
+        same_origin.update.channel = "  DEV ".into();
+        same_origin.update.check_interval_hours = 999;
+
+        prepare_notification_and_integration_secrets(&mut same_origin, &existing);
+        assert_eq!(same_origin.server.gd_webhook_secret, "gd-sec");
+        assert_eq!(same_origin.server.metrics_token, "metrics-tok");
+        assert_eq!(same_origin.emby_webhook.callback_secret, "emby-sec");
+        assert_eq!(same_origin.moviepilot.api_key, "mp-key");
+        assert_eq!(same_origin.telegram.bot_token, "tg-bot");
+        assert_eq!(same_origin.telegram.tmdb_api_key, "tg-tmdb");
+        assert_eq!(same_origin.strm_defaults.tmdb_api_key, "strm-tmdb");
+        assert_eq!(same_origin.wechat.appsecret, "wc-sec");
+        assert_eq!(same_origin.wechat.bot_webhook_key, "wc-bot");
+        assert_eq!(same_origin.update.watchtower_token, "wt-tok");
+        assert_eq!(same_origin.update.channel, "dev");
+        assert_eq!(same_origin.update.check_interval_hours, 168);
+
+        // Cross-origin changes drop secrets and explicit clear_* flags wipe secrets and reset.
+        let mut cross_origin = AppConfig::default();
+        cross_origin.moviepilot.host = "https://evil.example.net".into();
+        cross_origin.moviepilot.clear_api_key = true;
+        cross_origin.telegram.api_base_url = "https://evil-tg.example.net".into();
+        cross_origin.telegram.clear_tmdb_api_key = true;
+        cross_origin.strm_defaults.clear_tmdb_api_key = true;
+        cross_origin.wechat.proxy_url = "https://evil-wc.example.net".into();
+        cross_origin.update.watchtower_url = "https://wt.example.com".into();
+        cross_origin.update.clear_watchtower_token = true;
+        cross_origin.update.channel = "nightly".into();
+        cross_origin.update.check_interval_hours = 0;
+
+        prepare_notification_and_integration_secrets(&mut cross_origin, &existing);
+        assert!(cross_origin.moviepilot.api_key.is_empty());
+        assert!(!cross_origin.moviepilot.clear_api_key);
+        assert!(cross_origin.telegram.bot_token.is_empty());
+        assert!(cross_origin.telegram.tmdb_api_key.is_empty());
+        assert!(!cross_origin.telegram.clear_tmdb_api_key);
+        assert!(cross_origin.strm_defaults.tmdb_api_key.is_empty());
+        assert!(!cross_origin.strm_defaults.clear_tmdb_api_key);
+        assert!(cross_origin.wechat.appsecret.is_empty());
+        assert!(cross_origin.wechat.bot_webhook_key.is_empty());
+        assert!(cross_origin.update.watchtower_token.is_empty());
+        assert!(!cross_origin.update.clear_watchtower_token);
+        assert_eq!(cross_origin.update.channel, "auto");
+        assert_eq!(cross_origin.update.check_interval_hours, 1);
+    }
+}

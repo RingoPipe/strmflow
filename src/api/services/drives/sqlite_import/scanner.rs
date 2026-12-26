@@ -106,3 +106,84 @@ pub(super) fn scan_external_sqlite_snapshot(
 
     Ok((prepared, total_imported))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_snapshot_db(
+        path: &Path,
+        drives: &[(&str, &str, &str)],
+        nodes: &[(&str, &str, &str, &str, i64, i64)],
+    ) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE gd_drives (drive_id TEXT, drive_name TEXT, start_page_token TEXT);
+             CREATE TABLE gd_nodes (id TEXT, drive_id TEXT, parent_id TEXT, name TEXT, is_dir INTEGER, size INTEGER);",
+        )
+        .unwrap();
+        for (did, name, tok) in drives {
+            conn.execute(
+                "INSERT INTO gd_drives (drive_id, drive_name, start_page_token) VALUES (?1, ?2, ?3)",
+                rusqlite::params![did, name, tok],
+            )
+            .unwrap();
+        }
+        for (id, did, parent, name, is_dir, size) in nodes {
+            conn.execute(
+                "INSERT INTO gd_nodes (id, drive_id, parent_id, name, is_dir, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![id, did, parent, name, is_dir, size],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn scan_external_sqlite_snapshot_reads_drives_excludes_self_root_and_rejects_invalid_data() {
+        let dir = tempfile::TempDir::new().unwrap();
+
+        let ok_db = dir.path().join("valid.db");
+        create_snapshot_db(
+            &ok_db,
+            &[("td-1", "Movies", "tok-1")],
+            &[
+                ("td-1", "td-1", "", "Movies", 1, 0),
+                ("dir-1", "td-1", "td-1", "Action", 1, 0),
+                ("file-1", "td-1", "dir-1", "Dune.mkv", 0, 1024),
+            ],
+        );
+        let (batch, total) =
+            scan_external_sqlite_snapshot("valid.db", dir.path(), "acc-1", None).unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(total, 2);
+        assert_eq!(batch[0].0.drive_id, "td-1");
+        assert_eq!(batch[0].0.account_id, "acc-1");
+        assert_eq!(batch[0].0.total_nodes, 2);
+        assert_eq!(batch[0].1.len(), 2);
+        assert_eq!(
+            batch[0].1[0].mime_type,
+            "application/vnd.google-apps.folder"
+        );
+        assert_eq!(batch[0].1[1].mime_type, "application/octet-stream");
+
+        let dup_db = dir.path().join("dup.db");
+        create_snapshot_db(
+            &dup_db,
+            &[("td-1", "Movies", "t1"), ("td-1", "Dup", "t2")],
+            &[],
+        );
+        assert!(scan_external_sqlite_snapshot("dup.db", dir.path(), "acc-1", None).is_err());
+
+        let bad_drive_db = dir.path().join("bad_drive.db");
+        create_snapshot_db(&bad_drive_db, &[("td-1", "..", "t1")], &[]);
+        assert!(scan_external_sqlite_snapshot("bad_drive.db", dir.path(), "acc-1", None).is_err());
+
+        let bad_node_db = dir.path().join("bad_node.db");
+        create_snapshot_db(
+            &bad_node_db,
+            &[("td-1", "Movies", "t1")],
+            &[("n1", "td-1", "td-1", "bad\0file.mkv", 0, 10)],
+        );
+        assert!(scan_external_sqlite_snapshot("bad_node.db", dir.path(), "acc-1", None).is_err());
+    }
+}

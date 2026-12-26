@@ -76,3 +76,164 @@ pub(super) async fn load_and_validate_role_update_context(
         drive_map,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::{GoogleAccount, GoogleAuthType};
+    use chrono::Utc;
+
+    fn make_acc(id: &str, email: &str, enabled: bool, read_only_lock: bool) -> GoogleAccount {
+        GoogleAccount {
+            id: id.into(),
+            name: format!("Acc {}", id),
+            email: email.into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled,
+            read_only_lock,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn load_and_validate_role_update_context_enforces_all_guards() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("roles_ctx.db")).unwrap();
+        db.upsert_account(&make_acc("target-ok", "target@example.com", true, true))
+            .await
+            .unwrap();
+        db.upsert_account(&make_acc("target-no-email", "   ", true, true))
+            .await
+            .unwrap();
+        db.upsert_account(&make_acc("admin-disabled", "ad1@example.com", false, false))
+            .await
+            .unwrap();
+        db.upsert_account(&make_acc("admin-ro", "ad2@example.com", true, true))
+            .await
+            .unwrap();
+        db.upsert_account(&make_acc("admin-rw", "ad3@example.com", true, false))
+            .await
+            .unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled();
+        let drives = vec!["td-1".to_string()];
+
+        assert!(matches!(
+            load_and_validate_role_update_context(
+                &coord,
+                "target-ok",
+                "admin-rw",
+                &drives,
+                "owner"
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            load_and_validate_role_update_context(&coord, "target-ok", "admin-rw", &[], "viewer")
+                .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            load_and_validate_role_update_context(&coord, "missing", "admin-rw", &drives, "viewer")
+                .await,
+            Err(ServiceError::NotFound(_))
+        ));
+        assert!(matches!(
+            load_and_validate_role_update_context(
+                &coord,
+                "target-no-email",
+                "admin-rw",
+                &drives,
+                "viewer"
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            load_and_validate_role_update_context(
+                &coord,
+                "target-ok",
+                "missing",
+                &drives,
+                "viewer"
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            load_and_validate_role_update_context(
+                &coord,
+                "target-ok",
+                "admin-disabled",
+                &drives,
+                "viewer"
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            load_and_validate_role_update_context(
+                &coord,
+                "target-ok",
+                "admin-ro",
+                &drives,
+                "viewer"
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            load_and_validate_role_update_context(
+                &coord, "admin-rw", "admin-rw", &drives, "viewer"
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        let self_org = load_and_validate_role_update_context(
+            &coord,
+            " admin-rw ",
+            " admin-rw ",
+            &drives,
+            "manager",
+        )
+        .await
+        .ok()
+        .unwrap();
+        assert_eq!(self_org.norm_role, "organizer");
+        assert_eq!(self_org.target_email, "ad3@example.com");
+
+        let ok_ctx = load_and_validate_role_update_context(
+            &coord,
+            "target-ok",
+            "admin-rw",
+            &drives,
+            "content_manager",
+        )
+        .await
+        .ok()
+        .unwrap();
+        assert_eq!(ok_ctx.norm_role, "fileOrganizer");
+        assert_eq!(ok_ctx.target_acc.id, "target-ok");
+        assert_eq!(ok_ctx.admin_acc.id, "admin-rw");
+
+        coord.shutdown_log_writer().await;
+    }
+}

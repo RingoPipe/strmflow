@@ -213,3 +213,164 @@ pub(in crate::api) async fn handle_gd_webhook_service(
     }
     WebhookOutcome::Ok
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{
+        LoginRateLimiter, MetricsRuntimeOverrides, WebhookGraceState, ARCHIVE_DOWNLOAD_CONCURRENCY,
+        BLOCKING_FS_CONCURRENCY, LOGIN_VERIFY_CONCURRENCY, SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+    };
+    use crate::db::{Database, DriveMetadataUpsert};
+    use crate::engine::SyncCoordinator;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::{AppConfig, CloudProviderType};
+    use parking_lot::Mutex;
+    use std::collections::HashMap;
+
+    async fn test_state_with_channel(
+        tmp: &tempfile::TempDir,
+        secret: &str,
+    ) -> (ApiState, tokio::sync::watch::Sender<bool>) {
+        let db = Database::open(&tmp.path().join("wh_debounce.db")).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.server.gd_webhook_secret = secret.into();
+        db.save_config(&cfg).await.unwrap();
+        db.upsert_drive_metadata(DriveMetadataUpsert {
+            drive_id: "td-1".into(),
+            account_id: "acc-1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            provider_type: CloudProviderType::GoogleDrive,
+            provider_config_json: "{}".into(),
+        })
+        .await
+        .unwrap();
+        db.update_drive_watch_channel("td-1", "ch-known", "res-1", Some(4_102_444_800_000))
+            .await
+            .unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let st = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
+            import_root: tmp.path().to_path_buf(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+            archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                ARCHIVE_DOWNLOAD_CONCURRENCY,
+            )),
+            shutdown_rx,
+        };
+        (st, shutdown_tx)
+    }
+
+    #[tokio::test]
+    async fn enqueue_gd_webhook_debounce_tracks_worker_active_and_dirty_transitions() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (st, _tx) = test_state_with_channel(&tmp, "sec-1").await;
+
+        assert!(enqueue_gd_webhook_debounce(&st, "td-1"));
+        assert!(!enqueue_gd_webhook_debounce(&st, "td-1"));
+
+        {
+            let mut map = st.webhook_debouncer.lock();
+            let entry = map.get_mut("td-1").unwrap();
+            assert!(entry.dirty);
+            assert!(entry.worker_active);
+            entry.worker_active = false;
+            entry.dirty = false;
+        }
+
+        // Inactive entry should respawn a worker and mark dirty again.
+        assert!(enqueue_gd_webhook_debounce(&st, "td-1"));
+        {
+            let map = st.webhook_debouncer.lock();
+            let entry = map.get("td-1").unwrap();
+            assert!(entry.dirty);
+            assert!(entry.worker_active);
+        }
+
+        st.coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn handle_gd_webhook_service_handles_forbidden_unknown_sync_and_shutdown() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (st, shutdown_tx) = test_state_with_channel(&tmp, "sec-1").await;
+
+        let forbidden = handle_gd_webhook_service(
+            &st,
+            GdWebhookInput {
+                resource_state: "change",
+                channel_id: "ch-known".into(),
+                channel_token: "wrong",
+            },
+        )
+        .await;
+        assert_eq!(forbidden, WebhookOutcome::Forbidden);
+
+        let unknown = handle_gd_webhook_service(
+            &st,
+            GdWebhookInput {
+                resource_state: "change",
+                channel_id: "ch-unknown".into(),
+                channel_token: "sec-1",
+            },
+        )
+        .await;
+        assert_eq!(unknown, WebhookOutcome::NoContent);
+
+        let sync_ack = handle_gd_webhook_service(
+            &st,
+            GdWebhookInput {
+                resource_state: "sync",
+                channel_id: "ch-known".into(),
+                channel_token: "sec-1",
+            },
+        )
+        .await;
+        assert_eq!(sync_ack, WebhookOutcome::Ok);
+        assert!(st.webhook_debouncer.lock().is_empty());
+
+        shutdown_tx.send(true).unwrap();
+        let shutting_down = handle_gd_webhook_service(
+            &st,
+            GdWebhookInput {
+                resource_state: "change",
+                channel_id: "ch-known".into(),
+                channel_token: "sec-1",
+            },
+        )
+        .await;
+        assert_eq!(shutting_down, WebhookOutcome::ServiceUnavailable);
+
+        st.coord.shutdown_log_writer().await;
+    }
+}

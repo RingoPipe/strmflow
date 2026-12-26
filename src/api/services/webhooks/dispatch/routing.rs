@@ -246,4 +246,71 @@ mod tests {
         assert!(!item.contains_key("ParentIndexNumber"));
         assert!(!item.contains_key("IndexNumber"));
     }
+
+    #[test]
+    fn extract_emby_webhook_event_handles_dialects_and_field_fallbacks() {
+        let emby = extract_emby_webhook_event(&json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Interstellar", "Path": "/m/Interstellar.strm", "Id": "i-1" }
+        }));
+        assert_eq!(emby.source_dialect, "Emby");
+        assert_eq!(emby.event_name, "library.deleted");
+        assert_eq!(emby.item_name, "Interstellar");
+        assert_eq!(emby.item_path, "/m/Interstellar.strm");
+        assert_eq!(emby.item_id, "i-1");
+
+        let jf_del = extract_emby_webhook_event(&json!({
+            "NotificationType": "ItemDeleted",
+            "ItemName": "OldMovie",
+            "ItemPath": "/m/OldMovie.strm",
+            "ItemId": "jf-9"
+        }));
+        assert_eq!(jf_del.source_dialect, "Jellyfin");
+        assert_eq!(jf_del.event_name, "library.deleted");
+        assert_eq!(jf_del.item_name, "OldMovie");
+        assert_eq!(jf_del.item_path, "/m/OldMovie.strm");
+        assert_eq!(jf_del.item_id, "jf-9");
+
+        let jf_custom = extract_emby_webhook_event(&json!({
+            "NotificationType": "PlaybackStart"
+        }));
+        assert_eq!(jf_custom.source_dialect, "Jellyfin");
+        assert_eq!(jf_custom.event_name, "PlaybackStart");
+        assert_eq!(jf_custom.item_name, "未知媒体");
+        assert!(jf_custom.item_path.is_empty());
+
+        let empty = extract_emby_webhook_event(&json!({}));
+        assert_eq!(empty.source_dialect, "Emby");
+        assert!(empty.event_name.is_empty());
+        assert_eq!(empty.item_name, "未知媒体");
+    }
+
+    #[test]
+    fn parse_u32_json_value_handles_numbers_strings_and_overflows() {
+        assert_eq!(parse_u32_json_value(&json!(42)), Some(json!(42)));
+        assert_eq!(parse_u32_json_value(&json!("  7 ")), Some(json!(7)));
+        assert_eq!(parse_u32_json_value(&json!(-1)), None);
+        assert_eq!(parse_u32_json_value(&json!(u64::from(u32::MAX) + 1)), None);
+        assert_eq!(parse_u32_json_value(&json!("")), None);
+        assert_eq!(parse_u32_json_value(&json!("abc")), None);
+        assert_eq!(parse_u32_json_value(&json!(null)), None);
+    }
+
+    #[test]
+    fn normalize_jellyfin_payload_passes_through_emby_and_skips_empty_server() {
+        let emby_raw = json!({"Event": "library.new", "Name": "Movie"});
+        let ev = extract_emby_webhook_event(&emby_raw);
+        let out = normalize_jellyfin_payload(emby_raw.clone(), &ev);
+        assert_eq!(out, emby_raw);
+
+        let jf_no_server = json!({
+            "NotificationType": "ItemAdded",
+            "Name": "Movie",
+            "ServerId": "  ",
+            "ServerName": ""
+        });
+        let jf_ev = extract_emby_webhook_event(&jf_no_server);
+        let normalized = normalize_jellyfin_payload(jf_no_server, &jf_ev);
+        assert!(normalized.get("Server").is_none());
+    }
 }

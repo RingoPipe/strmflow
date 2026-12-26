@@ -107,3 +107,86 @@ pub(in crate::api) async fn import_rclone_conf_service(
         drives_added,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+
+    #[tokio::test]
+    async fn import_rclone_conf_service_rejects_empty_and_deduplicates_refresh_tokens() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("rclone_import.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 100.0).unwrap();
+        // Point token endpoint at an unused loopback port so OAuth email lookup fails fast locally.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unused_addr = listener.local_addr().unwrap();
+        drop(listener);
+        gdrive.set_test_token_uri_override(format!("http://{}/token", unused_addr));
+
+        let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap())
+            .with_disk_logging_disabled();
+
+        let empty_res = import_rclone_conf_service(
+            &coord,
+            ImportRcloneConfInput {
+                rclone_conf: "# no sections".into(),
+                read_only_lock: true,
+                auto_add_team_drives: true,
+            },
+        )
+        .await;
+        assert!(matches!(empty_res, Err(ServiceError::BadRequest(_))));
+
+        let conf = r#"
+[incomplete]
+client_id = cid-only
+
+[bad-json]
+client_id = c1
+client_secret = s1
+token = not-json
+
+[no-rt]
+client_id = c1
+client_secret = s1
+token = {"access_token":"only-access"}
+
+[movies]
+client_id = cid-shared
+client_secret = csec-shared
+token = {"refresh_token":"rt-shared"}
+team_drive = td-movies
+
+[shows]
+client_id = cid-shared
+client_secret = csec-shared
+token = {"refresh_token":"rt-shared"}
+team_drive = td-shows
+"#;
+        let outcome = import_rclone_conf_service(
+            &coord,
+            ImportRcloneConfInput {
+                rclone_conf: conf.into(),
+                read_only_lock: false,
+                auto_add_team_drives: true,
+            },
+        )
+        .await
+        .ok()
+        .unwrap();
+        assert_eq!(outcome.accounts_added, 1);
+        assert_eq!(outcome.drives_added, 2);
+
+        let accounts = db.list_accounts().await.unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert!(!accounts[0].read_only_lock);
+        let drives = db.list_drives().await.unwrap();
+        assert_eq!(drives.len(), 2);
+        assert!(drives.iter().all(|d| d.account_id == accounts[0].id));
+
+        coord.shutdown_log_writer().await;
+    }
+}

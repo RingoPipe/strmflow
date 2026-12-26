@@ -74,3 +74,54 @@ pub(super) fn validate_gd_webhook_path(raw: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_safe_path_no_traversal_handles_empty_control_and_parent_dirs() {
+        assert!(validate_safe_path_no_traversal("p", "", true).is_ok());
+        assert!(validate_safe_path_no_traversal("p", "  ", false).is_err());
+        assert!(validate_safe_path_no_traversal("p", "/data/strm", false).is_ok());
+        assert!(validate_safe_path_no_traversal("p", "/data/foo..bar/strm", false).is_ok());
+        assert!(validate_safe_path_no_traversal("p", "/data/../etc", false).is_err());
+        assert!(validate_safe_path_no_traversal("p", r"C:\data\..\secret", false).is_err());
+        assert!(validate_safe_path_no_traversal("p", "/data/\0bad", false).is_err());
+        assert!(validate_safe_path_no_traversal("p", "/data/\x1b[31m", false).is_err());
+    }
+
+    #[test]
+    fn validate_gd_webhook_path_rejects_malformed_and_reserved_prefixes() {
+        assert!(validate_gd_webhook_path("/gd-hook").is_ok());
+        assert!(validate_gd_webhook_path("/custom/v1/notify").is_ok());
+
+        for bad in [
+            "gd-hook",
+            "/",
+            "/a//b",
+            "/a/",
+            "/./hook",
+            "/a/../b",
+            "/hook with space",
+            "/hook?a=1",
+            "/hook#frag",
+            r"/hook\sub",
+            "/hook%2f",
+            "/hook\x00",
+            "/api",
+            "/API/v1",
+            "/healthz",
+            "/ReadyZ/check",
+            "/metrics",
+            "/oauth/callback",
+            "/webhooks/gd",
+        ] {
+            assert!(
+                validate_gd_webhook_path(bad).is_err(),
+                "expected webhook path to be rejected: {:?}",
+                bad
+            );
+        }
+    }
+}

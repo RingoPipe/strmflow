@@ -226,3 +226,119 @@ pub(in crate::api) async fn update_drive_remark_service(
     let prepared = prepare_drive_settings_update(coord, id, req).await?;
     Ok(finalize_drive_settings_update(coord, prepared).await)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{Database, DriveMetadataUpsert};
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::GoogleAuthType;
+    use chrono::Utc;
+
+    fn empty_update_input() -> DriveUpdateInput {
+        DriveUpdateInput {
+            account_id: None,
+            watch_account_id: None,
+            pool_id: None,
+            pull_concurrency_mode: None,
+            pull_concurrency: None,
+            pull_stream_cap: None,
+            drive_name: None,
+            remark: String::new(),
+            provider_type: None,
+            provider_config_json: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn update_drive_remark_service_validates_entities_and_updates_remark_and_name() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("drive_settings.db")).unwrap();
+        db.upsert_account(&GoogleAccount {
+            id: "acc-1".into(),
+            name: "Main Acc".into(),
+            email: "main@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "c".into(),
+            client_secret: "s".into(),
+            refresh_token: "r".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+        db.upsert_drive_metadata(DriveMetadataUpsert {
+            drive_id: "td-1".into(),
+            account_id: "acc-1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            drive_name: "Movies".into(),
+            remark: "old".into(),
+            is_team_drive: true,
+            provider_type: CloudProviderType::GoogleDrive,
+            provider_config_json: "{}".into(),
+        })
+        .await
+        .unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled();
+
+        assert!(matches!(
+            update_drive_remark_service(&coord, "missing-drive", empty_update_input()).await,
+            Err(ServiceError::NotFound(_))
+        ));
+
+        let mut bad_provider = empty_update_input();
+        bad_provider.provider_type = Some(CloudProviderType::OpenList);
+        assert!(matches!(
+            update_drive_remark_service(&coord, "td-1", bad_provider).await,
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        let mut bad_acc = empty_update_input();
+        bad_acc.account_id = Some("no-such-acc".into());
+        assert!(matches!(
+            update_drive_remark_service(&coord, "td-1", bad_acc).await,
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        let mut bad_watch = empty_update_input();
+        bad_watch.watch_account_id = Some("no-such-watch".into());
+        assert!(matches!(
+            update_drive_remark_service(&coord, "td-1", bad_watch).await,
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        let mut bad_pool = empty_update_input();
+        bad_pool.pool_id = Some("no-such-pool".into());
+        assert!(matches!(
+            update_drive_remark_service(&coord, "td-1", bad_pool).await,
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        let mut ok_req = empty_update_input();
+        ok_req.drive_name = Some("Movies 4K".into());
+        ok_req.remark = "updated remark".into();
+        let outcome = update_drive_remark_service(&coord, "td-1", ok_req)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(outcome.drive.drive_name, "Movies 4K");
+        assert_eq!(outcome.drive.remark, "updated remark");
+        assert!(outcome.notice.is_none());
+
+        coord.shutdown_log_writer().await;
+    }
+}
