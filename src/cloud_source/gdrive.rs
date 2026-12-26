@@ -3,6 +3,7 @@ use crate::gdrive::{GoogleDriveHub, PooledPullPlan, ShardedPullCallbacks, Sharde
 use crate::job_control::JobControl;
 use crate::models::{CloudProviderType, DriveRecord, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
+use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,6 +14,18 @@ pub struct GoogleDrivePullParams {
     pub strategy: PoolScheduleStrategy,
     pub plan: PooledPullPlan,
     pub cooldown_base_secs: u64,
+}
+
+impl fmt::Debug for GoogleDrivePullParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoogleDrivePullParams")
+            .field("primary_account_id", &self.primary_account.id)
+            .field("pool_accounts_len", &self.pool_accounts.len())
+            .field("pool_key", &self.pool_key)
+            .field("strategy", &self.strategy)
+            .field("cooldown_base_secs", &self.cooldown_base_secs)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone)]
@@ -36,11 +49,15 @@ impl CloudSourceProvider for GoogleDriveProvider {
         drive: &'a DriveRecord,
     ) -> BoxFuture<'a, Result<SourceTestResult>> {
         Box::pin(async move {
+            let drive_id = drive.drive_id.trim();
+            if drive_id.is_empty() {
+                bail!("Google Drive 缺少有效的 drive_id");
+            }
             Ok(SourceTestResult {
                 ok: true,
                 provider_type: CloudProviderType::GoogleDrive,
                 version: "v3".to_string(),
-                root_path: drive.drive_id.clone(),
+                root_path: drive_id.to_string(),
                 sample_entries: 0,
                 message: format!("Google Drive [{}] 配置有效", drive.drive_name),
             })
@@ -210,5 +227,51 @@ mod tests {
             "unexpected error: {}",
             err
         );
+    }
+
+    #[tokio::test]
+    async fn test_gdrive_provider_test_connection_rejects_empty_drive_id() {
+        let provider = build_test_provider();
+        let mut drive = sample_gdrive_record();
+        drive.drive_id = "   ".to_string();
+        let err = provider
+            .test_connection(&drive)
+            .await
+            .expect_err("empty drive_id must fail");
+        assert!(err.to_string().contains("drive_id"));
+    }
+
+    #[test]
+    fn test_gdrive_pull_params_debug_redacts_account_secrets() {
+        let mut acct: GoogleAccount = serde_json::from_value(serde_json::json!({
+            "id": "acc-42",
+            "name": "Primary",
+            "email": "sa@example.iam.gserviceaccount.com",
+            "client_secret": "super-secret-client-secret",
+            "refresh_token": "super-secret-refresh-token",
+            "sa_private_key": "-----BEGIN PRIVATE KEY-----SECRET-----END PRIVATE KEY-----"
+        }))
+        .expect("deserialize GoogleAccount");
+        acct.sa_project_id = "proj-1".to_string();
+
+        let params = GoogleDrivePullParams {
+            primary_account: acct.clone(),
+            pool_accounts: vec![acct],
+            pool_key: "pool-1".to_string(),
+            strategy: PoolScheduleStrategy::RoundRobin,
+            plan: PooledPullPlan {
+                fixed_workers: 4,
+                max_streams: 8,
+                calibrate: false,
+            },
+            cooldown_base_secs: 30,
+        };
+
+        let dbg = format!("{:?}", params);
+        assert!(dbg.contains("acc-42"));
+        assert!(dbg.contains("pool_accounts_len: 1"));
+        assert!(!dbg.contains("super-secret-client-secret"));
+        assert!(!dbg.contains("super-secret-refresh-token"));
+        assert!(!dbg.contains("BEGIN PRIVATE KEY"));
     }
 }
