@@ -6,6 +6,10 @@ use crate::models::SyncTask;
 use std::collections::HashMap;
 use std::path::Path;
 
+fn has_parent_traversal(rel: &str) -> bool {
+    rel.split(['/', '\\']).any(|seg| seg == "..")
+}
+
 pub(in crate::api::integrations::emby_path) fn match_manual_emby_mount_path(
     norm_input: &str,
     tasks: &[SyncTask],
@@ -36,6 +40,9 @@ pub(in crate::api::integrations::emby_path) fn match_manual_emby_mount_path(
                 continue;
             }
             if let Some(rel) = strip_normalized_prefix(norm_input, &norm_mount) {
+                if has_parent_traversal(rel) {
+                    continue;
+                }
                 let score = norm_mount.len();
                 let current = best_mount
                     .as_ref()
@@ -73,6 +80,9 @@ pub(in crate::api::integrations::emby_path) fn match_manual_emby_cloud_path(
             );
             for prefix in collect_cloud_prefixes_for_mapping(drive_name, &mapping, false) {
                 if let Some(rel) = strip_normalized_prefix(norm_input, &prefix) {
+                    if has_parent_traversal(rel) {
+                        continue;
+                    }
                     let score = prefix.len();
                     let current = best_cloud
                         .as_ref()

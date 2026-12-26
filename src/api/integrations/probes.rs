@@ -7,6 +7,8 @@ use serde_json::json;
 use std::sync::Arc;
 
 const MAX_PROBE_HOST_BYTES: usize = 2048;
+const MAX_MOUNT_PATH_BYTES: usize = 4096;
+const MAX_MOUNT_NAME_BYTES: usize = 256;
 const GENERIC_INTERNAL_ERR_MSG: &str = "内部服务错误，请查看服务端日志";
 
 fn sanitized_internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
@@ -15,8 +17,32 @@ fn sanitized_internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_
 }
 
 fn validate_probe_host(host: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    if host.len() > MAX_PROBE_HOST_BYTES || host.chars().any(char::is_control) {
+    if host.chars().any(char::is_control) {
         return Err(bad_request_err("目标地址长度超限或包含非法字符"));
+    }
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Err(bad_request_err("目标地址不能为空"));
+    }
+    if trimmed.len() > MAX_PROBE_HOST_BYTES {
+        return Err(bad_request_err("目标地址长度超限或包含非法字符"));
+    }
+    Ok(())
+}
+
+fn validate_mount_rule(
+    rule: &CloudStatusRule,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if rule.name.len() > MAX_MOUNT_NAME_BYTES || rule.name.chars().any(char::is_control) {
+        return Err(bad_request_err("挂载规则名称长度超限或包含非法字符"));
+    }
+    if rule.sign_file.len() > MAX_MOUNT_PATH_BYTES || rule.sign_file.chars().any(char::is_control) {
+        return Err(bad_request_err("探测文件路径长度超限或包含非法字符"));
+    }
+    if rule.sign_file_url.len() > MAX_PROBE_HOST_BYTES
+        || rule.sign_file_url.chars().any(char::is_control)
+    {
+        return Err(bad_request_err("探测地址长度超限或包含非法字符"));
     }
     Ok(())
 }
@@ -176,6 +202,7 @@ pub(super) async fn test_mount_rule(
     State(st): State<ApiState>,
     Json(rule): Json<CloudStatusRule>,
 ) -> ApiResult<serde_json::Value> {
+    validate_mount_rule(&rule)?;
     let policy = filemanager::MountSignFilePolicy::from_coordinator(&st.coord);
     let msg = st
         .coord
@@ -195,6 +222,10 @@ mod probe_validation_tests {
     fn probe_host_and_internal_error_sanitization() {
         assert!(validate_probe_host("http://127.0.0.1:5572").is_ok());
         assert_eq!(
+            validate_probe_host("   ").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
             validate_probe_host("http://127.0.0.1\r\n").unwrap_err().0,
             StatusCode::BAD_REQUEST
         );
@@ -202,6 +233,17 @@ mod probe_validation_tests {
             validate_probe_host(&"h".repeat(MAX_PROBE_HOST_BYTES + 1))
                 .unwrap_err()
                 .0,
+            StatusCode::BAD_REQUEST
+        );
+        let bad_rule = CloudStatusRule {
+            id: "r1".into(),
+            name: "bad\nname".into(),
+            enabled: true,
+            sign_file: "/mnt/sign".into(),
+            sign_file_url: String::new(),
+        };
+        assert_eq!(
+            validate_mount_rule(&bad_rule).unwrap_err().0,
             StatusCode::BAD_REQUEST
         );
         let (code, body) = sanitized_internal_err("internal db path /tmp/secret.db");

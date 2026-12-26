@@ -4,7 +4,7 @@ use super::emby_meta::{
 };
 use super::emby_path::{is_http_url, resolve_manual_emby_refresh_path};
 use crate::api::config::target_origin_matches;
-use crate::api::{bad_request_err, default_true_fn, err_resp, ApiResult, ApiState};
+use crate::api::{bad_request_err, default_true_fn, err_resp, fm_err, ApiResult, ApiState};
 use crate::engine::SyncCoordinator;
 use crate::filemanager::{
     check_blocking_fs_cancelled, collect_allowed_local_roots, run_blocking_fs_cancellable,
@@ -26,7 +26,11 @@ use std::path::{Path, PathBuf};
 
 const MAX_EMBY_HOST_BYTES: usize = 2048;
 const MAX_EMBY_SERVER_ID_BYTES: usize = 128;
+const MAX_EMBY_SERVER_NAME_BYTES: usize = 256;
 const MAX_EMBY_TARGET_PATH_BYTES: usize = 4096;
+const MAX_EMBY_AUDIT_SAMPLE_LIMIT: usize = 200;
+const MIN_EMBY_AUDIT_TIMEOUT_MS: u64 = 100;
+const MAX_EMBY_AUDIT_TIMEOUT_MS: u64 = 5_000;
 const GENERIC_INTERNAL_ERR_MSG: &str = "内部服务错误，请查看服务端日志";
 
 fn sanitized_internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
@@ -39,7 +43,7 @@ fn validate_emby_target_path(raw: &str) -> Result<&str, (StatusCode, Json<serde_
     if trimmed.is_empty() {
         return Err(bad_request_err("请填写刷新路径"));
     }
-    if trimmed.len() > MAX_EMBY_TARGET_PATH_BYTES || trimmed.contains('\0') {
+    if trimmed.len() > MAX_EMBY_TARGET_PATH_BYTES || trimmed.chars().any(char::is_control) {
         return Err(bad_request_err("刷新路径长度超限或包含非法字符"));
     }
     Ok(trimmed)
@@ -54,6 +58,30 @@ fn validate_emby_server_id(raw: &str) -> Result<&str, (StatusCode, Json<serde_js
         return Err(bad_request_err("媒体服务器 ID 无效"));
     }
     Ok(trimmed)
+}
+
+fn validate_optional_emby_id(
+    raw: Option<&str>,
+    field_name: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        if val.len() > MAX_EMBY_SERVER_ID_BYTES || val.chars().any(char::is_control) {
+            return Err(bad_request_err(format!("{} 无效", field_name)));
+        }
+    }
+    Ok(())
+}
+
+fn format_emby_rewrite_note(source_kind: &str, raw_input: &str, effective_path: &str) -> String {
+    let safe_source = if is_http_url(raw_input) {
+        sanitize_url_for_error(raw_input)
+    } else {
+        raw_input.to_string()
+    };
+    format!(
+        "路径自动换算（{}）: {} -> {}",
+        source_kind, safe_source, effective_path
+    )
 }
 
 fn sanitize_url_for_error(raw_url: &str) -> String {
@@ -97,8 +125,17 @@ pub(super) async fn test_emby_connection(
     Json(mut srv): Json<EmbyServerConfig>,
 ) -> ApiResult<EmbyTestResult> {
     let host_trimmed = srv.host.trim();
-    if host_trimmed.len() > MAX_EMBY_HOST_BYTES || host_trimmed.chars().any(char::is_control) {
+    if host_trimmed.is_empty()
+        || host_trimmed.len() > MAX_EMBY_HOST_BYTES
+        || srv.host.chars().any(char::is_control)
+    {
         return Err(bad_request_err("媒体服务器地址长度超限或包含非法字符"));
+    }
+    if srv.name.len() > MAX_EMBY_SERVER_NAME_BYTES || srv.name.chars().any(char::is_control) {
+        return Err(bad_request_err("媒体服务器名称长度超限或包含非法字符"));
+    }
+    if srv.api_key.chars().any(char::is_control) {
+        return Err(bad_request_err("媒体服务器 API Key 包含非法字符"));
     }
     if srv.api_key.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
@@ -133,9 +170,15 @@ pub(super) async fn test_emby_connection(
 pub(super) async fn emby_library_audit(
     State(st): State<ApiState>,
     AxumPath(server_id): AxumPath<String>,
-    Json(req): Json<EmbyAuditRequest>,
+    Json(mut req): Json<EmbyAuditRequest>,
 ) -> ApiResult<EmbyAuditReport> {
     let clean_server_id = validate_emby_server_id(&server_id)?;
+    validate_optional_emby_id(req.task_id.as_deref(), "task_id")?;
+    validate_optional_emby_id(req.library_id.as_deref(), "library_id")?;
+    req.sample_limit = req.sample_limit.clamp(1, MAX_EMBY_AUDIT_SAMPLE_LIMIT);
+    req.timeout_ms = req
+        .timeout_ms
+        .clamp(MIN_EMBY_AUDIT_TIMEOUT_MS, MAX_EMBY_AUDIT_TIMEOUT_MS);
     let cfg = st.coord.db.load_config().map_err(sanitized_internal_err)?;
     let Some(srv) = cfg.emby_servers.iter().find(|s| s.id == clean_server_id) else {
         return Err(err_resp(
@@ -171,7 +214,7 @@ pub(super) async fn emby_library_audit(
         },
     )
     .await
-    .map_err(bad_request_err)?;
+    .map_err(fm_err)?;
 
     let report = audit_emby_library(
         &st.coord.dispatcher,
@@ -256,6 +299,7 @@ pub(super) async fn emby_force_refresh(
         )));
     }
     let raw_input = validate_emby_target_path(&req.target_path)?;
+    validate_optional_emby_id(req.server_id.as_deref(), "server_id")?;
     let cfg = st.coord.db.load_config().map_err(sanitized_internal_err)?;
     let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
     let drives = st.coord.db.list_drives().await.unwrap_or_default();
@@ -318,10 +362,7 @@ pub(super) async fn emby_force_refresh(
         .map_err(bad_request_err)?;
     let mut msgs = Vec::with_capacity(report.entries.len() + pre_msgs.len() + 1);
     if let Some(source_kind) = resolved.rewritten_from {
-        let note = format!(
-            "路径自动换算（{}）: {} -> {}",
-            source_kind, raw_input, resolved.effective_path
-        );
+        let note = format_emby_rewrite_note(source_kind, raw_input, &resolved.effective_path);
         st.coord.emit_log("INFO", "EmbyForceRefresh", note.clone());
         msgs.push(note);
     }
@@ -394,5 +435,29 @@ mod emby_hardening_tests {
                 .0,
             StatusCode::BAD_REQUEST
         );
+        assert_eq!(
+            validate_emby_target_path("/media/a\r\nb").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_emby_id(Some("bad\nid"), "task_id")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(validate_optional_emby_id(None, "task_id").is_ok());
+    }
+
+    #[test]
+    fn format_emby_rewrite_note_redacts_cloud_url_credentials_and_tokens() {
+        let note = format_emby_rewrite_note(
+            "云端直链",
+            "https://alice:secret@alist.example.com/d/Movies/a.mkv?sign=tok123#frag",
+            "/strm/Movies/a.strm",
+        );
+        assert!(!note.contains("secret"));
+        assert!(!note.contains("tok123"));
+        assert!(note.contains("https://alist.example.com/d/Movies/a.mkv"));
+        assert!(note.contains("/strm/Movies/a.strm"));
     }
 }

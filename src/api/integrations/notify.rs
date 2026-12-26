@@ -20,13 +20,65 @@ pub(super) struct TestNotifyReq {
 
 const MAX_TEMPLATE_META_BYTES: usize = 64;
 const MAX_TEMPLATE_BODY_BYTES: usize = 64 * 1024;
+const MAX_NOTIFY_URL_BYTES: usize = 2048;
+const MAX_NOTIFY_HEADERS: usize = 64;
+const MAX_NOTIFY_HEADER_BYTES: usize = 1024;
+
+fn validate_optional_notify_url(
+    url: &str,
+    field: &str,
+) -> Result<(), (axum::http::StatusCode, Json<serde_json::Value>)> {
+    if url.chars().any(char::is_control) || url.trim().len() > MAX_NOTIFY_URL_BYTES {
+        return Err(bad_request_err(format!("{} 长度超限或包含非法字符", field)));
+    }
+    Ok(())
+}
+
+fn validate_notify_headers(
+    headers: &std::collections::HashMap<String, String>,
+) -> Result<(), (axum::http::StatusCode, Json<serde_json::Value>)> {
+    if headers.len() > MAX_NOTIFY_HEADERS {
+        return Err(bad_request_err("自定义通知请求头数量超出限制"));
+    }
+    for (k, v) in headers {
+        if k.trim().is_empty()
+            || k.len() > MAX_NOTIFY_HEADER_BYTES
+            || k.chars().any(char::is_control)
+            || v.len() > MAX_NOTIFY_HEADER_BYTES
+            || v.chars().any(char::is_control)
+        {
+            return Err(bad_request_err("自定义通知请求头长度超限或包含非法字符"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_template_meta(
+    value: &str,
+    field: &str,
+) -> Result<(), (axum::http::StatusCode, Json<serde_json::Value>)> {
+    if value.len() > MAX_TEMPLATE_META_BYTES || value.chars().any(char::is_control) {
+        return Err(bad_request_err(format!("{} 长度超限或包含非法字符", field)));
+    }
+    Ok(())
+}
 
 pub(super) async fn test_message_notify(
     State(st): State<ApiState>,
     Json(mut req): Json<TestNotifyReq>,
 ) -> ApiResult<serde_json::Value> {
-    if !matches!(req.channel.as_str(), "telegram" | "wechat" | "custom") {
-        return Err(bad_request_err("不支持的通知渠道类型"));
+    match req.channel.as_str() {
+        "telegram" => {
+            validate_optional_notify_url(&req.config.telegram.api_base_url, "Telegram API 地址")?;
+        }
+        "wechat" => {
+            validate_optional_notify_url(&req.config.wechat.proxy_url, "企业微信代理地址")?;
+        }
+        "custom" => {
+            validate_optional_notify_url(&req.config.custom_notify.url, "自定义通知地址")?;
+            validate_notify_headers(&req.config.custom_notify.headers)?;
+        }
+        _ => return Err(bad_request_err("不支持的通知渠道类型")),
     }
     if let Ok(existing) = st.coord.db.load_config() {
         if telegram_origin_matches(
@@ -101,9 +153,8 @@ pub(super) struct ValidateTelegramTemplateReq {
 pub(super) async fn validate_telegram_template(
     Json(req): Json<ValidateTelegramTemplateReq>,
 ) -> ApiResult<TelegramTemplateValidationResult> {
-    if req.event.len() > MAX_TEMPLATE_META_BYTES || req.preset.len() > MAX_TEMPLATE_META_BYTES {
-        return Err(bad_request_err("模板事件或预设参数长度超限"));
-    }
+    validate_template_meta(&req.event, "模板事件")?;
+    validate_template_meta(&req.preset, "模板预设")?;
     if req.standard_template.len() > MAX_TEMPLATE_BODY_BYTES
         || req.rich_html.len() > MAX_TEMPLATE_BODY_BYTES
     {
@@ -128,9 +179,8 @@ pub(super) struct TranspileTelegramTemplateReq {
 pub(super) async fn transpile_telegram_template(
     Json(req): Json<TranspileTelegramTemplateReq>,
 ) -> ApiResult<serde_json::Value> {
-    if req.event.len() > MAX_TEMPLATE_META_BYTES
-        || req.standard_template.len() > MAX_TEMPLATE_BODY_BYTES
-    {
+    validate_template_meta(&req.event, "模板事件")?;
+    if req.standard_template.len() > MAX_TEMPLATE_BODY_BYTES {
         return Err(bad_request_err("模板参数或内容体积超出限制"));
     }
     let rich_html = transpile_standard_to_rich_html(&req.event, &req.standard_template);
@@ -151,9 +201,12 @@ pub(super) async fn test_telegram_template(
     State(st): State<ApiState>,
     Json(mut req): Json<TestTelegramTemplateReq>,
 ) -> ApiResult<serde_json::Value> {
-    if req.event.len() > MAX_TEMPLATE_META_BYTES || req.scenario.len() > MAX_TEMPLATE_META_BYTES {
-        return Err(bad_request_err("模板测试参数长度超限"));
+    validate_template_meta(&req.event, "模板事件")?;
+    validate_template_meta(&req.scenario, "模板场景")?;
+    if let Some(ref mode) = req.mode {
+        validate_template_meta(mode, "模板模式")?;
     }
+    validate_optional_notify_url(&req.telegram.api_base_url, "Telegram API 地址")?;
     if let Ok(existing) = st.coord.db.load_config() {
         if telegram_origin_matches(&req.telegram.api_base_url, &existing.telegram.api_base_url)
             && req.telegram.bot_token.trim().is_empty()
@@ -193,6 +246,26 @@ mod notify_validation_tests {
     use super::*;
     use crate::api::test_support::build_test_api_state;
     use axum::http::StatusCode;
+
+    #[test]
+    fn notify_url_headers_and_meta_validators_reject_control_chars_and_oversized_values() {
+        assert_eq!(
+            validate_optional_notify_url("https://api.telegram.org\r\n", "URL")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("X-Bad\r\nHeader".into(), "val".into());
+        assert_eq!(
+            validate_notify_headers(&headers).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_template_meta("bad\nevent", "事件").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 
     #[tokio::test]
     async fn notify_and_template_handlers_reject_invalid_channel_and_oversized_templates() {
