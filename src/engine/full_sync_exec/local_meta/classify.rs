@@ -27,7 +27,7 @@ pub(super) async fn classify_local_only_metadata(
                 .collect::<Vec<_>>()
         })
         .await
-        .map_err(|e| anyhow!("检查本地多余元数据状态任务异常: {}", e))?
+        .map_err(|e| anyhow!("检查本地多余元数据状态任务异常: {e}"))?
     };
 
     let mut local_metas_to_delete: Vec<(PathBuf, String)> = Vec::new();
@@ -57,8 +57,7 @@ pub(super) async fn classify_local_only_metadata(
                 }
                 let parent_rel = Path::new(&item.rel_path)
                     .parent()
-                    .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_default();
+                    .map_or_default(|p| p.to_string_lossy().replace('\\', "/"));
                 let full_parent_cp = if parent_rel.is_empty() {
                     item.cloud_path.clone()
                 } else {

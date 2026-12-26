@@ -18,8 +18,7 @@ pub(super) async fn reconcile_full_sync_mappings(
     let drive_name_str = snapshot
         .maybe_drive
         .as_ref()
-        .map(|d| d.drive_name.as_str())
-        .unwrap_or("");
+        .map_or("", |d| d.drive_name.as_str());
 
     for (m_idx, m) in mappings.iter().enumerate() {
         if ctx.task_ctrl.is_cancelled() {
@@ -34,7 +33,7 @@ pub(super) async fn reconcile_full_sync_mappings(
                 crate::path_utils::create_dir_all_inheriting_perms(&root_to_create)
             })
             .await
-            .map_err(|e| anyhow!("创建输出目录任务异常: {}", e))??;
+            .map_err(|e| anyhow!("创建输出目录任务异常: {e}"))??;
         }
         if !state.scanned_roots.iter().any(|(r, _)| r == &m_strm_root) {
             state
@@ -70,7 +69,7 @@ pub(super) async fn reconcile_full_sync_mappings(
             let preloaded = snapshot
                 .preloaded_subtrees
                 .get_mut(m_idx)
-                .and_then(|slot| slot.take())
+                .and_then(Option::take)
                 .ok_or_else(|| anyhow!("目录树快照缺失"))?;
             let target = TreeMappingTarget {
                 drive,

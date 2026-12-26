@@ -71,3 +71,141 @@ pub(super) fn rebuild_expected_sets_blocking(
         cancelled,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::CloudNode;
+    use std::collections::HashSet;
+
+    fn node(id: &str, name: &str, is_dir: bool, size: i64) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "d1".to_string(),
+            parent_id: "root".to_string(),
+            name: name.to_string(),
+            mime_type: String::new(),
+            is_dir,
+            size,
+            md5_checksum: String::new(),
+            modified_time: 0,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    fn rules() -> FullSyncRules {
+        FullSyncRules {
+            strm_exts: [".mkv".to_string()].into_iter().collect(),
+            meta_exts: [".nfo".to_string()].into_iter().collect(),
+            upload_exts: HashSet::new(),
+            exclude_kws: vec!["trailer".to_string()],
+            min_bytes: 10 * 1024 * 1024,
+            max_meta_bytes: None,
+        }
+    }
+
+    #[test]
+    fn rebuild_expected_sets_applies_filters_and_populates_folder_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mapping = TaskFolderMapping {
+            cloud_path: "/Drive/Movies".to_string(),
+            cloud_folder_id: "root-id".to_string(),
+            strm_sub_dir: "Movies".to_string(),
+            local_mount_path: String::new(),
+        };
+        let subtree = PreloadedSubtree {
+            root_folder_id: "root-id".to_string(),
+            items: vec![
+                (node("dir1", "Film", true, 0), "Film".to_string()),
+                (
+                    node("v1", "film.mkv", false, 20 * 1024 * 1024),
+                    "Film/film.mkv".to_string(),
+                ),
+                (
+                    node("v2", "zero.mkv", false, 0),
+                    "Film/zero.mkv".to_string(),
+                ),
+                (
+                    node("v3", "small.mkv", false, 512),
+                    "Film/small.mkv".to_string(),
+                ),
+                (
+                    node("v4", "trailer.mkv", false, 20 * 1024 * 1024),
+                    "Film/trailer.mkv".to_string(),
+                ),
+                (
+                    node("v5", "00001.m2ts", false, 20 * 1024 * 1024),
+                    "BDMV/STREAM/00001.m2ts".to_string(),
+                ),
+                (
+                    node("m1", "film.nfo", false, 100),
+                    "Film/film.nfo".to_string(),
+                ),
+            ],
+        };
+        let ctrl = JobControl::new();
+        let rebuilt = rebuild_expected_sets_blocking(
+            tmp.path(),
+            &[mapping],
+            &[subtree],
+            &rules(),
+            true,
+            &ctrl,
+        )
+        .unwrap();
+
+        assert!(!rebuilt.cancelled);
+        assert!(rebuilt
+            .expected_strm_paths
+            .contains(tmp.path().join("Movies/Film/film.strm")));
+        assert!(rebuilt
+            .expected_strm_paths
+            .contains(tmp.path().join("Movies/Film/zero.strm")));
+        assert!(!rebuilt
+            .expected_strm_paths
+            .contains(tmp.path().join("Movies/Film/small.strm")));
+        assert!(!rebuilt
+            .expected_strm_paths
+            .contains(tmp.path().join("Movies/Film/trailer.strm")));
+        assert!(rebuilt
+            .expected_meta_paths
+            .contains(tmp.path().join("Movies/Film/film.nfo")));
+        assert_eq!(
+            rebuilt.folder_id_entries.get("/Drive/Movies/Film"),
+            Some(&Some("dir1".to_string()))
+        );
+    }
+
+    #[test]
+    fn rebuild_expected_sets_stops_when_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mapping = TaskFolderMapping {
+            cloud_path: "/Drive/Movies".to_string(),
+            cloud_folder_id: "root-id".to_string(),
+            strm_sub_dir: String::new(),
+            local_mount_path: String::new(),
+        };
+        let subtree = PreloadedSubtree {
+            root_folder_id: "root-id".to_string(),
+            items: vec![(
+                node("v1", "film.mkv", false, 20 * 1024 * 1024),
+                "film.mkv".to_string(),
+            )],
+        };
+        let ctrl = JobControl::new();
+        ctrl.cancel();
+        let rebuilt = rebuild_expected_sets_blocking(
+            tmp.path(),
+            &[mapping],
+            &[subtree],
+            &rules(),
+            true,
+            &ctrl,
+        )
+        .unwrap();
+        assert!(rebuilt.cancelled);
+        assert!(rebuilt.expected_strm_paths.is_empty());
+    }
+}

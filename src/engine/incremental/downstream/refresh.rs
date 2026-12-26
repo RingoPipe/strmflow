@@ -80,8 +80,7 @@ pub(in crate::engine::incremental) async fn maybe_run_sync_rclone_barrier(
         .db
         .get_drive(ctx.drive_id)
         .await?
-        .map(|d| d.start_page_token)
-        .unwrap_or_default();
+        .map_or_default(|d| d.start_page_token);
     if cur_token != base_token {
         return Ok(None);
     }
@@ -96,7 +95,7 @@ pub(in crate::engine::incremental) async fn dispatch_rclone_and_alist_refresh(
     sync_barrier: bool,
     ctrl: Option<&JobControl>,
 ) -> Result<()> {
-    if ctrl.is_some_and(|c| c.is_cancelled()) {
+    if ctrl.is_some_and(JobControl::is_cancelled) {
         bail!("任务已取消");
     }
     let rclone_fut = async {
@@ -147,4 +146,91 @@ pub(in crate::engine::incremental) async fn dispatch_rclone_and_alist_refresh(
         rclone_res?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_refresh_hints;
+    use crate::engine::overlay::ResolvedCloudChange;
+    use crate::models::CloudNode;
+
+    fn node(id: &str, md5: &str, size: i64, is_dir: bool) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "d1".to_string(),
+            parent_id: "p1".to_string(),
+            name: "item".to_string(),
+            mime_type: String::new(),
+            is_dir,
+            size,
+            md5_checksum: md5.to_string(),
+            modified_time: 0,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn collect_refresh_hints_skips_pure_attribute_touches_and_tracks_moves_creates_deletes() {
+        let changes = vec![
+            // Pure attribute touch (same path, same md5 & size) -> skipped.
+            ResolvedCloudChange {
+                file_id: "f_touch".to_string(),
+                is_dir: false,
+                old_path: Some("/Drive/a.mkv".to_string()),
+                new_path: Some("/Drive/a.mkv".to_string()),
+                old_parent_id: "p1".to_string(),
+                old_name: "a.mkv".to_string(),
+                old_md5: "abc".to_string(),
+                old_size: 100,
+                new_node: Some(node("f_touch", "abc", 100, false)),
+                deleted_subtree_files: 0,
+            },
+            // Rename/move -> emits both deleted old_path and alive new_path.
+            ResolvedCloudChange {
+                file_id: "f_move".to_string(),
+                is_dir: false,
+                old_path: Some("/Drive/old.mkv".to_string()),
+                new_path: Some("/Drive/new.mkv".to_string()),
+                old_parent_id: "p1".to_string(),
+                old_name: "old.mkv".to_string(),
+                old_md5: "abc".to_string(),
+                old_size: 100,
+                new_node: Some(node("f_move", "abc", 100, false)),
+                deleted_subtree_files: 0,
+            },
+            // Pure delete -> emits deleted hint only.
+            ResolvedCloudChange {
+                file_id: "d_del".to_string(),
+                is_dir: true,
+                old_path: Some("/Drive/DeletedDir".to_string()),
+                new_path: None,
+                old_parent_id: "p1".to_string(),
+                old_name: "DeletedDir".to_string(),
+                old_md5: String::new(),
+                old_size: 0,
+                new_node: None,
+                deleted_subtree_files: 3,
+            },
+        ];
+
+        let (rclone_hints, alist_paths) = collect_refresh_hints(&changes);
+        assert_eq!(rclone_hints.len(), 3);
+        assert_eq!(rclone_hints[0].path, "/Drive/old.mkv");
+        assert!(rclone_hints[0].is_deleted);
+        assert_eq!(rclone_hints[1].path, "/Drive/new.mkv");
+        assert!(!rclone_hints[1].is_deleted);
+        assert_eq!(rclone_hints[2].path, "/Drive/DeletedDir");
+        assert!(rclone_hints[2].is_dir);
+        assert!(rclone_hints[2].is_deleted);
+        assert_eq!(
+            alist_paths,
+            vec![
+                ("/Drive/old.mkv".to_string(), false),
+                ("/Drive/new.mkv".to_string(), false),
+                ("/Drive/DeletedDir".to_string(), true),
+            ]
+        );
+    }
 }

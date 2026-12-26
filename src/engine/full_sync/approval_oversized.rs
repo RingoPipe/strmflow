@@ -89,10 +89,10 @@ fn build_oversized_meta_downloads(
             failed_items.push(item);
             continue;
         }
-        let file_name = Path::new(&item.rel_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| item.rel_path.clone());
+        let file_name = Path::new(&item.rel_path).file_name().map_or_else(
+            || item.rel_path.clone(),
+            |n| n.to_string_lossy().to_string(),
+        );
         pending_dls.push(PendingMetaDl {
             node: CloudNode {
                 id: item.file_id.clone(),
@@ -173,8 +173,7 @@ async fn finalize_oversized_meta_approval(
         let total_bytes: i64 = failed_items.iter().map(|i| i.file_size.max(0)).sum();
         let limit_mb = failed_items
             .first()
-            .map(|i| i.limit_mb)
-            .unwrap_or(task.max_meta_size_mb);
+            .map_or(task.max_meta_size_mb, |i| i.limit_mb);
         let pruned_batch = PendingApprovalBatch {
             id: batch.id.clone(),
             kind: batch.kind,
@@ -293,7 +292,7 @@ pub(super) async fn execute_oversized_meta_approval_batch_with_job(
         stats.meta_downloaded = dl_outcome.downloaded;
         stats.errors.extend(dl_outcome.errors);
         for (idx, item) in dl_items.into_iter().enumerate() {
-            let succeeded = dl_outcome.events.get(idx).is_some_and(|ev| ev.is_some());
+            let succeeded = dl_outcome.events.get(idx).is_some_and(Option::is_some);
             if succeeded {
                 if stats.sample_actions.len() < MAX_SAMPLE_ACTIONS {
                     stats
@@ -307,4 +306,89 @@ pub(super) async fn execute_oversized_meta_approval_batch_with_job(
     }
 
     finalize_oversized_meta_approval(coord, &task, batch, to_ignore, failed_items, stats, t0).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_item(
+        key: &str,
+        drive_id: &str,
+        rel_path: &str,
+        dst_path: &Path,
+    ) -> PendingOversizedMetaItem {
+        PendingOversizedMetaItem {
+            item_key: key.to_string(),
+            file_id: format!("fid-{key}"),
+            drive_id: drive_id.to_string(),
+            rel_path: rel_path.to_string(),
+            full_cloud_path: format!("/Drive/{rel_path}"),
+            dst_path: dst_path.to_string_lossy().to_string(),
+            file_size: 25 * 1024 * 1024,
+            limit_mb: 10,
+            use_local_mount: false,
+            local_mount_root: String::new(),
+        }
+    }
+
+    #[test]
+    fn validate_oversized_meta_selected_keys_rejects_only_empty_slice() {
+        assert!(validate_oversized_meta_selected_keys(None).is_ok());
+        assert!(validate_oversized_meta_selected_keys(Some(&[])).is_err());
+        assert!(validate_oversized_meta_selected_keys(Some(&["k1".to_string()])).is_ok());
+    }
+
+    #[test]
+    fn partition_oversized_meta_items_splits_selected_and_ignored() {
+        let items = vec![
+            make_item("k1", "d1", "a.nfo", Path::new("/strm/a.nfo")),
+            make_item("k2", "d1", "b.nfo", Path::new("/strm/b.nfo")),
+        ];
+        let (dl_all, ignore_all) = partition_oversized_meta_items(items.clone(), None);
+        assert_eq!(dl_all.len(), 2);
+        assert!(ignore_all.is_empty());
+
+        let (dl_sel, ignore_sel) =
+            partition_oversized_meta_items(items, Some(vec!["k2".to_string()]));
+        assert_eq!(dl_sel.len(), 1);
+        assert_eq!(dl_sel[0].item_key, "k2");
+        assert_eq!(ignore_sel, vec![("k1".to_string(), 25 * 1024 * 1024)]);
+    }
+
+    #[test]
+    fn build_oversized_meta_downloads_enforces_root_confinement_and_drive_fallback() {
+        let task = SyncTask {
+            drive_id: "task-drive".to_string(),
+            ..Default::default()
+        };
+        let base_root = PathBuf::from("/media/strm");
+        let roots = vec![base_root.clone()];
+
+        let inside = make_item(
+            "ok",
+            "",
+            "Show/poster.jpg",
+            &base_root.join("Show/poster.jpg"),
+        );
+        let outside = make_item("bad", "d2", "escape.jpg", Path::new("/other/escape.jpg"));
+
+        let mut stats = SyncExecutionStats::default();
+        let (pending_dls, dl_items, failed_items) = build_oversized_meta_downloads(
+            &task,
+            &roots,
+            &base_root,
+            vec![inside, outside],
+            &mut stats,
+        );
+
+        assert_eq!(pending_dls.len(), 1);
+        assert_eq!(pending_dls[0].node.drive_id, "task-drive");
+        assert_eq!(pending_dls[0].node.name, "poster.jpg");
+        assert_eq!(dl_items.len(), 1);
+        assert_eq!(failed_items.len(), 1);
+        assert_eq!(failed_items[0].item_key, "bad");
+        assert_eq!(stats.errors.len(), 1);
+        assert!(stats.errors[0].contains("目标路径超出任务输出目录"));
+    }
 }

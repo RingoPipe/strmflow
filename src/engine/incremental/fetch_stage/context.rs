@@ -15,7 +15,7 @@ pub(in crate::engine::incremental) async fn load_initial_incremental_context(
         .run_blocking(move |db| {
             let initial_drive = db
                 .get_drive(&drive_id_owned)?
-                .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id_owned))?;
+                .ok_or_else(|| anyhow!("网盘 '{drive_id_owned}' 不存在"))?;
             let tasks: Vec<SyncTask> = db
                 .list_tasks()?
                 .into_iter()
@@ -102,7 +102,7 @@ pub(in crate::engine::incremental) fn setup_incremental_job(
         None
     };
     let inc_job_id: Option<String> = existing_job_id
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .or_else(|| inc_job.as_ref().map(|g| g.id().to_string()));
     let effective_ctrl: Option<Arc<JobControl>> = if let Some(ref g) = inc_job {
         Some(g.control())
@@ -134,7 +134,7 @@ pub(super) async fn load_drive_and_watch_accounts(
         .run_blocking(move |db| {
             let drive = db
                 .get_drive(&drive_id_owned)?
-                .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id_owned))?;
+                .ok_or_else(|| anyhow!("网盘 '{drive_id_owned}' 不存在"))?;
             let acc = db
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("Google 账号 '{}' 不存在", drive.account_id))?;

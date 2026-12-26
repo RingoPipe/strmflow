@@ -10,8 +10,8 @@ fn partition_deleted_changes(
     mut staged_deleted: Vec<StagedChange>,
 ) -> (Vec<StagedChange>, Vec<String>) {
     staged_deleted.sort_by(|a, b| {
-        let la = a.old_path.as_deref().map(|s| s.len()).unwrap_or(usize::MAX);
-        let lb = b.old_path.as_deref().map(|s| s.len()).unwrap_or(usize::MAX);
+        let la = a.old_path.as_deref().map_or(usize::MAX, str::len);
+        let lb = b.old_path.as_deref().map_or(usize::MAX, str::len);
         la.cmp(&lb)
     });
 
@@ -59,8 +59,7 @@ pub(in crate::engine::incremental) async fn resolve_staged_changes_pass3(
         .run_blocking(move |bdb| {
             let cur_token = bdb
                 .get_drive(&drive_id_owned)?
-                .map(|d| d.start_page_token)
-                .unwrap_or_default();
+                .map_or_default(|d| d.start_page_token);
             if cur_token != base_token_owned {
                 return Ok((overlay_moved, false, Vec::new(), HashMap::new()));
             }
@@ -124,4 +123,47 @@ pub(in crate::engine::incremental) async fn resolve_staged_changes_pass3(
         resolved_changes,
         orphan_alive_count,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::partition_deleted_changes;
+    use crate::engine::incremental::StagedChange;
+    use crate::engine::overlay::StagedTreeOverlay;
+    use crate::gdrive::DriveChangeEntry;
+
+    fn deleted_change(id: &str, is_dir: bool, old_path: Option<&str>) -> StagedChange {
+        StagedChange {
+            entry: DriveChangeEntry {
+                file_id: id.to_string(),
+                removed_or_trashed: true,
+                node: None,
+            },
+            is_dir,
+            old_path: old_path.map(String::from),
+            old_parent_id: String::new(),
+            old_name: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+        }
+    }
+
+    #[test]
+    fn partition_deleted_changes_prunes_descendants_and_drops_ephemeral_items() {
+        let mut overlay = StagedTreeOverlay::default();
+        let staged = vec![
+            deleted_change("ephemeral", false, None),
+            deleted_change("child_file", false, Some("/Drive/Show/S01/ep1.mkv")),
+            deleted_change("child_dir", true, Some("/Drive/Show/S01")),
+            deleted_change("parent_dir", true, Some("/Drive/Show")),
+            deleted_change("sibling_file", false, Some("/Drive/Show2/movie.mkv")),
+        ];
+
+        let (kept, dir_ids) = partition_deleted_changes(&mut overlay, staged);
+        let kept_ids: Vec<&str> = kept.iter().map(|c| c.entry.file_id.as_str()).collect();
+        assert_eq!(kept_ids, vec!["parent_dir", "sibling_file"]);
+        assert_eq!(dir_ids, vec!["parent_dir".to_string()]);
+        assert_eq!(overlay.deleted_dir_ids, vec!["parent_dir".to_string()]);
+        assert_eq!(overlay.deleted_file_ids, vec!["sibling_file".to_string()]);
+    }
 }

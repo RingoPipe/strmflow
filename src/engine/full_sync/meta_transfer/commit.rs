@@ -70,7 +70,7 @@ pub(in crate::engine::full_sync) async fn commit_staged_meta_downloads(
                 );
             }
             Err(e) => {
-                errors.push(format!("元数据暂存落盘任务异常: {}", e));
+                errors.push(format!("元数据暂存落盘任务异常: {e}"));
             }
         }
     }

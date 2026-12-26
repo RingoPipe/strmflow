@@ -113,8 +113,7 @@ pub(in crate::engine::incremental) async fn build_cas_apply_snapshot(
         .run_blocking(move |bdb| {
             let cur_token = bdb
                 .get_drive(&drive_id_owned)?
-                .map(|d| d.start_page_token)
-                .unwrap_or_default();
+                .map_or_default(|d| d.start_page_token);
             if cur_token != base_token_owned {
                 return Ok((changes_moved, ov_moved, None));
             }

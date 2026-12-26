@@ -61,7 +61,7 @@ impl StagedMetaDownloadBatch {
                 .collect::<Vec<bool>>()
         })
         .await
-        .map_err(|e| anyhow!("检查暂存元数据目标父目录任务异常: {}", e))?;
+        .map_err(|e| anyhow!("检查暂存元数据目标父目录任务异常: {e}"))?;
 
         let mut kept = Vec::with_capacity(self.ready_moves.len());
         for (mut item, keep) in self.ready_moves.drain(..).zip(keep_flags) {

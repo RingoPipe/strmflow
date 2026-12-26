@@ -52,15 +52,17 @@ async fn execute_spawned_task_run(
                     let found = list
                         .iter()
                         .position(|r| r.task_id == task_owned.id)
-                        .map(|i| list.remove(i))
-                        .unwrap_or_else(|| SyncExecutionStats {
-                            task_id: task_owned.id.clone(),
-                            task_name: task_owned.name.clone(),
-                            mode: "incremental_api".into(),
-                            dry_run,
-                            sample_actions: vec!["网盘游标无新增变更".into()],
-                            ..Default::default()
-                        });
+                        .map_or_else(
+                            || SyncExecutionStats {
+                                task_id: task_owned.id.clone(),
+                                task_name: task_owned.name.clone(),
+                                mode: "incremental_api".into(),
+                                dry_run,
+                                sample_actions: vec!["网盘游标无新增变更".into()],
+                                ..Default::default()
+                            },
+                            |i| list.remove(i),
+                        );
                     Ok(found)
                 }
                 Err(e) => Err(e),

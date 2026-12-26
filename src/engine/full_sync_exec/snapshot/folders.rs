@@ -39,11 +39,58 @@ pub(in super::super) fn populate_folder_id_cache(
     let trimmed_root = mapping_cloud_path.trim_end_matches('/');
     for (node, rel_path) in &preloaded.items {
         if node.is_dir {
-            let full_dir_cp = format!("{}/{}", trimmed_root, rel_path);
+            let full_dir_cp = format!("{trimmed_root}/{rel_path}");
             // Keep the first ID for duplicate sibling directories to match SQLite LIMIT 1.
             folder_id_cache
                 .entry(full_dir_cp)
                 .or_insert_with(|| Some(node.id.clone()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::CloudNode;
+
+    fn item(id: &str, name: &str, is_dir: bool) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "d1".to_string(),
+            parent_id: "root".to_string(),
+            name: name.to_string(),
+            mime_type: String::new(),
+            is_dir,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 0,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn populate_folder_id_cache_trims_slashes_and_keeps_first_duplicate_dir() {
+        let preloaded = PreloadedSubtree {
+            root_folder_id: "root-1".to_string(),
+            items: vec![
+                (item("dir-a", "Action", true), "Action".to_string()),
+                (item("dir-b", "Action", true), "Action".to_string()),
+                (item("file-1", "a.mkv", false), "Action/a.mkv".to_string()),
+            ],
+        };
+        let mut cache = HashMap::new();
+        populate_folder_id_cache(&mut cache, "/Drive/Movies///", &preloaded);
+
+        assert_eq!(
+            cache.get("/Drive/Movies///"),
+            Some(&Some("root-1".to_string()))
+        );
+        assert_eq!(
+            cache.get("/Drive/Movies/Action"),
+            Some(&Some("dir-a".to_string()))
+        );
+        assert!(!cache.contains_key("/Drive/Movies/Action/a.mkv"));
     }
 }

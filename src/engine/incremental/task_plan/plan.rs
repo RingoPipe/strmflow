@@ -6,6 +6,7 @@ use crate::engine::overlay::IncrementalApplySnapshot;
 use crate::engine::pool::ResolvedReadPool;
 use crate::engine::task_apply::TaskDeferredTransferCtx;
 use crate::engine::SyncCoordinator;
+use crate::job_control::JobControl;
 use crate::models::SyncTask;
 use anyhow::{bail, Result};
 use std::path::PathBuf;
@@ -28,7 +29,7 @@ pub(in super::super) async fn plan_incremental_tasks_before_commit(
     // Never hold one task's `strm_dir_locks` while acquiring another task's lock.
     let effective_ctrl = ctx.ctrl_ref();
     for task in ctx.tasks.iter().cloned() {
-        if effective_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+        if effective_ctrl.is_some_and(JobControl::is_cancelled) {
             bail!("任务已取消");
         }
         if ctx.dry_run {
@@ -88,7 +89,7 @@ pub(in super::super) async fn plan_incremental_tasks_before_commit(
 
     // Contended pass: await per-task `strm_dir_locks` for remaining tasks one at a time.
     for (task, task_roots) in contended_tasks {
-        if effective_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+        if effective_ctrl.is_some_and(JobControl::is_cancelled) {
             bail!("任务已取消");
         }
         let fs_guard = coord

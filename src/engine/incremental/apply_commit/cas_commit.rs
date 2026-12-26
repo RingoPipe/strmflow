@@ -25,8 +25,7 @@ pub(in crate::engine::incremental) async fn commit_incremental_batch_cas(
         .db
         .get_drive(drive_id)
         .await?
-        .map(|d| d.start_page_token)
-        .unwrap_or_default();
+        .map_or_default(|d| d.start_page_token);
     if cur_token != window.base_token {
         return Ok(false);
     }
@@ -169,7 +168,6 @@ pub(super) async fn verify_token_matches_before_apply(
         .db
         .get_drive(ctx.drive_id)
         .await?
-        .map(|d| d.start_page_token)
-        .unwrap_or_default();
+        .map_or_default(|d| d.start_page_token);
     Ok(cur_token == base_token)
 }

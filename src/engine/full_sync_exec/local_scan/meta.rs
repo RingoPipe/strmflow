@@ -16,27 +16,25 @@ pub(super) fn reconcile_full_local_meta_file(
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(rel = %rel_path, error = %e, "Skipping unsafe metadata path in local full sync");
-            out.errors.push(format!("{}: {}", rel_path, e));
+            out.errors.push(format!("{rel_path}: {e}"));
             return Ok(false);
         }
     };
     out.expected_meta_paths.insert(&dst_meta);
     let dst_exists = dst_meta.exists();
-    let same = dst_exists && dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1) == fsize;
+    let same = dst_exists && dst_meta.metadata().map_or(-1, |md| md.len() as i64) == fsize;
     let src_mtime = entry
         .metadata()
         .ok()
         .and_then(|md| md.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs() as i64);
     let dst_mtime = dst_meta
         .metadata()
         .and_then(|md| md.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs() as i64);
 
     let dec = evaluate_alive_metadata(
         &ctx.scoped_task,

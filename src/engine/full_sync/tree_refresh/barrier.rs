@@ -88,8 +88,7 @@ pub(super) async fn stage_trigger_window_overlay(
         .db
         .get_drive(drive_id)
         .await?
-        .map(|d| d.start_page_token)
-        .unwrap_or_default();
+        .map_or_default(|d| d.start_page_token);
     if cur_token != outcome.token_before {
         return Ok(None);
     }
