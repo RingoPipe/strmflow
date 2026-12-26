@@ -399,4 +399,227 @@ describe('domain API modules', () => {
       'GET /api/dashboard/media',
     ]);
   });
+
+  it('authApi covers active jobs, config restore, and system update endpoints with AbortSignal', async () => {
+    const calls = installFetchRouter({}, () => ({ ok: true }));
+    const controller = new AbortController();
+    const cfg = makeConfig();
+
+    await authApi.listActiveJobs({ signal: controller.signal });
+    await authApi.getConfig({ signal: controller.signal });
+    await authApi.saveConfig(cfg, { restore: true });
+    await authApi.getUpdateStatus({ signal: controller.signal });
+    await authApi.getUpdateStatus({ channel: 'beta/1', signal: controller.signal });
+    await authApi.checkUpdate();
+    await authApi.checkUpdate('stable');
+    await authApi.applyUpdate();
+    await authApi.applyUpdate({
+      channel: 'dev',
+      allow_channel_switch: true,
+      force_while_busy: true,
+    });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/jobs/active',
+      'GET /api/config',
+      'PUT /api/config?restore=true',
+      'GET /api/system/update/status',
+      'GET /api/system/update/status?channel=beta%2F1',
+      'POST /api/system/update/check',
+      'POST /api/system/update/check',
+      'POST /api/system/update/apply',
+      'POST /api/system/update/apply',
+    ]);
+    expect(calls[5].body).toEqual({});
+    expect(calls[6].body).toEqual({ channel: 'stable' });
+    expect(calls[7].body).toEqual({});
+    expect(calls[8].body).toEqual({
+      channel: 'dev',
+      allow_channel_switch: true,
+      force_while_busy: true,
+    });
+    for (const idx of [0, 1, 3, 4]) {
+      expect((fetchMock.mock.calls[idx][1] as RequestInit | undefined)?.signal).toBe(
+        controller.signal
+      );
+    }
+  });
+
+  it('drivesApi covers CRUD, watch, duplicates, dedupe, default browseTree, and importBenchDb', async () => {
+    const calls = installFetchRouter({}, () => ({ ok: true }));
+    const controller = new AbortController();
+
+    await drivesApi.listDrives({ signal: controller.signal });
+    await drivesApi.saveDrive({ drive_id: 'drv-1', drive_name: 'Movies' });
+    await drivesApi.updateDrive('drv-1', { remark: 'Updated' });
+    await drivesApi.deleteDrive('drv-1');
+    await drivesApi.runDriveIncremental('drv-1');
+    await drivesApi.registerWatch('drv-1');
+    await drivesApi.stopWatch('drv-1');
+    await drivesApi.browseTree('drv-1', undefined, { signal: controller.signal });
+    await drivesApi.inspectDuplicates('drv-1', { signal: controller.signal });
+    await drivesApi.runDriveDedupe('drv-1', {
+      dry_run: true,
+      path_prefix: '/Movies',
+      merge_duplicate_dirs: false,
+      dedupe_identical_files: true,
+      size_mismatch_policy: 'skip',
+      clean_zero_byte_files: true,
+      clean_empty_dirs: false,
+    });
+    await drivesApi.importBenchDb('/tmp/bench.db', 'acc-1');
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/drives',
+      'POST /api/drives',
+      'PUT /api/drives/drv-1',
+      'DELETE /api/drives/drv-1',
+      'POST /api/drives/drv-1/incremental?dry_run=false',
+      'POST /api/drives/drv-1/watch',
+      'DELETE /api/drives/drv-1/watch',
+      'GET /api/drives/drv-1/browse?parent_id=',
+      'GET /api/drives/drv-1/duplicates',
+      'POST /api/drives/drv-1/dedupe',
+      'POST /api/drives/import-bench-db',
+    ]);
+    expect(calls[10].body).toEqual({ sqlite_path: '/tmp/bench.db', account_id: 'acc-1' });
+    for (const idx of [0, 7, 8]) {
+      expect((fetchMock.mock.calls[idx][1] as RequestInit | undefined)?.signal).toBe(
+        controller.signal
+      );
+    }
+  });
+
+  it('logsApi, tasksApi, workflowsApi, accountsApi, and fileManagerApi cover remaining endpoints', async () => {
+    const calls = installFetchRouter({}, () => ({ ok: true }));
+    const controller = new AbortController();
+    const task = makeTask({ id: 'task-2' });
+
+    await logsApi.getLogs({ signal: controller.signal });
+    await logsApi.getLogLevel({ signal: controller.signal });
+    await logsApi.setLogLevel('debug');
+    await logsApi.listHistory({ signal: controller.signal });
+
+    await tasksApi.listTasks({ signal: controller.signal });
+    await tasksApi.createTask(task);
+    await tasksApi.deleteTask('task-2');
+    await tasksApi.startRunTask('task-2', 'incremental_api', true, true, 'force_generate');
+    await tasksApi.getTaskRunStatus('job/1 2', { signal: controller.signal });
+    await tasksApi.listApprovals({ signal: controller.signal });
+    await tasksApi.approveBatch('batch-2', ['k1', 'k2']);
+    await tasksApi.startApproveBatch('batch-2');
+    await tasksApi.startApproveBatch('batch-2', ['k1']);
+    await tasksApi.rejectBatch('batch-2', { mute: true });
+
+    await workflowsApi.listWorkflows({ signal: controller.signal });
+    await workflowsApi.createWorkflow({ name: 'Nightly' });
+    await workflowsApi.deleteWorkflow('wf-2');
+    await workflowsApi.listWorkflowRuns('wf-2', { signal: controller.signal });
+
+    await accountsApi.listPools({ signal: controller.signal });
+    await accountsApi.resetPoolHealth('pool-1');
+    await accountsApi.getPoolSaEmails('pool-1', { signal: controller.signal });
+    await accountsApi.runSaProvision({
+      generate_sas: true,
+      gcp_account_id: 'acc-1',
+      project_id: 'proj-1',
+      sa_count: 2,
+      sa_name_prefix: 'sa',
+      auth_mode: 'generate_only',
+    });
+    await accountsApi.cleanupSaProvision({
+      dry_run: false,
+      pool_id: 'pool-1',
+      revoke_drive_permissions: false,
+      remove_from_org_group: false,
+      delete_org_group: false,
+      delete_gcp_sas: true,
+      delete_local_sas: true,
+      delete_pool: false,
+    });
+
+    await fileManagerApi.fmListMedia({ signal: controller.signal });
+    await fileManagerApi.fmAddRoot('Media', '/data/media');
+    await fileManagerApi.fmInitRoot('/data/media');
+    await fileManagerApi.fmList({ medium: 'local', path: '/data/media' });
+    await fileManagerApi.fmSearch({ medium: 'cloud', drive_id: 'drv-1', q: 'dune' });
+    await fileManagerApi.fmSaveContent({
+      medium: 'local',
+      item_id: '/data/a.nfo',
+      content: '<movie />',
+    });
+    await fileManagerApi.fmMkdir({ medium: 'local', parent_path: '/data', name: 'NewDir' });
+    await fileManagerApi.fmRename({
+      medium: 'local',
+      item_id: '/data/a.nfo',
+      new_name: 'b.nfo',
+    });
+    await fileManagerApi.fmBatchRenameExecute({ medium: 'local', items: [] });
+    await fileManagerApi.fmDelete({ medium: 'local', item_ids: ['/data/b.nfo'] });
+    await fileManagerApi.fmInspectMove(
+      {
+        src_drive_id: 'drv-1',
+        item_ids: ['n1'],
+        dst_drive_id: 'drv-2',
+        dst_folder_id: 'f2',
+        dst_path: '/Movies',
+      },
+      { signal: controller.signal }
+    );
+    await fileManagerApi.fmCompareStrm({ drive_id: 'drv-1', task_id: 'task-2' });
+    await fileManagerApi.fmNotifyRefresh({
+      medium: 'local',
+      paths: ['/data/media'],
+      refresh_emby: true,
+    });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/logs',
+      'GET /api/logs/level',
+      'PUT /api/logs/level',
+      'GET /api/history',
+      'GET /api/tasks',
+      'POST /api/tasks',
+      'DELETE /api/tasks/task-2',
+      'POST /api/tasks/task-2/run/start',
+      'GET /api/tasks/runs/job%2F1%202',
+      'GET /api/approvals',
+      'POST /api/approvals/batch-2/approve',
+      'POST /api/approvals/batch-2/approve/start',
+      'POST /api/approvals/batch-2/approve/start',
+      'DELETE /api/approvals/batch-2?mute=true',
+      'GET /api/workflows',
+      'POST /api/workflows',
+      'DELETE /api/workflows/wf-2',
+      'GET /api/workflows/wf-2/runs',
+      'GET /api/pools',
+      'POST /api/pools/pool-1/reset-health',
+      'GET /api/pools/pool-1/sa-emails',
+      'POST /api/sa-provision/run',
+      'POST /api/sa-provision/cleanup',
+      'GET /api/fm/media',
+      'POST /api/fm/roots',
+      'POST /api/fm/roots/init',
+      'GET /api/fm/list?medium=local&path=%2Fdata%2Fmedia',
+      'GET /api/fm/search?medium=cloud&q=dune&drive_id=drv-1',
+      'PUT /api/fm/file-content',
+      'POST /api/fm/mkdir',
+      'POST /api/fm/rename',
+      'POST /api/fm/batch-rename/execute',
+      'POST /api/fm/delete',
+      'POST /api/fm/move/inspect',
+      'POST /api/fm/compare-strm',
+      'POST /api/fm/notify-refresh',
+    ]);
+    expect(calls[2].body).toEqual({ level: 'debug' });
+    expect(calls[7].body).toEqual({
+      mode: 'incremental_api',
+      refresh_tree_first: true,
+      dry_run: true,
+      duplicate_policy: 'force_generate',
+    });
+    expect(calls[10].body).toEqual({ selected_keys: ['k1', 'k2'] });
+    expect(calls[11].body).toBeUndefined();
+    expect(calls[12].body).toEqual({ selected_keys: ['k1'] });
+  });
 });

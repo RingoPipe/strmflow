@@ -82,11 +82,18 @@ export function areOpenListConfigsEqual(a: OpenListSourceConfig, b: OpenListSour
   );
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export function parseOpenListConfig(raw?: string | null): OpenListSourceConfig {
   const defaults = createDefaultOpenListConfig();
   if (!raw || !raw.trim()) return defaults;
   try {
-    const parsed = JSON.parse(raw) as Partial<OpenListSourceConfig>;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainRecord(parsed)) {
+      return defaults;
+    }
     return {
       host: typeof parsed.host === 'string' ? parsed.host : defaults.host,
       token: typeof parsed.token === 'string' ? parsed.token : defaults.token,

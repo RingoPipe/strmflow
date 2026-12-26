@@ -61,12 +61,39 @@ async function fetchWithTransientRetry(path: string, init: RequestInit): Promise
   }
 }
 
+function mergeRequestHeaders(input?: HeadersInit): Record<string, string> {
+  const headers: Record<string, string> = {};
+  let hasContentType = false;
+  const assign = (key: string, value: string) => {
+    if (key.toLowerCase() === 'content-type') {
+      hasContentType = true;
+    }
+    headers[key] = value;
+  };
+  if (input instanceof Headers) {
+    input.forEach((value, key) => {
+      assign(key, value);
+    });
+  } else if (Array.isArray(input)) {
+    for (const [key, value] of input) {
+      assign(key, value);
+    }
+  } else if (input) {
+    for (const [key, value] of Object.entries(input)) {
+      if (value !== undefined) {
+        assign(key, value);
+      }
+    }
+  }
+  if (!hasContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return headers;
+}
+
 export async function req<T>(path: string, init?: ReqInit): Promise<T> {
   const { skipUnauthorizedHandler, ...fetchInit } = init ?? {};
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(fetchInit.headers as Record<string, string>),
-  };
+  const headers = mergeRequestHeaders(fetchInit.headers);
   const res = await fetchWithTransientRetry(path, {
     cache: 'no-store',
     credentials: 'same-origin',

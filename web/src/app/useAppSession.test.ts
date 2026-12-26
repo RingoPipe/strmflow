@@ -14,7 +14,7 @@ import { useAppSession, type UseAppSessionOptions } from './useAppSession';
 
 function makeOptions(overrides: Partial<UseAppSessionOptions> = {}): UseAppSessionOptions {
   return {
-    activeTab: 'dashboard' as ModuleTabKey,
+    activeTab: 'dashboard',
     hasConfig: true,
     hasUnsavedChanges: false,
     confirmLeave: vi.fn().mockResolvedValue(true),
@@ -284,5 +284,95 @@ describe('useAppSession', () => {
     expect(getJobPollIntervalMs()).toBe(2000);
     spy.mockReturnValueOnce(false);
     expect(getJobPollIntervalMs()).toBe(4000);
+  });
+
+  it('defers SSE and job polling until hasConfig is true and triggers job poll on activeTab changes', async () => {
+    const spies = stubStoresForSession();
+    const { rerender } = renderHook(
+      ({ activeTab, hasConfig }: { activeTab: ModuleTabKey; hasConfig: boolean }) =>
+        useAppSession(makeOptions({ activeTab, hasConfig })),
+      { initialProps: { activeTab: 'dashboard' as ModuleTabKey, hasConfig: false } }
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(spies.syncSseSpy).toHaveBeenCalledWith(false);
+    expect(spies.pollJobsSpy).not.toHaveBeenCalled();
+
+    rerender({ activeTab: 'dashboard', hasConfig: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(spies.syncSseSpy).toHaveBeenLastCalledWith(true);
+    expect(spies.pollJobsSpy).toHaveBeenCalledTimes(1);
+
+    rerender({ activeTab: 'tasks', hasConfig: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(spies.pollJobsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('completes successful logout, ignores unauthorized events while logging out, and clears pendingServerBuild', async () => {
+    const spies = stubStoresForSession();
+    let unauthorizedListener: (() => void) | null = null;
+    let buildListener: ((nextBuild: string) => void) | null = null;
+    vi.spyOn(apiClient, 'subscribeUnauthorized').mockImplementation((listener) => {
+      unauthorizedListener = listener;
+      return () => {
+        unauthorizedListener = null;
+      };
+    });
+    vi.spyOn(apiClient, 'subscribeServerBuildChange').mockImplementation((listener) => {
+      buildListener = listener;
+      return () => {
+        buildListener = null;
+      };
+    });
+
+    let resolveLogout!: (res: { ok: boolean }) => void;
+    const logoutSpy = vi.spyOn(authApi, 'logout').mockImplementationOnce(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveLogout = resolve;
+        })
+    );
+    const onResetUiState = vi.fn();
+
+    const { result } = renderHook(() =>
+      useAppSession(makeOptions({ hasUnsavedChanges: true, onResetUiState }))
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      buildListener?.('v0.3.9');
+    });
+    expect(result.current.pendingServerBuild).toBe('v0.3.9');
+
+    await act(async () => {
+      result.current.handleLogout();
+      await Promise.resolve();
+    });
+    expect(logoutSpy).toHaveBeenCalledTimes(1);
+    expect(spies.syncSseSpy).toHaveBeenLastCalledWith(false);
+
+    // Unauthorized events arriving while logout is in-flight must not trigger an extra reset.
+    act(() => {
+      unauthorizedListener?.();
+    });
+    expect(onResetUiState).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveLogout({ ok: true });
+      await Promise.resolve();
+    });
+
+    expect(result.current.authRequired).toBe(true);
+    expect(result.current.pendingServerBuild).toBeNull();
+    expect(onResetUiState).toHaveBeenCalledTimes(1);
   });
 });
