@@ -28,13 +28,12 @@ pub(super) fn scan_parent_dir_for_single_gc(
         if p == deleted_strm_path {
             continue;
         }
-        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
         let fname = entry.file_name().to_string_lossy().to_string();
         if !is_dir
             && p.extension()
                 .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("strm"))
-                .unwrap_or(false)
+                .is_some_and(|e| e.eq_ignore_ascii_case("strm"))
         {
             if let Some(st) = p.file_stem().and_then(|s| s.to_str()) {
                 surviving_strms_in_dir.push(st.to_string());
@@ -64,13 +63,12 @@ pub(super) fn scan_parent_dir_for_batch_gc(
         if deleted_paths_in_dir.contains(p.as_path()) {
             continue;
         }
-        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
         let fname = entry.file_name().to_string_lossy().to_string();
         if !is_dir
             && p.extension()
                 .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("strm"))
-                .unwrap_or(false)
+                .is_some_and(|e| e.eq_ignore_ascii_case("strm"))
         {
             if let Some(st) = p.file_stem().and_then(|s| s.to_str()) {
                 surviving_strms_in_dir.insert(st.to_string());

@@ -148,7 +148,7 @@ pub(super) fn gc_batch_tier5_show_roots(
         if !emptied_seasons.is_empty() {
             let prefixes: Vec<String> = emptied_seasons
                 .iter()
-                .flat_map(|&num| [format!("season{:02}-", num), format!("season{}-", num)])
+                .flat_map(|&num| [format!("season{num:02}-"), format!("season{num}-")])
                 .collect();
             if let Ok(rd) = tracked_read_dir(&show_root) {
                 for e in rd.flatten() {

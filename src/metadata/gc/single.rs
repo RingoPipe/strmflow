@@ -106,8 +106,8 @@ pub fn gc_after_strm_deleted(
             if show_root != strm_root && show_root.starts_with(strm_root) && show_root.exists() {
                 // Clean `seasonXX-*` artwork in show_root if `Season X` emptied
                 if let Some(season_num) = parse_season_number(parent_dir) {
-                    let s_prefix_a = format!("season{:02}-", season_num);
-                    let s_prefix_b = format!("season{}-", season_num);
+                    let s_prefix_a = format!("season{season_num:02}-");
+                    let s_prefix_b = format!("season{season_num}-");
                     if let Ok(rd) = tracked_read_dir(show_root) {
                         for e in rd.flatten() {
                             let sp = e.path();

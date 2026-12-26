@@ -59,6 +59,7 @@ pub(in crate::metadata) const FOLDER_PUBLIC_SUBDIRS: &[&str] = &[
 
 /// Strict Stem Boundary Check (Tier 1):
 /// Ensures deleting `E01` never matches `E010.nfo`, and deleting `钢铁侠` never matches `钢铁侠2.nfo`.
+#[must_use]
 pub fn is_paired_to_stem(candidate_file_name: &str, stem: &str) -> bool {
     if stem.is_empty() || !candidate_file_name.starts_with(stem) {
         return false;
@@ -90,6 +91,7 @@ pub fn is_paired_to_stem(candidate_file_name: &str, stem: &str) -> bool {
 
 /// Checks if a file is technical stream cache (`-mediainfo.json` / `.bif` / `.trickplay`)
 /// that MUST be purged on same-name wash/upgrade (`v2` video replacement).
+#[must_use]
 pub fn is_stream_tech_cache(file_name: &str) -> bool {
     let lower = file_name.to_lowercase();
     lower.ends_with("-mediainfo.json")
@@ -100,9 +102,12 @@ pub fn is_stream_tech_cache(file_name: &str) -> bool {
 
 /// Extracts shared episode/movie base stem for Multi-Version Shared Metadata (Tier 3).
 /// Example: `凡人修仙传 - S01E01 - 2160p.WEB-DL` -> Some(`凡人修仙传 - S01E01`) or `S01E01`.
+#[must_use]
 pub fn extract_shared_episode_or_base_prefix(stem: &str) -> Option<String> {
     static EP_RE: OnceLock<Regex> = OnceLock::new();
-    let re = EP_RE.get_or_init(|| Regex::new(r"(?i)^(.*?S\d{1,3}E\d{1,4})\b").unwrap());
+    let re = EP_RE.get_or_init(|| {
+        Regex::new(r"(?i)^(.*?S\d{1,3}E\d{1,4})\b").expect("valid episode prefix regex")
+    });
     if let Some(caps) = re.captures(stem) {
         let prefix = caps.get(1)?.as_str().trim_end_matches([' ', '-', '_']);
         if !prefix.is_empty() && prefix.len() < stem.len() {
@@ -119,6 +124,7 @@ pub fn extract_shared_episode_or_base_prefix(stem: &str) -> Option<String> {
     None
 }
 
+#[must_use]
 pub fn is_subtitle_file(name: &str) -> bool {
     let ext = file_ext_lower(name);
     SUBTITLE_EXTS.contains(&ext.as_str())

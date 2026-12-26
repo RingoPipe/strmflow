@@ -24,13 +24,13 @@ fn is_strm_file_entry(entry: &walkdir::DirEntry) -> bool {
             .path()
             .extension()
             .and_then(|s| s.to_str())
-            .map(|s| s.eq_ignore_ascii_case("strm"))
-            .unwrap_or(false)
+            .is_some_and(|s| s.eq_ignore_ascii_case("strm"))
 }
 
 /// Counts surviving main `.strm` files inside `dir` (recursively), stopping once `limit`
 /// files are found when `limit` is `Some(max)`. Ignores `trailers/`, `extras/`, and
 /// `sample/` subdirectories.
+#[must_use]
 pub fn count_surviving_main_strms_up_to(dir: &Path, limit: Option<usize>) -> usize {
     #[cfg(test)]
     record_count_surviving_call(dir);
@@ -57,17 +57,20 @@ pub fn count_surviving_main_strms_up_to(dir: &Path, limit: Option<usize>) -> usi
 
 /// Counts surviving main `.strm` files inside `dir` (recursively),
 /// ignoring `trailers/` subfolder so trailer `.strm` files never block folder GC.
+#[must_use]
 pub fn count_surviving_main_strms(dir: &Path) -> usize {
     count_surviving_main_strms_up_to(dir, None)
 }
 
 /// Early-exit check returning `true` on the first surviving main `.strm` file inside `dir`,
 /// ignoring `trailers/`, `extras/`, and `sample/` subdirectories.
+#[must_use]
 pub fn has_surviving_main_strm(dir: &Path) -> bool {
     has_any_surviving_main_strm(dir)
 }
 
 /// Short-circuits on the first surviving non-auxiliary `.strm` file inside `dir`.
+#[must_use]
 pub fn has_any_surviving_main_strm(dir: &Path) -> bool {
     has_surviving_main_strm_excluding(dir, None)
 }
