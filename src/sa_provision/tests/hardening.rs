@@ -572,7 +572,7 @@ async fn test_cleanup_mid_stage_cancellation_preserves_counts_and_skips_remainin
     bdb.upsert_drive(&make_test_drive("drv_1", "Drive 1", "admin_1", "", ""))
         .unwrap();
 
-    // Stage 1: cancel after revoking first permission -> second permission not counted or deleted.
+    // Cancel after revoking the first permission so the second is neither counted nor deleted.
     let mut drive_req = blank_cleanup_req();
     drive_req.dry_run = false;
     drive_req.account_ids = vec!["sa_1".into(), "sa_2".into()];
@@ -586,7 +586,7 @@ async fn test_cleanup_mid_stage_cancellation_preserves_counts_and_skips_remainin
     assert_eq!(drive_report.drive_matched, drive_report.drive_items.len());
     assert_eq!(drive_report.drive_revoked, 1);
 
-    // Stage 3: cancel during first project discovery -> second project is never queried.
+    // Cancel during the first project discovery so the second project is never queried.
     let mut gcp_req = blank_cleanup_req();
     gcp_req.dry_run = false;
     gcp_req.account_ids = vec!["sa_1".into(), "sa_2".into()];
