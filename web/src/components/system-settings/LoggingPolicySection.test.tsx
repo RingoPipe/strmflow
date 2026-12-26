@@ -113,4 +113,39 @@ describe('LoggingPolicySection', () => {
       );
     });
   });
+
+  it('disables cleanup button with aria-busy while clear-files request is pending', async () => {
+    const user = userEvent.setup();
+    let resolveClear!: (resp: Response) => void;
+    installFetchRouter({
+      'POST /api/logs/clear-files': () =>
+        new Promise<Response>((resolve) => {
+          resolveClear = resolve;
+        }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <LoggingPolicySection draft={makeConfig()} onChange={() => {}} />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /立即清理日志文件/ }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+
+    const busyBtn = await screen.findByRole('button', { name: /清理中/ });
+    expect(busyBtn).toBeDisabled();
+    expect(busyBtn).toHaveAttribute('aria-busy', 'true');
+
+    resolveClear(
+      new Response(JSON.stringify({ removed_files: 2 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /立即清理日志文件/ })).toBeEnabled();
+    });
+  });
 });

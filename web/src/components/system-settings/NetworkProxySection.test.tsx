@@ -84,4 +84,35 @@ describe('NetworkProxySection', () => {
 
     expect(screen.getByLabelText('分页请求延迟 (ms)')).toHaveValue(250);
   });
+
+  it('warns on invalid proxy URL and overly broad SSRF allowlist entries', async () => {
+    const draft = makeConfig({
+      google: {
+        ...makeConfig().google,
+        proxy_url: 'ftp://127.0.0.1:7890',
+      },
+      server: {
+        ...makeConfig().server,
+        block_private_outbound: true,
+        outbound_allowlist: ['127.0.0.1', '0.0.0.0/0', '*'],
+      },
+    });
+
+    const { container } = render(
+      <NetworkProxySection
+        draft={draft}
+        allowlistText={'127.0.0.1\n0.0.0.0/0\n*'}
+        onAllowlistTextChange={vi.fn()}
+        onChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/代理地址格式无效/)).toBeInTheDocument();
+    expect(screen.getByText(/检测到宽泛白名单条目（0\.0\.0\.0\/0、\*）/)).toBeInTheDocument();
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
 });

@@ -162,4 +162,60 @@ describe('useSystemSettingsPanel', () => {
     unmount();
     expect(brandSpy).toHaveBeenCalledWith('monochrome-loop', { persistLocal: false });
   });
+
+  it('deduplicates concurrent saves, switches back to auth on blank username, and updates statusAnnouncement', async () => {
+    const initial = makeConfig();
+    let resolveSave!: (cfg: AppConfig) => void;
+    const saveSpy = vi.spyOn(appDomainsStore, 'saveAppConfig').mockImplementation(
+      () =>
+        new Promise<AppConfig>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    const { result } = renderHook(() => useSystemSettingsPanel(initial));
+
+    // Switch to network tab and clear username -> saving jumps back to auth tab
+    act(() => {
+      result.current.setSec('network');
+      result.current.setDraft({
+        ...result.current.draft,
+        auth: { ...result.current.draft.auth, username: '' },
+      });
+    });
+
+    await act(async () => {
+      await result.current.handleSave();
+    });
+    expect(result.current.sec).toBe('auth');
+    expect(result.current.statusAnnouncement).toBe('管理员账号不能为空');
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // Restore valid username and invoke two concurrent saves
+    act(() => {
+      result.current.setDraft({
+        ...result.current.draft,
+        auth: { ...result.current.draft.auth, username: 'admin2' },
+      });
+    });
+
+    let firstSave!: Promise<void>;
+    let secondSave!: Promise<void>;
+    act(() => {
+      firstSave = result.current.handleSave();
+      secondSave = result.current.handleSave();
+    });
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSave(initial);
+      await Promise.all([firstSave, secondSave]);
+    });
+    expect(result.current.statusAnnouncement).toBe('系统设置已保存');
+
+    act(() => {
+      result.current.handleDiscard();
+    });
+    expect(result.current.statusAnnouncement).toBe('已放弃未保存的修改');
+  });
 });

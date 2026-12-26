@@ -1,13 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { makeConfig } from '../../test/fixtures';
 import {
   buildConfigBackupFilename,
   buildGdWebhookCallbackUrl,
   buildStandardOAuthRedirectUri,
   computeSectionDirty,
+  findOverlyBroadAllowlistEntries,
   formatOutboundAllowlist,
+  generateSecureToken,
+  isSafeHttpUrl,
+  isValidProxyUrl,
   normalizeSystemConfig,
   parseOutboundAllowlist,
+  sanitizeConfigForBackupExport,
 } from './systemSettingsHelpers';
 import { DEFAULT_STRM_DEFS, DEFAULT_UPDATE_CONFIG } from './systemSettingsTypes';
 
@@ -194,5 +199,197 @@ describe('systemSettingsHelpers', () => {
       update: false,
       backup: false,
     });
+  });
+
+  it('validates safe HTTP(S) URLs, proxy URLs, and overly broad SSRF allowlist entries', () => {
+    expect(isSafeHttpUrl('https://github.com/RingoPipe/strmflow')).toBe(true);
+    expect(isSafeHttpUrl('http://127.0.0.1:8686')).toBe(true);
+    expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeHttpUrl('data:text/html,hi')).toBe(false);
+    expect(isSafeHttpUrl('https://')).toBe(false);
+    expect(isSafeHttpUrl('')).toBe(false);
+    expect(isSafeHttpUrl(undefined)).toBe(false);
+
+    expect(isValidProxyUrl('')).toBe(true);
+    expect(isValidProxyUrl('   ')).toBe(true);
+    expect(isValidProxyUrl('http://127.0.0.1:7890')).toBe(true);
+    expect(isValidProxyUrl('socks5h://user:pass@127.0.0.1:1080')).toBe(true);
+    expect(isValidProxyUrl('ftp://127.0.0.1:21')).toBe(false);
+    expect(isValidProxyUrl('127.0.0.1:7890')).toBe(false);
+
+    expect(
+      findOverlyBroadAllowlistEntries(['127.0.0.1', '0.0.0.0/0', '::/0', '*', 'emby'])
+    ).toEqual(['0.0.0.0/0', '::/0', '*']);
+    expect(findOverlyBroadAllowlistEntries(undefined)).toEqual([]);
+  });
+
+  it('generates UUID v4 tokens via crypto.randomUUID or crypto.getRandomValues fallback', () => {
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    expect(generateSecureToken()).toMatch(uuidPattern);
+
+    const originalRandomUUID = crypto.randomUUID;
+    Object.defineProperty(crypto, 'randomUUID', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    try {
+      expect(generateSecureToken()).toMatch(uuidPattern);
+    } finally {
+      Object.defineProperty(crypto, 'randomUUID', {
+        configurable: true,
+        writable: true,
+        value: originalRandomUUID,
+      });
+    }
+  });
+
+  it('sanitizes all sensitive credentials and headers before backup export without mutating input', () => {
+    const base = makeConfig({
+      auth: {
+        enabled: true,
+        username: 'admin',
+        password: 'pw',
+        api_token: 'tok',
+      },
+      server: {
+        ...makeConfig().server,
+        gd_webhook_secret: 'wh-sec',
+      },
+      google: {
+        ...makeConfig().google,
+        proxy_url: 'http://alice:secret@proxy.local:7890',
+      },
+      oauth_draft: {
+        ...makeConfig().oauth_draft,
+        client_secret: 'oauth-sec',
+      },
+      telegram: {
+        ...makeConfig().telegram,
+        bot_token: 'tg-bot',
+        tmdb_api_key: 'tg-tmdb',
+      },
+      wechat: {
+        ...makeConfig().wechat,
+        appsecret: 'wx-sec',
+        bot_webhook_key: 'wx-key',
+        proxy_url: 'not a valid url',
+      },
+      custom_notify: {
+        ...makeConfig().custom_notify,
+        headers: {
+          Authorization: 'Bearer secret',
+          'X-API-Key': 'k1',
+          'Content-Type': 'application/json',
+        },
+      },
+      rclone_targets: [
+        {
+          id: 'rc1',
+          name: 'RC',
+          enabled: true,
+          host: 'http://rclone:5572',
+          endpoint: '/vfs/refresh',
+          username: 'u',
+          password: 'rc-password',
+          timeout_seconds: 10,
+          wait_sync: false,
+          mappings: [],
+          regex_mappings: [],
+        },
+      ],
+      alist_targets: [
+        {
+          id: 'al1',
+          name: 'AL',
+          enabled: true,
+          host: 'http://alist:5244',
+          token: 'al-token',
+          timeout_seconds: 10,
+          mappings: [],
+          regex_mappings: [],
+        },
+      ],
+      emby_servers: [
+        {
+          id: 'em1',
+          name: 'Emby',
+          enabled: true,
+          host: 'http://emby:8096',
+          public_host: '',
+          api_key: 'emby-key',
+          time_delay: 0,
+          refresh_on_strm: true,
+          refresh_on_metadata: true,
+          refresh_on_wash: false,
+          path_mappings: [],
+        },
+      ],
+      emby_webhook: {
+        ...makeConfig().emby_webhook,
+        callback_secret: 'emby-wh-sec',
+      },
+      moviepilot: {
+        enabled: true,
+        host: 'http://mp:3000',
+        api_key: 'mp-key',
+        movie_rename_format: '',
+        tv_rename_format: '',
+        enable_recognize_fallback: false,
+        timeout_seconds: 10,
+      },
+      outbound_webhooks: [
+        {
+          id: 'ow1',
+          name: 'Hook',
+          enabled: true,
+          url: 'https://hook.example.com',
+          timeout_seconds: 5,
+          secret: 'ow-sec',
+          format: 'native_json',
+          notify_unmatched: false,
+          expand_folder_delete: false,
+          headers: {
+            'X-Webhook-Token': 'secret-header',
+            'X-App': 'strmflow',
+          },
+          custom_body_template: '',
+          path_mappings: [],
+          regex_mappings: [],
+        },
+      ],
+      strm_defaults: {
+        ...DEFAULT_STRM_DEFS,
+        tmdb_api_key: 'global-tmdb',
+      },
+      update: {
+        ...DEFAULT_UPDATE_CONFIG,
+        watchtower_token: 'wt-tok',
+      },
+    });
+
+    const sanitized = sanitizeConfigForBackupExport(base);
+    expect(base.auth.password).toBe('pw');
+    expect(sanitized.auth.password).toBe('');
+    expect(sanitized.auth.api_token).toBe('');
+    expect(sanitized.server.gd_webhook_secret).toBe('');
+    expect(sanitized.google.proxy_url).toBe('http://proxy.local:7890');
+    expect(sanitized.oauth_draft.client_secret).toBe('');
+    expect(sanitized.telegram.bot_token).toBe('');
+    expect(sanitized.telegram.tmdb_api_key).toBe('');
+    expect(sanitized.wechat.appsecret).toBe('');
+    expect(sanitized.wechat.bot_webhook_key).toBe('');
+    expect(sanitized.wechat.proxy_url).toBe('');
+    expect(sanitized.custom_notify.headers).toEqual({ 'Content-Type': 'application/json' });
+    expect(sanitized.rclone_targets[0].password).toBe('');
+    expect(sanitized.alist_targets[0].token).toBe('');
+    expect(sanitized.emby_servers[0].api_key).toBe('');
+    expect(sanitized.emby_webhook.callback_secret).toBe('');
+    expect(sanitized.moviepilot?.api_key).toBe('');
+    expect(sanitized.outbound_webhooks[0].secret).toBe('');
+    expect(sanitized.outbound_webhooks[0].headers).toEqual({ 'X-App': 'strmflow' });
+    expect(sanitized.strm_defaults?.tmdb_api_key).toBe('');
+    expect(sanitized.update?.watchtower_token).toBe('');
+    vi.restoreAllMocks();
   });
 });

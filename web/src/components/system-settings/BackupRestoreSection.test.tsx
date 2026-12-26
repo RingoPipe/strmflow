@@ -149,4 +149,127 @@ describe('BackupRestoreSection', () => {
       inputClickSpy.mockRestore();
     }
   });
+
+  it('sanitizes unsaved draft secrets during export and guards FileReader errors and in-flight restores', async () => {
+    const user = userEvent.setup();
+    const exportedBlobs: Blob[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: vi.fn((blob: Blob) => {
+        exportedBlobs.push(blob);
+        return 'blob:sanitized-backup';
+      }),
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: vi.fn(),
+      configurable: true,
+      writable: true,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const secretDraft = makeConfig({
+      auth: {
+        enabled: true,
+        username: 'admin',
+        password: 'unsaved-password',
+        api_token: 'unsaved-token',
+      },
+      server: {
+        ...makeConfig().server,
+        gd_webhook_secret: 'unsaved-webhook-secret',
+      },
+      google: {
+        ...makeConfig().google,
+        proxy_url: 'http://user:pass@127.0.0.1:7890',
+      },
+    });
+
+    let resolveRestore!: () => void;
+    const onRestoreConfig = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRestore = resolve;
+        })
+    );
+
+    try {
+      const { rerender } = render(
+        <TooltipProvider>
+          <BackupRestoreSection draft={secretDraft} onRestoreConfig={onRestoreConfig} />
+        </TooltipProvider>
+      );
+
+      await user.click(screen.getByRole('button', { name: /导出 JSON 配置文件/ }));
+      expect(exportedBlobs).toHaveLength(1);
+      const blobText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('failed to read blob'));
+        reader.readAsText(exportedBlobs[0]);
+      });
+      const exportedJson = JSON.parse(blobText);
+      expect(exportedJson.auth.password).toBe('');
+      expect(exportedJson.auth.api_token).toBe('');
+      expect(exportedJson.server.gd_webhook_secret).toBe('');
+      expect(exportedJson.google.proxy_url).toBe('http://127.0.0.1:7890');
+      expect(screen.getByRole('status')).toHaveTextContent('配置文件已导出');
+
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+      const validFile = new File([JSON.stringify(makeConfig())], 'backup.json', {
+        type: 'application/json',
+      });
+      await user.upload(fileInput, validFile);
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /恢复中/ })).toBeDisabled();
+      });
+      expect(screen.getByRole('button', { name: /恢复中/ })).toHaveAttribute('aria-busy', 'true');
+
+      // Second upload while restore is in flight is ignored
+      await user.upload(fileInput, validFile);
+      expect(onRestoreConfig).toHaveBeenCalledTimes(1);
+
+      resolveRestore();
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /选择 JSON 文件恢复/ })).toBeEnabled();
+      });
+
+      // FileReader error surfaces toast and clears busy state
+      const readAsTextSpy = vi
+        .spyOn(FileReader.prototype, 'readAsText')
+        .mockImplementation(function (this: FileReader) {
+          this.onerror?.(new ProgressEvent('error') as ProgressEvent<FileReader>);
+        });
+      try {
+        rerender(
+          <TooltipProvider>
+            <BackupRestoreSection draft={secretDraft} onRestoreConfig={onRestoreConfig} />
+          </TooltipProvider>
+        );
+        const errorFile = new File(['{}'], 'error.json', { type: 'application/json' });
+        await user.upload(fileInput, errorFile);
+        expect(getToasts()).toContainEqual(
+          expect.objectContaining({ type: 'error', text: '读取配置文件失败' })
+        );
+        expect(screen.getByRole('button', { name: /选择 JSON 文件恢复/ })).toBeEnabled();
+      } finally {
+        readAsTextSpy.mockRestore();
+      }
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', {
+        value: origCreate,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        value: origRevoke,
+        configurable: true,
+        writable: true,
+      });
+      clickSpy.mockRestore();
+    }
+  });
 });
