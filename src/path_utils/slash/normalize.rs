@@ -79,7 +79,14 @@ pub fn parent_slash_path(p: &str) -> String {
             }
             match norm.rfind('/') {
                 Some(0) => "/".to_string(),
-                Some(idx) => norm[..idx].to_string(),
+                Some(idx) => {
+                    let parent = norm[..idx].trim_end_matches('/');
+                    if parent.is_empty() {
+                        "/".to_string()
+                    } else {
+                        parent.to_string()
+                    }
+                }
                 None => String::new(),
             }
         }
@@ -89,7 +96,14 @@ pub fn parent_slash_path(p: &str) -> String {
             }
             match norm.rfind('/') {
                 Some(idx) if idx <= 2 => format!("{}/", drive),
-                Some(idx) => norm[..idx].to_string(),
+                Some(idx) => {
+                    let parent = norm[..idx].trim_end_matches('/');
+                    if parent.len() <= 2 {
+                        format!("{}/", drive)
+                    } else {
+                        parent.to_string()
+                    }
+                }
                 None => format!("{}/", drive),
             }
         }
@@ -98,13 +112,20 @@ pub fn parent_slash_path(p: &str) -> String {
                 return root.to_string();
             }
             match norm.rfind('/') {
-                Some(idx) if idx >= root.len() => norm[..idx].to_string(),
+                Some(idx) if idx >= root.len() => {
+                    let parent = norm[..idx].trim_end_matches('/');
+                    if parent.len() < root.len() {
+                        root.to_string()
+                    } else {
+                        parent.to_string()
+                    }
+                }
                 _ => root.to_string(),
             }
         }
         SlashPathRoot::WindowsDriveRelative { .. } | SlashPathRoot::Relative { .. } => {
             match norm.rfind('/') {
-                Some(idx) => norm[..idx].to_string(),
+                Some(idx) => norm[..idx].trim_end_matches('/').to_string(),
                 None => String::new(),
             }
         }

@@ -63,9 +63,15 @@ async fn download_from_pool(ctx: &DownloadTaskCtx, item: &MetaDownloadItem) -> R
             return Err(anyhow!("任务已取消"));
         }
         let dst = item.dst.clone();
-        tokio::task::spawn_blocking(move || -> Result<()> { atomic_write_file(&dst, &bytes) })
-            .await
-            .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))?
+        let ctrl = Arc::clone(&ctx.ctrl);
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            if ctrl.is_cancelled() {
+                return Err(anyhow!("任务已取消"));
+            }
+            atomic_write_file(&dst, &bytes)
+        })
+        .await
+        .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))?
     }
 }
 

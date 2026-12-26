@@ -3,11 +3,18 @@ use super::matcher::{
     has_surviving_main_strm, is_stream_tech_cache, is_subtitle_file, FOLDER_PUBLIC_FILES,
     FOLDER_PUBLIC_SUBDIRS,
 };
+use crate::path_utils::{
+    path_eq, path_eq_or_starts_with, path_strictly_within, to_windows_io_path,
+};
 use crate::strm::file_ext_lower;
 use anyhow::Result;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
+
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::ParentDir))
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct SmartFolderDeleteResult {
@@ -31,18 +38,37 @@ pub fn smart_delete_local_folder_subtree(
     dry_run: bool,
 ) -> Result<SmartFolderDeleteResult> {
     let mut res = SmartFolderDeleteResult::default();
-    if !target_folder.exists() || !target_folder.starts_with(strm_root) {
+    if has_parent_dir_component(target_folder) || !path_eq_or_starts_with(target_folder, strm_root)
+    {
+        return Ok(res);
+    }
+    let io_target = to_windows_io_path(target_folder);
+    let Ok(target_meta) = std::fs::symlink_metadata(io_target.as_ref()) else {
+        return Ok(res);
+    };
+    if target_meta.file_type().is_symlink() || !target_meta.is_dir() {
         return Ok(res);
     }
 
-    let is_root_itself = target_folder == strm_root;
+    let is_root_itself = path_eq(target_folder, strm_root);
     let mut strm_files = Vec::new();
     let mut managed_meta_files = Vec::new();
     let mut unmanaged_files = Vec::new();
+    let mut saw_walk_error = false;
 
-    for entry in WalkDir::new(target_folder).into_iter().flatten() {
+    for entry_res in WalkDir::new(io_target.as_ref()) {
+        let Ok(entry) = entry_res else {
+            saw_walk_error = true;
+            continue;
+        };
         let p = entry.path();
-        if !entry.file_type().is_file() {
+        let ft = entry.file_type();
+        if ft.is_symlink() {
+            // Treat symlinks as unmanaged so fastpath remove_dir_all never silently deletes them.
+            unmanaged_files.push(p.to_path_buf());
+            continue;
+        }
+        if !ft.is_file() {
             continue;
         }
         let fname = entry.file_name().to_string_lossy();
@@ -56,12 +82,13 @@ pub fn smart_delete_local_folder_subtree(
         } else if managed_meta_exts.contains(&ext)
             || is_stream_tech_cache(&fname)
             || FOLDER_PUBLIC_FILES.contains(&lower.as_str())
-            || p.ancestors().any(|a| {
-                a != target_folder
-                    && a.file_name()
+            || p.ancestors()
+                .take_while(|a| !path_eq(a, target_folder))
+                .any(|a| {
+                    a.file_name()
                         .and_then(|n| n.to_str())
                         .is_some_and(|n| FOLDER_PUBLIC_SUBDIRS.contains(&n.to_lowercase().as_str()))
-            })
+                })
         {
             managed_meta_files.push(p.to_path_buf());
         } else {
@@ -74,15 +101,13 @@ pub fn smart_delete_local_folder_subtree(
     res.deleted_meta_count = managed_meta_files.len();
     res.spared_unmanaged_count = unmanaged_files.len();
 
-    if allow_fastpath && !is_root_itself && unmanaged_files.is_empty() {
+    if allow_fastpath && !is_root_itself && !saw_walk_error && unmanaged_files.is_empty() {
         res.used_direct_fastpath = true;
         if !dry_run {
-            std::fs::remove_dir_all(target_folder)?;
+            std::fs::remove_dir_all(io_target.as_ref())?;
             // Also check Tier 5 show-root parent if `target_folder` was a season directory.
             if let Some(show_root) = target_folder.parent() {
-                if show_root != strm_root
-                    && show_root.starts_with(strm_root)
-                    && !has_surviving_main_strm(show_root)
+                if path_strictly_within(show_root, strm_root) && !has_surviving_main_strm(show_root)
                 {
                     let mut extra = Vec::new();
                     let _ = clean_folder_public_assets(
@@ -102,20 +127,21 @@ pub fn smart_delete_local_folder_subtree(
     // Selective sweep fallback preserving unmanaged and protected files.
     if !dry_run {
         for p in strm_files.iter().chain(managed_meta_files.iter()) {
-            let _ = std::fs::remove_file(p);
+            let _ = std::fs::remove_file(to_windows_io_path(p));
         }
         // Prune empty subdirectories bottom-up
-        let mut dirs: Vec<PathBuf> = WalkDir::new(target_folder)
+        let mut dirs: Vec<PathBuf> = WalkDir::new(io_target.as_ref())
             .into_iter()
             .flatten()
-            .filter(|e| e.file_type().is_dir() && e.path() != strm_root)
+            .filter(|e| e.file_type().is_dir() && !path_eq(e.path(), strm_root))
             .map(|e| e.path().to_path_buf())
             .collect();
         dirs.sort_by_key(|b| std::cmp::Reverse(b.components().count()));
         for d in dirs {
-            if let Ok(mut rd) = std::fs::read_dir(&d) {
+            let io_d = to_windows_io_path(&d);
+            if let Ok(mut rd) = std::fs::read_dir(io_d.as_ref()) {
                 if rd.next().is_none() {
-                    let _ = std::fs::remove_dir(&d);
+                    let _ = std::fs::remove_dir(io_d.as_ref());
                 }
             }
         }

@@ -1,14 +1,13 @@
 use crate::metadata_transfer::MetaDownloadItem;
 use crate::models::DownstreamChangeEvent;
-use std::collections::HashSet;
-use std::path::PathBuf;
+use crate::path_utils::PathLookupSet;
 
 pub(super) fn dedup_download_items(items: Vec<MetaDownloadItem>) -> Vec<(usize, MetaDownloadItem)> {
-    let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(items.len());
+    let mut seen_dsts = PathLookupSet::new();
     items
         .into_iter()
         .enumerate()
-        .filter(|(_, item)| seen_dsts.insert(item.dst.clone()))
+        .filter(|(_, item)| seen_dsts.insert(&item.dst))
         .collect()
 }
 

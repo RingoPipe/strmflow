@@ -7,9 +7,15 @@ use super::cleanup::{
     remove_path,
 };
 use super::scan::BatchDirScan;
+use crate::path_utils::path_strictly_within;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+fn is_safely_within_root(dir: &Path, strm_root: &Path) -> bool {
+    !dir.components().any(|c| matches!(c, Component::ParentDir))
+        && path_strictly_within(dir, strm_root)
+}
 
 pub(super) struct Tier4GcState<'a> {
     pub(super) strm_root: &'a Path,
@@ -100,10 +106,7 @@ pub(super) fn gc_batch_tier4_folder_public_assets(
             .iter()
             .any(|sd| has_surviving_main_strm_excluding_set(sd, state.dry_run_excluded_set));
 
-    if !has_surviving_in_parent
-        && parent_dir != state.strm_root
-        && parent_dir.starts_with(state.strm_root)
-    {
+    if !has_surviving_in_parent && is_safely_within_root(parent_dir, state.strm_root) {
         clean_folder_public_assets_from_entries(
             parent_dir,
             &scan.entries,
@@ -115,10 +118,7 @@ pub(super) fn gc_batch_tier4_folder_public_assets(
         )?;
 
         if let Some(show_root) = parent_dir.parent() {
-            if show_root != state.strm_root
-                && show_root.starts_with(state.strm_root)
-                && show_root.exists()
-            {
+            if is_safely_within_root(show_root, state.strm_root) && show_root.exists() {
                 let seasons = state
                     .affected_show_roots
                     .entry(show_root.to_path_buf())
