@@ -2,9 +2,11 @@ use anyhow::Result;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use super::logging::redact_sensitive_text;
 use super::shutdown::{shutdown_runtime_bounded, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER};
 
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
+const HEALTHCHECK_MAX_BODY_BYTES: u64 = 64 * 1024;
 
 pub(crate) fn build_healthcheck_url(listen: &str) -> Result<String> {
     let addr: SocketAddr = listen.parse()?;
@@ -23,12 +25,28 @@ pub(crate) fn build_healthcheck_url(listen: &str) -> Result<String> {
 }
 
 pub(crate) async fn run_healthcheck_with_timeout(listen: &str, timeout: Duration) -> Result<()> {
+    if timeout.is_zero() {
+        anyhow::bail!("healthcheck timeout must be greater than zero");
+    }
     let url = build_healthcheck_url(listen)?;
     let client = reqwest::Client::builder()
         .timeout(timeout)
+        .connect_timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_max_idle_per_host(0)
         .no_proxy()
         .build()?;
     let resp = client.get(&url).send().await?;
+    if let Some(len) = resp.content_length() {
+        if len > HEALTHCHECK_MAX_BODY_BYTES {
+            anyhow::bail!(
+                "{} returned oversized response body ({} bytes > {} bytes)",
+                url,
+                len,
+                HEALTHCHECK_MAX_BODY_BYTES
+            );
+        }
+    }
     if resp.status() == reqwest::StatusCode::OK {
         Ok(())
     } else {
@@ -47,7 +65,8 @@ pub(crate) fn execute_healthcheck_mode(
     let res = runtime.block_on(run_healthcheck(listen));
     let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
     if let Err(err) = res {
-        eprintln!("StrmFlow healthcheck failed: {err}");
+        let safe_err = redact_sensitive_text(&err.to_string());
+        eprintln!("StrmFlow healthcheck failed: {safe_err}");
         std::process::exit(1);
     }
     Ok(())
@@ -223,5 +242,49 @@ mod tests {
                 .is_err(),
             "closed loopback port must fail healthcheck"
         );
+    }
+
+    #[tokio::test]
+    async fn run_healthcheck_rejects_zero_timeout_redirects_and_oversized_body() {
+        let zero_err = run_healthcheck_with_timeout("127.0.0.1:8686", Duration::ZERO)
+            .await
+            .expect_err("zero timeout must be rejected");
+        assert!(zero_err.to_string().contains("greater than zero"));
+
+        let redirect_app = Router::new()
+            .route(
+                "/readyz",
+                get(|| async { axum::response::Redirect::temporary("/ok") }),
+            )
+            .route("/ok", get(|| async { StatusCode::OK }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, redirect_app).await;
+        });
+        let redirect_err = run_healthcheck(&addr.to_string())
+            .await
+            .expect_err("307 redirect must fail healthcheck without following");
+        assert!(redirect_err.to_string().contains("307"));
+        server.abort();
+
+        let oversized_body = "x".repeat(65 * 1024);
+        let oversized_app = Router::new().route(
+            "/readyz",
+            get(move || {
+                let body = oversized_body.clone();
+                async move { (StatusCode::OK, body) }
+            }),
+        );
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move {
+            let _ = axum::serve(listener2, oversized_app).await;
+        });
+        let size_err = run_healthcheck(&addr2.to_string())
+            .await
+            .expect_err("oversized /readyz body must be rejected");
+        assert!(size_err.to_string().contains("oversized"));
+        server2.abort();
     }
 }

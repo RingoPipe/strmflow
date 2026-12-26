@@ -1,13 +1,7 @@
-use super::budgets::{ShutdownTeardownContext, ShutdownTeardownReport};
+use super::budgets::{clamp_timer_budget, ShutdownTeardownContext, ShutdownTeardownReport};
 use std::time::Duration;
 use strmflow::db::Database;
 use tokio::time::Instant;
-
-const MAX_SAFE_TIMER_BUDGET: Duration = Duration::from_secs(365 * 24 * 3600);
-
-fn clamp_timer_budget(budget: Duration) -> Duration {
-    budget.min(MAX_SAFE_TIMER_BUDGET)
-}
 
 pub(crate) async fn checkpoint_wal_for_shutdown(
     db: &Database,
@@ -64,8 +58,9 @@ pub(crate) async fn checkpoint_wal_for_shutdown(
 }
 
 pub(crate) async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardownReport {
-    // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
+    // Ensure shutdown is broadcast and active jobs are cancelled even if the HTTP server exited without a signal.
     let _ = ctx.shutdown_tx.send(true);
+    let _ = ctx.coord.cancel_all_active_jobs();
     let started_at = ctx.shutdown_started_at.unwrap_or_else(Instant::now);
     let total_budget = clamp_timer_budget(ctx.budgets.total);
     let drain_deadline = started_at.checked_add(total_budget);
@@ -116,22 +111,22 @@ pub(crate) async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> Shutd
 
     // Flush buffered Emby batches, close the notification queue, and drain queued deliveries
     // within the remaining pre-finalization budget before flushing logs and checkpointing WAL.
-    let notify_budget = bg_deadline.map_or_else(
+    let notify_budget = clamp_timer_budget(bg_deadline.map_or_else(
         || ctx.budgets.background_drain_budget(),
         |d| d.saturating_duration_since(Instant::now()),
-    );
+    ));
     let notify_drained = ctx.coord.dispatcher.shutdown_drain(notify_budget).await;
 
     // Reserve finalization budget for buffered log writer and SQLite WAL checkpoint.
     let remaining = || {
-        drain_deadline.map_or(ctx.budgets.total, |d| {
+        clamp_timer_budget(drain_deadline.map_or(total_budget, |d| {
             d.saturating_duration_since(Instant::now())
-        })
+        }))
     };
-    let log_budget = ctx.budgets.log_flush_timeout.min(remaining());
+    let log_budget = clamp_timer_budget(ctx.budgets.log_flush_timeout).min(remaining());
     let log_writer_drained = ctx.coord.shutdown_log_writer_with_timeout(log_budget).await;
 
-    let wal_budget = ctx.budgets.wal_checkpoint_timeout.min(remaining());
+    let wal_budget = clamp_timer_budget(ctx.budgets.wal_checkpoint_timeout).min(remaining());
     let (wal_checkpoint_ok, wal_checkpoint) =
         checkpoint_wal_for_shutdown(&ctx.db, wal_budget).await;
 
@@ -350,6 +345,52 @@ mod tests {
         assert!(report.background_tasks_drained);
         assert!(report.coord_drained);
         assert!(report.notify_drained);
+        assert!(report.log_writer_drained);
+        assert!(report.wal_checkpoint_ok);
+    }
+
+    #[tokio::test]
+    async fn run_shutdown_teardown_cancels_active_jobs_and_clamps_all_max_budgets() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("teardown_cancel_jobs.db")).unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let coord = make_test_coord(db.clone(), shutdown_rx.clone());
+
+        let job_guard = coord.begin_job("task_sync", "d1", "Active Job", "sync", "running");
+        let job_ctrl = job_guard.control();
+        assert!(!job_ctrl.is_cancelled());
+
+        let job_ctrl_c = Arc::clone(&job_ctrl);
+        let job_task = tokio::spawn(async move {
+            let _guard = job_guard;
+            job_ctrl_c.cancelled().await;
+        });
+
+        let mut sched_rx = shutdown_rx.clone();
+        let scheduler_handle = tokio::spawn(async move {
+            let _ = sched_rx.wait_for(|&v| v).await;
+        });
+
+        let report = run_shutdown_teardown(ShutdownTeardownContext {
+            shutdown_tx,
+            coord,
+            db,
+            scheduler_handle,
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            shutdown_started_at: None,
+            budgets: ShutdownBudgets {
+                total: Duration::MAX,
+                http_drain_cap: Duration::MAX,
+                log_flush_timeout: Duration::MAX,
+                wal_checkpoint_timeout: Duration::MAX,
+            },
+        })
+        .await;
+
+        job_task.await.expect("active job should exit on cancel");
+        assert!(job_ctrl.is_cancelled());
+        assert!(report.scheduler_drained);
+        assert!(report.coord_drained);
         assert!(report.log_writer_drained);
         assert!(report.wal_checkpoint_ok);
     }
