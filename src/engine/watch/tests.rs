@@ -405,6 +405,7 @@ async fn test_prepare_watch_renewal_target_error_and_skip_paths() {
     )
     .unwrap();
     assert!(matches!(ready, PreparedWatchRenewal::Ready { .. }));
+    assert!(coord.drain_background_tasks(Duration::from_secs(2)).await);
 }
 
 #[tokio::test]
