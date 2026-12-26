@@ -1,6 +1,6 @@
 use super::{
-    AuthConfig, CloudStatusRule, FileManagerRoot, GoogleGlobalConfig, LoggingConfig, OAuthAppDraft,
-    ServerConfig, StrmDefaultsConfig, UpdateConfig,
+    AuthConfig, CloudStatusRule, FileManagerRoot, GoogleGlobalConfig, HealthMonitorConfig,
+    LoggingConfig, OAuthAppDraft, ServerConfig, StrmDefaultsConfig, UpdateConfig,
 };
 use crate::models::integrations::{
     AlistTarget, CustomMessageNotifyConfig, EmbyServerConfig, EmbyWebhookPluginConfig,
@@ -49,6 +49,8 @@ pub struct AppConfig {
     pub file_manager_roots: Vec<FileManagerRoot>,
     #[serde(default)]
     pub update: UpdateConfig,
+    #[serde(default)]
+    pub health_monitor: HealthMonitorConfig,
 }
 
 impl AppConfig {
@@ -75,6 +77,7 @@ impl AppConfig {
             strm_defaults: StrmDefaultsConfig::default(),
             file_manager_roots: Vec::new(),
             update: UpdateConfig::default(),
+            health_monitor: HealthMonitorConfig::default(),
         }
     }
 }

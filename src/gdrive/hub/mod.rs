@@ -3,6 +3,7 @@ mod controls;
 mod endpoints;
 mod state;
 
+pub use state::PoolErrorHook;
 #[cfg(test)]
 pub(in crate::gdrive) use state::TestOverrides;
 pub(in crate::gdrive) use state::{clock_now, AccountRuntimeState, HubInner, PoolState};

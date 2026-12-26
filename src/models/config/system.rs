@@ -91,3 +91,42 @@ impl Default for LoggingConfig {
         }
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HealthMonitorConfig {
+    #[serde(default = "default_mount_probe_interval_secs")]
+    pub mount_probe_interval_secs: u64,
+    #[serde(default = "default_alert_cooldown_secs")]
+    pub alert_cooldown_secs: u64,
+    #[serde(default = "default_pool_healthy_ratio_threshold")]
+    pub pool_healthy_ratio_threshold: f64,
+    #[serde(default = "default_watch_expiry_warn_hours")]
+    pub watch_expiry_warn_hours: u64,
+}
+
+fn default_mount_probe_interval_secs() -> u64 {
+    300
+}
+
+fn default_alert_cooldown_secs() -> u64 {
+    900
+}
+
+fn default_pool_healthy_ratio_threshold() -> f64 {
+    0.5
+}
+
+fn default_watch_expiry_warn_hours() -> u64 {
+    12
+}
+
+impl Default for HealthMonitorConfig {
+    fn default() -> Self {
+        Self {
+            mount_probe_interval_secs: default_mount_probe_interval_secs(),
+            alert_cooldown_secs: default_alert_cooldown_secs(),
+            pool_healthy_ratio_threshold: default_pool_healthy_ratio_threshold(),
+            watch_expiry_warn_hours: default_watch_expiry_warn_hours(),
+        }
+    }
+}

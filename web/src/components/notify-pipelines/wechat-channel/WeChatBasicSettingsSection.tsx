@@ -113,6 +113,11 @@ export function WeChatBasicSettingsSection({
               onChange={(v) => onPatch({ notify_emby_event: v })}
               label="Emby 入库"
             />
+            <Switch
+              checked={value.notify_system_health !== false}
+              onChange={(v) => onPatch({ notify_system_health: v })}
+              label="系统健康告警"
+            />
           </div>
         </FormRow>
         <FormRow label="屏蔽词过滤">

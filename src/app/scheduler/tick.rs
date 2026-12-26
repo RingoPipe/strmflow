@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use strmflow::db::DEFAULT_SELF_UPLOAD_TTL_SECS;
 use strmflow::engine::SyncCoordinator;
 use strmflow::models::{AppConfig, DriveRecord, SyncTask, WorkflowDefinition};
@@ -23,6 +24,7 @@ pub(super) struct SchedulerRuntimeState {
     sqlite_maintenance_cfg: SqliteMaintenanceConfig,
     last_move_stash_sweep: Option<Instant>,
     last_update_check: Option<Instant>,
+    last_mount_probe: Option<Instant>,
     in_flight: InFlightJobTracker,
     pub(super) scheduled_tasks: tokio::task::JoinSet<()>,
 }
@@ -47,6 +49,7 @@ impl SchedulerRuntimeState {
             },
             last_move_stash_sweep: None,
             last_update_check: None,
+            last_mount_probe: None,
             in_flight: InFlightJobTracker::default(),
             scheduled_tasks: tokio::task::JoinSet::new(),
         }
@@ -193,4 +196,71 @@ pub(super) async fn run_scheduler_tick(
         now,
         &mut state.sync_state.last_drive_fallback,
     );
+    schedule_mount_health_probes(
+        coord,
+        &snapshot.cfg,
+        &state.in_flight,
+        &mut state.scheduled_tasks,
+        now,
+        &mut state.last_mount_probe,
+    );
+    {
+        let coord_bg = coord.clone();
+        let cfg_bg = snapshot.cfg;
+        state.in_flight.spawn_if_idle_on(
+            "pool_health_recovery".to_string(),
+            &mut state.scheduled_tasks,
+            async move {
+                coord_bg.drain_pending_pool_errors().await;
+                coord_bg.evaluate_pool_recovery(&cfg_bg).await;
+            },
+        );
+    }
+}
+
+pub(super) fn schedule_mount_health_probes(
+    coord: &SyncCoordinator,
+    cfg: &AppConfig,
+    in_flight: &InFlightJobTracker,
+    scheduled_tasks: &mut tokio::task::JoinSet<()>,
+    now: Instant,
+    last_mount_probe: &mut Option<Instant>,
+) {
+    let active_ids: HashSet<String> = cfg
+        .mount_checks
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| r.id.clone())
+        .collect();
+    coord.prune_mount_probes(&active_ids);
+
+    if active_ids.is_empty() {
+        return;
+    }
+    let interval = Duration::from_secs(cfg.health_monitor.mount_probe_interval_secs.max(1));
+    let due = last_mount_probe
+        .map(|ts| now.saturating_duration_since(ts) >= interval)
+        .unwrap_or(true);
+    if !due {
+        return;
+    }
+    *last_mount_probe = Some(now);
+
+    for rule in cfg.mount_checks.iter().filter(|r| r.enabled).cloned() {
+        let coord_bg = coord.clone();
+        let cfg_bg = cfg.clone();
+        let key = format!("mount_probe:{}", rule.id);
+        in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
+            let policy =
+                strmflow::path_confinement::MountSignFilePolicy::from_coordinator(&coord_bg);
+            let res = coord_bg
+                .dispatcher
+                .check_mount_rule_with_policy(&rule, policy)
+                .await
+                .map(|_| ());
+            coord_bg
+                .report_mount_probe_result(&cfg_bg, &rule, res)
+                .await;
+        });
+    }
 }

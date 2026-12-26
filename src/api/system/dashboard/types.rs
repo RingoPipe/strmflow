@@ -1,3 +1,4 @@
+use crate::engine::{MountProbeStatus, WatchHealthSummary};
 use crate::models::{ActiveJob, SyncExecutionStats};
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,9 @@ pub(in crate::api::system) struct OverviewResp {
     pub(super) uptime_display: String,
     pub(super) recent_history: Vec<(String, SyncExecutionStats)>,
     pub(super) active_jobs: Vec<ActiveJob>,
+    pub(super) failed_mounts: Vec<MountProbeStatus>,
+    pub(super) watch_alerts: Vec<WatchHealthSummary>,
+    pub(super) recent_failed_workflows: usize,
 }
 
 #[derive(Deserialize)]

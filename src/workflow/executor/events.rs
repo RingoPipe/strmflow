@@ -12,11 +12,24 @@ fn matches_optional_filter(cfg: &Value, key: &str, expected: Option<&str>) -> bo
     filter_val.is_empty() || filter_val == exp
 }
 
-fn matches_event_trigger(
+fn matches_payload_filter(cfg: &Value, payload: &Value, key: &str) -> bool {
+    let filter_val = cfg.get(key).and_then(|v| v.as_str()).unwrap_or("").trim();
+    if filter_val.is_empty() {
+        return true;
+    }
+    payload
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(|actual| actual.trim() == filter_val)
+        .unwrap_or(false)
+}
+
+pub(crate) fn matches_event_trigger(
     node: &WorkflowNode,
     event_type: &str,
     drive_id: Option<&str>,
     task_id: Option<&str>,
+    payload: &Value,
 ) -> bool {
     if node.kind != "trigger_event" {
         return false;
@@ -29,6 +42,9 @@ fn matches_event_trigger(
     cfg_et == event_type
         && matches_optional_filter(&node.config, "drive_id", drive_id)
         && matches_optional_filter(&node.config, "task_id", task_id)
+        && matches_payload_filter(&node.config, payload, "account_id")
+        && matches_payload_filter(&node.config, payload, "pool_id")
+        && matches_payload_filter(&node.config, payload, "mount_rule_id")
 }
 
 fn is_expected_dispatch_skip(coord: &SyncCoordinator, err: &anyhow::Error) -> bool {
@@ -117,7 +133,9 @@ pub fn dispatch_internal_event(
             let matching_nodes: Vec<String> = wf
                 .nodes
                 .iter()
-                .filter(|n| matches_event_trigger(n, &et, drive_id.as_deref(), task_id.as_deref()))
+                .filter(|n| {
+                    matches_event_trigger(n, &et, drive_id.as_deref(), task_id.as_deref(), &payload)
+                })
                 .map(|n| n.id.clone())
                 .collect();
             if matching_nodes.is_empty() {
@@ -156,4 +174,101 @@ pub fn dispatch_internal_event(
             crate::metrics::record_join_result("workflow_event", res, Some(&coord_bg));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn make_trigger_node(config: Value) -> WorkflowNode {
+        WorkflowNode {
+            id: "n1".to_string(),
+            kind: "trigger_event".to_string(),
+            label: "Trigger".to_string(),
+            x: 0.0,
+            y: 0.0,
+            config,
+            on_error: crate::models::WorkflowErrorPolicy::Stop,
+        }
+    }
+
+    #[test]
+    fn test_matches_event_trigger_with_health_event_filters() {
+        let pool_node = make_trigger_node(json!({
+            "event_type": "pool_degraded",
+            "account_id": "acc-1",
+            "pool_id": "pool-a"
+        }));
+        assert!(matches_event_trigger(
+            &pool_node,
+            "pool_degraded",
+            None,
+            None,
+            &json!({"account_id": "acc-1", "pool_id": "pool-a"})
+        ));
+        assert!(!matches_event_trigger(
+            &pool_node,
+            "pool_degraded",
+            None,
+            None,
+            &json!({"account_id": "acc-2", "pool_id": "pool-a"})
+        ));
+        assert!(!matches_event_trigger(
+            &pool_node,
+            "pool_degraded",
+            None,
+            None,
+            &json!({"pool_id": "pool-a"})
+        ));
+
+        let wildcard_pool = make_trigger_node(json!({
+            "event_type": "pool_degraded"
+        }));
+        assert!(matches_event_trigger(
+            &wildcard_pool,
+            "pool_degraded",
+            None,
+            None,
+            &json!({"account_id": "acc-2"})
+        ));
+
+        let watch_node = make_trigger_node(json!({
+            "event_type": "watch_renewal_failed",
+            "drive_id": "drv-1"
+        }));
+        assert!(matches_event_trigger(
+            &watch_node,
+            "watch_renewal_failed",
+            Some("drv-1"),
+            None,
+            &json!({"drive_id": "drv-1"})
+        ));
+        assert!(!matches_event_trigger(
+            &watch_node,
+            "watch_renewal_failed",
+            Some("drv-2"),
+            None,
+            &json!({"drive_id": "drv-2"})
+        ));
+
+        let mount_node = make_trigger_node(json!({
+            "event_type": "mount_dropped",
+            "mount_rule_id": "rule-1"
+        }));
+        assert!(matches_event_trigger(
+            &mount_node,
+            "mount_dropped",
+            None,
+            None,
+            &json!({"mount_rule_id": "rule-1"})
+        ));
+        assert!(!matches_event_trigger(
+            &mount_node,
+            "mount_dropped",
+            None,
+            None,
+            &json!({"mount_rule_id": "rule-2"})
+        ));
+    }
 }

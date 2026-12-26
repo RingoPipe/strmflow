@@ -106,6 +106,7 @@ impl GoogleDriveHub {
                 token_locks: Mutex::new(HashMap::new()),
                 account_slots: Mutex::new(HashMap::new()),
                 pool: Arc::new(Mutex::new(PoolState::default())),
+                pool_error_hook: RwLock::new(None),
                 clock_offset_ns: Arc::new(AtomicU64::new(0)),
                 #[cfg(test)]
                 test_overrides: RwLock::new(TestOverrides::default()),

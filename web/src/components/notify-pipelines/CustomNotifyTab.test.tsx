@@ -20,9 +20,10 @@ describe('CustomNotifyTab', () => {
 
     const { container } = render(<Harness />);
 
-    await user.click(screen.getByRole('switch'));
+    await user.click(screen.getAllByRole('switch')[0]);
     await user.type(screen.getByLabelText('名称'), 'Bark Push');
     await user.type(screen.getByLabelText(/请求 URL/), 'https://api.day.app/push');
+    await user.click(screen.getByRole('switch', { name: '系统健康告警' }));
 
     // Add a header
     await user.click(screen.getByRole('button', { name: /添加请求头/ }));
@@ -37,6 +38,7 @@ describe('CustomNotifyTab', () => {
       name: 'Bark Push',
       method: 'POST',
       url: 'https://api.day.app/push',
+      notify_system_health: false,
       headers: { 'X-Header-1': 'Bearer abc' },
     });
     expect(latest.body_template).toContain('title=');

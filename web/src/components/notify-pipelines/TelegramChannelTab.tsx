@@ -112,6 +112,7 @@ export function TelegramChannelTab({
         notifySyncTask={value.notify_sync_task}
         notifyCircuitBreaker={value.notify_circuit_breaker}
         notifyEmbyEvent={value.notify_emby_event}
+        notifySystemHealth={value.notify_system_health !== false}
         filterWords={value.filter_words}
         onPatch={actions.patchConfig}
       />

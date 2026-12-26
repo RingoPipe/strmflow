@@ -13,7 +13,7 @@ import type {
   WeChatChannelConfig,
 } from './notifications';
 import type { CloudStatusRule, FileManagerRoot, StrmDefaultsConfig } from './sync';
-import type { LoggingConfig, OAuthAppDraft, UpdateConfig } from './system';
+import type { HealthMonitorConfig, LoggingConfig, OAuthAppDraft, UpdateConfig } from './system';
 
 export interface AppConfig {
   auth: {
@@ -60,4 +60,5 @@ export interface AppConfig {
   strm_defaults?: StrmDefaultsConfig;
   file_manager_roots?: FileManagerRoot[];
   update?: UpdateConfig;
+  health_monitor?: HealthMonitorConfig;
 }

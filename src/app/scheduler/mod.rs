@@ -34,16 +34,20 @@ pub(crate) fn spawn_background_schedulers(
             if *shutdown_rx.borrow() {
                 break;
             }
-            tokio::select! {
-                _ = ticker.tick() => {}
+            let run_tick = tokio::select! {
+                _ = ticker.tick() => true,
+                _ = coord.wait_pool_error_signal() => false,
                 _ = shutdown_rx.wait_for(|&shutting_down| shutting_down) => {
                     break;
                 }
-            }
+            };
             if *shutdown_rx.borrow() {
                 break;
             }
-            run_scheduler_tick(&coord, &shutdown_rx, &mut state).await;
+            coord.drain_pending_pool_errors().await;
+            if run_tick {
+                run_scheduler_tick(&coord, &shutdown_rx, &mut state).await;
+            }
         }
 
         let _ = drain_join_set(

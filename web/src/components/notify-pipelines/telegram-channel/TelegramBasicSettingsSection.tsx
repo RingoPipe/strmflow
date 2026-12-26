@@ -16,6 +16,7 @@ export interface TelegramBasicSettingsSectionProps {
   notifySyncTask: boolean;
   notifyCircuitBreaker: boolean;
   notifyEmbyEvent: boolean;
+  notifySystemHealth: boolean;
   filterWords: string;
   onPatch: (patch: Partial<TelegramConfig>) => void;
 }
@@ -31,6 +32,7 @@ export const TelegramBasicSettingsSection = memo(function TelegramBasicSettingsS
   notifySyncTask,
   notifyCircuitBreaker,
   notifyEmbyEvent,
+  notifySystemHealth,
   filterWords,
   onPatch,
 }: TelegramBasicSettingsSectionProps) {
@@ -90,6 +92,11 @@ export const TelegramBasicSettingsSection = memo(function TelegramBasicSettingsS
               checked={notifyEmbyEvent}
               onChange={(v) => onPatch({ notify_emby_event: v })}
               label="Emby 入库"
+            />
+            <Switch
+              checked={notifySystemHealth}
+              onChange={(v) => onPatch({ notify_system_health: v })}
+              label="系统健康告警"
             />
           </div>
         </FormRow>

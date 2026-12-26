@@ -80,16 +80,24 @@ impl SyncCoordinator {
             )),
             Some(rule) => {
                 let policy = crate::path_confinement::MountSignFilePolicy::from_coordinator(self);
-                self.dispatcher
+                let probe_res = self
+                    .dispatcher
                     .check_mount_rule_with_policy(rule, policy)
-                    .await
-                    .err()
-                    .map(|e| {
-                        format!(
+                    .await;
+                match probe_res {
+                    Ok(_) => {
+                        self.report_mount_probe_result(cfg, rule, Ok(())).await;
+                        None
+                    }
+                    Err(e) => {
+                        let msg = format!(
                             "任务 '{}' 关联的掉盘检测 '{}' 未通过，已中止执行：{}",
                             task.name, rule.name, e
-                        )
-                    })
+                        );
+                        self.report_mount_probe_result(cfg, rule, Err(e)).await;
+                        Some(msg)
+                    }
+                }
             }
         };
         if let Some(alert) = failure_alert {
@@ -99,7 +107,7 @@ impl SyncCoordinator {
                 .broadcast_notification(
                     cfg,
                     &self.gdrive.get_client(),
-                    "circuit_breaker",
+                    "system_health",
                     "StrmFlow 掉盘拦截告警",
                     &alert,
                 )

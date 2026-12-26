@@ -55,4 +55,19 @@ impl BlockingReadDb {
         }
         Ok(out)
     }
+
+    pub fn count_recent_failed_workflows(&self, hours: i64) -> Result<usize> {
+        let conn = self.read_conn()?;
+        let cutoff = (chrono::Utc::now() - chrono::Duration::hours(hours.max(1))).to_rfc3339();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*)
+             FROM workflow_runs
+             WHERE created_at >= ?1
+               AND json_valid(json)
+               AND json_extract(json, '$.status') IN ('failed', 'partial')",
+            params![cutoff],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
 }

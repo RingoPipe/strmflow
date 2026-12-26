@@ -50,7 +50,8 @@ pub(in crate::gdrive) use hub::{
 };
 #[allow(unused_imports)]
 pub use hub::{
-    GoogleDriveHub, DEFAULT_API_BASE_URL, DEFAULT_CALIBRATION_INTERVAL, DEFAULT_OAUTH_BASE_URL,
+    GoogleDriveHub, PoolErrorHook, DEFAULT_API_BASE_URL, DEFAULT_CALIBRATION_INTERVAL,
+    DEFAULT_OAUTH_BASE_URL,
 };
 #[allow(unused_imports)]
 pub use pool::{

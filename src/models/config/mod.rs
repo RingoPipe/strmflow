@@ -21,7 +21,7 @@ pub use server::{normalize_brand_icon, ServerConfig, DEFAULT_BRAND_ICON};
 pub use storage::{
     resolve_effective_tmdb_api_key, CloudStatusRule, FileManagerRoot, StrmDefaultsConfig,
 };
-pub use system::{LoggingConfig, UpdateConfig};
+pub use system::{HealthMonitorConfig, LoggingConfig, UpdateConfig};
 
 #[cfg(test)]
 use auth::pbkdf2_hmac_sha256;

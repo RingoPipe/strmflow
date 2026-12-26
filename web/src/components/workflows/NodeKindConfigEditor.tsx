@@ -40,6 +40,7 @@ export function NodeKindConfigEditor({
           selectedNode={selectedNode}
           drives={drives}
           tasks={tasks}
+          mountChecks={config.mount_checks}
           webhookUrl={webhookUrl}
           visibleWebhookToken={visibleWebhookToken}
           rotatingToken={rotatingToken}

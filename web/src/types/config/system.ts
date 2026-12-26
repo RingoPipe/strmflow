@@ -75,3 +75,10 @@ export interface UpdateApplyResult {
   target_version: string;
   message: string;
 }
+
+export interface HealthMonitorConfig {
+  mount_probe_interval_secs: number;
+  alert_cooldown_secs: number;
+  pool_healthy_ratio_threshold: number;
+  watch_expiry_warn_hours: number;
+}

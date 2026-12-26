@@ -135,6 +135,7 @@ async fn test_ssrf_loopback_and_metadata_blocked_before_connecting() {
             method: "POST".into(),
             body_template: r#"{"t":"{{title}}"}"#.into(),
             headers: HashMap::new(),
+            ..CustomMessageNotifyConfig::default()
         };
         assert!(strict_dispatcher
             .send_custom_notify(&custom, "title", "body")
@@ -246,6 +247,7 @@ async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disa
         method: "GET".into(),
         body_template: String::new(),
         headers: HashMap::new(),
+        ..CustomMessageNotifyConfig::default()
     };
     assert!(dispatcher
         .send_custom_notify(&safe_custom, "t", "b")
@@ -261,6 +263,7 @@ async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disa
         method: "GET".into(),
         body_template: String::new(),
         headers: HashMap::new(),
+        ..CustomMessageNotifyConfig::default()
     };
     let ssrf_err = dispatcher
         .send_custom_notify(&ssrf_custom, "t", "b")
@@ -280,6 +283,7 @@ async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disa
         method: "GET".into(),
         body_template: String::new(),
         headers: HashMap::new(),
+        ..CustomMessageNotifyConfig::default()
     };
     let loop_err = dispatcher
         .send_custom_notify(&loop_custom, "t", "b")
@@ -409,6 +413,7 @@ async fn test_upstream_error_bodies_are_not_reflected_to_callers() {
         method: "POST".into(),
         body_template: r#"{"a":"1"}"#.into(),
         headers: HashMap::new(),
+        ..CustomMessageNotifyConfig::default()
     };
     let custom_err = dispatcher
         .send_custom_notify(&custom, "t", "b")
@@ -614,6 +619,7 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
         method: "POST".into(),
         body_template: r#"{"title":"{{title}}"}"#.into(),
         headers: HashMap::new(),
+        ..CustomMessageNotifyConfig::default()
     };
     let notify_err = dispatcher
         .send_custom_notify(&custom, "Title", "Body")

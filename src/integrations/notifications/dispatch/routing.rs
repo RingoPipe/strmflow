@@ -19,23 +19,26 @@ pub(crate) fn hit_filter_words(text: &str, filter_words: &str) -> bool {
     false
 }
 
-fn should_dispatch_category(
-    category: &str,
+struct CategoryToggles {
     enabled: bool,
-    notify_realtime_strm: bool,
-    notify_sync_task: bool,
-    notify_circuit_breaker: bool,
-    notify_emby_event: bool,
-) -> bool {
+    realtime_strm: bool,
+    sync_task: bool,
+    circuit_breaker: bool,
+    emby_event: bool,
+    system_health: bool,
+}
+
+fn should_dispatch_category(category: &str, toggles: CategoryToggles) -> bool {
     if category == "test" {
         return true;
     }
-    enabled
+    toggles.enabled
         && match category {
-            "realtime_strm" => notify_realtime_strm,
-            "sync_task" => notify_sync_task,
-            "circuit_breaker" => notify_circuit_breaker,
-            "emby_event" => notify_emby_event,
+            "realtime_strm" => toggles.realtime_strm,
+            "sync_task" => toggles.sync_task,
+            "circuit_breaker" => toggles.circuit_breaker,
+            "emby_event" => toggles.emby_event,
+            "system_health" => toggles.system_health,
             _ => true,
         }
 }
@@ -61,11 +64,14 @@ pub(super) fn is_telegram_eligible(
 ) -> bool {
     should_dispatch_category(
         category,
-        tg.enabled,
-        tg.notify_realtime_strm,
-        tg.notify_sync_task,
-        tg.notify_circuit_breaker,
-        tg.notify_emby_event,
+        CategoryToggles {
+            enabled: tg.enabled,
+            realtime_strm: tg.notify_realtime_strm,
+            sync_task: tg.notify_sync_task,
+            circuit_breaker: tg.notify_circuit_breaker,
+            emby_event: tg.notify_emby_event,
+            system_health: tg.notify_system_health,
+        },
     ) && !tg.bot_token.trim().is_empty()
         && !telegram_effective_chat_id(tg, category).is_empty()
         && (category == "test"
@@ -81,14 +87,66 @@ pub(super) fn is_wechat_eligible(
 ) -> bool {
     should_dispatch_category(
         category,
-        wc.enabled,
-        wc.notify_realtime_strm,
-        wc.notify_sync_task,
-        wc.notify_circuit_breaker,
-        wc.notify_emby_event,
+        CategoryToggles {
+            enabled: wc.enabled,
+            realtime_strm: wc.notify_realtime_strm,
+            sync_task: wc.notify_sync_task,
+            circuit_breaker: wc.notify_circuit_breaker,
+            emby_event: wc.notify_emby_event,
+            system_health: wc.notify_system_health,
+        },
     ) && (category == "test" || !hit_filter_words(filter_text, &wc.filter_words))
 }
 
 pub(super) fn is_custom_notify_eligible(cm: &CustomMessageNotifyConfig, category: &str) -> bool {
-    (category == "test" || cm.enabled) && !cm.url.trim().is_empty()
+    should_dispatch_category(
+        category,
+        CategoryToggles {
+            enabled: cm.enabled,
+            realtime_strm: cm.notify_realtime_strm,
+            sync_task: cm.notify_sync_task,
+            circuit_breaker: cm.notify_circuit_breaker,
+            emby_event: cm.notify_emby_event,
+            system_health: cm.notify_system_health,
+        },
+    ) && !cm.url.trim().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_system_health_routing_respects_channel_toggles() {
+        let mut tg = TelegramChannelConfig {
+            enabled: true,
+            bot_token: "tok".to_string(),
+            chat_id: "-1001".to_string(),
+            ..TelegramChannelConfig::default()
+        };
+        assert!(is_telegram_eligible(&tg, "system_health", &["alert"]));
+        tg.notify_system_health = false;
+        assert!(!is_telegram_eligible(&tg, "system_health", &["alert"]));
+        assert!(is_telegram_eligible(&tg, "test", &["alert"]));
+
+        let mut wc = WeChatChannelConfig {
+            enabled: true,
+            ..WeChatChannelConfig::default()
+        };
+        assert!(is_wechat_eligible(&wc, "system_health", "alert"));
+        wc.notify_system_health = false;
+        assert!(!is_wechat_eligible(&wc, "system_health", "alert"));
+
+        let mut cm = CustomMessageNotifyConfig {
+            enabled: true,
+            url: "https://notify.example.com/hook".to_string(),
+            ..CustomMessageNotifyConfig::default()
+        };
+        assert!(is_custom_notify_eligible(&cm, "system_health"));
+        assert!(is_custom_notify_eligible(&cm, "sync_task"));
+        cm.notify_system_health = false;
+        assert!(!is_custom_notify_eligible(&cm, "system_health"));
+        assert!(is_custom_notify_eligible(&cm, "sync_task"));
+        assert!(is_custom_notify_eligible(&cm, "test"));
+    }
 }

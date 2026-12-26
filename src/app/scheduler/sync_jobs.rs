@@ -188,25 +188,36 @@ pub(super) fn schedule_watch_drive_maintenance(
         }
 
         // Auto-renew Google Watch channel 24h before expiration
-        if should_renew_watch_channel(&d, now_epoch_ms)
-            && cfg.server.public_url.starts_with("https://")
-        {
-            let coord_bg = coord.clone();
-            let drive_id = d.drive_id.clone();
-            let public_url = cfg.server.public_url.clone();
-            let gd_webhook_path = cfg.server.gd_webhook_path.clone();
-            let gd_webhook_secret = cfg.server.gd_webhook_secret.clone();
-            let key = format!("watch_renew:{}", drive_id);
-            in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
-                let _ = renew_drive_watch_channel_scheduled(
-                    &coord_bg,
-                    &drive_id,
-                    &public_url,
-                    &gd_webhook_path,
-                    &gd_webhook_secret,
-                )
-                .await;
-            });
+        if should_renew_watch_channel(&d, now_epoch_ms) {
+            if cfg.server.public_url.starts_with("https://") {
+                let coord_bg = coord.clone();
+                let drive_id = d.drive_id.clone();
+                let public_url = cfg.server.public_url.clone();
+                let gd_webhook_path = cfg.server.gd_webhook_path.clone();
+                let gd_webhook_secret = cfg.server.gd_webhook_secret.clone();
+                let key = format!("watch_renew:{}", drive_id);
+                in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
+                    let _ = renew_drive_watch_channel_scheduled(
+                        &coord_bg,
+                        &drive_id,
+                        &public_url,
+                        &gd_webhook_path,
+                        &gd_webhook_secret,
+                    )
+                    .await;
+                });
+            } else {
+                let coord_bg = coord.clone();
+                let drive_id = d.drive_id.clone();
+                let drive_name = d.drive_name.clone();
+                let public_url = cfg.server.public_url.clone();
+                let key = format!("watch_non_https:{}", drive_id);
+                in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
+                    coord_bg
+                        .report_watch_non_https_skipped(&drive_id, &drive_name, &public_url)
+                        .await;
+                });
+            }
         }
     }
 }

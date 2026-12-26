@@ -8,6 +8,36 @@ use crate::models::{DriveRecord, GoogleAccount};
 use anyhow::Result;
 use std::time::Instant;
 
+async fn stop_watch_channel_best_effort(
+    coord: &SyncCoordinator,
+    acc: &GoogleAccount,
+    fresh_drive: &DriveRecord,
+    channel_id: &str,
+    resource_id: &str,
+    tracing_context: &str,
+    ui_action: &str,
+) {
+    if let Some(Err(stop_err)) =
+        stop_watch_channel_interruptible(coord, acc, channel_id, resource_id).await
+    {
+        tracing::warn!(
+            drive_id = %fresh_drive.drive_id,
+            channel_id = %channel_id,
+            error = %stop_err,
+            "{}",
+            tracing_context
+        );
+        coord.emit_log(
+            "WARN",
+            "WatchRenew",
+            format!(
+                "网盘 '{}' {}: {}",
+                fresh_drive.drive_name, ui_action, stop_err
+            ),
+        );
+    }
+}
+
 pub(super) async fn commit_renewed_watch_channel(
     coord: &SyncCoordinator,
     fresh_drive: &DriveRecord,
@@ -45,25 +75,16 @@ pub(super) async fn commit_renewed_watch_channel(
                 new_channel_id = %reg.channel_id,
                 "Watch renewal skipped after concurrent state change; stopping orphaned channel"
             );
-            if let Some(Err(stop_err)) =
-                stop_watch_channel_interruptible(coord, acc, &reg.channel_id, &reg.resource_id)
-                    .await
-            {
-                tracing::warn!(
-                    "Failed to stop orphaned renewed watch channel {} for drive {}: {}",
-                    reg.channel_id,
-                    fresh_drive.drive_id,
-                    stop_err
-                );
-                coord.emit_log(
-                    "WARN",
-                    "WatchRenew",
-                    format!(
-                        "网盘 '{}' 清理并发冲突的 Webhook 续期通道失败: {}",
-                        fresh_drive.drive_name, stop_err
-                    ),
-                );
-            }
+            stop_watch_channel_best_effort(
+                coord,
+                acc,
+                fresh_drive,
+                &reg.channel_id,
+                &reg.resource_id,
+                "Failed to stop orphaned renewed watch channel",
+                "清理并发冲突的 Webhook 续期通道失败",
+            )
+            .await;
             return Ok(WatchRenewalAttemptOutcome::CasConflict);
         }
         Err(err) => {
@@ -101,49 +122,39 @@ pub(super) async fn commit_renewed_watch_channel(
                     fresh_drive.drive_name, err
                 ),
             );
-            if let Some(Err(stop_err)) =
-                stop_watch_channel_interruptible(coord, acc, &reg.channel_id, &reg.resource_id)
-                    .await
-            {
-                tracing::warn!(
-                    "Failed to stop leaked renewed watch channel {} for drive {}: {}",
-                    reg.channel_id,
-                    fresh_drive.drive_id,
-                    stop_err
-                );
-                coord.emit_log(
-                    "WARN",
-                    "WatchRenew",
-                    format!(
-                        "网盘 '{}' 回滚清理泄漏的 Webhook 通道失败: {}",
-                        fresh_drive.drive_name, stop_err
-                    ),
-                );
-            }
+            coord
+                .report_watch_renewal_failure(
+                    &fresh_drive.drive_id,
+                    &fresh_drive.drive_name,
+                    &err.to_string(),
+                )
+                .await;
+            stop_watch_channel_best_effort(
+                coord,
+                acc,
+                fresh_drive,
+                &reg.channel_id,
+                &reg.resource_id,
+                "Failed to stop leaked renewed watch channel",
+                "回滚清理泄漏的 Webhook 通道失败",
+            )
+            .await;
             return Err(err);
         }
     }
 
     if !old_channel_id.is_empty() && !old_resource_id.is_empty() && old_channel_id != reg.channel_id
     {
-        if let Some(Err(stop_err)) =
-            stop_watch_channel_interruptible(coord, acc, &old_channel_id, &old_resource_id).await
-        {
-            tracing::warn!(
-                drive_id = %fresh_drive.drive_id,
-                old_channel_id = %old_channel_id,
-                error = %stop_err,
-                "Failed to stop replaced watch channel after renewal"
-            );
-            coord.emit_log(
-                "WARN",
-                "WatchRenew",
-                format!(
-                    "网盘 '{}' 旧 Webhook 通道清理失败（新通道已生效）: {}",
-                    fresh_drive.drive_name, stop_err
-                ),
-            );
-        }
+        stop_watch_channel_best_effort(
+            coord,
+            acc,
+            fresh_drive,
+            &old_channel_id,
+            &old_resource_id,
+            "Failed to stop replaced watch channel after renewal",
+            "旧 Webhook 通道清理失败（新通道已生效）",
+        )
+        .await;
     }
 
     crate::metrics::record_watch_renewal("renewed");
@@ -159,5 +170,8 @@ pub(super) async fn commit_renewed_watch_channel(
         }
     };
     coord.emit_log("SUCCESS", "WatchRenew", success_msg);
+    coord
+        .report_watch_renewal_recovered(&fresh_drive.drive_id, &fresh_drive.drive_name)
+        .await;
     Ok(WatchRenewalAttemptOutcome::Renewed)
 }

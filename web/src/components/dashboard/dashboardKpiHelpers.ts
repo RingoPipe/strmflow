@@ -70,19 +70,32 @@ export function buildAttentionItems({
 
   if (approvals.length > 0) {
     const oversizedCount = approvals.filter((b) => b.kind === 'oversized_meta').length;
-    const deleteCount = approvals.length - oversizedCount;
-    const title =
-      oversizedCount > 0 && deleteCount > 0
-        ? '待办审批处理'
-        : oversizedCount > 0
-          ? '超大元数据待办审批'
-          : '防炸库熔断审批';
-    const detail =
-      oversizedCount > 0 && deleteCount > 0
-        ? `${deleteCount} 个熔断删除 · ${oversizedCount} 个超大元数据等待处理`
-        : oversizedCount > 0
-          ? `${oversizedCount} 个超大元数据批次等待勾选拉取或忽略`
-          : `${deleteCount} 个熔断拦截批次等待放行`;
+    const migrationCount = approvals.filter((b) => b.kind === 'media_migration').length;
+    const deleteCount = approvals.length - oversizedCount - migrationCount;
+    const activeKinds = [deleteCount > 0, oversizedCount > 0, migrationCount > 0].filter(
+      Boolean
+    ).length;
+
+    let title: string;
+    let detail: string;
+    if (activeKinds > 1) {
+      title = '待办审批处理';
+      const parts: string[] = [];
+      if (deleteCount > 0) parts.push(`${deleteCount} 个熔断删除`);
+      if (oversizedCount > 0) parts.push(`${oversizedCount} 个超大元数据`);
+      if (migrationCount > 0) parts.push(`${migrationCount} 个媒体迁移`);
+      detail = `${parts.join(' · ')}等待处理`;
+    } else if (oversizedCount > 0) {
+      title = '超大元数据待办审批';
+      detail = `${oversizedCount} 个超大元数据批次等待勾选拉取或忽略`;
+    } else if (migrationCount > 0) {
+      title = '媒体迁移待办审批';
+      detail = `${migrationCount} 个媒体迁移批次等待审核放行`;
+    } else {
+      title = '防炸库熔断审批';
+      detail = `${deleteCount} 个熔断拦截批次等待放行`;
+    }
+
     items.push({
       key: 'approvals',
       title,
@@ -95,6 +108,52 @@ export function buildAttentionItems({
           onNavigate('records');
         }
       },
+    });
+  }
+
+  const failedMounts = overview?.failed_mounts ?? [];
+  if (failedMounts.length > 0) {
+    const names = failedMounts
+      .slice(0, 2)
+      .map((m) => m.rule_name || m.rule_id)
+      .join('、');
+    const suffix = failedMounts.length > 2 ? ` 等 ${failedMounts.length} 个挂载点` : '';
+    items.push({
+      key: 'failed-mounts',
+      title: '云盘挂载点掉盘异常',
+      detail: `${names}${suffix}探测失败，可能影响本地同步`,
+      tone: 'bad',
+      onAction: () => onNavigate('storage'),
+    });
+  }
+
+  const watchAlerts = overview?.watch_alerts ?? [];
+  if (watchAlerts.length > 0) {
+    const criticalCount = watchAlerts.filter(
+      (w) =>
+        w.status === 'expired' || w.status === 'renewal_failed' || w.status === 'non_https_skipped'
+    ).length;
+    const expiringCount = watchAlerts.length - criticalCount;
+    const detailParts: string[] = [];
+    if (criticalCount > 0) detailParts.push(`${criticalCount} 个通道失效或续期失败`);
+    if (expiringCount > 0) detailParts.push(`${expiringCount} 个通道即将到期`);
+    items.push({
+      key: 'watch-alerts',
+      title: 'Push Watch 通道告警',
+      detail: detailParts.join(' · '),
+      tone: criticalCount > 0 ? 'bad' : 'warn',
+      onAction: () => onNavigate('drives'),
+    });
+  }
+
+  const failedWorkflows = overview?.recent_failed_workflows ?? 0;
+  if (failedWorkflows > 0) {
+    items.push({
+      key: 'failed-workflows',
+      title: '工作流执行失败',
+      detail: `最近 24 小时有 ${failedWorkflows} 次工作流运行失败或部分失败`,
+      tone: 'warn',
+      onAction: () => onNavigate('workflows'),
     });
   }
 

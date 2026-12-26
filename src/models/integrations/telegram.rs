@@ -73,6 +73,8 @@ pub struct TelegramChannelConfig {
     pub notify_circuit_breaker: bool,
     #[serde(default = "crate::models::default_true")]
     pub notify_emby_event: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_system_health: bool,
     #[serde(default)]
     pub filter_words: String,
     #[serde(default)]
@@ -123,6 +125,7 @@ impl Default for TelegramChannelConfig {
             notify_sync_task: true,
             notify_circuit_breaker: true,
             notify_emby_event: true,
+            notify_system_health: true,
             filter_words: String::new(),
             api_base_url: String::new(),
             message_thread_id: None,
