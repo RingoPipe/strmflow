@@ -471,3 +471,75 @@ async fn resolve_bangumi_season_subjects_follows_sequel_chain_and_skips_ova() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn fetch_subject_prefers_main_eps_over_total_episodes_with_op_ed() {
+    let (_dir, db) = open_temp_db();
+    let http = reqwest::Client::new();
+
+    let app = Router::new()
+        .route(
+            "/v0/subjects/:id",
+            get(|Path(id): Path<i64>| async move {
+                match id {
+                    537738 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "name": "とある暗部の少女共棲",
+                            "name_cn": "某暗部的少女共栖",
+                            "date": "2026-10-09",
+                            "eps": 11,
+                            "total_episodes": 13
+                        })),
+                    ),
+                    537739 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "name": "Long Running",
+                            "name_cn": "长篇连载",
+                            "date": "2026-01-01",
+                            "eps": 0,
+                            "total_episodes": 15
+                        })),
+                    ),
+                    _ => (StatusCode::NOT_FOUND, Json(json!({}))),
+                }
+            }),
+        )
+        .route(
+            "/v0/episodes",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let sid = q.get("subject_id").map(String::as_str).unwrap_or("");
+                let count = if sid == "537738" { 11 } else { 12 };
+                let data: Vec<Value> = (1..=count)
+                    .map(|ep| {
+                        json!({
+                            "ep": ep,
+                            "sort": ep,
+                            "name": format!("Ep {}", ep),
+                            "airdate": "2026-10-09"
+                        })
+                    })
+                    .collect();
+                Json(json!({ "total": count, "data": data }))
+            }),
+        );
+    let (base, server) = spawn_mock_server(app).await;
+
+    let item = fetch_subject_and_episodes_cached_with_base(&db, &http, &base, 537738, false)
+        .await
+        .expect("fetch 537738")
+        .expect("some 537738");
+    assert_eq!(item.total_episodes, 11);
+    assert_eq!(item.episodes.len(), 11);
+
+    let long_running =
+        fetch_subject_and_episodes_cached_with_base(&db, &http, &base, 537739, false)
+            .await
+            .expect("fetch 537739")
+            .expect("some 537739");
+    assert_eq!(long_running.total_episodes, 12);
+    assert_eq!(long_running.episodes.len(), 12);
+
+    server.abort();
+}

@@ -17,12 +17,13 @@ async fn fetch_subject_episodes(
     http: &reqwest::Client,
     api_base: &str,
     subject_id: i64,
-) -> Vec<BangumiEpisodeInfo> {
+) -> (Vec<BangumiEpisodeInfo>, Option<u32>) {
     let eps_url = format!(
         "{}/v0/episodes?subject_id={}&type=0&limit=200",
         api_base, subject_id
     );
     let mut episodes = Vec::new();
+    let mut type0_total: Option<u32> = None;
     if let Ok(ep_resp) = http
         .get(&eps_url)
         .header("User-Agent", BGM_USER_AGENT)
@@ -34,6 +35,11 @@ async fn fetch_subject_episodes(
             if let Ok(ep_val) =
                 read_bounded_json::<serde_json::Value>(ep_resp, MAX_JSON_RESPONSE_BYTES).await
             {
+                type0_total = ep_val
+                    .get("total")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| n > 0);
                 if let Some(arr) = ep_val.get("data").and_then(|v| v.as_array()) {
                     for (idx, item) in arr.iter().enumerate() {
                         let ep_num =
@@ -69,7 +75,7 @@ async fn fetch_subject_episodes(
         }
     }
     episodes.sort_by_key(|e| e.ep);
-    episodes
+    (episodes, type0_total)
 }
 
 pub async fn fetch_subject_and_episodes_cached(
@@ -120,12 +126,23 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
         Err(_) => return Ok(None),
     };
 
-    let episodes = fetch_subject_episodes(http, api_base, subject_id).await;
+    let (episodes, ep_type0_total) = fetch_subject_episodes(http, api_base, subject_id).await;
 
+    // Bangumi `eps` counts main episodes only, whereas `total_episodes` includes OP/ED/SP chapters.
     let total_episodes = subj
-        .get("total_episodes")
+        .get("eps")
         .and_then(|v| v.as_u64())
-        .or_else(|| subj.get("eps").and_then(|v| v.as_u64()))
+        .filter(|&n| n > 0)
+        .or_else(|| ep_type0_total.map(u64::from))
+        .or_else(|| {
+            if episodes.is_empty() {
+                subj.get("total_episodes")
+                    .and_then(|v| v.as_u64())
+                    .filter(|&n| n > 0)
+            } else {
+                Some(episodes.len() as u64)
+            }
+        })
         .unwrap_or(episodes.len() as u64) as u32;
 
     let poster_url = subj
