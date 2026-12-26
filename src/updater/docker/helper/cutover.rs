@@ -63,6 +63,16 @@ pub(crate) async fn run_docker_self_update_helper_with_timings(
     new_image: &str,
     timings: HelperTimings,
 ) -> Result<HelperOutcome> {
+    // Serialize helper tests so sibling NoSubscriber tests cannot lazily register
+    // rollback/recovery callsites with Interest::never() mid-test.
+    #[cfg(test)]
+    let _helper_test_guard = {
+        static HELPER_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+            std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+        let guard = HELPER_TEST_LOCK.lock().await;
+        tracing::callsite::rebuild_interest_cache();
+        guard
+    };
     let encoded_id =
         percent_encoding::utf8_percent_encode(container_id, percent_encoding::NON_ALPHANUMERIC)
             .to_string();
