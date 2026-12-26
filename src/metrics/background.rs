@@ -19,12 +19,12 @@ pub fn record_watch_renewal(outcome: &'static str) {
 }
 
 fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_string()
+    match payload.downcast::<&str>() {
+        Ok(s) => (*s).to_string(),
+        Err(payload) => match payload.downcast::<String>() {
+            Ok(s) => *s,
+            Err(_) => "non-string panic payload".to_string(),
+        },
     }
 }
 
@@ -48,9 +48,7 @@ pub fn record_join_error(
     tracing::error!(
         pool = pool,
         panic = %msg,
-        "Background task panicked in '{}' pool: {}",
-        pool,
-        msg
+        "Background task panicked in '{pool}' pool: {msg}"
     );
     record_background_task_panic(pool);
     if let Some(sink) = log_sink {
@@ -109,9 +107,7 @@ pub async fn drain_join_set(
     if !drained {
         let remaining = tasks.len();
         tracing::warn!(
-            "Timed out waiting for {} {} task(s) to exit; aborting remaining tasks",
-            remaining,
-            pool
+            "Timed out waiting for {remaining} {pool} task(s) to exit; aborting remaining tasks"
         );
         tasks.abort_all();
         while let Some(res) = tasks.join_next().await {
@@ -119,4 +115,186 @@ pub async fn drain_join_set(
         }
     }
     drained
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct CapturingSink {
+        entries: Mutex<Vec<(&'static str, String)>>,
+    }
+
+    impl CapturingSink {
+        fn snapshot(&self) -> Vec<(&'static str, String)> {
+            self.entries.lock().clone()
+        }
+    }
+
+    impl BackgroundPanicLogSink for CapturingSink {
+        fn emit_background_panic_log(&self, pool: &'static str, message: &str) {
+            self.entries.lock().push((pool, message.to_string()));
+        }
+    }
+
+    #[test]
+    fn panic_payload_message_handles_str_string_and_non_string_payloads() {
+        let str_payload: Box<dyn std::any::Any + Send> = Box::new("static panic");
+        assert_eq!(panic_payload_message(str_payload), "static panic");
+
+        let owned_payload: Box<dyn std::any::Any + Send> =
+            Box::new(String::from("formatted panic 42"));
+        assert_eq!(panic_payload_message(owned_payload), "formatted panic 42");
+
+        let int_payload: Box<dyn std::any::Any + Send> = Box::new(99_u64);
+        assert_eq!(
+            panic_payload_message(int_payload),
+            "non-string panic payload"
+        );
+    }
+
+    #[tokio::test]
+    async fn record_join_result_distinguishes_ok_abort_and_panics() {
+        let sink = CapturingSink::default();
+
+        assert!(!record_join_result("unit_pool", Ok(()), Some(&sink)));
+        assert!(sink.snapshot().is_empty());
+
+        let abortable = tokio::spawn(async {
+            std::future::pending::<()>().await;
+        });
+        abortable.abort();
+        let abort_res = abortable.await;
+        assert!(!record_join_result("unit_pool", abort_res, Some(&sink)));
+        assert!(sink.snapshot().is_empty());
+
+        let str_panic = tokio::spawn(async {
+            panic!("str boom");
+        })
+        .await;
+        assert!(record_join_result("unit_pool", str_panic, Some(&sink)));
+
+        let string_panic = tokio::spawn(async {
+            let code = 500;
+            panic!("owned boom {code}");
+        })
+        .await;
+        assert!(record_join_result("unit_pool", string_panic, Some(&sink)));
+
+        let non_str_panic = tokio::spawn(async {
+            std::panic::panic_any(1234_usize);
+        })
+        .await;
+        assert!(record_join_result("unit_pool", non_str_panic, None));
+
+        assert_eq!(
+            sink.snapshot(),
+            vec![
+                ("unit_pool", "str boom".to_string()),
+                ("unit_pool", "owned boom 500".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn reap_join_set_finished_reaps_only_completed_tasks() {
+        let sink = CapturingSink::default();
+        let mut tasks = tokio::task::JoinSet::new();
+        assert_eq!(
+            reap_join_set_finished(&mut tasks, "reap_pool", Some(&sink)),
+            0
+        );
+
+        let gate = Arc::new(Notify::new());
+        let gate_wait = Arc::clone(&gate);
+        tasks.spawn(async move {
+            gate_wait.notified().await;
+        });
+
+        let ok_done = Arc::new(Notify::new());
+        let ok_done_c = Arc::clone(&ok_done);
+        tasks.spawn(async move {
+            ok_done_c.notify_one();
+        });
+        tasks.spawn(async {
+            panic!("reap panic");
+        });
+
+        ok_done.notified().await;
+        let mut observed_panics = 0;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while tasks.len() > 1 {
+                observed_panics += reap_join_set_finished(&mut tasks, "reap_pool", Some(&sink));
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("finished tasks should be reaped");
+
+        assert_eq!(observed_panics, 1);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            sink.snapshot(),
+            vec![("reap_pool", "reap panic".to_string())]
+        );
+
+        gate.notify_one();
+        assert!(drain_join_set(&mut tasks, Duration::from_secs(2), "reap_pool", Some(&sink)).await);
+        assert!(tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn drain_join_set_handles_empty_success_and_timeout_abort() {
+        let sink = CapturingSink::default();
+        let mut empty = tokio::task::JoinSet::new();
+        assert!(
+            drain_join_set(
+                &mut empty,
+                Duration::from_millis(50),
+                "drain_pool",
+                Some(&sink)
+            )
+            .await
+        );
+
+        let mut quick = tokio::task::JoinSet::new();
+        quick.spawn(async {});
+        quick.spawn(async {
+            panic!("quick drain panic");
+        });
+        assert!(
+            drain_join_set(
+                &mut quick,
+                Duration::from_secs(2),
+                "drain_pool",
+                Some(&sink)
+            )
+            .await
+        );
+        assert!(quick.is_empty());
+        assert_eq!(
+            sink.snapshot(),
+            vec![("drain_pool", "quick drain panic".to_string())]
+        );
+
+        let mut stalled = tokio::task::JoinSet::new();
+        stalled.spawn(async {
+            std::future::pending::<()>().await;
+        });
+        assert!(
+            !drain_join_set(
+                &mut stalled,
+                Duration::from_millis(20),
+                "drain_pool",
+                Some(&sink)
+            )
+            .await
+        );
+        assert!(stalled.is_empty());
+        assert_eq!(sink.snapshot().len(), 1);
+    }
 }

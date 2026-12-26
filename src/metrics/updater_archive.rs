@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Normalizes an updater channel string to a strictly bounded label set (`stable` or `dev`).
+#[must_use]
 pub fn updater_channel_label(channel: &str) -> &'static str {
     if channel.trim().eq_ignore_ascii_case("dev") {
         "dev"
@@ -99,6 +100,7 @@ impl ArchiveByteTracker {
         }
     }
 
+    #[must_use]
     pub fn total_bytes(&self) -> u64 {
         self.bytes_sent.load(Ordering::Relaxed)
     }
@@ -115,6 +117,7 @@ pub struct ArchiveDownloadGuard {
 }
 
 impl ArchiveDownloadGuard {
+    #[must_use]
     pub fn new(format: &'static str, mode: &'static str) -> Self {
         inc_archive_downloads_active(format);
         Self {
@@ -129,6 +132,7 @@ impl ArchiveDownloadGuard {
         }
     }
 
+    #[must_use]
     pub fn byte_tracker(&self) -> ArchiveByteTracker {
         self.byte_tracker.clone()
     }
@@ -153,5 +157,50 @@ impl Drop for ArchiveDownloadGuard {
                 self.started_at.elapsed(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updater_channel_label_sanitizes_whitespace_case_and_unknown_values() {
+        assert_eq!(updater_channel_label("dev"), "dev");
+        assert_eq!(updater_channel_label("DEV"), "dev");
+        assert_eq!(updater_channel_label("Dev"), "dev");
+        assert_eq!(updater_channel_label("  dev\t\n "), "dev");
+
+        assert_eq!(updater_channel_label("stable"), "stable");
+        assert_eq!(updater_channel_label("STABLE"), "stable");
+        assert_eq!(updater_channel_label(""), "stable");
+        assert_eq!(updater_channel_label("   "), "stable");
+        assert_eq!(updater_channel_label("dev-rc1"), "stable");
+        assert_eq!(updater_channel_label("nightly"), "stable");
+        assert_eq!(updater_channel_label("v1.2.3\nlabel=\"bad\""), "stable");
+    }
+
+    #[test]
+    fn archive_byte_tracker_ignores_zero_and_accumulates_concurrently() {
+        let guard = ArchiveDownloadGuard::new("zip", "full");
+        let tracker = guard.byte_tracker();
+        tracker.add(0);
+        assert_eq!(tracker.total_bytes(), 0);
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let t = tracker.clone();
+                scope.spawn(move || {
+                    for _ in 0..25 {
+                        t.add(0);
+                        t.add(10);
+                    }
+                });
+            }
+        });
+
+        assert_eq!(tracker.total_bytes(), 1000);
+        let (bytes, _elapsed) = guard.finish("completed");
+        assert_eq!(bytes, 1000);
     }
 }
