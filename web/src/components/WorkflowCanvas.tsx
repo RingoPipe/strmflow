@@ -137,6 +137,7 @@ export function WorkflowCanvas({
       aria-label="工作流画布"
       onKeyDown={handleCanvasKeyDown}
       onPointerDownCapture={(e) => {
+        if (typeof e.button === 'number' && e.button !== 0) return;
         trackPointerDown(e.pointerId, e.clientX, e.clientY);
       }}
       onPointerDown={handleCanvasPointerDown}

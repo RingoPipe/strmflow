@@ -553,4 +553,62 @@ describe('WorkflowCanvas', () => {
       cancelSpy.mockRestore();
     }
   });
+
+  it('tracks edge focus, ignores stale edge blur, and clears focus when the focused edge is removed', () => {
+    const { rerender, ...callbacks } = renderCanvas();
+
+    const edge1 = screen.getByRole('button', {
+      name: '连线：定时触发 到 变更判断，按 Delete 删除',
+    });
+    const edge2 = screen.getByRole('button', {
+      name: '连线：变更判断 (True 分支) 到 同步电影，按 Delete 删除',
+    });
+
+    fireEvent.focus(edge1);
+    expect(edge1.querySelector('path[stroke-width="4.5"]')).toBeInTheDocument();
+
+    fireEvent.blur(edge1);
+    expect(edge1.querySelector('path[stroke-width="4.5"]')).not.toBeInTheDocument();
+
+    fireEvent.focus(edge1);
+    fireEvent.focus(edge2);
+    fireEvent.blur(edge1);
+    expect(edge1.querySelector('path[stroke-width="4.5"]')).not.toBeInTheDocument();
+    expect(edge2.querySelector('path[stroke-width="4.5"]')).toBeInTheDocument();
+
+    rerender(
+      <WorkflowCanvas
+        nodes={SAMPLE_NODES}
+        edges={SAMPLE_EDGES.filter((e) => e.id !== 'e2')}
+        selectedNodeId={null}
+        selectedEdgeId={null}
+        nodeRunMap={{}}
+        driveNameById={{ 'drv-1': 'Media Team Drive' }}
+        taskNameById={{ 'task-1': 'Movies Sync' }}
+        {...callbacks}
+      />
+    );
+    expect(
+      screen.queryByRole('button', {
+        name: '连线：变更判断 (True 分支) 到 同步电影，按 Delete 删除',
+      })
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <WorkflowCanvas
+        nodes={SAMPLE_NODES}
+        edges={SAMPLE_EDGES}
+        selectedNodeId={null}
+        selectedEdgeId={null}
+        nodeRunMap={{}}
+        driveNameById={{ 'drv-1': 'Media Team Drive' }}
+        taskNameById={{ 'task-1': 'Movies Sync' }}
+        {...callbacks}
+      />
+    );
+    const restoredEdge2 = screen.getByRole('button', {
+      name: '连线：变更判断 (True 分支) 到 同步电影，按 Delete 删除',
+    });
+    expect(restoredEdge2.querySelector('path[stroke-width="4.5"]')).not.toBeInTheDocument();
+  });
 });
