@@ -18,6 +18,7 @@ pub(super) struct ImageResponseSpec<'a> {
 
 pub(super) fn validate_emby_item_id(item_id: &str) -> Result<()> {
     if item_id.is_empty()
+        || item_id.len() > 128
         || !item_id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -88,7 +89,11 @@ pub(super) async fn read_validated_image_response(
 
     let initial_cap = resp
         .content_length()
-        .map(|len| (len as usize).min(spec.initial_cap_max))
+        .map(|len| {
+            usize::try_from(len)
+                .unwrap_or(spec.initial_cap_max)
+                .min(spec.initial_cap_max)
+        })
         .unwrap_or(0);
     let mut bytes = Vec::with_capacity(initial_cap);
     loop {

@@ -1615,3 +1615,103 @@ async fn test_subtitles_matching_and_strm_assistant_batch_outcomes() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn test_notify_emby_changes_cancels_time_delay_on_shutdown() {
+    use super::refresh::notify_emby_changes;
+    use crate::models::{DownstreamChangeEvent, MediaServerType};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let app = axum::Router::new().route(
+        "/emby/Library/Media/Updated",
+        axum::routing::post(move || {
+            let hits = Arc::clone(&hits_srv);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    dispatcher.set_shutdown_rx(shutdown_rx);
+
+    let srv = EmbyServerConfig {
+        id: "srv-delay-cancel".into(),
+        name: "DelayEmby".into(),
+        server_type: MediaServerType::Emby,
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "key".into(),
+        time_delay: 60,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    };
+    let events = vec![DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "Movies/Demo.strm".into(),
+        local_path: "/media/Movies/Demo.strm".into(),
+        file_size: 128,
+    }];
+
+    let disp_clone = dispatcher.clone();
+    let task =
+        tokio::spawn(async move { notify_emby_changes(&disp_clone, &[srv], &events, &[]).await });
+    shutdown_tx.send_replace(true);
+    let logs = tokio::time::timeout(Duration::from_millis(600), task)
+        .await
+        .expect("notify_emby_changes should cancel delay promptly on shutdown")
+        .unwrap();
+    assert!(logs.is_empty());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_fetch_tmdb_cover_rejects_oversized_id_and_blocked_metadata_url() {
+    use super::cover::fetch_tmdb_cover_bytes;
+
+    let mut dispatcher = IntegrationDispatcher::new().unwrap();
+    dispatcher.tmdb_api_base = Some("http://127.0.0.1:9".to_string());
+    dispatcher.tmdb_image_base = Some("http://127.0.0.1:9".to_string());
+
+    let oversized_id = "1".repeat(17);
+    assert!(fetch_tmdb_cover_bytes(
+        &dispatcher,
+        &dispatcher.lan_client,
+        "tmdb-key",
+        "movie",
+        &oversized_id,
+        true,
+    )
+    .await
+    .is_none());
+
+    dispatcher.update_outbound_policy(true, &[]);
+    assert!(fetch_tmdb_cover_bytes(
+        &dispatcher,
+        &dispatcher.lan_client,
+        "tmdb-key",
+        "movie",
+        "12345",
+        false,
+    )
+    .await
+    .is_none());
+}

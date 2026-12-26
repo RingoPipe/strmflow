@@ -477,3 +477,162 @@ async fn send_measured_with_retry_enforces_open_circuit_404_reachable_and_half_o
     .await;
     assert!(matches!(open_res, Err(RetrySendError::CircuitOpen { .. })));
 }
+
+#[tokio::test]
+async fn send_measured_with_retry_preserves_breaker_on_policy_block_and_cancels_stalled_drain() {
+    use tokio::sync::Notify;
+
+    let disp = IntegrationDispatcher::new().unwrap();
+    disp.update_outbound_policy(true, &[]);
+    let mut active = CancelSignal::from_dispatcher(&disp, None);
+    let build_calls = Arc::new(AtomicUsize::new(0));
+    let build_calls_ref = Arc::clone(&build_calls);
+
+    let policy = ResiliencePolicy {
+        retry: RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(5),
+            max_delay: Duration::from_millis(20),
+            max_retry_after: Duration::from_secs(2),
+        },
+        breaker: CircuitBreakerPolicy {
+            failure_threshold: 1,
+            base_cooldown: Duration::from_secs(30),
+            max_cooldown: Duration::from_secs(60),
+        },
+    };
+    let blocked_url = "http://localhost:9/blocked";
+    let blocked_res = send_measured_with_retry(
+        &disp,
+        IntegrationTarget::Rclone,
+        blocked_url,
+        policy,
+        &mut active,
+        || {
+            build_calls_ref.fetch_add(1, Ordering::SeqCst);
+            disp.lan_client.get(blocked_url)
+        },
+    )
+    .await;
+    assert!(matches!(blocked_res, Err(RetrySendError::Transport(_))));
+    assert_eq!(
+        build_calls.load(Ordering::SeqCst),
+        1,
+        "outbound policy rejection must not retry"
+    );
+    assert!(
+        disp.circuit_breakers
+            .is_open(
+                IntegrationTarget::Rclone,
+                &circuit_breaker_target_key(blocked_url),
+            )
+            .is_none(),
+        "local outbound policy rejection must not trip the circuit breaker"
+    );
+
+    // Stalled 503 response body drain must abort promptly when JobControl cancels.
+    let started = Arc::new(Notify::new());
+    let started_srv = Arc::clone(&started);
+    let stall_started = Arc::new(Notify::new());
+    let stall_started_srv = Arc::clone(&stall_started);
+    let app = Router::new()
+        .route(
+            "/stalled-503",
+            get(move || {
+                let notify = Arc::clone(&started_srv);
+                async move {
+                    let body =
+                        Body::from_stream(stream::unfold(Some(notify), |state| async move {
+                            if let Some(n) = state {
+                                n.notify_one();
+                                return Some((
+                                    Ok::<Vec<u8>, std::io::Error>(b"partial".to_vec()),
+                                    None,
+                                ));
+                            }
+                            std::future::pending::<Option<(Result<Vec<u8>, std::io::Error>, _)>>()
+                                .await
+                        }));
+                    axum::response::Response::builder()
+                        .status(StatusCode::SERVICE_UNAVAILABLE)
+                        .body(body)
+                        .unwrap()
+                }
+            }),
+        )
+        .route(
+            "/stalled-200",
+            get(move || {
+                let notify = Arc::clone(&stall_started_srv);
+                async move {
+                    let body =
+                        Body::from_stream(stream::unfold(Some(notify), |state| async move {
+                            if let Some(n) = state {
+                                n.notify_one();
+                            }
+                            std::future::pending::<
+                                Option<(Result<Vec<u8>, std::io::Error>, Option<Arc<Notify>>)>,
+                            >()
+                            .await
+                        }));
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .body(body)
+                        .unwrap()
+                }
+            }),
+        );
+    let (base, _srv) = spawn_router(app).await;
+    disp.update_outbound_policy(false, &[]);
+
+    let ctrl = Arc::new(JobControl::new());
+    let ctrl_cancel = Arc::clone(&ctrl);
+    let started_wait = Arc::clone(&started);
+    let canceller = tokio::spawn(async move {
+        started_wait.notified().await;
+        ctrl_cancel.cancel();
+    });
+
+    let mut cancel_sig = CancelSignal::from_dispatcher(&disp, Some(&ctrl));
+    let stalled_url = format!("{}/stalled-503", base);
+    let res = tokio::time::timeout(
+        Duration::from_millis(600),
+        send_measured_with_retry(
+            &disp,
+            IntegrationTarget::Rclone,
+            &stalled_url,
+            policy,
+            &mut cancel_sig,
+            || disp.lan_client.get(&stalled_url),
+        ),
+    )
+    .await
+    .expect("stalled 503 drain should cancel promptly");
+    assert!(matches!(res, Err(RetrySendError::Cancelled)));
+    canceller.await.unwrap();
+
+    // read_bounded_text with max_bytes == 0 must return immediately even if body stalls.
+    let resp_stalled = disp
+        .lan_client
+        .get(format!("{}/stalled-200", base))
+        .send()
+        .await
+        .unwrap();
+    let empty = tokio::time::timeout(
+        Duration::from_millis(600),
+        read_bounded_text(resp_stalled, 0),
+    )
+    .await
+    .expect("zero-cap read must not await stalled body")
+    .unwrap();
+    assert_eq!(empty, "");
+
+    // Extreme backoff durations must not panic or truncate to zero.
+    let extreme = RetryPolicy {
+        max_attempts: 3,
+        base_delay: Duration::MAX,
+        max_delay: Duration::MAX,
+        max_retry_after: Duration::from_secs(10),
+    };
+    assert!(compute_backoff_delay(extreme, 2) > Duration::from_secs(1_000_000));
+}

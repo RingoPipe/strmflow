@@ -4,7 +4,9 @@ use serde_json::json;
 use std::time::Duration;
 
 use super::super::super::events::optimize_downstream_events;
-use super::super::super::http::{drain_and_discard, IntegrationOutcome, MAX_DRAIN_BYTES};
+use super::super::super::http::{
+    drain_and_discard, CancelSignal, IntegrationOutcome, MAX_DRAIN_BYTES,
+};
 use super::super::super::IntegrationDispatcher;
 use super::super::client::{EmbyClient, EMBY_POST_TIMEOUT, MAX_CONCURRENT_EMBY_SERVERS};
 use super::super::subtitles::sync_external_subtitles_for_events;
@@ -73,8 +75,16 @@ async fn dispatch_server_change_job(
         subtitle_events,
     } = job;
     let mut srv_logs = Vec::new();
-    if srv.time_delay > 0 {
-        tokio::time::sleep(Duration::from_secs(srv.time_delay.min(60))).await;
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+    if cancel.is_cancelled() {
+        return srv_logs;
+    }
+    if srv.time_delay > 0
+        && !cancel
+            .sleep_cancellable(Duration::from_secs(srv.time_delay.min(60)))
+            .await
+    {
+        return srv_logs;
     }
     let client = EmbyClient::from_server(dispatcher, &srv);
     if !updates.is_empty() {

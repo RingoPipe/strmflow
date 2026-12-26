@@ -4,7 +4,8 @@ use super::super::request::CancelSignal;
 use super::super::response::{drain_and_discard, MAX_DRAIN_BYTES};
 use super::backoff::{compute_backoff_delay, parse_retry_after, resolve_retry_delay};
 use super::policy::{
-    is_retryable_reqwest_error, is_retryable_status, ResiliencePolicy, RetryPolicy, RetrySendError,
+    is_outbound_policy_error, is_retryable_reqwest_error, is_retryable_status, ResiliencePolicy,
+    RetryPolicy, RetrySendError,
 };
 use crate::integrations::IntegrationDispatcher;
 use chrono::Utc;
@@ -123,7 +124,11 @@ where
                     return Ok((resp, pending));
                 }
 
-                drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(RetrySendError::Cancelled),
+                    _ = drain_and_discard(resp, MAX_DRAIN_BYTES) => {}
+                }
                 let delay =
                     retry_after.unwrap_or_else(|| compute_backoff_delay(policy.retry, attempt));
                 if !cancel.sleep_cancellable(delay).await {
@@ -131,7 +136,11 @@ where
                 }
             }
             Err(err) => {
-                let can_retry = attempt < max_attempts
+                if is_outbound_policy_error(&err) {
+                    return Err(RetrySendError::Transport(err));
+                }
+                let can_retry = is_retryable_reqwest_error(&err)
+                    && attempt < max_attempts
                     && dispatcher
                         .circuit_breakers
                         .is_open(target, &breaker_key)

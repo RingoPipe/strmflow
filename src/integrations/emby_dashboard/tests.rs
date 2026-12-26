@@ -310,5 +310,23 @@ async fn poster_proxy_image_variant_and_remote_cover_error_paths() {
     assert_eq!(ok_bytes, b"REMOTE_WEBP");
     assert_eq!(ok_ct, "image/webp");
 
+    // Oversized item_id (> 128 chars) must be rejected before issuing HTTP requests.
+    let long_id = "a".repeat(129);
+    assert!(
+        proxy_emby_image_variant(&dispatcher, &srv, &long_id, "Primary", 320, 80)
+            .await
+            .is_err()
+    );
+
+    // Oversized untrusted Content-Type header must be truncated in the error message.
+    let huge_ct = format!("text/html; {}", "x".repeat(300));
+    let ct_err = super::formatting::validate_poster_content_type(Some(&huge_ct))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        ct_err.len() < 160,
+        "error message should stay bounded: {ct_err}"
+    );
+
     handle.abort();
 }

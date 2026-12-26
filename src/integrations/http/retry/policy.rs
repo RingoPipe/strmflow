@@ -92,7 +92,7 @@ pub(in crate::integrations) fn is_retryable_status(status: StatusCode) -> bool {
     status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
-fn is_outbound_policy_error(err: &reqwest::Error) -> bool {
+pub(super) fn is_outbound_policy_error(err: &reqwest::Error) -> bool {
     let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(source) = cur {
         let msg = source.to_string();

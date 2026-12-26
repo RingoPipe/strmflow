@@ -473,3 +473,62 @@ async fn test_notify_rclone_batch_app_error_cancel_and_ordering() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn test_rclone_control_cancels_stalled_response_body_read() {
+    use axum::{body::Body, http::StatusCode, routing::post, Router};
+    use futures::stream;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    let body_started = Arc::new(Notify::new());
+    let body_started_srv = Arc::clone(&body_started);
+    let app = Router::new().route(
+        "/rc/noop",
+        post(move || {
+            let notify = Arc::clone(&body_started_srv);
+            async move {
+                let body = Body::from_stream(stream::unfold(Some(notify), |state| async move {
+                    if let Some(n) = state {
+                        n.notify_one();
+                        return Some((Ok::<Vec<u8>, std::io::Error>(b"{".to_vec()), None));
+                    }
+                    std::future::pending::<Option<(Result<Vec<u8>, std::io::Error>, _)>>().await
+                }));
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .body(body)
+                    .unwrap()
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    dispatcher.set_shutdown_rx(shutdown_rx);
+
+    let body_wait = Arc::clone(&body_started);
+    let canceller = tokio::spawn(async move {
+        body_wait.notified().await;
+        shutdown_tx.send_replace(true);
+    });
+
+    let target = make_target("rc-stall", &format!("http://{}", addr));
+    let err = tokio::time::timeout(
+        Duration::from_millis(600),
+        test_or_full_refresh_rclone(&dispatcher, &target, false),
+    )
+    .await
+    .expect("stalled rclone control body read should cancel promptly")
+    .unwrap_err();
+    assert!(err.to_string().contains("已取消"));
+
+    canceller.await.unwrap();
+    server.abort();
+}

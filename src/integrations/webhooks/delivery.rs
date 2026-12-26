@@ -50,7 +50,11 @@ async fn deliver_webhook_batch(
     let (succeeded, msg) = match send_res {
         Ok((r, pending)) => {
             let status = r.status();
-            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = drain_and_discard(r, MAX_DRAIN_BYTES) => {}
+            }
             if status.is_success() {
                 if let Some(m) = pending {
                     m.record(IntegrationOutcome::Success);

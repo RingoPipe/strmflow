@@ -120,7 +120,12 @@ pub(in super::super) async fn test_or_full_refresh_rclone(
         }
     };
     let status = resp.status();
-    let txt = match read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES).await {
+    let txt_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("Rclone [{}] 请求已取消", target.name),
+        res = read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES) => res,
+    };
+    let txt = match txt_res {
         Ok(text) => text,
         Err(e) => {
             if let Some(m) = pending_metric.take() {
