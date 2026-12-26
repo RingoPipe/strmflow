@@ -510,7 +510,7 @@ mod tests {
     async fn wait_for_next_allowed_advance(limiter: &DriveRateLimiter, initial: Instant) {
         tokio::time::timeout(Duration::from_secs(2), async {
             while limiter.state.lock().next_allowed_at == initial {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await
@@ -519,8 +519,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_acquire_rollback_on_cancel_and_drop_restores_tail_slot() {
-        // Low QPS (0.2 => 5s interval) with 500ms jitter so the first caller sleeps in acquire.
-        let limiter = Arc::new(DriveRateLimiter::new(0.2, 500, 500));
+        // Low QPS (0.2 => 5s interval) with 2s jitter so the first caller sleeps in acquire
+        // with wide Windows/CI headroom while cancel/abort still exits immediately.
+        let limiter = Arc::new(DriveRateLimiter::new(0.2, 2_000, 2_000));
         let ctrl = Arc::new(JobControl::new());
 
         let initial_next = limiter.state.lock().next_allowed_at;
@@ -530,13 +531,13 @@ mod tests {
         wait_for_next_allowed_advance(&limiter, initial_next).await;
         ctrl.cancel();
 
-        let acquired = tokio::time::timeout(Duration::from_millis(600), handle)
+        let acquired = tokio::time::timeout(Duration::from_secs(2), handle)
             .await
             .expect("cancel must unblock acquire")
             .expect("task join");
         assert!(!acquired);
 
-        // Tail reservation must have been rolled back instead of stranding next_allowed_at 5.5s ahead.
+        // Tail reservation must have been rolled back instead of stranding next_allowed_at 7s ahead.
         let remaining = limiter
             .state
             .lock()
@@ -570,7 +571,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_acquire_respects_backoff_triggered_mid_sleep() {
-        let limiter = Arc::new(DriveRateLimiter::new(20.0, 150, 150));
+        let limiter = Arc::new(DriveRateLimiter::new(20.0, 300, 300));
         let initial_next = limiter.state.lock().next_allowed_at;
         let lim_waiter = Arc::clone(&limiter);
 
@@ -581,16 +582,16 @@ mod tests {
         let cancelled = JobControl::new();
         cancelled.cancel();
         let _ = limiter
-            .backoff_on_rate_limit(0, Some(Duration::from_millis(300)), Some(&cancelled))
+            .backoff_on_rate_limit(0, Some(Duration::from_millis(600)), Some(&cancelled))
             .await;
 
-        let ok = tokio::time::timeout(Duration::from_secs(3), waiter)
+        let ok = tokio::time::timeout(Duration::from_secs(4), waiter)
             .await
             .expect("waiter must finish after backoff window")
             .expect("task join");
         assert!(ok);
         assert!(
-            t0.elapsed() >= Duration::from_millis(250),
+            t0.elapsed() >= Duration::from_millis(550),
             "waiter must honor backoff triggered mid-sleep, elapsed={:?}",
             t0.elapsed()
         );

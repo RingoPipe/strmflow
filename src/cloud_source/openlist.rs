@@ -123,21 +123,32 @@ fn resolve_download_url(host: &str, raw_url: &str, full_remote: &str) -> Result<
 }
 
 fn redact_secrets_thorough(cfg: &OpenListSourceConfig, raw: &str) -> String {
-    let pre = if !cfg.password.trim().is_empty() {
-        raw.replace(&cfg.password, "***")
-    } else {
-        raw.to_string()
-    };
-    let mut out = cfg.redact_secrets_in(&pre);
+    let mut secrets: Vec<&str> = Vec::with_capacity(4);
     let tok = cfg.token.trim();
-    if tok
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("bearer "))
-    {
-        let bare = tok[7..].trim();
-        if !bare.is_empty() {
-            out = out.replace(bare, "***");
+    if !tok.is_empty() {
+        secrets.push(tok);
+        if tok
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("bearer "))
+        {
+            let bare = tok[7..].trim();
+            if !bare.is_empty() {
+                secrets.push(bare);
+            }
         }
+    }
+    let pwd = cfg.password.trim();
+    if !pwd.is_empty() {
+        secrets.push(cfg.password.as_str());
+        if pwd != cfg.password.as_str() {
+            secrets.push(pwd);
+        }
+    }
+    secrets.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
+
+    let mut out = raw.to_string();
+    for secret in secrets {
+        out = out.replace(secret, "***");
     }
     out
 }
@@ -2623,6 +2634,21 @@ mod tests {
             redact_and_truncate(&ws_cfg, "plain   spaced message", 64),
             "plain   spaced message"
         );
+
+        // When password is a substring of token, longest-first ordering must fully redact the token.
+        let overlap_cfg = OpenListSourceConfig {
+            host: "http://127.0.0.1:5244".to_string(),
+            token: "Bearer alist-1234-secret-token".to_string(),
+            password: "1234".to_string(),
+            ..Default::default()
+        };
+        let overlap_msg =
+            "header=Bearer alist-1234-secret-token bare=alist-1234-secret-token pwd=1234";
+        let safe_overlap = redact_and_truncate(&overlap_cfg, overlap_msg, 128);
+        assert_eq!(safe_overlap, "header=*** bare=*** pwd=***");
+        assert!(!safe_overlap.contains("alist-"));
+        assert!(!safe_overlap.contains("secret-token"));
+        assert!(!safe_overlap.contains("1234"));
     }
 
     #[tokio::test]
