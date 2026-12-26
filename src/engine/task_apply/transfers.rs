@@ -196,3 +196,156 @@ async fn flush_pending_meta_uploads(
     }
     Ok(uploaded_nodes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::task_apply::state::{
+        PrevalidatedStrmCreates, TaskApplyPlan, TaskApplyRules,
+    };
+    use crate::engine::task_apply::test_harness::{
+        make_test_account, make_test_coord, make_test_drive, make_test_task,
+    };
+    use crate::job_control::JobControl;
+    use chrono::Utc;
+    use std::time::Instant;
+    use tempfile::TempDir;
+
+    fn make_local_out(task: &SyncTask) -> TaskLocalApplyOutput {
+        TaskLocalApplyOutput {
+            stats: SyncExecutionStats::default(),
+            plan: TaskApplyPlan::default(),
+            rules: TaskApplyRules::from_task(task),
+            prevalidated_strms: PrevalidatedStrmCreates::default(),
+            candidate_events: Vec::new(),
+            pending_meta_dls: Vec::new(),
+            pending_meta_ups: Vec::new(),
+            pending_oversized_meta: Vec::new(),
+            staged_meta_downloads: None,
+            deferred_pending_approval: None,
+            triggered_cb_log: None,
+            oversized_meta_log: None,
+            strms_applied_pre_commit: false,
+            t0: Instant::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn run_task_pre_commit_transfers_aborts_immediately_when_cancelled() {
+        let tmp = TempDir::new().unwrap();
+        let (_db, coord) = make_test_coord(&tmp.path().join("tr_cancel.db"));
+        let drive = make_test_drive("drv_c", "acc_c", "Movies");
+        let acc = make_test_account("acc_c", true);
+        let task = make_test_task("t_c", "CancelTask", &drive.drive_id, tmp.path());
+        let ctrl = Arc::new(JobControl::new());
+        ctrl.cancel();
+
+        let mut cached_pool = None;
+        let res = coord
+            .run_task_pre_commit_transfers(
+                TaskDeferredTransferCtx {
+                    task: &task,
+                    acc: &acc,
+                    drive: &drive,
+                    dry_run: false,
+                    lock_roots: None,
+                    job_id: None,
+                    task_ctrl: Some(&ctrl),
+                },
+                make_local_out(&task),
+                &mut cached_pool,
+            )
+            .await;
+        assert!(res.is_err());
+        assert!(res.err().unwrap().to_string().contains("任务已取消"));
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn run_task_pre_commit_transfers_handles_oversized_approval_and_readonly_upload_skip() {
+        let tmp = TempDir::new().unwrap();
+        let (_db, coord) = make_test_coord(&tmp.path().join("tr_oversized.db"));
+        let drive = make_test_drive("drv_o", "acc_ro", "Movies");
+        let acc = make_test_account("acc_ro", true);
+        let mut task = make_test_task("t_o", "OversizedTask", &drive.drive_id, tmp.path());
+        task.oversized_meta_approval_enabled = true;
+        task.max_meta_size_mb = 10;
+
+        let mut local_out = make_local_out(&task);
+        local_out.deferred_pending_approval = Some(PendingApprovalBatch {
+            id: "cb_existing_id".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "cb".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec![],
+            delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
+            oversized_meta_items: vec![],
+            media_migration_items: vec![],
+        });
+        local_out.stats.pending_approval_id = Some("cb_existing_id".into());
+        local_out
+            .pending_oversized_meta
+            .push(PendingOversizedMetaItem {
+                item_key: "f_big".into(),
+                file_id: "f_big".into(),
+                drive_id: drive.drive_id.clone(),
+                rel_path: "big.nfo".into(),
+                full_cloud_path: "/Movies/big.nfo".into(),
+                dst_path: tmp.path().join("big.nfo").to_string_lossy().to_string(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: 20 * 1024 * 1024,
+                limit_mb: 10,
+            });
+        local_out.pending_meta_ups.push(MetaUploadItem {
+            src: tmp.path().join("local.nfo"),
+            rel_path: "local.nfo".into(),
+            parent_id: "drv_o".into(),
+            existing_file_id: None,
+            file_name: "local.nfo".into(),
+            drive_id: drive.drive_id.clone(),
+            preloaded_bytes: Some(b"<movie/>".to_vec()),
+        });
+
+        let mut cached_pool = None;
+        let (out, batches, uploaded) = coord
+            .run_task_pre_commit_transfers(
+                TaskDeferredTransferCtx {
+                    task: &task,
+                    acc: &acc,
+                    drive: &drive,
+                    dry_run: false,
+                    lock_roots: None,
+                    job_id: None,
+                    task_ctrl: None,
+                },
+                local_out,
+                &mut cached_pool,
+            )
+            .await
+            .unwrap();
+
+        assert!(uploaded.is_empty());
+        assert!(out
+            .stats
+            .errors
+            .iter()
+            .any(|e| e.contains("元数据回传跳过")));
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].kind, ApprovalBatchKind::DeleteCircuitBreaker);
+        assert_eq!(batches[1].kind, ApprovalBatchKind::OversizedMeta);
+        // Existing CB pending_approval_id must not be overwritten by oversized batch ID.
+        assert_eq!(
+            out.stats.pending_approval_id.as_deref(),
+            Some("cb_existing_id")
+        );
+        assert!(out.oversized_meta_log.is_some());
+
+        coord.shutdown_log_writer().await;
+    }
+}

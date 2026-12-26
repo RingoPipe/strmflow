@@ -87,3 +87,116 @@ pub(in super::super) async fn refresh_wash_upgrade_strm(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::task_apply::test_harness::make_test_node;
+    use tempfile::TempDir;
+
+    fn mk_change(rel: &str) -> ResolvedCloudChange {
+        ResolvedCloudChange {
+            file_id: "f_wash".into(),
+            is_dir: false,
+            old_path: Some(format!("/Movies/{rel}")),
+            new_path: Some(format!("/Movies/{rel}")),
+            old_parent_id: "drv1".into(),
+            old_name: rel.into(),
+            old_md5: "old_md5".into(),
+            old_size: 1000,
+            new_node: None,
+            deleted_subtree_files: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_wash_upgrade_strm_handles_missing_dry_run_real_and_unsafe() {
+        let tmp = TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        let node = make_test_node("f_wash", "drv1", "drv1", "Film.mkv", false, 2048, "new_md5");
+        let ch = mk_change("Film.mkv");
+
+        // Non-existent local STRM is a no-op.
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = TaskApplyPlan::default();
+        refresh_wash_upgrade_strm(
+            &ch, &node, "Film.mkv", &strm_root, false, &mut stats, &mut plan,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.wash_upgrades_refreshed, 0);
+        assert!(plan.downstream_events.is_empty());
+
+        // Create STRM + paired tech cache + paired nfo/srt.
+        let strm_file = strm_root.join("Film.strm");
+        let tech_cache = strm_root.join("Film-mediainfo.json");
+        let bif_cache = strm_root.join("Film.bif");
+        let paired_nfo = strm_root.join("Film.nfo");
+        std::fs::write(&strm_file, "https://example.com/Film.mkv").unwrap();
+        std::fs::write(&tech_cache, "{}").unwrap();
+        std::fs::write(&bif_cache, "bif").unwrap();
+        std::fs::write(&paired_nfo, "<movie/>").unwrap();
+
+        // Dry run records stats and event without deleting cache files.
+        let mut dry_stats = SyncExecutionStats::default();
+        let mut dry_plan = TaskApplyPlan::default();
+        refresh_wash_upgrade_strm(
+            &ch,
+            &node,
+            "Film.mkv",
+            &strm_root,
+            true,
+            &mut dry_stats,
+            &mut dry_plan,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry_stats.wash_upgrades_refreshed, 1);
+        assert_eq!(dry_plan.downstream_events.len(), 1);
+        assert_eq!(dry_plan.downstream_events[0].action, "wash_upgrade");
+        assert!(tech_cache.exists());
+        assert!(bif_cache.exists());
+
+        // Real run refreshes STRM content and removes paired tech cache while preserving .nfo.
+        let mut real_stats = SyncExecutionStats::default();
+        let mut real_plan = TaskApplyPlan::default();
+        refresh_wash_upgrade_strm(
+            &ch,
+            &node,
+            "Film.mkv",
+            &strm_root,
+            false,
+            &mut real_stats,
+            &mut real_plan,
+        )
+        .await
+        .unwrap();
+        assert_eq!(real_stats.wash_upgrades_refreshed, 1);
+        assert_eq!(real_stats.sample_actions, vec!["[洗版刷新] Film.mkv"]);
+        assert_eq!(
+            std::fs::read_to_string(&strm_file).unwrap(),
+            "https://example.com/Film.mkv"
+        );
+        assert!(!tech_cache.exists());
+        assert!(!bif_cache.exists());
+        assert!(paired_nfo.exists());
+
+        // Unsafe path records error without incrementing wash_upgrades_refreshed.
+        let mut err_stats = SyncExecutionStats::default();
+        let mut err_plan = TaskApplyPlan::default();
+        refresh_wash_upgrade_strm(
+            &ch,
+            &node,
+            "../Escape.mkv",
+            &strm_root,
+            false,
+            &mut err_stats,
+            &mut err_plan,
+        )
+        .await
+        .unwrap();
+        assert_eq!(err_stats.wash_upgrades_refreshed, 0);
+        assert_eq!(err_stats.errors.len(), 1);
+    }
+}

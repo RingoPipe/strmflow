@@ -101,6 +101,7 @@ pub(super) struct LocalDeleteOutcome {
     pub(super) errors: Vec<String>,
 }
 
+#[derive(Default)]
 pub(super) struct PrevalidatedStrmCreates {
     pub(super) verified_planned_creates: usize,
     pub(super) strm_slot_by_cand: Vec<Option<usize>>,
@@ -177,4 +178,63 @@ pub(in crate::engine) struct TaskApplyTestReq<'a> {
     pub(in crate::engine) cfg: &'a AppConfig,
     pub(in crate::engine) mode_label: &'a str,
     pub(in crate::engine) dry_run: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_apply_rules_parses_extensions_keywords_and_min_bytes() {
+        let task = SyncTask {
+            strm_exts: ".MKV, mp4".into(),
+            meta_exts: ".NFO, .srt".into(),
+            upload_meta_whitelist: ".nfo".into(),
+            exclude_keywords: "Sample; Trailer；Extra".into(),
+            min_video_size_mb: 12,
+            ..Default::default()
+        };
+        let rules = TaskApplyRules::from_task(&task);
+        assert!(rules.strm_exts.contains(".mkv"));
+        assert!(rules.strm_exts.contains(".mp4"));
+        assert!(rules.meta_exts.contains(".nfo"));
+        assert!(rules.meta_exts.contains(".srt"));
+        assert!(rules.upload_exts.contains(".nfo"));
+        assert_eq!(rules.exclude_kws, vec!["sample", "trailer", "extra"]);
+        assert_eq!(rules.min_bytes, 12 * 1024 * 1024);
+    }
+
+    #[test]
+    fn task_apply_plan_has_local_deletes_tracks_all_three_queues() {
+        let mut plan = TaskApplyPlan::default();
+        assert!(!plan.has_local_deletes());
+
+        plan.pending_meta_deletes.push(PendingMetaDelete {
+            local_path: PathBuf::from("/tmp/a.nfo"),
+            rel_label: "a.nfo".into(),
+            error_prefix: "err",
+            sample_action: None,
+            downstream_event: None,
+        });
+        assert!(plan.has_local_deletes());
+        plan.pending_meta_deletes.clear();
+
+        plan.pending_strm_deletes.push(PendingStrmDelete {
+            local_path: PathBuf::from("/tmp/a.strm"),
+            rel_label: "a.strm".into(),
+            mapping_strm_root: PathBuf::from("/tmp"),
+            cloud_full_path: "/Movies/a.mkv".into(),
+        });
+        assert!(plan.has_local_deletes());
+        plan.pending_strm_deletes.clear();
+
+        plan.pending_folder_deletes.push(PendingFolderDelete {
+            local_path: PathBuf::from("/tmp/dir"),
+            rel_label: "dir".into(),
+            est_strm_count: 1,
+            mapping_strm_root: PathBuf::from("/tmp"),
+            cloud_full_path: "/Movies/dir".into(),
+        });
+        assert!(plan.has_local_deletes());
+    }
 }

@@ -181,3 +181,182 @@ fn delete_pending_metas(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn run_blocking_local_deletes_handles_dry_run_and_covered_children() {
+        let tmp = TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm");
+        let show_dir = strm_root.join("Show");
+        std::fs::create_dir_all(&show_dir).unwrap();
+        let child_strm = show_dir.join("ep1.strm");
+        let child_nfo = show_dir.join("ep1.nfo");
+        let standalone_meta = strm_root.join("solo.nfo");
+        std::fs::write(&child_strm, "x").unwrap();
+        std::fs::write(&child_nfo, "<nfo/>").unwrap();
+        std::fs::write(&standalone_meta, "<nfo/>").unwrap();
+
+        let mk_inputs = || {
+            (
+                vec![PendingFolderDelete {
+                    local_path: show_dir.clone(),
+                    rel_label: "Show".into(),
+                    est_strm_count: 1,
+                    mapping_strm_root: strm_root.clone(),
+                    cloud_full_path: "/Movies/Show".into(),
+                }],
+                vec![PendingStrmDelete {
+                    local_path: child_strm.clone(),
+                    rel_label: "Show/ep1.strm".into(),
+                    mapping_strm_root: strm_root.clone(),
+                    cloud_full_path: "/Movies/Show/ep1.mkv".into(),
+                }],
+                vec![
+                    PendingMetaDelete {
+                        local_path: child_nfo.clone(),
+                        rel_label: "Show/ep1.nfo".into(),
+                        error_prefix: "err",
+                        sample_action: Some("[-元数据] Show/ep1.nfo".into()),
+                        downstream_event: None,
+                    },
+                    PendingMetaDelete {
+                        local_path: standalone_meta.clone(),
+                        rel_label: "solo.nfo".into(),
+                        error_prefix: "err",
+                        sample_action: Some("[-元数据] solo.nfo".into()),
+                        downstream_event: Some(DownstreamChangeEvent {
+                            action: "delete".into(),
+                            media_kind: "metadata".into(),
+                            is_dir: false,
+                            cloud_rel_path: "/Movies/solo.nfo".into(),
+                            local_path: standalone_meta.to_string_lossy().to_string(),
+                            file_size: 0,
+                        }),
+                    },
+                ],
+            )
+        };
+
+        let mut meta_exts = HashSet::new();
+        meta_exts.insert(".nfo".into());
+
+        // Dry run counts folder + standalone meta without deleting anything on disk.
+        let (f, s, m) = mk_inputs();
+        let dry_out = run_blocking_local_deletes(
+            f,
+            s,
+            m,
+            LocalDeleteConfig {
+                meta_exts: meta_exts.clone(),
+                protect_subs: false,
+                direct_fastpath: true,
+                enable_gc: false,
+                clean_empty: false,
+                dry_run: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry_out.strm_deleted, 1);
+        assert_eq!(dry_out.meta_deleted_or_gc, 2);
+        assert!(show_dir.exists());
+        assert!(standalone_meta.exists());
+
+        // Real run deletes folder (covering child strm/nfo) and standalone meta.
+        let (f, s, m) = mk_inputs();
+        let real_out = run_blocking_local_deletes(
+            f,
+            s,
+            m,
+            LocalDeleteConfig {
+                meta_exts,
+                protect_subs: false,
+                direct_fastpath: true,
+                enable_gc: false,
+                clean_empty: false,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(real_out.folders_fast_deleted, 1);
+        assert_eq!(real_out.strm_deleted, 1);
+        assert_eq!(real_out.meta_deleted_or_gc, 2);
+        assert!(real_out.errors.is_empty());
+        assert!(!show_dir.exists());
+        assert!(!standalone_meta.exists());
+        assert_eq!(real_out.events.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn run_blocking_local_deletes_records_errors_and_runs_paired_gc() {
+        let tmp = TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        let target_strm = strm_root.join("Movie.strm");
+        let orphan_nfo = strm_root.join("Movie.nfo");
+        std::fs::write(&target_strm, "x").unwrap();
+        std::fs::write(&orphan_nfo, "<movie/>").unwrap();
+
+        // Directory obstructions at file delete targets produce remove_file errors.
+        let blocked_strm = strm_root.join("Blocked.strm");
+        let blocked_meta = strm_root.join("Blocked.nfo");
+        std::fs::create_dir(&blocked_strm).unwrap();
+        std::fs::create_dir(&blocked_meta).unwrap();
+
+        let out = run_blocking_local_deletes(
+            vec![PendingFolderDelete {
+                local_path: strm_root.join("MissingDir"),
+                rel_label: "MissingDir".into(),
+                est_strm_count: 0,
+                mapping_strm_root: strm_root.clone(),
+                cloud_full_path: "/Movies/MissingDir".into(),
+            }],
+            vec![
+                PendingStrmDelete {
+                    local_path: target_strm.clone(),
+                    rel_label: "Movie.strm".into(),
+                    mapping_strm_root: strm_root.clone(),
+                    cloud_full_path: "/Movies/Movie.mkv".into(),
+                },
+                PendingStrmDelete {
+                    local_path: blocked_strm,
+                    rel_label: "Blocked.strm".into(),
+                    mapping_strm_root: strm_root.clone(),
+                    cloud_full_path: "/Movies/Blocked.mkv".into(),
+                },
+            ],
+            vec![PendingMetaDelete {
+                local_path: blocked_meta,
+                rel_label: "Blocked.nfo".into(),
+                error_prefix: "删除本地元数据失败",
+                sample_action: None,
+                downstream_event: None,
+            }],
+            LocalDeleteConfig {
+                meta_exts: HashSet::new(),
+                protect_subs: false,
+                direct_fastpath: false,
+                enable_gc: true,
+                clean_empty: false,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(out.strm_deleted, 1);
+        assert_eq!(out.meta_deleted_or_gc, 1);
+        assert!(!target_strm.exists());
+        assert!(!orphan_nfo.exists());
+        assert_eq!(out.errors.len(), 2);
+        assert!(out.errors[0].contains("Blocked.strm"));
+        assert!(out.errors[1].contains("Blocked.nfo"));
+    }
+}
