@@ -24,7 +24,7 @@ export function CleanupStageList({ stages }: { stages: CleanupStageItem[] }) {
           <div key={stage.id} className="px-3.5 py-2.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               {hasToggle ? (
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-100 cursor-pointer">
+                <label className="flex items-center gap-2 text-xs font-semibold text-ink-primary cursor-pointer">
                   <input
                     type="checkbox"
                     checked={stage.checked}
@@ -34,9 +34,7 @@ export function CleanupStageList({ stages }: { stages: CleanupStageItem[] }) {
                   <span>{stage.title}</span>
                 </label>
               ) : (
-                <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
-                  {stage.title}
-                </div>
+                <div className="text-xs font-semibold text-ink-primary">{stage.title}</div>
               )}
               {stage.badge && <span className="text-[11px] text-ink-muted">{stage.badge}</span>}
             </div>
@@ -76,9 +74,9 @@ export function CleanupStepRows({
           }`}
         >
           {s.ok ? (
-            <Check className="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+            <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 mt-0.5 text-ink-success" />
           ) : (
-            <X className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+            <X aria-hidden="true" className="h-3.5 w-3.5 shrink-0 mt-0.5 text-ink-danger" />
           )}
           <span>{s.message}</span>
         </div>
@@ -87,7 +85,7 @@ export function CleanupStepRows({
         <div className="mt-1.5 rounded border border-border-danger bg-surface-danger/70 p-2 space-y-1 text-[11px] text-ink-danger">
           {errors.map((err, idx) => (
             <div key={`e-${idx}`} className="flex items-start gap-1.5">
-              <X className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <X aria-hidden="true" className="h-3.5 w-3.5 shrink-0 mt-0.5" />
               <span>{err}</span>
             </div>
           ))}

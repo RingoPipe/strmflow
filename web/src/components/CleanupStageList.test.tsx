@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { CleanupStageList, CleanupStepRows } from './CleanupStageList';
 
@@ -46,8 +47,8 @@ describe('CleanupStageList', () => {
     expect(onToggleStage1).toHaveBeenCalledWith(false);
   });
 
-  it('renders as non-toggleable when checked is provided without onToggle', () => {
-    render(
+  it('renders as non-toggleable when checked or onToggle is missing and handles empty stage lists', () => {
+    const { rerender, container } = render(
       <CleanupStageList
         stages={[
           {
@@ -55,39 +56,88 @@ describe('CleanupStageList', () => {
             title: '只读阶段',
             checked: true,
           },
+          {
+            id: 'stage-missing-checked',
+            title: '缺少勾选状态',
+            onToggle: vi.fn(),
+          },
         ]}
       />
     );
 
     expect(screen.getByText('只读阶段')).toBeInTheDocument();
+    expect(screen.getByText('缺少勾选状态')).toBeInTheDocument();
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+
+    rerender(<CleanupStageList stages={[]} />);
+    expect(container.firstChild).toBeEmptyDOMElement();
+  });
+
+  it('supports toggling unchecked stages via keyboard Space and passes axe accessibility checks', async () => {
+    const user = userEvent.setup();
+    const onToggle = vi.fn();
+
+    const { container } = render(
+      <CleanupStageList
+        stages={[
+          {
+            id: 'stage-kbd',
+            title: '阶段 3 · 删除本地号池',
+            description: '勾选后同时移除号池记录',
+            badge: '可选',
+            checked: false,
+            onToggle,
+          },
+        ]}
+      />
+    );
+
+    const checkbox = screen.getByRole('checkbox', { name: '阶段 3 · 删除本地号池' });
+    expect(checkbox).not.toBeChecked();
+    checkbox.focus();
+    await user.keyboard(' ');
+    expect(onToggle).toHaveBeenCalledWith(true);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });
 
 describe('CleanupStepRows', () => {
   it('returns null when both steps and errors are empty', () => {
-    const { container } = render(<CleanupStepRows steps={[]} errors={[]} />);
+    const { container } = render(<CleanupStepRows steps={[]} />);
     expect(container.firstChild).toBeNull();
   });
 
-  it('renders success steps, failed steps, and error summary block', () => {
-    render(
+  it('renders success steps, failed steps, and error summary block with decorative icons hidden from AT', async () => {
+    const { container } = render(
       <CleanupStepRows
         steps={[
           { ok: true, message: '已收回 3 条共享盘权限' },
           { ok: false, message: '移出群组成员失败' },
         ]}
-        errors={['403 Forbidden: insufficient permissions']}
+        errors={['403 Forbidden: insufficient permissions', '429 Too Many Requests']}
       />
     );
 
     const okText = screen.getByText('已收回 3 条共享盘权限');
     const failText = screen.getByText('移出群组成员失败');
-    const errText = screen.getByText('403 Forbidden: insufficient permissions');
 
     expect(okText.parentElement?.className).toContain('text-ink-muted');
     expect(failText.parentElement?.className).toContain('text-ink-danger');
-    expect(errText).toBeInTheDocument();
+    expect(screen.getByText('403 Forbidden: insufficient permissions')).toBeInTheDocument();
+    expect(screen.getByText('429 Too Many Requests')).toBeInTheDocument();
+
+    const icons = container.querySelectorAll('svg');
+    expect(icons).toHaveLength(4);
+    icons.forEach((svg) => expect(svg).toHaveAttribute('aria-hidden', 'true'));
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 
   it('renders error summary even when steps array is empty', () => {

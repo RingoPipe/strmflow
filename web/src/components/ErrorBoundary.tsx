@@ -79,24 +79,20 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         role={isPanel ? 'alert' : undefined}
         className={
           isPanel
-            ? 'mx-auto my-8 flex items-center justify-center p-4 text-slate-900 dark:text-zinc-100'
-            : 'sf-min-h-viewport flex items-center justify-center surface-canvas p-6 text-slate-900 dark:text-zinc-100'
+            ? 'mx-auto my-8 flex items-center justify-center p-4 text-ink-primary'
+            : 'sf-min-h-viewport flex items-center justify-center surface-canvas p-6 text-ink-primary'
         }
       >
-        <div className="w-full max-w-md rounded-xl border border-red-200/90 dark:border-red-900/60 surface-elevated p-6 shadow-modal space-y-4">
+        <div className="w-full max-w-md rounded-xl border border-border-danger/90 surface-elevated p-6 shadow-modal space-y-4">
           <div className="flex items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-danger text-ink-danger">
-              <AlertTriangle className="h-5 w-5" />
+              <AlertTriangle aria-hidden="true" className="h-5 w-5" />
             </div>
             <div className="min-w-0">
               {isPanel ? (
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                  当前面板加载或渲染失败
-                </h2>
+                <h2 className="text-sm font-semibold text-ink-primary">当前面板加载或渲染失败</h2>
               ) : (
-                <h1 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                  界面发生意外错误
-                </h1>
+                <h1 className="text-sm font-semibold text-ink-primary">界面发生意外错误</h1>
               )}
               <p className="mt-1 text-xs text-ink-muted leading-relaxed">
                 {isPanel
@@ -123,7 +119,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               onClick={() => window.location.reload()}
               className="inline-flex items-center gap-1.5 h-8 rounded-lg bg-surface-accent px-3 text-xs font-medium text-ink-accent hover:bg-surface-accent-hover transition-colors"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
               刷新页面
             </button>
           </div>

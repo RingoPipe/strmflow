@@ -31,14 +31,17 @@ window.addEventListener('vite:preloadError', (event) => {
   }
 });
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <TooltipProvider>
-        <ConfirmProvider>
-          <App />
-        </ConfirmProvider>
-      </TooltipProvider>
-    </ErrorBoundary>
-  </React.StrictMode>
-);
+const rootElement = document.getElementById('root');
+if (rootElement) {
+  ReactDOM.createRoot(rootElement).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <TooltipProvider>
+          <ConfirmProvider>
+            <App />
+          </ConfirmProvider>
+        </TooltipProvider>
+      </ErrorBoundary>
+    </React.StrictMode>
+  );
+}

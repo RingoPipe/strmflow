@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ErrorBoundary } from './ErrorBoundary';
 
@@ -8,8 +9,29 @@ function ThrowingChild({ error }: { error: unknown }): ReactElement {
   throw error;
 }
 
+function mockLocationReload() {
+  const originalLocation = window.location;
+  const reloadSpy = vi.fn();
+  Object.defineProperty(window, 'location', {
+    value: { ...originalLocation, reload: reloadSpy },
+    configurable: true,
+    writable: true,
+  });
+  return {
+    reloadSpy,
+    restore: () => {
+      Object.defineProperty(window, 'location', {
+        value: originalLocation,
+        configurable: true,
+        writable: true,
+      });
+    },
+  };
+}
+
 describe('ErrorBoundary', () => {
   afterEach(() => {
+    window.sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -170,5 +192,110 @@ describe('ErrorBoundary', () => {
 
     expect(screen.getByTestId('recovered-panel')).toHaveTextContent('仪表盘内容');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('suppresses automatic reload within the 15s chunk-reload cooldown window and ignores non-chunk errors', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { reloadSpy, restore } = mockLocationReload();
+
+    try {
+      window.sessionStorage.setItem('strmflow_chunk_reload_at', String(Date.now()));
+      const { unmount } = render(
+        <ErrorBoundary>
+          <ThrowingChild error={new Error('Error loading dynamically imported module: foo.js')} />
+        </ErrorBoundary>
+      );
+      expect(reloadSpy).not.toHaveBeenCalled();
+      unmount();
+
+      window.sessionStorage.clear();
+      const { unmount: unmountNonChunk } = render(
+        <ErrorBoundary>
+          <ThrowingChild error={new Error('普通业务渲染异常')} />
+        </ErrorBoundary>
+      );
+      expect(reloadSpy).not.toHaveBeenCalled();
+      unmountNonChunk();
+
+      render(
+        <ErrorBoundary>
+          <ThrowingChild error={new Error('Importing a module script failed.')} />
+        </ErrorBoundary>
+      );
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('handles sessionStorage access errors gracefully during chunk load failure', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const storageSpy = vi.spyOn(window.sessionStorage, 'getItem').mockImplementation(() => {
+      throw new DOMException('Storage disabled', 'SecurityError');
+    });
+    const { reloadSpy, restore } = mockLocationReload();
+
+    try {
+      render(
+        <ErrorBoundary>
+          <ThrowingChild error="ChunkLoadError: private browsing context" />
+        </ErrorBoundary>
+      );
+
+      expect(storageSpy).toHaveBeenCalledWith('strmflow_chunk_reload_at');
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(screen.getByRole('heading', { level: 1, name: '界面发生意外错误' })).toBeVisible();
+      expect(screen.getByText('ChunkLoadError: private browsing context')).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
+  it('falls back to default message for falsy non-Error thrown values and keeps error when resetKey is unchanged', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { rerender } = render(
+      <ErrorBoundary scope="panel" resetKey="same-key">
+        <ThrowingChild error={null} />
+      </ErrorBoundary>
+    );
+
+    expect(screen.getByText('界面渲染发生未预期异常')).toBeInTheDocument();
+
+    rerender(
+      <ErrorBoundary scope="panel" resetKey="same-key">
+        <div data-testid="should-not-recover">未重置</div>
+      </ErrorBoundary>
+    );
+    expect(screen.queryByTestId('should-not-recover')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+  });
+
+  it('marks decorative icons aria-hidden and passes axe accessibility checks in page and panel scopes', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { container: pageContainer, unmount } = render(
+      <ErrorBoundary scope="page">
+        <ThrowingChild error={new Error('页面级渲染异常')} />
+      </ErrorBoundary>
+    );
+    const pageIcons = pageContainer.querySelectorAll('svg');
+    expect(pageIcons.length).toBeGreaterThanOrEqual(2);
+    pageIcons.forEach((svg) => expect(svg).toHaveAttribute('aria-hidden', 'true'));
+    const pageAxe = await axe.run(pageContainer, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(pageAxe.violations).toEqual([]);
+    unmount();
+
+    const { container: panelContainer } = render(
+      <ErrorBoundary scope="panel">
+        <ThrowingChild error={new Error('面板级渲染异常')} />
+      </ErrorBoundary>
+    );
+    const panelAxe = await axe.run(panelContainer, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(panelAxe.violations).toEqual([]);
   });
 });

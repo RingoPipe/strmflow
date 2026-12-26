@@ -33,9 +33,9 @@ export function SaAutoProvisionTab(props: SaAutoProvisionTabProps) {
 
       <SaAuthExecutionPanel ctrl={ctrl} />
 
-      <LiveStatus visuallyHidden message={formatSaProvisionReceiptSummary(ctrl.report)} />
-
       {ctrl.report && <SaProvisionReceipt report={ctrl.report} />}
+
+      <LiveStatus visuallyHidden message={formatSaProvisionReceiptSummary(ctrl.report)} />
     </div>
   );
 }
