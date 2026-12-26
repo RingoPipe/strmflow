@@ -20,7 +20,8 @@ export class MemoryStorage implements Storage {
   }
 
   getItem(key: string): string | null {
-    return this.store.has(key) ? this.store.get(key)! : null;
+    const normalized = String(key);
+    return this.store.has(normalized) ? this.store.get(normalized)! : null;
   }
 
   key(index: number): string | null {
@@ -28,7 +29,7 @@ export class MemoryStorage implements Storage {
   }
 
   removeItem(key: string): void {
-    this.store.delete(key);
+    this.store.delete(String(key));
   }
 
   setItem(key: string, value: string): void {
@@ -53,6 +54,7 @@ export class MockEventSource {
   onmessage: ((ev: MessageEvent) => unknown) | null = null;
   onerror: ((ev: Event) => unknown) | null = null;
   closed = false;
+  private listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
 
   constructor(url: string | URL) {
     this.url = String(url);
@@ -61,16 +63,22 @@ export class MockEventSource {
 
   emitOpen() {
     this.readyState = MockEventSource.OPEN;
-    this.onopen?.(new Event('open'));
+    const event = new Event('open');
+    this.onopen?.(event);
+    this.dispatchEvent(event);
   }
 
   emitMessage(data: unknown) {
     const payload = typeof data === 'string' ? data : JSON.stringify(data);
-    this.onmessage?.(new MessageEvent('message', { data: payload }));
+    const event = new MessageEvent('message', { data: payload });
+    this.onmessage?.(event);
+    this.dispatchEvent(event);
   }
 
   emitError() {
-    this.onerror?.(new Event('error'));
+    const event = new Event('error');
+    this.onerror?.(event);
+    this.dispatchEvent(event);
   }
 
   close() {
@@ -78,10 +86,33 @@ export class MockEventSource {
     this.closed = true;
   }
 
-  addEventListener() {}
-  removeEventListener() {}
-  dispatchEvent() {
-    return true;
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
+    if (!listener) return;
+    let bucket = this.listeners.get(type);
+    if (!bucket) {
+      bucket = new Set();
+      this.listeners.set(type, bucket);
+    }
+    bucket.add(listener);
+  }
+
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
+    if (!listener) return;
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  dispatchEvent(event: Event): boolean {
+    const bucket = this.listeners.get(event.type);
+    if (bucket) {
+      for (const listener of Array.from(bucket)) {
+        if (typeof listener === 'function') {
+          listener.call(this, event);
+        } else {
+          listener.handleEvent(event);
+        }
+      }
+    }
+    return !event.defaultPrevented;
   }
 }
 
@@ -214,6 +245,7 @@ afterEach(() => {
   resetAppDomainsStore();
   registerJobPollTrigger(null);
   resetServerBuildTrackerForTest();
+  MockEventSource.instances = [];
   memoryLocalStorage.clear();
   memorySessionStorage.clear();
 });

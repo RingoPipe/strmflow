@@ -722,6 +722,7 @@ export default tseslint.config(
       'eslint.config.js',
       'postcss.config.js',
       'tailwind.config.js',
+      'scripts/**/*.mjs',
     ],
     languageOptions: {
       ecmaVersion: 2020,

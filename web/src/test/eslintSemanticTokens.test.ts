@@ -1,15 +1,16 @@
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
 
+const sharedEslint = new ESLint({
+  overrideConfigFile: 'eslint.config.js',
+});
+
 async function lintSnippet(
   code: string,
   ruleId = 'strmflow-tokens/no-low-contrast-status-text',
   filePath = 'src/components/SampleStatus.tsx'
 ) {
-  const eslint = new ESLint({
-    overrideConfigFile: 'eslint.config.js',
-  });
-  const results = await eslint.lintText(code, { filePath });
+  const results = await sharedEslint.lintText(code, { filePath });
   return results[0]?.messages.filter((m) => m.ruleId === ruleId);
 }
 
@@ -368,6 +369,58 @@ describe('strmflow-tokens/no-hardcoded-dark-tokens ESLint guardrail', () => {
       }
     `;
     const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(0);
+  });
+
+  it('flags dark zinc-900, 950 tinted surfaces, zinc-50/400 text, and raw hex dark backgrounds in literals and templates', async () => {
+    const code = `
+      export function MoreBadDarkTokens({ open }: { open: boolean }) {
+        return (
+          <div className={\`${dark('bg-zinc-900')} \${open ? '${dark('bg-red-950/80')}' : '${dark('bg-[#111214]')}'}\`}>
+            <span className="${dark('text-zinc-50')} ${dark('text-zinc-400/90')}">Label</span>
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(5);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('bg-surface-canvas'),
+      expect.stringContaining('bg-surface-danger'),
+      expect.stringContaining('raw hex dark background'),
+      expect.stringContaining('text-ink-primary'),
+      expect.stringContaining('text-ink-muted'),
+    ]);
+  });
+});
+
+describe('no-restricted-imports removed barrel guardrails', () => {
+  const ruleId = 'no-restricted-imports';
+
+  it('blocks imports from removed root types and UiPrimitives barrels across directory depths', async () => {
+    const rootCode = `import type { AppConfig } from './types';\nexport type C = AppConfig;`;
+    const nestedCode = `import { Button } from '../components/UiPrimitives';\nimport type { SyncTask } from '../../types';\nexport { Button };\nexport type T = SyncTask;`;
+
+    const rootMessages = await lintSnippet(rootCode, ruleId, 'src/sample.ts');
+    const nestedMessages = await lintSnippet(nestedCode, ruleId, 'src/components/tasks/Sample.tsx');
+
+    expect(rootMessages).toHaveLength(1);
+    expect(rootMessages[0].message).toContain('src/types/<domain>');
+    expect(nestedMessages).toHaveLength(2);
+    expect(nestedMessages.map((m) => m.message)).toEqual([
+      expect.stringContaining('UiPrimitives'),
+      expect.stringContaining('src/types/<domain>'),
+    ]);
+  });
+
+  it('allows direct imports from domain type modules and ui primitive modules', async () => {
+    const code = `
+      import type { AppConfig } from '../types/config';
+      import { inputCls } from './ui/styles';
+      export { inputCls };
+      export type C = AppConfig;
+    `;
+    const messages = await lintSnippet(code, ruleId, 'src/components/Sample.tsx');
     expect(messages).toHaveLength(0);
   });
 });
