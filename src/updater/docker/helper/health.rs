@@ -139,3 +139,41 @@ fn compute_start_period_attempts(timings: HelperTimings, start_period_ns: u64) -
     let extended_attempts = extended_budget.as_nanos().div_ceil(step_nanos) as usize;
     extended_attempts.max(timings.health_max_attempts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_start_period_attempts, HelperTimings, MAX_HEALTH_POLL_BUDGET};
+    use std::time::Duration;
+
+    #[test]
+    fn compute_start_period_attempts_handles_zero_and_caps_budget() {
+        let timings = HelperTimings {
+            pre_stop_delay: Duration::ZERO,
+            health_poll_interval: Duration::from_secs(2),
+            health_max_attempts: 5,
+            no_healthcheck_consecutive_checks: 1,
+            create_timeout: Duration::from_secs(5),
+            stop_inspect_timeout: Duration::from_secs(5),
+        };
+        assert_eq!(compute_start_period_attempts(timings, 0), 5);
+        assert_eq!(
+            compute_start_period_attempts(timings, Duration::from_secs(10).as_nanos() as u64),
+            10
+        );
+        // Huge start period must cap total poll budget at MAX_HEALTH_POLL_BUDGET (180s / 2s = 90).
+        assert_eq!(
+            compute_start_period_attempts(timings, Duration::from_secs(600).as_nanos() as u64),
+            (MAX_HEALTH_POLL_BUDGET.as_secs() / 2) as usize
+        );
+
+        let zero_interval = HelperTimings {
+            health_poll_interval: Duration::ZERO,
+            health_max_attempts: 3,
+            ..timings
+        };
+        assert!(
+            compute_start_period_attempts(zero_interval, Duration::from_secs(6).as_nanos() as u64)
+                >= 3
+        );
+    }
+}

@@ -1099,3 +1099,149 @@ async fn test_apply_update_docker_socket_dispatch_and_channel_switch() {
     assert_eq!(noop.capability, UpdateCapability::DockerSocket);
     assert!(!mgr_noop.is_applying());
 }
+
+#[tokio::test]
+async fn test_inspect_helper_container_exited_and_pull_image_inspect_error() {
+    let server = MockDockerServer::start(Arc::new(|req| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/containers/h%5F404/json") => (404, b"not found".to_vec()),
+            ("GET", "/containers/h%5F500/json") => (500, b"boom".to_vec()),
+            ("GET", "/containers/h%5Fbadjson/json") => (200, b"{not-json".to_vec()),
+            ("GET", "/containers/h%5Frunning/json") => (
+                200,
+                serde_json::to_vec(
+                    &json!({ "State": { "Running": true, "Restarting": false, "ExitCode": 0 } }),
+                )
+                .unwrap(),
+            ),
+            ("GET", "/containers/h%5Frestarting/json") => (
+                200,
+                serde_json::to_vec(
+                    &json!({ "State": { "Running": false, "Restarting": true, "ExitCode": 1 } }),
+                )
+                .unwrap(),
+            ),
+            ("GET", "/containers/h%5Fexited/json") => (
+                200,
+                serde_json::to_vec(
+                    &json!({ "State": { "Running": false, "Restarting": false, "ExitCode": 137 } }),
+                )
+                .unwrap(),
+            ),
+            ("POST", p) if p.starts_with("/images/create?") => {
+                (200, b"{\"status\":\"Pull complete\"}\n".to_vec())
+            }
+            ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => {
+                (404, b"image disappeared".to_vec())
+            }
+            other => panic!("unexpected request: {:?}", other),
+        }
+    }))
+    .await;
+
+    let sock = server.socket_str();
+    assert_eq!(
+        docker::inspect_helper_container_exited(&sock, "h_404").await,
+        Some(None)
+    );
+    assert_eq!(
+        docker::inspect_helper_container_exited(&sock, "h_500").await,
+        None
+    );
+    assert_eq!(
+        docker::inspect_helper_container_exited(&sock, "h_badjson").await,
+        None
+    );
+    assert_eq!(
+        docker::inspect_helper_container_exited(&sock, "h_running").await,
+        None
+    );
+    assert_eq!(
+        docker::inspect_helper_container_exited(&sock, "h_restarting").await,
+        None
+    );
+    assert_eq!(
+        docker::inspect_helper_container_exited(&sock, "h_exited").await,
+        Some(Some(137))
+    );
+
+    let err = docker::pull_image(&sock, "ghcr.io/ringopipe/strmflow:latest")
+        .await
+        .expect_err("post-pull 404 on /images/{ref}/json must fail");
+    assert!(err.to_string().contains("HTTP 404"));
+}
+
+#[tokio::test]
+async fn test_docker_trigger_prune_fresh_created_rejected_and_list_error_continues() {
+    let now_secs = chrono::Utc::now().timestamp();
+    let runtime = super::fixtures::sample_docker_runtime("ghcr.io/ringopipe/strmflow:v0.2.0");
+
+    // Fresh 'created' helper (< 30s) must block concurrent self-update trigger.
+    let server_fresh = MockDockerServer::start(Arc::new(move |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", p) if p.starts_with("/images/create?") => {
+                (200, b"{\"status\":\"Downloaded\"}\n".to_vec())
+            }
+            ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                200,
+                serde_json::to_vec(&json!({ "Id": "sha256:newimage999" })).unwrap(),
+            ),
+            ("GET", "/containers/json?all=1") => (
+                200,
+                serde_json::to_vec(&json!([
+                    {
+                        "Id": "fresh_created_helper",
+                        "Names": ["/strmflow-updater-fresh"],
+                        "State": "created",
+                        "Created": now_secs
+                    }
+                ]))
+                .unwrap(),
+            ),
+            other => panic!("unexpected request in fresh-created test: {:?}", other),
+        }
+    }))
+    .await;
+
+    let err = docker::trigger_docker_socket_self_update(
+        &server_fresh.socket_str(),
+        &runtime,
+        "ghcr.io/ringopipe/strmflow:latest",
+    )
+    .await
+    .expect_err("fresh created helper must reject concurrent update");
+    assert!(err.to_string().contains("上一次自更新助手仍在收尾健康检查"));
+
+    // Non-200 on /containers/json?all=1 must log a warning and continue creating/starting helper.
+    let server_list_err = MockDockerServer::start(Arc::new(move |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", p) if p.starts_with("/images/create?") => {
+                (200, b"{\"status\":\"Downloaded\"}\n".to_vec())
+            }
+            ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                200,
+                serde_json::to_vec(&json!({ "Id": "sha256:newimage999" })).unwrap(),
+            ),
+            ("GET", "/containers/json?all=1") => (500, b"list failed".to_vec()),
+            ("POST", p) if p.starts_with("/containers/create?name=strmflow-updater-") => (
+                201,
+                serde_json::to_vec(&json!({ "Id": "helper_after_list_err" })).unwrap(),
+            ),
+            ("POST", "/containers/helper_after_list_err/start") => (204, Vec::new()),
+            other => panic!("unexpected request in list-err test: {:?}", other),
+        }
+    }))
+    .await;
+
+    let outcome = docker::trigger_docker_socket_self_update(
+        &server_list_err.socket_str(),
+        &runtime,
+        "ghcr.io/ringopipe/strmflow:latest",
+    )
+    .await
+    .expect("non-200 list helpers response should gracefully continue");
+    assert!(matches!(
+        outcome,
+        docker::DockerSelfUpdateOutcome::Started(_)
+    ));
+}

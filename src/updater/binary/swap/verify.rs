@@ -16,9 +16,7 @@ pub(crate) fn smoke_test_binary_with_timeout(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(binary_path)
-            .map(|m| m.permissions().mode())
-            .unwrap_or(0o755);
+        let mode = std::fs::metadata(binary_path).map_or(0o755, |m| m.permissions().mode());
         std::fs::set_permissions(binary_path, std::fs::Permissions::from_mode(mode | 0o111))
             .with_context(|| {
                 format!("设置待验证二进制可执行权限失败: {}", binary_path.display())

@@ -42,7 +42,7 @@ async fn ping_docker_socket(socket_path: &str) -> bool {
     true
 }
 
-fn parse_runtime_info(inspect: &Value, socket_path: &str) -> Option<DockerRuntimeInfo> {
+pub(super) fn parse_runtime_info(inspect: &Value, socket_path: &str) -> Option<DockerRuntimeInfo> {
     let container_id = inspect
         .get("Id")
         .and_then(Value::as_str)

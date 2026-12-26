@@ -40,7 +40,7 @@ impl UpdateManager {
                             }
                             continue;
                         }
-                        _ = tokio::time::sleep(poll_interval) => {}
+                        () = tokio::time::sleep(poll_interval) => {}
                     }
                 } else {
                     tokio::time::sleep(poll_interval).await;
