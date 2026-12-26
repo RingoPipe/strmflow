@@ -153,4 +153,142 @@ fn test_edge_state_for_outgoing_transitions() {
         EdgeState::for_outgoing(&cond_default, WorkflowErrorPolicy::Stop, &edge_true),
         EdgeState::Inactive
     );
+
+    let cond_failed = make_exec_result("condition", "failed", None);
+    assert_eq!(
+        EdgeState::for_outgoing(&cond_failed, WorkflowErrorPolicy::Stop, &edge_false),
+        EdgeState::Inactive
+    );
+    assert_eq!(
+        EdgeState::for_outgoing(&cond_failed, WorkflowErrorPolicy::Continue, &edge_false),
+        EdgeState::Active
+    );
+    assert_eq!(
+        EdgeState::for_outgoing(&cond_failed, WorkflowErrorPolicy::Continue, &edge_out),
+        EdgeState::Active
+    );
+    assert_eq!(
+        EdgeState::for_outgoing(&cond_failed, WorkflowErrorPolicy::Continue, &edge_true),
+        EdgeState::Inactive
+    );
+}
+
+#[test]
+fn test_dag_validation_edge_cases() {
+    let empty_wf = make_workflow(vec![], vec![]);
+    assert!(validate_workflow_dag(&empty_wf).is_ok());
+
+    let blank_id = make_workflow(vec![make_node("   ", "delay")], vec![]);
+    assert!(validate_workflow_dag(&blank_id)
+        .unwrap_err()
+        .to_string()
+        .contains("不能为空"));
+
+    let dup_id = make_workflow(
+        vec![make_node("a", "delay"), make_node("a", "merge")],
+        vec![],
+    );
+    assert!(validate_workflow_dag(&dup_id)
+        .unwrap_err()
+        .to_string()
+        .contains("重复节点 ID"));
+
+    let mut bad_cron = make_node("c1", "trigger_cron");
+    bad_cron.config = json!({"cron": "bad cron expr"});
+    assert!(validate_workflow_dag(&make_workflow(vec![bad_cron], vec![])).is_err());
+
+    let mut empty_cron = make_node("c2", "trigger_cron");
+    empty_cron.config = json!({"cron": "   "});
+    assert!(validate_workflow_dag(&make_workflow(vec![empty_cron], vec![])).is_ok());
+
+    let mut valid_cron = make_node("c3", "trigger_cron");
+    valid_cron.config = json!({"cron": "*/15 * * * *"});
+    assert!(validate_workflow_dag(&make_workflow(vec![valid_cron], vec![])).is_ok());
+
+    let self_loop = make_workflow(
+        vec![make_node("a", "delay")],
+        vec![make_edge("e1", "a", "out", "a")],
+    );
+    assert!(validate_workflow_dag(&self_loop)
+        .unwrap_err()
+        .to_string()
+        .contains("不能连线到自身"));
+
+    let dangling_target = make_workflow(
+        vec![make_node("a", "delay")],
+        vec![make_edge("e1", "a", "out", "missing")],
+    );
+    assert!(validate_workflow_dag(&dangling_target)
+        .unwrap_err()
+        .to_string()
+        .contains("不存在节点"));
+
+    let dangling_source = make_workflow(
+        vec![make_node("b", "delay")],
+        vec![make_edge("e1", "missing", "out", "b")],
+    );
+    assert!(validate_workflow_dag(&dangling_source)
+        .unwrap_err()
+        .to_string()
+        .contains("不存在节点"));
+
+    let three_cycle = make_workflow(
+        vec![
+            make_node("a", "delay"),
+            make_node("b", "delay"),
+            make_node("c", "delay"),
+        ],
+        vec![
+            make_edge("e1", "a", "out", "b"),
+            make_edge("e2", "b", "out", "c"),
+            make_edge("e3", "c", "out", "a"),
+        ],
+    );
+    assert!(validate_workflow_dag(&three_cycle)
+        .unwrap_err()
+        .to_string()
+        .contains("循环连线"));
+
+    // Diamond DAG has reconverging paths but no cycle.
+    let diamond = make_workflow(
+        vec![
+            make_node("a", "trigger_manual"),
+            make_node("b", "delay"),
+            make_node("c", "delay"),
+            make_node("d", "merge"),
+        ],
+        vec![
+            make_edge("e1", "a", "out", "b"),
+            make_edge("e2", "a", "out", "c"),
+            make_edge("e3", "b", "out", "d"),
+            make_edge("e4", "c", "out", "d"),
+        ],
+    );
+    assert!(validate_workflow_dag(&diamond).is_ok());
+}
+
+#[test]
+fn test_workflow_graph_zero_indegree_root_fallback() {
+    let wf = make_workflow(
+        vec![
+            make_node("root_a", "delay"),
+            make_node("root_b", "delay"),
+            make_node("child", "merge"),
+        ],
+        vec![
+            make_edge("e1", "root_a", "out", "child"),
+            make_edge("e2", "root_b", "out", "child"),
+        ],
+    );
+
+    let graph = WorkflowGraph::build(&wf, vec![]);
+    assert_eq!(graph.entry_set.len(), 2);
+    assert!(graph.entry_set.contains("root_a"));
+    assert!(graph.entry_set.contains("root_b"));
+    assert!(!graph.entry_set.contains("child"));
+    assert_eq!(graph.reachable.len(), 3);
+
+    let states = graph.initial_edge_states(&wf);
+    assert_eq!(states.get("e1"), Some(&EdgeState::Pending));
+    assert_eq!(states.get("e2"), Some(&EdgeState::Pending));
 }

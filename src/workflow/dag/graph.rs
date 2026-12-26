@@ -33,7 +33,7 @@ fn resolve_entry_nodes(
     }
     wf.nodes
         .iter()
-        .filter(|n| incoming.get(&n.id).map(|v| v.is_empty()).unwrap_or(true))
+        .filter(|n| incoming.get(&n.id).is_none_or(Vec::is_empty))
         .map(|n| n.id.clone())
         .collect()
 }

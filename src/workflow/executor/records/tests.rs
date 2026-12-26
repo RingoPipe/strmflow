@@ -96,6 +96,22 @@ fn compute_final_status_and_summary_covers_all_outcomes() {
     let (status, summary) = compute_final_status_and_summary(&[], 0, true);
     assert_eq!(status, "cancelled");
     assert_eq!(summary, "已取消（成功 0 / 失败 0 / 取消 0 / 跳过 0，0ms）");
+
+    let (status, summary) = compute_final_status_and_summary(&[], 7, false);
+    assert_eq!(status, "success");
+    assert_eq!(summary, "成功 0 / 失败 0 / 跳过 0（7ms）");
+
+    let (status, summary) = compute_final_status_and_summary(
+        &[
+            mk_node_run("a", "failed"),
+            mk_node_run("b", "cancelled"),
+            mk_node_run("c", "skipped"),
+        ],
+        55,
+        false,
+    );
+    assert_eq!(status, "cancelled");
+    assert_eq!(summary, "已取消（成功 0 / 失败 1 / 取消 1 / 跳过 1，55ms）");
 }
 
 #[tokio::test]
