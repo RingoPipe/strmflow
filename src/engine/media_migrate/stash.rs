@@ -105,55 +105,61 @@ pub(super) fn fingerprint_matches_incoming(
     matched * 2 >= stash_rel_sizes.len().min(incoming_files.len()).max(1)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ClaimedMoveReceipt<'a> {
+    pub src_drive_id: &'a str,
+    pub src_task_id: &'a str,
+    pub file_id: &'a str,
+    pub is_dir: bool,
+    pub item_name: &'a str,
+    pub src_rel_path: &'a str,
+    pub dst_drive_id: &'a str,
+}
+
 pub(super) async fn record_claimed_move_receipt(
     coord: &SyncCoordinator,
-    src_drive_id: &str,
-    src_task_id: &str,
-    file_id: &str,
-    is_dir: bool,
-    item_name: &str,
-    src_rel_path: &str,
-    dst_drive_id: &str,
+    receipt: ClaimedMoveReceipt<'_>,
 ) {
     let now = now_epoch_secs();
     let rec = CrossDriveMoveStashRecord {
         id: Uuid::new_v4().to_string(),
-        src_drive_id: src_drive_id.to_string(),
-        src_task_id: src_task_id.to_string(),
-        file_id: file_id.to_string(),
-        is_dir,
-        item_name: item_name.to_string(),
-        src_rel_path: src_rel_path.to_string(),
+        src_drive_id: receipt.src_drive_id.to_string(),
+        src_task_id: receipt.src_task_id.to_string(),
+        file_id: receipt.file_id.to_string(),
+        is_dir: receipt.is_dir,
+        item_name: receipt.item_name.to_string(),
+        src_rel_path: receipt.src_rel_path.to_string(),
         src_local_path: String::new(),
         stash_dir_path: String::new(),
         fingerprint_json: "[]".to_string(),
         meta_count: 0,
         created_at: now,
         expires_at: now + CLAIMED_RECEIPT_RETENTION_SECS,
-        claimed_by_drive_id: dst_drive_id.to_string(),
+        claimed_by_drive_id: receipt.dst_drive_id.to_string(),
         claimed_at: Some(now),
     };
     if let Err(err) = coord.db.insert_cross_drive_move_stash(rec).await {
         tracing::warn!(
-            src_drive_id = %src_drive_id,
-            file_id = %file_id,
+            src_drive_id = %receipt.src_drive_id,
+            file_id = %receipt.file_id,
             error = %err,
             "Failed to record claimed cross-drive move receipt"
         );
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct PendingStashInput<'a> {
+    pub file_id: &'a str,
+    pub is_dir: bool,
+    pub item_name: &'a str,
+    pub subtree_files: &'a [(CloudNode, String)],
+    pub protect_subtitles: bool,
+}
+
 pub(super) async fn create_pending_cross_drive_stash(
     coord: &SyncCoordinator,
     cfg: &AppConfig,
     src_binding: &ResolvedTaskBinding,
-    file_id: &str,
-    is_dir: bool,
-    item_name: &str,
-    subtree_files: &[(CloudNode, String)],
-    protect_subtitles: bool,
+    input: PendingStashInput<'_>,
 ) -> Result<Option<CrossDriveMoveStashRecord>> {
     let stash_id = Uuid::new_v4().to_string();
     let stash_dir = src_binding
@@ -163,7 +169,9 @@ pub(super) async fn create_pending_cross_drive_stash(
     let src_local = src_binding.local_path.clone();
     let src_stop_root = src_binding.mapping_strm_root.clone();
     let stash_dir_clone = stash_dir.clone();
-    let item_name_owned = item_name.to_string();
+    let item_name_owned = input.item_name.to_string();
+    let is_dir = input.is_dir;
+    let protect_subtitles = input.protect_subtitles;
 
     let meta_count = tokio::task::spawn_blocking(move || {
         stash_local_meta_to_dir(
@@ -178,9 +186,8 @@ pub(super) async fn create_pending_cross_drive_stash(
     .await??;
 
     if meta_count == 0 {
-        let stash_remove = stash_dir.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            let _ = std::fs::remove_dir_all(to_windows_io_path(&stash_remove));
+            let _ = std::fs::remove_dir_all(to_windows_io_path(&stash_dir));
         })
         .await;
         return Ok(None);
@@ -191,13 +198,13 @@ pub(super) async fn create_pending_cross_drive_stash(
         id: stash_id,
         src_drive_id: src_binding.drive.drive_id.clone(),
         src_task_id: src_binding.task.id.clone(),
-        file_id: file_id.to_string(),
-        is_dir,
-        item_name: item_name.to_string(),
+        file_id: input.file_id.to_string(),
+        is_dir: input.is_dir,
+        item_name: input.item_name.to_string(),
         src_rel_path: src_binding.rel_path.clone(),
         src_local_path: src_binding.local_path.to_string_lossy().to_string(),
         stash_dir_path: stash_dir.to_string_lossy().to_string(),
-        fingerprint_json: build_fingerprint_json(subtree_files),
+        fingerprint_json: build_fingerprint_json(input.subtree_files),
         meta_count,
         created_at: now,
         expires_at: now + stash_ttl_secs(cfg),

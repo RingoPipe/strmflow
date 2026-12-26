@@ -1,15 +1,22 @@
 use super::fs_move::{
-    count_local_media_for_item, move_local_folder_tree, move_single_video_paired_local_files,
+    count_local_media_for_item, is_inside_move_stash, move_file_with_policy,
+    move_local_folder_tree, move_single_video_paired_local_files, prune_empty_dirs_up_to,
+    LocalMoveOptions,
 };
-use super::strm_rewrite::rewrite_single_strm_content;
+use super::plan::match_cloud_path_to_task;
+use super::stash::{build_fingerprint_json, fingerprint_matches_incoming, stash_ttl_secs};
+use super::strm_rewrite::{
+    rewrite_single_strm_content, rewrite_strm_file_with_prefix, should_generate_strm_for_file,
+    task_exclude_keywords, task_video_ext_set,
+};
 use super::*;
-use crate::db::Database;
+use crate::db::{CrossDriveMoveStashRecord, Database};
 use crate::engine::overlay::{IncrementalApplySnapshot, ResolvedCloudChange};
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
-use crate::models::{CloudLinkType, CloudNode, DriveRecord, StrmMode, SyncTask};
-use std::collections::{HashMap, HashSet};
+use crate::models::{AppConfig, CloudLinkType, CloudNode, DriveRecord, StrmMode, SyncTask};
+use std::collections::HashSet;
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -119,10 +126,12 @@ fn test_move_local_folder_tree_and_conflict_policies() {
         &src_show,
         &dst_show,
         &src_root,
-        LocalMoveConflictPolicy::SkipExisting,
-        NonTaskStrmMode::RewritePrefix,
-        "/old",
-        "/new",
+        LocalMoveOptions::new(
+            LocalMoveConflictPolicy::SkipExisting,
+            NonTaskStrmMode::RewritePrefix,
+            "/old",
+            "/new",
+        ),
     )
     .unwrap();
 
@@ -185,10 +194,12 @@ fn test_move_single_video_paired_local_files_and_prefix_rewrite() {
         &dst_dir,
         "Show S01E01.mkv",
         &src_root,
-        LocalMoveConflictPolicy::Overwrite,
-        NonTaskStrmMode::RewritePrefix,
-        "/airing",
-        "/archive",
+        LocalMoveOptions::new(
+            LocalMoveConflictPolicy::Overwrite,
+            NonTaskStrmMode::RewritePrefix,
+            "/airing",
+            "/archive",
+        ),
     )
     .unwrap();
 
@@ -532,7 +543,6 @@ async fn test_sweep_expired_move_stashes_cleans_disk_and_db() {
     let swept = sweep_expired_move_stashes(&coord).await.unwrap();
     assert_eq!(swept, 1);
     assert!(!stash_dir.exists());
-    let _unused: HashMap<String, String> = HashMap::new();
 }
 
 #[tokio::test]
@@ -595,4 +605,505 @@ async fn test_intra_task_cross_folder_move_preserves_strm_for_incremental_engine
         std::fs::read_to_string(archive.join("Ep01.nfo")).unwrap(),
         "local-nfo"
     );
+}
+
+#[test]
+fn test_conflict_policy_from_str_lossy_and_strm_rewrite_helpers() {
+    assert_eq!(
+        LocalMoveConflictPolicy::from_str_lossy("keep_newer"),
+        LocalMoveConflictPolicy::KeepNewer
+    );
+    assert_eq!(
+        LocalMoveConflictPolicy::from_str_lossy("  KEEP_NEWER "),
+        LocalMoveConflictPolicy::KeepNewer
+    );
+    assert_eq!(
+        LocalMoveConflictPolicy::from_str_lossy("OverWrite"),
+        LocalMoveConflictPolicy::Overwrite
+    );
+    assert_eq!(
+        LocalMoveConflictPolicy::from_str_lossy("unknown"),
+        LocalMoveConflictPolicy::SkipExisting
+    );
+    assert_eq!(
+        LocalMoveConflictPolicy::from_str_lossy(""),
+        LocalMoveConflictPolicy::SkipExisting
+    );
+
+    // Prefix rewrite handles exact match, backslash normalization, and non-matching fallback.
+    assert_eq!(
+        rewrite_single_strm_content("  /old/a/ep.mkv\n", "/old", "/new"),
+        "/new/a/ep.mkv"
+    );
+    assert_eq!(
+        rewrite_single_strm_content(r"C:\media\old\ep.mkv", "C:/media/old", "D:/media/new"),
+        "D:/media/new/ep.mkv"
+    );
+    assert_eq!(
+        rewrite_single_strm_content("/other/ep.mkv", "/old", "/new"),
+        "/other/ep.mkv"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let src_strm = tmp.path().join("src.strm");
+    let dst_strm = tmp.path().join("nested").join("dst.strm");
+    std::fs::write(&src_strm, "/old/movie.mkv").unwrap();
+
+    // Blank from_prefix preserves content and reports unchanged.
+    assert!(!rewrite_strm_file_with_prefix(&src_strm, &dst_strm, "  ", "/new").unwrap());
+    assert_eq!(
+        std::fs::read_to_string(&dst_strm).unwrap(),
+        "/old/movie.mkv"
+    );
+
+    // Matching prefix rewrites content and reports changed.
+    assert!(rewrite_strm_file_with_prefix(&src_strm, &dst_strm, "/old", "/new").unwrap());
+    assert_eq!(
+        std::fs::read_to_string(&dst_strm).unwrap(),
+        "/new/movie.mkv"
+    );
+}
+
+#[test]
+fn test_should_generate_strm_for_file_filters() {
+    let tmp = TempDir::new().unwrap();
+    let mut task = make_task(
+        "t1",
+        "T1",
+        "drv-1",
+        "/Drive/Lib",
+        tmp.path(),
+        StrmMode::Local,
+    );
+    task.exclude_keywords = "sample;trailer".to_string();
+    task.min_video_size_mb = 50;
+    let exts = task_video_ext_set(&task);
+    let kws = task_exclude_keywords(&task);
+
+    assert!(!should_generate_strm_for_file(
+        &task,
+        &exts,
+        &kws,
+        "poster.jpg",
+        "Show/poster.jpg",
+        100 * 1024 * 1024
+    ));
+    assert!(!should_generate_strm_for_file(
+        &task,
+        &exts,
+        &kws,
+        "00001.m2ts",
+        "Movie/BDMV/STREAM/00001.m2ts",
+        100 * 1024 * 1024
+    ));
+    assert!(!should_generate_strm_for_file(
+        &task,
+        &exts,
+        &kws,
+        "movie-sample.mkv",
+        "Movie/movie-sample.mkv",
+        100 * 1024 * 1024
+    ));
+    assert!(!should_generate_strm_for_file(
+        &task,
+        &exts,
+        &kws,
+        "short.mkv",
+        "Movie/short.mkv",
+        10 * 1024 * 1024
+    ));
+    // Unknown size (0) and size >= min_video_size_mb are allowed.
+    assert!(should_generate_strm_for_file(
+        &task,
+        &exts,
+        &kws,
+        "ep01.mkv",
+        "Show/ep01.mkv",
+        0
+    ));
+    assert!(should_generate_strm_for_file(
+        &task,
+        &exts,
+        &kws,
+        "ep01.mkv",
+        "Show/ep01.mkv",
+        50 * 1024 * 1024
+    ));
+}
+
+#[test]
+fn test_fs_move_protect_subtitles_stash_skip_same_path_and_prune() {
+    let tmp = TempDir::new().unwrap();
+    let src_root = tmp.path().join("src_root");
+    let dst_root = tmp.path().join("dst_root");
+    let src_show = src_root.join("ShowSub");
+    let dst_show = dst_root.join("ShowSub");
+    let stash_nested = src_show.join(MOVE_STASH_DIR_NAME).join("s1");
+    std::fs::create_dir_all(&stash_nested).unwrap();
+
+    std::fs::write(src_show.join("tvshow.nfo"), "nfo").unwrap();
+    std::fs::write(src_show.join("ep01.zh.ass"), "sub").unwrap();
+    std::fs::write(src_show.join("ep01.strm"), "/old/ep01.mkv").unwrap();
+    std::fs::write(stash_nested.join("ignored.nfo"), "stashed").unwrap();
+
+    assert!(is_inside_move_stash(Path::new(
+        ".strmflow_migrate_stash/s1/ignored.nfo"
+    )));
+    assert!(!is_inside_move_stash(Path::new("ShowSub/tvshow.nfo")));
+
+    // Inspect skips files inside MOVE_STASH_DIR_NAME.
+    let inspect = count_local_media_for_item(&src_show, Some(&dst_show), true, "ShowSub");
+    assert_eq!(inspect.strm_count, 1);
+    assert_eq!(inspect.meta_count, 2);
+
+    // Moving with protect_subtitles and MetaOnly moves only non-subtitle metadata and keeps strm/sub/stash.
+    let counts = move_local_folder_tree(
+        &src_show,
+        &dst_show,
+        &src_root,
+        LocalMoveOptions::new(
+            LocalMoveConflictPolicy::Overwrite,
+            NonTaskStrmMode::MetaOnly,
+            "",
+            "",
+        )
+        .with_protect_subtitles(true),
+    )
+    .unwrap();
+    assert_eq!(counts.moved_meta_files, 1);
+    assert_eq!(counts.removed_old_strms, 0);
+    assert!(dst_show.join("tvshow.nfo").exists());
+    assert!(!dst_show.join("ep01.zh.ass").exists());
+    assert!(src_show.join("ep01.zh.ass").exists());
+    assert!(src_show.join("ep01.strm").exists());
+    assert!(stash_nested.join("ignored.nfo").exists());
+
+    // Moving a file onto itself is a safe no-op that preserves the file.
+    let self_file = dst_show.join("tvshow.nfo");
+    assert!(
+        !move_file_with_policy(&self_file, &self_file, LocalMoveConflictPolicy::Overwrite).unwrap()
+    );
+    assert_eq!(std::fs::read_to_string(&self_file).unwrap(), "nfo");
+
+    // prune_empty_dirs_up_to removes empty nested dirs without removing stop_root.
+    let deep_empty = tmp.path().join("prune_root").join("a").join("b").join("c");
+    std::fs::create_dir_all(&deep_empty).unwrap();
+    let stop_root = tmp.path().join("prune_root");
+    prune_empty_dirs_up_to(&deep_empty, &stop_root);
+    assert!(!stop_root.join("a").exists());
+    assert!(stop_root.exists());
+}
+
+#[test]
+fn test_stash_ttl_clamping_fingerprint_cap_and_matching_rules() {
+    let mut cfg = AppConfig::default();
+    cfg.strm_defaults.cross_drive_stash_ttl_minutes = 0;
+    assert_eq!(stash_ttl_secs(&cfg), 60);
+    cfg.strm_defaults.cross_drive_stash_ttl_minutes = 999;
+    assert_eq!(stash_ttl_secs(&cfg), 120 * 60);
+    cfg.strm_defaults.cross_drive_stash_ttl_minutes = 15;
+    assert_eq!(stash_ttl_secs(&cfg), 15 * 60);
+
+    // build_fingerprint_json skips directories and caps at 64 entries.
+    let mut many_files = vec![(
+        make_node("dir-0", "d1", "r", "Sub", true, "", 0),
+        "Sub".to_string(),
+    )];
+    for i in 0..70 {
+        many_files.push((
+            make_node(
+                &format!("f-{i}"),
+                "d1",
+                "r",
+                &format!("ep{i}.mkv"),
+                false,
+                &format!("md5-{i}"),
+                1000 + i,
+            ),
+            format!("ep{i}.mkv"),
+        ));
+    }
+    let fp_json = build_fingerprint_json(&many_files);
+    let parsed: Vec<serde_json::Value> = serde_json::from_str(&fp_json).unwrap();
+    assert_eq!(parsed.len(), 64);
+
+    let rec = CrossDriveMoveStashRecord {
+        id: "st-1".to_string(),
+        src_drive_id: "drv-a".to_string(),
+        src_task_id: "t-a".to_string(),
+        file_id: "root-id-1".to_string(),
+        is_dir: true,
+        item_name: "MyShow".to_string(),
+        src_rel_path: "MyShow".to_string(),
+        src_local_path: String::new(),
+        stash_dir_path: String::new(),
+        fingerprint_json: build_fingerprint_json(&[
+            (
+                make_node(
+                    "child-1",
+                    "drv-a",
+                    "root-id-1",
+                    "ep01.mkv",
+                    false,
+                    "md5-ep1",
+                    5000,
+                ),
+                "ep01.mkv".to_string(),
+            ),
+            (
+                make_node("child-2", "drv-a", "root-id-1", "ep02.mkv", false, "", 6000),
+                "ep02.mkv".to_string(),
+            ),
+        ]),
+        meta_count: 1,
+        created_at: 100,
+        expires_at: 999,
+        claimed_by_drive_id: String::new(),
+        claimed_at: None,
+    };
+
+    // Type mismatch always returns false.
+    assert!(!fingerprint_matches_incoming(
+        &rec,
+        "root-id-1",
+        "MyShow",
+        false,
+        &[]
+    ));
+    // Direct file_id match returns true even with empty incoming files.
+    assert!(fingerprint_matches_incoming(
+        &rec,
+        "root-id-1",
+        "Renamed",
+        true,
+        &[]
+    ));
+    // Subtree file_id match succeeds even if folder was renamed.
+    assert!(fingerprint_matches_incoming(
+        &rec,
+        "new-root",
+        "DifferentName",
+        true,
+        &[(
+            make_node("child-1", "drv-b", "new-root", "ep01.mkv", false, "", 1),
+            "ep01.mkv".to_string()
+        )]
+    ));
+    // Name mismatch prevents MD5/size fallback.
+    assert!(!fingerprint_matches_incoming(
+        &rec,
+        "new-root",
+        "OtherShow",
+        true,
+        &[(
+            make_node("x1", "drv-b", "new-root", "ep01.mkv", false, "md5-ep1", 5000),
+            "ep01.mkv".to_string()
+        )]
+    ));
+    // Case-insensitive name match + MD5 match succeeds.
+    assert!(fingerprint_matches_incoming(
+        &rec,
+        "new-root",
+        "myshow",
+        true,
+        &[(
+            make_node("x1", "drv-b", "new-root", "ep01.mkv", false, "md5-ep1", 1),
+            "ep01.mkv".to_string()
+        )]
+    ));
+    // Case-insensitive name match + (rel_path, size) >= 50% overlap succeeds without MD5.
+    assert!(fingerprint_matches_incoming(
+        &rec,
+        "new-root",
+        "MYSHOW",
+        true,
+        &[
+            (
+                make_node("x1", "drv-b", "new-root", "ep02.mkv", false, "", 6000),
+                "ep02.mkv".to_string()
+            ),
+            (
+                make_node("x2", "drv-b", "new-root", "ep99.mkv", false, "", 9999),
+                "ep99.mkv".to_string()
+            ),
+        ]
+    ));
+}
+
+#[test]
+fn test_match_cloud_path_to_task_precedence_and_enabled_filter() {
+    let tmp = TempDir::new().unwrap();
+    let drive = make_drive("drv-1", "Media");
+
+    let t_broad = make_task(
+        "t-broad",
+        "Broad",
+        "drv-1",
+        "/Media",
+        &tmp.path().join("broad"),
+        StrmMode::Local,
+    );
+    let mut t_specific_disabled = make_task(
+        "t-spec-off",
+        "Specific Disabled",
+        "drv-1",
+        "/Media/Anime",
+        &tmp.path().join("spec_off"),
+        StrmMode::Local,
+    );
+    t_specific_disabled.enabled = false;
+    let t_specific_enabled = make_task(
+        "t-spec-on",
+        "Specific Enabled",
+        "drv-1",
+        "/Media/Anime",
+        &tmp.path().join("spec_on"),
+        StrmMode::Local,
+    );
+
+    // Longest prefix wins, and ties prefer enabled over disabled.
+    let tasks = vec![
+        t_broad.clone(),
+        t_specific_disabled.clone(),
+        t_specific_enabled,
+    ];
+    let matched = match_cloud_path_to_task(&drive, &tasks, "/Media/Anime/Show1", false).unwrap();
+    assert_eq!(matched.task.id, "t-spec-on");
+
+    // With enabled_only = true, disabled specific task is ignored in favor of enabled broad task.
+    let tasks_only_disabled_spec = vec![t_broad, t_specific_disabled];
+    let matched_enabled = match_cloud_path_to_task(
+        &drive,
+        &tasks_only_disabled_spec,
+        "/Media/Anime/Show1",
+        true,
+    )
+    .unwrap();
+    assert_eq!(matched_enabled.task.id, "t-broad");
+}
+
+#[tokio::test]
+async fn test_execute_fm_and_incremental_guard_conditions() {
+    let tmp = TempDir::new().unwrap();
+    let coord = setup_test_coord(&tmp).await;
+
+    // Disabled opts or empty moved_items short-circuit cleanly.
+    let disabled_summary = execute_fm_move_migration(
+        &coord,
+        "drv-1",
+        "drv-2",
+        &FmMoveMigrationOpts {
+            enabled: false,
+            ..Default::default()
+        },
+        &[CloudMovedItem {
+            file_id: "f1".to_string(),
+            item_name: "Show".to_string(),
+            is_dir: true,
+            src_cloud_path: "/D1/Show".to_string(),
+            dst_cloud_path: "/D2/Show".to_string(),
+        }],
+    )
+    .await
+    .unwrap();
+    assert!(!disabled_summary.enabled);
+    assert_eq!(disabled_summary.moved_meta_files, 0);
+
+    // Enabled with unresolved paths emits a warning and skips cleanly.
+    let warn_summary = execute_fm_move_migration(
+        &coord,
+        "drv-unknown",
+        "drv-unknown-2",
+        &FmMoveMigrationOpts {
+            enabled: true,
+            refresh_emby: false,
+            refresh_rclone: false,
+            ..Default::default()
+        },
+        &[CloudMovedItem {
+            file_id: "f1".to_string(),
+            item_name: "UnmappedShow".to_string(),
+            is_dir: true,
+            src_cloud_path: "/Unknown/UnmappedShow".to_string(),
+            dst_cloud_path: "/Unknown2/UnmappedShow".to_string(),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(warn_summary.warnings.len(), 1);
+    assert!(warn_summary.warnings[0].contains("UnmappedShow"));
+
+    // Incremental reconcile returns empty when dry_run = true or auto_migrate is disabled.
+    let drv = make_drive("drv-1", "Drive1");
+    let mut cfg = coord.db.load_config().unwrap();
+    let change = ResolvedCloudChange {
+        file_id: "f-move".to_string(),
+        is_dir: true,
+        old_path: Some("/Drive1/A/Show".to_string()),
+        new_path: Some("/Drive1/B/Show".to_string()),
+        old_parent_id: "p1".to_string(),
+        old_name: "Show".to_string(),
+        old_md5: String::new(),
+        old_size: 0,
+        new_node: None,
+        deleted_subtree_files: 0,
+    };
+    let dry = reconcile_incremental_moves_before_plan(
+        &coord,
+        &cfg,
+        &drv,
+        std::slice::from_ref(&change),
+        &IncrementalApplySnapshot::default(),
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dry.migrated_count, 0);
+
+    cfg.strm_defaults.auto_migrate_cross_task_moves = false;
+    let disabled_inc = reconcile_incremental_moves_before_plan(
+        &coord,
+        &cfg,
+        &drv,
+        std::slice::from_ref(&change),
+        &IncrementalApplySnapshot::default(),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(disabled_inc.migrated_count, 0);
+
+    // stash_incremental_removed_changes returns 0 when auto_migrate is disabled or no other drive task exists.
+    let stashed_disabled = stash_incremental_removed_changes(
+        &coord,
+        &cfg,
+        &drv,
+        &[],
+        &HashSet::new(),
+        std::slice::from_ref(&change),
+        &IncrementalApplySnapshot::default(),
+        &MigratedChangeSet::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(stashed_disabled, 0);
+
+    cfg.strm_defaults.auto_migrate_cross_task_moves = true;
+    let stashed_no_other = stash_incremental_removed_changes(
+        &coord,
+        &cfg,
+        &drv,
+        &[],
+        &HashSet::new(),
+        &[change],
+        &IncrementalApplySnapshot::default(),
+        &MigratedChangeSet::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(stashed_no_other, 0);
 }

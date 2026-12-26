@@ -58,7 +58,7 @@ pub(in crate::engine::watch) struct WatchWebhookConfig<'a> {
 }
 
 impl<'a> WatchWebhookConfig<'a> {
-    pub(super) fn callback_url(&self) -> String {
+    pub(in crate::engine::watch) fn callback_url(&self) -> String {
         format!(
             "{}/{}",
             self.public_url.trim_end_matches('/'),

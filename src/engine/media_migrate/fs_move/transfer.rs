@@ -1,24 +1,18 @@
 use super::super::strm_rewrite::is_strm_file;
-use super::super::types::{LocalMoveConflictPolicy, NonTaskStrmMode};
 use super::ops::{
     handle_strm_file, is_inside_move_stash, move_file_with_policy, prune_empty_dirs_up_to,
 };
-use super::LocalMoveCounts;
+use super::{LocalMoveCounts, LocalMoveOptions};
 use crate::metadata::{extract_shared_episode_or_base_prefix, is_paired_to_stem, is_subtitle_file};
 use crate::path_utils::to_windows_io_path;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
-#[allow(clippy::too_many_arguments)]
-pub(in crate::engine::media_migrate) fn move_local_folder_tree_with_options(
+pub(in crate::engine::media_migrate) fn move_local_folder_tree(
     src_dir: &Path,
     dst_dir: &Path,
     src_stop_root: &Path,
-    policy: LocalMoveConflictPolicy,
-    strm_mode: NonTaskStrmMode,
-    rewrite_from: &str,
-    rewrite_to: &str,
-    protect_subtitles: bool,
+    opts: LocalMoveOptions<'_>,
 ) -> Result<LocalMoveCounts> {
     let mut counts = LocalMoveCounts::default();
     let src_io = to_windows_io_path(src_dir);
@@ -49,18 +43,10 @@ pub(in crate::engine::media_migrate) fn move_local_folder_tree_with_options(
         }
         let src_orig = src_dir.join(rel);
         if is_strm_file(&src_orig) {
-            handle_strm_file(
-                &src_orig,
-                &dst_p,
-                policy,
-                strm_mode,
-                rewrite_from,
-                rewrite_to,
-                &mut counts,
-            )?;
+            handle_strm_file(&src_orig, &dst_p, opts, &mut counts)?;
             continue;
         }
-        if protect_subtitles
+        if opts.protect_subtitles
             && src_orig
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -68,7 +54,7 @@ pub(in crate::engine::media_migrate) fn move_local_folder_tree_with_options(
         {
             continue;
         }
-        if move_file_with_policy(&src_orig, &dst_p, policy)? {
+        if move_file_with_policy(&src_orig, &dst_p, opts.policy)? {
             counts.moved_meta_files += 1;
         } else {
             counts.skipped_conflicts += 1;
@@ -81,38 +67,12 @@ pub(in crate::engine::media_migrate) fn move_local_folder_tree_with_options(
     Ok(counts)
 }
 
-pub(in crate::engine::media_migrate) fn move_local_folder_tree(
-    src_dir: &Path,
-    dst_dir: &Path,
-    src_stop_root: &Path,
-    policy: LocalMoveConflictPolicy,
-    strm_mode: NonTaskStrmMode,
-    rewrite_from: &str,
-    rewrite_to: &str,
-) -> Result<LocalMoveCounts> {
-    move_local_folder_tree_with_options(
-        src_dir,
-        dst_dir,
-        src_stop_root,
-        policy,
-        strm_mode,
-        rewrite_from,
-        rewrite_to,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(in crate::engine::media_migrate) fn move_single_video_paired_local_files_with_options(
+pub(in crate::engine::media_migrate) fn move_single_video_paired_local_files(
     src_dir: &Path,
     dst_dir: &Path,
     video_name: &str,
     src_stop_root: &Path,
-    policy: LocalMoveConflictPolicy,
-    strm_mode: NonTaskStrmMode,
-    rewrite_from: &str,
-    rewrite_to: &str,
-    protect_subtitles: bool,
+    opts: LocalMoveOptions<'_>,
 ) -> Result<LocalMoveCounts> {
     let mut counts = LocalMoveCounts::default();
     let src_io = to_windows_io_path(src_dir);
@@ -140,21 +100,13 @@ pub(in crate::engine::media_migrate) fn move_single_video_paired_local_files_wit
         let src_file = src_dir.join(&fname);
         let dst_file = dst_dir.join(&fname);
         if fname.eq_ignore_ascii_case(&expected_strm_name) {
-            handle_strm_file(
-                &src_file,
-                &dst_file,
-                policy,
-                strm_mode,
-                rewrite_from,
-                rewrite_to,
-                &mut counts,
-            )?;
+            handle_strm_file(&src_file, &dst_file, opts, &mut counts)?;
             continue;
         }
         if is_strm_file(&src_file) {
             continue;
         }
-        if protect_subtitles && is_subtitle_file(&fname) {
+        if opts.protect_subtitles && is_subtitle_file(&fname) {
             continue;
         }
         let paired = is_paired_to_stem(&fname, stem)
@@ -162,7 +114,7 @@ pub(in crate::engine::media_migrate) fn move_single_video_paired_local_files_wit
                 .as_deref()
                 .is_some_and(|pref| is_paired_to_stem(&fname, pref));
         if paired {
-            if move_file_with_policy(&src_file, &dst_file, policy)? {
+            if move_file_with_policy(&src_file, &dst_file, opts.policy)? {
                 counts.moved_meta_files += 1;
             } else {
                 counts.skipped_conflicts += 1;
@@ -171,28 +123,4 @@ pub(in crate::engine::media_migrate) fn move_single_video_paired_local_files_wit
     }
     prune_empty_dirs_up_to(src_dir, src_stop_root);
     Ok(counts)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(in crate::engine::media_migrate) fn move_single_video_paired_local_files(
-    src_dir: &Path,
-    dst_dir: &Path,
-    video_name: &str,
-    src_stop_root: &Path,
-    policy: LocalMoveConflictPolicy,
-    strm_mode: NonTaskStrmMode,
-    rewrite_from: &str,
-    rewrite_to: &str,
-) -> Result<LocalMoveCounts> {
-    move_single_video_paired_local_files_with_options(
-        src_dir,
-        dst_dir,
-        video_name,
-        src_stop_root,
-        policy,
-        strm_mode,
-        rewrite_from,
-        rewrite_to,
-        false,
-    )
 }
