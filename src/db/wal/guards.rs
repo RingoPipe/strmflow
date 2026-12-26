@@ -23,7 +23,11 @@ pub(super) struct RestoreBusyTimeoutGuard<'a>(pub(super) &'a Connection);
 
 impl Drop for RestoreBusyTimeoutGuard<'_> {
     fn drop(&mut self) {
-        let _ = self.0.busy_timeout(SQLITE_WRITER_BUSY_TIMEOUT);
+        if let Err(err) = self.0.busy_timeout(SQLITE_WRITER_BUSY_TIMEOUT) {
+            tracing::warn!(
+                "Failed to restore SQLite writer busy_timeout after WAL checkpoint: {err}"
+            );
+        }
     }
 }
 

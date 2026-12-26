@@ -30,14 +30,13 @@ impl BlockingReadDb {
         }
 
         let Some(root_node) = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                         md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
                  FROM gd_nodes
                  WHERE id = ?1 AND drive_id = ?1 AND trashed = 0",
-                params![drive_id],
-                map_cloud_node_row,
-            )
+            )?
+            .query_row(params![drive_id], map_cloud_node_row)
             .optional()?
         else {
             tx.commit()?;
@@ -121,7 +120,7 @@ impl BlockingReadDb {
 
     pub fn count_subtree_files(&self, folder_id: &str) -> Result<usize> {
         let conn = self.read_conn()?;
-        let file_count: i64 = conn.query_row(
+        let mut stmt = conn.prepare_cached(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT id, is_dir FROM gd_nodes WHERE id = ?1
                 UNION
@@ -131,10 +130,9 @@ impl BlockingReadDb {
                 WHERE s.is_dir = 1 AND g.parent_id = s.id
              )
              SELECT COUNT(*) FROM sub WHERE is_dir = 0",
-            params![folder_id],
-            |r| r.get(0),
         )?;
-        Ok(file_count as usize)
+        let file_count: i64 = stmt.query_row(params![folder_id], |r| r.get(0))?;
+        Ok(file_count.max(0) as usize)
     }
 
     pub fn list_active_descendants_for_dirs(

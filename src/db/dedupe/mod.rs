@@ -53,6 +53,7 @@ impl BlockingReadDb {
                 .then_with(|| b.count.cmp(&a.count))
                 .then_with(|| a.parent_path.cmp(&b.parent_path))
                 .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.parent_id.cmp(&b.parent_id))
         });
         if candidates.len() > MAX_RETURNED_GROUPS {
             candidates.truncate(MAX_RETURNED_GROUPS);
@@ -149,5 +150,38 @@ mod tests {
         assert_eq!(summary.groups.len(), 1);
         assert_eq!(summary.groups[0].parent_path, "/AsyncDup/Media");
         assert_eq!(summary.groups[0].conflict_kind, "file_identical");
+    }
+
+    #[test]
+    fn inspect_duplicate_siblings_summary_orders_same_parent_path_deterministically() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("dedupe_tiebreak.db")).expect("open db");
+        let drive = sample_drive("drv_tie", "TieDrive");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+
+        // Two duplicate parent folders share the exact same resolved path "/TieDrive/Movies".
+        let nodes = vec![
+            sample_node("d_parent_b", "drv_tie", "drv_tie", "Movies", true),
+            sample_node("d_parent_a", "drv_tie", "drv_tie", "Movies", true),
+            sample_node("f_b1", "drv_tie", "d_parent_b", "ep.mkv", false),
+            sample_node("f_b2", "drv_tie", "d_parent_b", "ep.mkv", false),
+            sample_node("f_a1", "drv_tie", "d_parent_a", "ep.mkv", false),
+            sample_node("f_a2", "drv_tie", "d_parent_a", "ep.mkv", false),
+        ];
+        db.blocking()
+            .replace_drive_tree(&drive, &nodes)
+            .expect("replace drive tree");
+
+        let summary = db
+            .blocking()
+            .inspect_duplicate_siblings_summary("drv_tie", false)
+            .expect("summary");
+        let file_groups: Vec<&str> = summary
+            .groups
+            .iter()
+            .filter(|g| !g.is_dir)
+            .map(|g| g.parent_id.as_str())
+            .collect();
+        assert_eq!(file_groups, vec!["d_parent_a", "d_parent_b"]);
     }
 }

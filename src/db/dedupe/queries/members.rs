@@ -3,12 +3,17 @@ use crate::db::SQLITE_IN_CHUNK_SIZE;
 use anyhow::Result;
 use rusqlite::{Connection, Row};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 fn build_in_placeholders(count: usize) -> String {
-    (1..=count)
-        .map(|i| format!("?{i}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let mut out = String::with_capacity(count.saturating_mul(6));
+    for i in 1..=count {
+        if i > 1 {
+            out.push_str(", ");
+        }
+        let _ = write!(&mut out, "?{i}");
+    }
+    out
 }
 
 fn map_duplicate_member_row(

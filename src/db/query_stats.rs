@@ -200,4 +200,69 @@ mod tests {
         }
         assert_eq!(db.query_stats().get_node_calls, 200);
     }
+
+    #[test]
+    fn query_stats_records_batch_and_subtree_operations() {
+        use crate::db::CloudTransferDbBatch;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("query_stats_batch.db")).expect("open db");
+        let drive = sample_drive("drv_qsb", "BatchStatsDrive");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+        db.reset_query_stats();
+
+        let dir = sample_node("d1", "drv_qsb", "drv_qsb", "Movies", true);
+        let file = sample_node("f1", "drv_qsb", "d1", "clip.mkv", false);
+        db.blocking()
+            .upsert_nodes_batch(&[dir, file])
+            .expect("upsert_nodes_batch");
+        // Empty batches must not increment counters.
+        db.blocking()
+            .upsert_nodes_batch(&[])
+            .expect("empty upsert_nodes_batch");
+
+        let _ = db
+            .blocking()
+            .get_nodes_with_paths_batch(&["f1"])
+            .expect("get_nodes_with_paths_batch");
+        let _ = db
+            .blocking()
+            .get_nodes_with_paths_batch(&[""])
+            .expect("empty get_nodes_with_paths_batch");
+        let _ = db
+            .blocking()
+            .list_direct_children_alive("drv_qsb", "d1")
+            .expect("list_direct_children_alive");
+        let _ = db
+            .blocking()
+            .list_active_descendants_for_dirs("drv_qsb", &["d1".to_string()])
+            .expect("list_active_descendants_for_dirs");
+        let _ = db
+            .blocking()
+            .list_active_descendants_for_dirs("drv_qsb", &[])
+            .expect("empty list_active_descendants_for_dirs");
+
+        let batch = CloudTransferDbBatch {
+            refresh_drive_ids: vec!["drv_qsb".to_string()],
+            ..Default::default()
+        };
+        let _ = db
+            .blocking()
+            .commit_cloud_transfer_batch(&batch)
+            .expect("commit_cloud_transfer_batch");
+        let _ = db
+            .blocking()
+            .commit_cloud_transfer_batch(&CloudTransferDbBatch::default())
+            .expect("empty commit_cloud_transfer_batch");
+
+        let snap = db.query_stats();
+        assert_eq!(snap.upsert_nodes_batch_calls, 1);
+        assert_eq!(snap.get_nodes_with_paths_batch_calls, 1);
+        assert_eq!(snap.list_direct_children_alive_calls, 1);
+        assert_eq!(snap.list_active_descendants_for_dirs_calls, 1);
+        assert_eq!(snap.commit_cloud_transfer_batch_calls, 1);
+
+        db.reset_query_stats();
+        assert_eq!(db.query_stats(), DatabaseQueryStats::default());
+    }
 }

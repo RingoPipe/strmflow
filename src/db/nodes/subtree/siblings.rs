@@ -1,4 +1,4 @@
-use super::super::map_cloud_node_row;
+use super::super::{build_in_placeholders, map_cloud_node_row};
 use crate::db::{BlockingReadDb, SQLITE_IN_CHUNK_SIZE};
 use crate::models::CloudNode;
 use anyhow::Result;
@@ -61,17 +61,31 @@ impl BlockingReadDb {
         let conn = self.read_conn()?;
         for (parent_id, names) in names_by_parent {
             for chunk in names.chunks(SQLITE_IN_CHUNK_SIZE) {
-                let placeholders = (3..=chunk.len() + 2)
-                    .map(|i| format!("?{}", i))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                if let [single_name] = chunk {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT id, name
+                         FROM gd_nodes
+                         WHERE drive_id = ?1 AND parent_id = ?2 AND name = ?3 AND trashed = 0",
+                    )?;
+                    let rows = stmt.query_map(params![drive_id, parent_id, single_name], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?;
+                    for r in rows {
+                        let (id, name) = r?;
+                        out.entry((parent_id.to_string(), name))
+                            .or_default()
+                            .push(id);
+                    }
+                    continue;
+                }
+                let placeholders = build_in_placeholders(3, chunk.len());
                 let sql = format!(
                     "SELECT id, name
                      FROM gd_nodes
                      WHERE drive_id = ?1 AND parent_id = ?2 AND name IN ({}) AND trashed = 0",
                     placeholders
                 );
-                let mut stmt = conn.prepare_cached(&sql)?;
+                let mut stmt = conn.prepare(&sql)?;
                 let params_iter = [drive_id, parent_id]
                     .into_iter()
                     .chain(chunk.iter().copied());
@@ -123,12 +137,14 @@ impl BlockingReadDb {
         excluded_id: &str,
     ) -> Result<Option<CloudNode>> {
         let conn = self.read_conn()?;
-        conn.query_row(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
              FROM gd_nodes
              WHERE drive_id = ?1 AND parent_id = ?2 AND name = ?3 AND id != ?4 AND trashed = 0
              LIMIT 1",
+        )?;
+        stmt.query_row(
             params![drive_id, parent_id, name, excluded_id],
             map_cloud_node_row,
         )
@@ -143,7 +159,7 @@ impl BlockingReadDb {
             parent_id
         };
         let conn = self.read_conn()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
              FROM gd_nodes INDEXED BY idx_nodes_drive_parent_dir_name
@@ -157,5 +173,70 @@ impl BlockingReadDb {
             out.push(r?);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::db::test_helpers::{sample_drive, sample_node};
+    use crate::db::Database;
+    use tempfile::TempDir;
+
+    #[test]
+    fn list_sibling_ids_by_parent_and_names_handles_empty_single_and_multi_name() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("siblings_batch.db")).expect("open db");
+        let drive = sample_drive("drv_sib", "SibDrive");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+        db.blocking()
+            .replace_drive_tree(
+                &drive,
+                &[
+                    sample_node("d1", "drv_sib", "drv_sib", "P1", true),
+                    sample_node("d2", "drv_sib", "drv_sib", "P2", true),
+                    sample_node("f1a", "drv_sib", "d1", "dup.mkv", false),
+                    sample_node("f1b", "drv_sib", "d1", "dup.mkv", false),
+                    sample_node("f1c", "drv_sib", "d1", "other.mkv", false),
+                    sample_node("f2a", "drv_sib", "d2", "single.mkv", false),
+                ],
+            )
+            .expect("replace drive tree");
+
+        let read = db.blocking();
+        assert!(read
+            .list_sibling_ids_by_parent_and_names("drv_sib", &[])
+            .expect("empty pairs")
+            .is_empty());
+        assert!(read
+            .list_sibling_ids_by_parent_and_names(
+                "drv_sib",
+                &[
+                    (String::new(), "dup.mkv".to_string()),
+                    ("d1".to_string(), String::new()),
+                ],
+            )
+            .expect("blank pairs")
+            .is_empty());
+
+        let grouped = read
+            .list_sibling_ids_by_parent_and_names(
+                "drv_sib",
+                &[
+                    ("d1".to_string(), "dup.mkv".to_string()),
+                    ("d1".to_string(), "dup.mkv".to_string()),
+                    ("d1".to_string(), "other.mkv".to_string()),
+                    ("d2".to_string(), "single.mkv".to_string()),
+                ],
+            )
+            .expect("batch lookup");
+        assert_eq!(grouped[&("d1".to_string(), "dup.mkv".to_string())].len(), 2);
+        assert_eq!(
+            grouped[&("d1".to_string(), "other.mkv".to_string())],
+            vec!["f1c".to_string()]
+        );
+        assert_eq!(
+            grouped[&("d2".to_string(), "single.mkv".to_string())],
+            vec!["f2a".to_string()]
+        );
     }
 }

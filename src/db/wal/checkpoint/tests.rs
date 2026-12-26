@@ -1,5 +1,8 @@
 use super::execute::run_cancellable_wal_checkpoint;
-use super::policy::{busy_retry_step, compute_busy_budget, should_report_checkpoint_timeout};
+use super::policy::{
+    busy_retry_step, clamp_checkpoint_timeout, compute_busy_budget,
+    should_report_checkpoint_timeout, MAX_WAL_CHECKPOINT_TIMEOUT,
+};
 use super::stats::{report_best_effort_checkpoint_result, wal_file_path};
 use crate::db::test_helpers::{sample_drive, sample_node};
 use crate::db::wal::SQLITE_WRITER_BUSY_TIMEOUT;
@@ -239,5 +242,32 @@ fn run_cancellable_wal_checkpoint_bails_when_pre_cancelled() {
     )
     .expect_err("pre-cancelled checkpoint must bail");
     assert!(err.to_string().contains("cancelled before execution"));
+    assert_eq!(*db.inner.wal_checkpoint_state.lock(), None);
+}
+
+#[test]
+fn clamp_checkpoint_timeout_bounds_extreme_durations() {
+    assert_eq!(clamp_checkpoint_timeout(Duration::ZERO), Duration::ZERO);
+    assert_eq!(
+        clamp_checkpoint_timeout(Duration::from_secs(3)),
+        Duration::from_secs(3)
+    );
+    assert_eq!(
+        clamp_checkpoint_timeout(Duration::MAX),
+        MAX_WAL_CHECKPOINT_TIMEOUT
+    );
+}
+
+#[tokio::test]
+async fn checkpoint_wal_with_timeout_handles_duration_max_without_overflow() {
+    let tmp = TempDir::new().expect("tempdir");
+    let db = Database::open(&tmp.path().join("wal_max_dur.db")).expect("open db");
+
+    let (busy, _, _) = db
+        .checkpoint_wal_with_timeout(Duration::MAX)
+        .await
+        .expect("Duration::MAX checkpoint should clamp and succeed");
+    assert_eq!(busy, 0);
+    assert_eq!(db.writer_available_permits(), 1);
     assert_eq!(*db.inner.wal_checkpoint_state.lock(), None);
 }

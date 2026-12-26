@@ -22,15 +22,14 @@ impl BlockingReadDb {
         conn: &Connection,
         id: &str,
     ) -> Result<Option<CloudNode>> {
-        conn.query_row(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
              FROM gd_nodes WHERE id = ?1",
-            params![id],
-            map_cloud_node_row,
-        )
-        .optional()
-        .map_err(Into::into)
+        )?;
+        stmt.query_row(params![id], map_cloud_node_row)
+            .optional()
+            .map_err(Into::into)
     }
 
     pub fn resolve_node_path(&self, id: &str) -> Result<Option<String>> {
