@@ -36,9 +36,8 @@ pub(super) fn login_rate_limited_response(retry_after_secs: u64) -> Response {
         })),
     )
         .into_response();
-    if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
-        resp.headers_mut().insert(header::RETRY_AFTER, val);
-    }
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
     resp
 }
 

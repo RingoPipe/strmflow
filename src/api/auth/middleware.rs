@@ -1,14 +1,13 @@
 use super::super::{err_resp, ApiState};
-use super::cookies::verify_session_cookie;
+use super::cookies::{verify_bearer_token, verify_session_cookie};
 use super::csrf::{
     effective_request_host, is_state_changing_method, url_matches_request_origin,
     validate_csrf_same_origin,
 };
-use crate::models::constant_time_eq;
 use axum::{
     body::Body,
     extract::State,
-    http::{header, Request, StatusCode},
+    http::{Request, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -68,15 +67,7 @@ pub(in crate::api) async fn auth_guard_middleware(
     if cfg.auth.api_token.is_empty() {
         return err_resp(StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
-    let expected_token = cfg.auth.api_token.as_bytes();
-    let header_ok = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .is_some_and(|t| constant_time_eq(t.as_bytes(), expected_token));
-
-    if header_ok {
+    if verify_bearer_token(req.headers(), &cfg.auth.api_token) {
         return next.run(req).await;
     }
 
@@ -100,6 +91,7 @@ mod unit_tests {
     use crate::api::build_router;
     use crate::api::test_support::build_test_api_state;
     use crate::models::AppConfig;
+    use axum::http::header;
     use chrono::Utc;
     use tower::ServiceExt;
 
@@ -233,6 +225,7 @@ mod unit_tests {
 
         // Non-Bearer scheme is rejected with 401.
         let basic_auth = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/pools")
@@ -243,5 +236,71 @@ mod unit_tests {
             .await
             .unwrap();
         assert_eq!(basic_auth.status(), StatusCode::UNAUTHORIZED);
+
+        // Duplicate Authorization headers fail closed with 401 even if one matches.
+        let dup_auth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/pools")
+                    .header(header::AUTHORIZATION, "Bearer guard-token")
+                    .header(header::AUTHORIZATION, "Bearer extra")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup_auth.status(), StatusCode::UNAUTHORIZED);
+
+        // Custom non-safe HTTP method with cookie auth and missing CSRF fails closed with 403.
+        let custom_method = app
+            .oneshot(
+                Request::builder()
+                    .method(axum::http::Method::from_bytes(b"MKCOL").unwrap())
+                    .uri("/api/pools")
+                    .header(header::COOKIE, "strmflow_session=guard-sess")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(custom_method.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn domain_restriction_exempts_healthz_and_rejects_duplicate_host() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.server.restrict_to_domain = true;
+        cfg.server.public_url = "https://panel.example.com".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        // Exempt health probe succeeds without a Host header.
+        let health = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+
+        // Duplicate Host headers fail closed with 403.
+        let dup_host = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::HOST, "panel.example.com")
+                    .header(header::HOST, "evil.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup_host.status(), StatusCode::FORBIDDEN);
     }
 }

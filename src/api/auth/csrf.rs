@@ -2,29 +2,23 @@ use super::cookies::is_https_request;
 use axum::http::{header, HeaderMap, Uri};
 
 pub(super) const fn is_state_changing_method(method: &axum::http::Method) -> bool {
-    matches!(
+    !matches!(
         *method,
-        axum::http::Method::POST
-            | axum::http::Method::PUT
-            | axum::http::Method::DELETE
-            | axum::http::Method::PATCH
+        axum::http::Method::GET
+            | axum::http::Method::HEAD
+            | axum::http::Method::OPTIONS
+            | axum::http::Method::TRACE
     )
 }
 
-fn normalize_host_for_scheme(host: &str, scheme: &str) -> String {
+fn strip_default_port<'a>(host: &'a str, scheme: &str) -> &'a str {
     let trimmed = host.trim();
     if scheme.eq_ignore_ascii_case("http") {
-        trimmed
-            .strip_suffix(":80")
-            .unwrap_or(trimmed)
-            .to_ascii_lowercase()
+        trimmed.strip_suffix(":80").unwrap_or(trimmed)
     } else if scheme.eq_ignore_ascii_case("https") {
-        trimmed
-            .strip_suffix(":443")
-            .unwrap_or(trimmed)
-            .to_ascii_lowercase()
+        trimmed.strip_suffix(":443").unwrap_or(trimmed)
     } else {
-        trimmed.to_ascii_lowercase()
+        trimmed
     }
 }
 
@@ -36,6 +30,9 @@ pub(super) fn url_matches_request_origin(
     let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
         return false;
     };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
     let scheme = parsed.scheme();
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return false;
@@ -48,42 +45,72 @@ pub(super) fn url_matches_request_origin(
     let Some(host) = parsed.host_str() else {
         return false;
     };
-    let origin_authority = parsed
-        .port()
-        .map_or_else(|| host.to_string(), |port| format!("{host}:{port}"));
-    normalize_host_for_scheme(&origin_authority, scheme)
-        == normalize_host_for_scheme(request_host, scheme)
+    let normalized_request_host = strip_default_port(request_host, scheme);
+    match parsed.port() {
+        None => host.eq_ignore_ascii_case(normalized_request_host),
+        Some(port) => {
+            normalized_request_host
+                .rsplit_once(':')
+                .is_some_and(|(req_host, req_port)| {
+                    !req_port.starts_with('0')
+                        && req_port.parse::<u16>() == Ok(port)
+                        && host.eq_ignore_ascii_case(req_host)
+                })
+        }
+    }
+}
+
+fn single_utf8_header(
+    headers: &HeaderMap,
+    name: impl header::AsHeaderName,
+) -> Result<Option<&str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
 }
 
 pub(super) fn effective_request_host(headers: &HeaderMap) -> Option<&str> {
-    if let Some(xfh) = headers
-        .get("x-forwarded-host")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(xfh);
+    match single_utf8_header(headers, "x-forwarded-host") {
+        Err(()) => return None,
+        Ok(Some(raw_xfh)) => {
+            if let Some(xfh) = raw_xfh
+                .split(',')
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(xfh);
+            }
+        }
+        Ok(None) => {}
     }
-    headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    match single_utf8_header(headers, header::HOST) {
+        Ok(Some(host)) => {
+            let trimmed = host.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        Ok(None) | Err(()) => None,
+    }
 }
 
 pub(super) fn validate_csrf_same_origin(headers: &HeaderMap, uri: &Uri) -> bool {
-    let sec_fetch_site = headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim);
-    if let Some(site) = sec_fetch_site {
+    let mut has_sec_fetch_site = false;
+    for raw in headers.get_all("sec-fetch-site") {
+        let Ok(site) = raw.to_str().map(str::trim) else {
+            return false;
+        };
         if !site.eq_ignore_ascii_case("same-origin") && !site.eq_ignore_ascii_case("none") {
             return false;
         }
+        has_sec_fetch_site = true;
     }
 
-    let expected_scheme = if sec_fetch_site.is_none() {
+    let expected_scheme = if !has_sec_fetch_site {
         Some(if is_https_request(headers, uri) {
             "https"
         } else {
@@ -93,25 +120,29 @@ pub(super) fn validate_csrf_same_origin(headers: &HeaderMap, uri: &Uri) -> bool 
         None
     };
 
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        let Some(host) = effective_request_host(headers) else {
-            return false;
-        };
-        return url_matches_request_origin(origin, host, expected_scheme);
+    match single_utf8_header(headers, header::ORIGIN) {
+        Err(()) => return false,
+        Ok(Some(origin)) => {
+            let Some(host) = effective_request_host(headers) else {
+                return false;
+            };
+            return url_matches_request_origin(origin, host, expected_scheme);
+        }
+        Ok(None) => {}
     }
 
-    if sec_fetch_site.is_some() {
-        return true;
+    match single_utf8_header(headers, header::REFERER) {
+        Err(()) => return false,
+        Ok(Some(referer)) => {
+            let Some(host) = effective_request_host(headers) else {
+                return false;
+            };
+            return url_matches_request_origin(referer, host, expected_scheme);
+        }
+        Ok(None) => {}
     }
 
-    if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
-        let Some(host) = effective_request_host(headers) else {
-            return false;
-        };
-        return url_matches_request_origin(referer, host, expected_scheme);
-    }
-
-    false
+    has_sec_fetch_site
 }
 
 #[cfg(test)]
@@ -125,14 +156,18 @@ mod unit_tests {
         assert!(is_state_changing_method(&Method::PUT));
         assert!(is_state_changing_method(&Method::DELETE));
         assert!(is_state_changing_method(&Method::PATCH));
+        assert!(is_state_changing_method(
+            &Method::from_bytes(b"MKCOL").unwrap()
+        ));
 
         assert!(!is_state_changing_method(&Method::GET));
         assert!(!is_state_changing_method(&Method::HEAD));
         assert!(!is_state_changing_method(&Method::OPTIONS));
+        assert!(!is_state_changing_method(&Method::TRACE));
     }
 
     #[test]
-    fn url_matches_request_origin_handles_ports_schemes_and_ipv6() {
+    fn url_matches_request_origin_handles_ports_schemes_userinfo_and_ipv6() {
         assert!(url_matches_request_origin(
             "http://Example.COM:80/path",
             "example.com",
@@ -149,6 +184,11 @@ mod unit_tests {
             Some("http")
         ));
         assert!(!url_matches_request_origin(
+            "http://example.com:8080",
+            "example.com:08080",
+            Some("http")
+        ));
+        assert!(!url_matches_request_origin(
             "http://example.com",
             "example.com",
             Some("https")
@@ -159,15 +199,30 @@ mod unit_tests {
             None
         ));
         assert!(!url_matches_request_origin("null", "example.com", None));
+        assert!(!url_matches_request_origin(
+            "https://attacker@example.com",
+            "example.com",
+            Some("https")
+        ));
+        assert!(!url_matches_request_origin(
+            "https://user:pass@example.com",
+            "example.com",
+            Some("https")
+        ));
         assert!(url_matches_request_origin(
             "http://[::1]:8686/login",
             "[::1]:8686",
             Some("http")
         ));
+        assert!(url_matches_request_origin(
+            "http://[2001:db8::1]:80/login",
+            "[2001:DB8::1]",
+            Some("http")
+        ));
     }
 
     #[test]
-    fn effective_request_host_prefers_first_non_empty_forwarded_host() {
+    fn effective_request_host_prefers_first_non_empty_forwarded_host_and_rejects_duplicates() {
         let mut headers = HeaderMap::new();
         assert_eq!(effective_request_host(&headers), None);
 
@@ -182,6 +237,16 @@ mod unit_tests {
             HeaderValue::from_static(" public.example.com , proxy.internal "),
         );
         assert_eq!(effective_request_host(&headers), Some("public.example.com"));
+
+        // Duplicate X-Forwarded-Host fails closed.
+        headers.append("x-forwarded-host", HeaderValue::from_static("evil.example"));
+        assert_eq!(effective_request_host(&headers), None);
+
+        // Duplicate Host headers fail closed.
+        let mut dup_host = HeaderMap::new();
+        dup_host.append(header::HOST, HeaderValue::from_static("a.example"));
+        dup_host.append(header::HOST, HeaderValue::from_static("b.example"));
+        assert_eq!(effective_request_host(&dup_host), None);
     }
 
     #[test]
@@ -235,5 +300,49 @@ mod unit_tests {
             HeaderValue::from_static("http://app.example.com"),
         );
         assert!(!validate_csrf_same_origin(&no_host, &uri));
+    }
+
+    #[test]
+    fn validate_csrf_same_origin_fails_closed_on_malformed_and_duplicate_headers() {
+        let uri: Uri = "/api/pools".parse().unwrap();
+
+        // Duplicate Sec-Fetch-Site containing cross-site must fail closed.
+        let mut dup_sfs = HeaderMap::new();
+        dup_sfs.append("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        dup_sfs.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!validate_csrf_same_origin(&dup_sfs, &uri));
+
+        // Non-UTF-8 Origin must fail closed even when Sec-Fetch-Site is same-origin.
+        let mut bad_origin = HeaderMap::new();
+        bad_origin.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        bad_origin.insert(header::HOST, HeaderValue::from_static("app.example.com"));
+        bad_origin.insert(
+            header::ORIGIN,
+            HeaderValue::from_bytes(b"https://\xff.example.com").unwrap(),
+        );
+        assert!(!validate_csrf_same_origin(&bad_origin, &uri));
+
+        // Duplicate Origin headers must fail closed.
+        let mut dup_origin = HeaderMap::new();
+        dup_origin.insert(header::HOST, HeaderValue::from_static("app.example.com"));
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://app.example.com"),
+        );
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://evil.example.com"),
+        );
+        assert!(!validate_csrf_same_origin(&dup_origin, &uri));
+
+        // Cross-origin Referer with Sec-Fetch-Site: same-origin must fail closed.
+        let mut cross_referer = HeaderMap::new();
+        cross_referer.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        cross_referer.insert(header::HOST, HeaderValue::from_static("app.example.com"));
+        cross_referer.insert(
+            header::REFERER,
+            HeaderValue::from_static("https://evil.example.com/attack"),
+        );
+        assert!(!validate_csrf_same_origin(&cross_referer, &uri));
     }
 }
