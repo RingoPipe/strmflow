@@ -4,7 +4,9 @@ use chrono::Utc;
 use common::{drive_folder_json, drive_video_json, MockResponse, TestHarness};
 use serde_json::json;
 use std::time::Duration;
-use strmflow::models::{ApprovalBatchKind, CloudNode, PendingApprovalBatch, SyncTriggerMode};
+use strmflow::models::{
+    ApprovalBatchKind, CloudNode, PendingApprovalBatch, PendingOversizedMetaItem, SyncTriggerMode,
+};
 
 #[tokio::test]
 async fn test_mid_sync_cancellation_during_tree_pull_preserves_existing_state() {
@@ -359,4 +361,212 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
             .is_none(),
         "pending approval row should be removed once retry succeeds"
     );
+}
+
+#[tokio::test]
+async fn test_approval_batch_error_paths_and_rejection_lifecycles() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+    h.seed_drive("drv_rej", "acc1", "tok_1").await;
+    let task = h
+        .seed_task("task_rej", "drv_rej", "/MediaDrive/Movies")
+        .await;
+    assert!(task.oversized_meta_approval_enabled);
+
+    // Approving a missing batch returns Err; rejecting a missing batch is idempotent Ok.
+    assert!(
+        h.coord
+            .approve_pending_batch("nonexistent_batch")
+            .await
+            .is_err(),
+        "approving nonexistent batch must fail"
+    );
+    h.coord
+        .reject_pending_batch("nonexistent_batch", false)
+        .await
+        .expect("rejecting nonexistent batch should be idempotent");
+
+    // Approving a MediaMigration batch via the standard entry point must fail and retain the row.
+    let migration_batch = PendingApprovalBatch {
+        id: "batch_media_mig".to_string(),
+        kind: ApprovalBatchKind::MediaMigration,
+        task_id: "task_rej".to_string(),
+        task_name: "Task-task_rej".to_string(),
+        created_at: Utc::now(),
+        reason: "media migration pending".to_string(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
+    };
+    h.db.save_pending_approval(&migration_batch).await.unwrap();
+    let mig_err = h
+        .coord
+        .approve_pending_batch("batch_media_mig")
+        .await
+        .expect_err("MediaMigration batch must be rejected by standard approval entry");
+    assert!(
+        mig_err.to_string().contains("媒体迁移审批入口"),
+        "unexpected MediaMigration approval error: {}",
+        mig_err
+    );
+    assert!(
+        h.db.get_pending_approval("batch_media_mig")
+            .await
+            .unwrap()
+            .is_some(),
+        "MediaMigration row must remain persisted after wrong-entry rejection"
+    );
+
+    // Rejecting a MediaMigration batch removes the pending row cleanly.
+    h.coord
+        .reject_pending_batch("batch_media_mig", false)
+        .await
+        .expect("reject MediaMigration batch");
+    assert!(h
+        .db
+        .get_pending_approval("batch_media_mig")
+        .await
+        .unwrap()
+        .is_none());
+
+    // Rejecting a DeleteCircuitBreaker batch clears the DB row while leaving local files untouched.
+    let keep_strm = h.strm_dir.join("PreservedOnReject.strm");
+    std::fs::write(
+        &keep_strm,
+        "http://127.0.0.1:5244/d/MediaDrive/Preserved.mkv",
+    )
+    .unwrap();
+    let delete_batch = PendingApprovalBatch {
+        id: "batch_del_reject".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: "task_rej".to_string(),
+        task_name: "Task-task_rej".to_string(),
+        created_at: Utc::now(),
+        reason: "delete breaker reject test".to_string(),
+        breaker_meta: None,
+        delete_strm_paths: vec![keep_strm.to_string_lossy().to_string()],
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
+    };
+    h.db.save_pending_approval(&delete_batch).await.unwrap();
+    h.coord
+        .reject_pending_batch("batch_del_reject", false)
+        .await
+        .expect("reject DeleteCircuitBreaker batch");
+    assert!(
+        keep_strm.exists(),
+        "rejected delete batch must preserve disk files"
+    );
+    assert!(h
+        .db
+        .get_pending_approval("batch_del_reject")
+        .await
+        .unwrap()
+        .is_none());
+
+    // Rejecting an OversizedMeta batch with mute_task_reminder records ignored items and mutes task reminders.
+    let oversized_batch = PendingApprovalBatch {
+        id: "batch_oversized_mute".to_string(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: "task_rej".to_string(),
+        task_name: "Task-task_rej".to_string(),
+        created_at: Utc::now(),
+        reason: "oversized metadata reject test".to_string(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![PendingOversizedMetaItem {
+            item_key: "drv_rej:file_big_nfo".to_string(),
+            drive_id: "drv_rej".to_string(),
+            file_id: "file_big_nfo".to_string(),
+            rel_path: "Movies/Big.nfo".to_string(),
+            full_cloud_path: "/MediaDrive/Movies/Big.nfo".to_string(),
+            dst_path: h.strm_dir.join("Big.nfo").to_string_lossy().to_string(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            file_size: 250 * 1024 * 1024,
+            limit_mb: 100,
+        }],
+        media_migration_items: Vec::new(),
+    };
+    h.db.save_pending_approval(&oversized_batch).await.unwrap();
+    h.coord
+        .reject_pending_batch("batch_oversized_mute", true)
+        .await
+        .expect("reject OversizedMeta batch with mute");
+
+    assert!(h
+        .db
+        .get_pending_approval("batch_oversized_mute")
+        .await
+        .unwrap()
+        .is_none());
+    let ignored = h.db.list_ignored_oversized_meta("task_rej").await.unwrap();
+    assert_eq!(
+        ignored.get("drv_rej:file_big_nfo"),
+        Some(&(250 * 1024 * 1024))
+    );
+    let updated_task = h.db.get_task("task_rej").await.unwrap().unwrap();
+    assert!(
+        !updated_task.oversized_meta_approval_enabled,
+        "mute_task_reminder=true must disable oversized_meta_approval_enabled on the task"
+    );
+}
+
+#[tokio::test]
+async fn test_job_control_error_boundaries_and_state_transitions() {
+    let h = TestHarness::new().await;
+
+    // Missing job IDs must fail cleanly across pause, resume, and cancel.
+    assert!(h.coord.pause_job("missing-job-id").is_err());
+    assert!(h.coord.resume_job("missing-job-id").is_err());
+    assert!(h.coord.cancel_job("missing-job-id").is_err());
+
+    // Non-pausable job kind (task_sync) rejects pause_job with a descriptive error.
+    let task_guard = h
+        .coord
+        .begin_job("task_sync", "t1", "Task 1", "同步任务", "执行中");
+    let pause_err = h
+        .coord
+        .pause_job(task_guard.id())
+        .expect_err("task_sync job must reject pause_job");
+    assert!(
+        pause_err.to_string().contains("不支持暂停"),
+        "unexpected non-pausable error: {}",
+        pause_err
+    );
+    drop(task_guard);
+
+    // Pausable job kind (tree_pull) allows pause -> resume -> cancel, then rejects pause/resume while cancelling.
+    let pull_guard = h
+        .coord
+        .begin_job("tree_pull", "drv1", "Drive 1", "拉取目录树", "扫描中");
+    let pull_id = pull_guard.id().to_string();
+    h.coord.pause_job(&pull_id).expect("pause tree_pull");
+    assert!(pull_guard.control().is_paused());
+
+    h.coord.resume_job(&pull_id).expect("resume tree_pull");
+    assert!(!pull_guard.control().is_paused());
+
+    h.coord.cancel_job(&pull_id).expect("cancel tree_pull");
+    assert!(pull_guard.control().is_cancelled());
+
+    let pause_after_cancel = h
+        .coord
+        .pause_job(&pull_id)
+        .expect_err("pause_job after cancel must fail");
+    assert!(pause_after_cancel.to_string().contains("正在停止中"));
+
+    let resume_after_cancel = h
+        .coord
+        .resume_job(&pull_id)
+        .expect_err("resume_job after cancel must fail");
+    assert!(resume_after_cancel.to_string().contains("正在停止中"));
+    drop(pull_guard);
 }

@@ -744,12 +744,7 @@ fn test_workflow_dag_validation_cycles_missing_refs_duplicates_and_cron_nodes() 
                 delay_cfg.clone(),
                 WorkflowErrorPolicy::Stop,
             ),
-            make_node(
-                "same",
-                "delay",
-                delay_cfg.clone(),
-                WorkflowErrorPolicy::Stop,
-            ),
+            make_node("same", "delay", delay_cfg, WorkflowErrorPolicy::Stop),
         ],
         vec![],
     );
@@ -1468,4 +1463,64 @@ async fn test_tick_cron_workflows_with_loaded_respects_enabled_dedup_and_shutdow
     assert_eq!(enabled_runs.len(), 1);
     assert_eq!(enabled_runs[0].trigger_source, "CronSchedule");
     assert_eq!(disabled_runs.len(), 0);
+}
+
+#[test]
+fn test_workflow_dag_additional_boundary_cases() {
+    let delay_cfg = json!({ "seconds": 0 });
+
+    // Empty workflow with zero nodes and zero edges is valid.
+    let empty_wf = make_workflow("wf_empty", "Empty", vec![], vec![]);
+    assert!(validate_workflow_dag(&empty_wf).is_ok());
+
+    // Self-loop edge must be rejected with a clear error.
+    let self_loop = make_workflow(
+        "wf_self_loop",
+        "SelfLoop",
+        vec![make_node(
+            "a",
+            "delay",
+            delay_cfg.clone(),
+            WorkflowErrorPolicy::Stop,
+        )],
+        vec![make_edge("e_self", "a", "out", "a")],
+    );
+    let self_loop_err =
+        validate_workflow_dag(&self_loop).expect_err("self-loop edge must be rejected");
+    assert!(
+        self_loop_err.to_string().contains("不能连线到自身"),
+        "unexpected self-loop error: {}",
+        self_loop_err
+    );
+
+    // Edge referencing a blank/missing node ID must be rejected.
+    let blank_target = make_workflow(
+        "wf_blank_edge",
+        "BlankEdge",
+        vec![make_node(
+            "a",
+            "delay",
+            delay_cfg.clone(),
+            WorkflowErrorPolicy::Stop,
+        )],
+        vec![make_edge("e_blank", "a", "out", "")],
+    );
+    assert!(validate_workflow_dag(&blank_target).is_err());
+
+    // Multiple disconnected acyclic components are valid.
+    let disconnected = make_workflow(
+        "wf_disconnected",
+        "Disconnected",
+        vec![
+            make_node("a1", "delay", delay_cfg.clone(), WorkflowErrorPolicy::Stop),
+            make_node("a2", "delay", delay_cfg.clone(), WorkflowErrorPolicy::Stop),
+            make_node("b1", "delay", delay_cfg.clone(), WorkflowErrorPolicy::Stop),
+            make_node("b2", "delay", delay_cfg, WorkflowErrorPolicy::Stop),
+        ],
+        vec![
+            make_edge("e_a", "a1", "out", "a2"),
+            make_edge("e_b", "b1", "out", "b2"),
+        ],
+    );
+    assert!(validate_workflow_dag(&disconnected).is_ok());
 }

@@ -1395,3 +1395,126 @@ async fn test_health_metrics_and_crud_smoke() {
     let draining_body: Value = draining_resp.json().await.unwrap();
     assert_eq!(draining_body["status"], json!("draining"));
 }
+
+#[tokio::test]
+async fn test_domain_restriction_and_csrf_referer_sec_fetch_boundaries() {
+    let srv = ApiTestServer::start().await;
+    srv.configure_auth("admin", "StrongPass123!", "tok-domain-csrf")
+        .await;
+
+    // Login to obtain a valid session cookie for CSRF boundary checks.
+    let login_resp = srv
+        .client
+        .post(srv.url("/api/auth/login"))
+        .json(&json!({ "username": "admin", "password": "StrongPass123!" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let session_cookie = extract_cookie_pair(&login_resp).expect("session cookie");
+
+    // Sec-Fetch-Site: cross-site must be rejected even when Origin is absent.
+    let cross_site = srv
+        .client
+        .post(srv.url("/api/pools"))
+        .header(COOKIE, &session_cookie)
+        .header("sec-fetch-site", "cross-site")
+        .json(&json!({ "name": "BlockedCrossSite" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+    // Cross-origin Referer without Origin must be rejected.
+    let cross_referer = srv
+        .client
+        .post(srv.url("/api/pools"))
+        .header(COOKIE, &session_cookie)
+        .header("referer", "https://evil.example/attack")
+        .json(&json!({ "name": "BlockedCrossReferer" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_referer.status(), StatusCode::FORBIDDEN);
+
+    // Same-origin Referer fallback without Origin must be accepted.
+    let same_referer = srv
+        .client
+        .post(srv.url("/api/pools"))
+        .header(COOKIE, &session_cookie)
+        .header("referer", format!("{}/pools", srv.origin))
+        .json(&json!({ "name": "AllowedSameReferer" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(same_referer.status(), StatusCode::OK);
+
+    // Enable domain restriction and verify Host/X-Forwarded-Host enforcement and exempt paths.
+    let mut cfg = srv.harness.db.load_config().unwrap();
+    cfg.server.restrict_to_domain = true;
+    cfg.server.public_url = "https://panel.example.com".to_string();
+    srv.harness.db.save_config(&cfg).await.unwrap();
+
+    // Direct loopback Host does not match panel.example.com -> 403 Forbidden.
+    let blocked_api = srv
+        .client
+        .get(srv.url("/api/auth/status"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_api.status(), StatusCode::FORBIDDEN);
+
+    // Health endpoints stay 200 OK unauthenticated under restrict_to_domain, while /metrics
+    // bypasses domain restriction (401 unauthenticated, 200 OK with Bearer token).
+    for exempt in ["/healthz", "/readyz"] {
+        let resp = srv.client.get(srv.url(exempt)).send().await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "exempt path {} must stay accessible under restrict_to_domain",
+            exempt
+        );
+    }
+    let metrics_unauth = srv.client.get(srv.url("/metrics")).send().await.unwrap();
+    assert_eq!(
+        metrics_unauth.status(),
+        StatusCode::UNAUTHORIZED,
+        "/metrics must bypass 403 domain restriction and reach auth check"
+    );
+    let metrics_auth = srv
+        .client
+        .get(srv.url("/metrics"))
+        .bearer_auth("tok-domain-csrf")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        metrics_auth.status(),
+        StatusCode::OK,
+        "authenticated /metrics must succeed even with mismatched Host"
+    );
+
+    // Matching X-Forwarded-Host is permitted through the domain restriction middleware.
+    let forwarded_ok = srv
+        .client
+        .get(srv.url("/api/auth/status"))
+        .header("x-forwarded-host", "panel.example.com, internal-proxy")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forwarded_ok.status(), StatusCode::OK);
+
+    // Disable domain restriction and verify auth fails closed when api_token is cleared.
+    cfg.server.restrict_to_domain = false;
+    cfg.auth.api_token.clear();
+    srv.harness.db.save_config(&cfg).await.unwrap();
+
+    let empty_token_resp = srv
+        .client
+        .get(srv.url("/api/overview"))
+        .header(COOKIE, &session_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_token_resp.status(), StatusCode::UNAUTHORIZED);
+}

@@ -99,9 +99,7 @@ struct MockStateInner {
     non_empty_cloud_folders: HashSet<String>,
     files_faults: HashMap<String, MockResponse>,
     patch_faults: HashMap<String, MockResponse>,
-    patch_queue: VecDeque<MockResponse>,
     upload_faults: HashMap<String, MockResponse>,
-    upload_queue: VecDeque<MockResponse>,
     upload_parents: HashMap<String, String>,
     upload_id_seq: usize,
     start_page_token_queue: VecDeque<MockResponse>,
@@ -260,14 +258,6 @@ impl MockDriveServer {
             .insert(file_id.to_string(), resp);
     }
 
-    pub fn clear_patch_fault(&self, file_id: &str) {
-        self.state.lock().patch_faults.remove(file_id);
-    }
-
-    pub fn push_patch_response(&self, resp: MockResponse) {
-        self.state.lock().patch_queue.push_back(resp);
-    }
-
     pub fn set_upload_fault(&self, key: &str, resp: MockResponse) {
         self.state
             .lock()
@@ -277,10 +267,6 @@ impl MockDriveServer {
 
     pub fn clear_upload_fault(&self, key: &str) {
         self.state.lock().upload_faults.remove(key);
-    }
-
-    pub fn push_upload_response(&self, resp: MockResponse) {
-        self.state.lock().upload_queue.push_back(resp);
     }
 
     pub fn set_upload_parent(&self, file_id: &str, parent_id: &str) {
@@ -312,17 +298,6 @@ impl MockDriveServer {
             arrived: arrived.clone(),
             proceed: proceed.clone(),
         }];
-        (arrived, proceed)
-    }
-
-    pub fn add_files_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
-        let arrived = Arc::new(Notify::new());
-        let proceed = Arc::new(Notify::new());
-        self.state.lock().files_gates.push(RequestGate {
-            trigger_on_call,
-            arrived: arrived.clone(),
-            proceed: proceed.clone(),
-        });
         (arrived, proceed)
     }
 
@@ -385,17 +360,6 @@ impl MockDriveServer {
         (arrived, proceed)
     }
 
-    pub fn add_patch_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
-        let arrived = Arc::new(Notify::new());
-        let proceed = Arc::new(Notify::new());
-        self.state.lock().patch_gates.push(RequestGate {
-            trigger_on_call,
-            arrived: arrived.clone(),
-            proceed: proceed.clone(),
-        });
-        (arrived, proceed)
-    }
-
     pub fn set_upload_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
         let arrived = Arc::new(Notify::new());
         let proceed = Arc::new(Notify::new());
@@ -406,17 +370,6 @@ impl MockDriveServer {
             arrived: arrived.clone(),
             proceed: proceed.clone(),
         }];
-        (arrived, proceed)
-    }
-
-    pub fn add_upload_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
-        let arrived = Arc::new(Notify::new());
-        let proceed = Arc::new(Notify::new());
-        self.state.lock().upload_gates.push(RequestGate {
-            trigger_on_call,
-            arrived: arrived.clone(),
-            proceed: proceed.clone(),
-        });
         (arrived, proceed)
     }
 
@@ -754,11 +707,9 @@ async fn handle_patch_file(
     }
 
     let resp = {
-        let mut s = state.lock();
+        let s = state.lock();
         if let Some(fault) = s.patch_faults.get(&id).cloned() {
             fault
-        } else if let Some(queued) = s.patch_queue.pop_front() {
-            queued
         } else {
             MockResponse::ok(json!({ "id": id, "body": body }))
         }
@@ -890,8 +841,6 @@ async fn handle_upload_common(
             });
         if let Some(f) = fault {
             f
-        } else if let Some(queued) = s.upload_queue.pop_front() {
-            queued
         } else {
             s.upload_id_seq += 1;
             let seq = s.upload_id_seq;

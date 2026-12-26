@@ -7,9 +7,9 @@ use strmflow::db::{BlockingReadDb, Database, ServiceAccountImportItem};
 use strmflow::models::{
     AccountDriveRole, AccountPool, ApprovalBatchKind, CloudLinkType, CloudNode, DriveRecord,
     GoogleAccount, GoogleAuthType, MediaActivityRecord, MetaConflictPolicy, MetaDownloadSource,
-    MetaLocalOnlyPolicy, PendingApprovalBatch, PoolScheduleStrategy, StrmMode, SyncExecutionStats,
-    SyncTask, TaskFolderMapping, WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy,
-    WorkflowNode, WorkflowNodeRun, WorkflowRunRecord,
+    MetaLocalOnlyPolicy, PendingApprovalBatch, PendingOversizedMetaItem, PoolScheduleStrategy,
+    StrmMode, SyncExecutionStats, SyncTask, TaskFolderMapping, WorkflowDefinition, WorkflowEdge,
+    WorkflowErrorPolicy, WorkflowNode, WorkflowNodeRun, WorkflowRunRecord,
 };
 use tempfile::TempDir;
 
@@ -1483,6 +1483,148 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
     let remaining = reopened.list_pending_approvals().await.unwrap();
     let remaining_ids: Vec<&str> = remaining.iter().map(|b| b.id.as_str()).collect();
     assert_eq!(remaining_ids, vec!["appr_diff_paths", "appr_1_replaced"]);
+    drop(reopened);
+    drop(dir);
+}
+
+#[tokio::test]
+async fn test_kv_store_boundaries_and_drive_tree_cascade_cleanup() {
+    let (dir, db_path, db) = open_temp_db("kv_and_cascade.db");
+
+    // Missing KV key returns None; empty string and Unicode values round-trip and overwrite cleanly.
+    assert_eq!(db.get_kv("missing_key").await.unwrap(), None);
+    db.set_kv("empty_val", "").await.unwrap();
+    assert_eq!(db.get_kv("empty_val").await.unwrap().as_deref(), Some(""));
+
+    db.set_kv("unicode_key", "初始值-🎬").await.unwrap();
+    assert_eq!(
+        db.get_kv("unicode_key").await.unwrap().as_deref(),
+        Some("初始值-🎬")
+    );
+    db.set_kv("unicode_key", "更新值-📺").await.unwrap();
+    assert_eq!(
+        db.get_kv("unicode_key").await.unwrap().as_deref(),
+        Some("更新值-📺")
+    );
+
+    // OversizedMeta and MediaMigration approval batches plus ignored oversized metadata persist across reopen.
+    let oversized = PendingApprovalBatch {
+        id: "appr_oversized_1".to_string(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: "task_ov".to_string(),
+        task_name: "Task Oversized".to_string(),
+        created_at: Utc::now(),
+        reason: "oversized meta".to_string(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![PendingOversizedMetaItem {
+            item_key: "drv_ov:f1".to_string(),
+            drive_id: "drv_ov".to_string(),
+            file_id: "f1".to_string(),
+            rel_path: "Movie/Poster.jpg".to_string(),
+            full_cloud_path: "/Drive/Movie/Poster.jpg".to_string(),
+            dst_path: "/strm/Movie/Poster.jpg".to_string(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            file_size: 150 * 1024 * 1024,
+            limit_mb: 100,
+        }],
+        media_migration_items: Vec::new(),
+    };
+    let migration = PendingApprovalBatch {
+        id: "appr_mig_1".to_string(),
+        kind: ApprovalBatchKind::MediaMigration,
+        task_id: "task_ov".to_string(),
+        task_name: "Task Oversized".to_string(),
+        created_at: Utc::now(),
+        reason: "media migration".to_string(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
+    };
+    db.save_pending_approval(&oversized).await.unwrap();
+    db.save_pending_approval(&migration).await.unwrap();
+    db.record_ignored_oversized_meta("task_ov", vec![("drv_ov:f2".to_string(), 999_999)])
+        .await
+        .unwrap();
+
+    // Seeding a drive tree and deleting the drive removes all associated cloud_nodes.
+    let acc = make_account("acc_cas", "CascadeAcc", GoogleAuthType::OAuth);
+    db.upsert_account(&acc).await.unwrap();
+    let drv = make_drive("drv_cas", "acc_cas", "CascadeDrive");
+    db.upsert_drive(&drv).await.unwrap();
+    db.replace_drive_tree(
+        &drv,
+        &[CloudNode {
+            id: "node_cas_1".to_string(),
+            drive_id: "drv_cas".to_string(),
+            parent_id: "drv_cas".to_string(),
+            name: "Video.mkv".to_string(),
+            mime_type: "video/x-matroska".to_string(),
+            is_dir: false,
+            size: 4096,
+            md5_checksum: "md5_cas".to_string(),
+            modified_time: 1_700_000_000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }],
+    )
+    .await
+    .unwrap();
+    let seeded_nodes = db.list_all_drive_nodes("drv_cas").await.unwrap();
+    assert_eq!(
+        seeded_nodes.len(),
+        2,
+        "replace_drive_tree stores synthetic drive root plus seeded file node"
+    );
+    assert!(seeded_nodes.iter().any(|n| n.id == "node_cas_1"));
+
+    db.delete_drive("drv_cas").await.unwrap();
+    assert!(db.get_drive("drv_cas").await.unwrap().is_none());
+    assert!(
+        db.list_all_drive_nodes("drv_cas").await.unwrap().is_empty(),
+        "deleting a drive must cascade-remove its cloud_nodes"
+    );
+
+    // Reopen database and verify KV entries, approval kinds, and ignored metadata persisted.
+    drop(db);
+    let reopened = Database::open(&db_path).expect("reopen kv_and_cascade db");
+    assert_eq!(
+        reopened.get_kv("empty_val").await.unwrap().as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        reopened.get_kv("unicode_key").await.unwrap().as_deref(),
+        Some("更新值-📺")
+    );
+    let reopened_ov = reopened
+        .get_pending_approval("appr_oversized_1")
+        .await
+        .unwrap()
+        .expect("oversized batch persisted");
+    assert_eq!(reopened_ov.kind, ApprovalBatchKind::OversizedMeta);
+    assert_eq!(reopened_ov.oversized_meta_items.len(), 1);
+    assert_eq!(reopened_ov.oversized_meta_items[0].item_key, "drv_ov:f1");
+
+    let reopened_mig = reopened
+        .get_pending_approval("appr_mig_1")
+        .await
+        .unwrap()
+        .expect("migration batch persisted");
+    assert_eq!(reopened_mig.kind, ApprovalBatchKind::MediaMigration);
+
+    let ignored = reopened
+        .list_ignored_oversized_meta("task_ov")
+        .await
+        .unwrap();
+    assert_eq!(ignored.get("drv_ov:f2"), Some(&999_999));
+
     drop(reopened);
     drop(dir);
 }
