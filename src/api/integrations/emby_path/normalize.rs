@@ -133,6 +133,10 @@ pub(super) fn join_strm_target(
 }
 
 pub(in crate::api::integrations) fn is_http_url(input: &str) -> bool {
-    let lower = input.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    input
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+        || input
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
 }

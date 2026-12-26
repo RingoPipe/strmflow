@@ -274,11 +274,11 @@ pub(super) async fn emby_force_refresh(
         msgs.push(note);
     }
     msgs.extend(pre_msgs);
-    for entry in &report.entries {
+    for entry in report.entries {
         let level = if entry.failed { "WARN" } else { "SUCCESS" };
         st.coord
             .emit_log(level, "EmbyForceRefresh", entry.message.clone());
-        msgs.push(entry.message.clone());
+        msgs.push(entry.message);
     }
     let failed_count = report.failed_count + pre_failed_count;
     let partial_failure = failed_count > 0;

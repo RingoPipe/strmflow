@@ -911,3 +911,193 @@ async fn test_delete_account_and_cleanup_invalid_stop_watches_and_invalidate_cac
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn test_accounts_cleanup_validation_remove_from_pool_and_redaction() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let acc1 = GoogleAccount {
+        id: "acc-redacted-1".to_string(),
+        name: "Account One".to_string(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid-1".to_string(),
+        client_secret: "top-secret-client".to_string(),
+        refresh_token: "top-secret-refresh".to_string(),
+        sa_private_key: String::new(),
+        sa_token_uri: String::new(),
+        sa_project_id: String::new(),
+        email: "one@example.com".to_string(),
+        oauth_scopes: String::new(),
+        qps_limit: Some(5.0),
+        enabled: true,
+        read_only_lock: true,
+        created_at: chrono::Utc::now(),
+    };
+    let acc2 = GoogleAccount {
+        id: "acc-redacted-2".to_string(),
+        name: "Account Two".to_string(),
+        ..acc1.clone()
+    };
+    db.upsert_account(&acc1).await.unwrap();
+    db.upsert_account(&acc2).await.unwrap();
+    db.upsert_pool(&AccountPool {
+        id: "pool-clean-1".to_string(),
+        name: "Pool Clean".to_string(),
+        description: String::new(),
+        account_ids: vec![
+            "acc-redacted-1".to_string(),
+            "acc-redacted-2".to_string(),
+            "dangling-acc-id".to_string(),
+        ],
+        strategy: PoolScheduleStrategy::RoundRobin,
+        max_concurrency: 4,
+        cooldown_base_secs: 60,
+        created_at: chrono::Utc::now(),
+    })
+    .await
+    .unwrap();
+
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/accounts")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let listed = read_json_body(list_resp).await;
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    for item in listed.as_array().unwrap() {
+        assert_ne!(item["client_secret"], "top-secret-client");
+        assert_ne!(item["refresh_token"], "top-secret-refresh");
+    }
+
+    let health_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/accounts/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    assert_eq!(
+        read_json_body(health_resp).await.as_array().unwrap().len(),
+        2
+    );
+
+    let reset_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/acc-redacted-1/reset-health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reset_resp.status(), StatusCode::OK);
+    assert_eq!(read_json_body(reset_resp).await["ok"], true);
+
+    let discover_missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/no-such-account/discover-drives")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(discover_missing.status(), StatusCode::NOT_FOUND);
+
+    let bad_mode = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/cleanup-invalid")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "mode": "unsupported_mode", "account_ids": ["acc-redacted-1"] })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_mode.status(), StatusCode::BAD_REQUEST);
+
+    let missing_pool_id = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/cleanup-invalid")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "mode": "remove_from_pool", "pool_id": "   ", "account_ids": ["acc-redacted-1"] })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_pool_id.status(), StatusCode::BAD_REQUEST);
+
+    let unknown_pool = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/cleanup-invalid")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "mode": "remove_from_pool", "pool_id": "no-such-pool", "account_ids": ["acc-redacted-1"] })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unknown_pool.status(), StatusCode::NOT_FOUND);
+
+    let remove_ok = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/cleanup-invalid")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "mode": "remove_from_pool",
+                        "pool_id": "pool-clean-1",
+                        "account_ids": [" acc-redacted-1 "],
+                        "prune_dangling_refs": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(remove_ok.status(), StatusCode::OK);
+    let body = read_json_body(remove_ok).await;
+    assert_eq!(body["removed_from_pool"], 1);
+    assert_eq!(body["dangling_pruned"], 1);
+    let updated_pool = db.get_pool("pool-clean-1").await.unwrap().unwrap();
+    assert_eq!(updated_pool.account_ids, vec!["acc-redacted-2".to_string()]);
+}

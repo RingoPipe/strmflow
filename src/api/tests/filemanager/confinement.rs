@@ -550,3 +550,92 @@ async fn test_api_fm_root_confinement_and_add_root_policy() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn test_fm_roots_add_validation_duplicate_and_delete() {
+    use crate::api::test_support::{build_test_api_state, read_json_body};
+    use tower::ServiceExt;
+
+    let data_tmp = tempfile::tempdir().unwrap();
+    let media_tmp = tempfile::tempdir().unwrap();
+    let root_dir = media_tmp.path().join("media-lib");
+    std::fs::create_dir_all(&root_dir).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    cfg.logging.log_save_enabled = false;
+    let mut state = build_test_api_state(data_tmp.path(), &cfg);
+    state.coord.allowed_local_roots = vec![media_tmp.path().to_path_buf()];
+    let app = build_router(state);
+
+    let empty_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/fm/roots")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"","path":"   "}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_resp.status(), StatusCode::BAD_REQUEST);
+
+    let add_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/fm/roots")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "   ",
+                        "path": root_dir.to_string_lossy()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_resp.status(), StatusCode::OK);
+    let added = read_json_body(add_resp).await;
+    let added_id = added["id"].as_str().unwrap().to_string();
+    assert!(added_id.starts_with("fmroot-"));
+    assert_eq!(added["name"], "media-lib");
+
+    let dup_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/fm/roots")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "Duplicate",
+                        "path": root_dir.to_string_lossy()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_resp.status(), StatusCode::BAD_REQUEST);
+
+    let del_resp = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/fm/roots/{}", added_id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    assert_eq!(read_json_body(del_resp).await["ok"], true);
+}

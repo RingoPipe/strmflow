@@ -289,3 +289,33 @@ fn test_build_attachment_disposition_edge_cases() {
     let expected_prefix = format!("attachment; filename=\"{}\";", "x".repeat(180));
     assert!(truncated.starts_with(&expected_prefix));
 }
+
+#[test]
+fn test_is_safe_raster_image_content_type_cases() {
+    for safe in [
+        "image/jpeg",
+        "IMAGE/PNG",
+        " image/webp ; charset=utf-8 ",
+        "Image/Gif",
+        "image/avif",
+    ] {
+        assert!(
+            is_safe_raster_image_content_type(safe),
+            "{} should be treated as safe raster image",
+            safe
+        );
+    }
+    for unsafe_ct in [
+        "",
+        "image/svg+xml",
+        "text/html",
+        "application/octet-stream",
+        "image/x-icon",
+    ] {
+        assert!(
+            !is_safe_raster_image_content_type(unsafe_ct),
+            "{} must not be treated as safe raster image",
+            unsafe_ct
+        );
+    }
+}

@@ -80,13 +80,17 @@ pub(super) fn resolve_confined_strm_path(
 const MAX_EMBY_WEBHOOK_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 fn normalize_uploaded_image_content_type(raw: Option<&str>) -> Option<&'static str> {
-    let media = raw?.split(';').next()?.trim().to_ascii_lowercase();
-    match media.as_str() {
-        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
-        "image/png" => Some("image/png"),
-        "image/webp" => Some("image/webp"),
-        "image/gif" => Some("image/gif"),
-        _ => None,
+    let media = raw?.split(';').next()?.trim();
+    if media.eq_ignore_ascii_case("image/jpeg") || media.eq_ignore_ascii_case("image/jpg") {
+        Some("image/jpeg")
+    } else if media.eq_ignore_ascii_case("image/png") {
+        Some("image/png")
+    } else if media.eq_ignore_ascii_case("image/webp") {
+        Some("image/webp")
+    } else if media.eq_ignore_ascii_case("image/gif") {
+        Some("image/gif")
+    } else {
+        None
     }
 }
 
@@ -94,14 +98,15 @@ async fn extract_emby_webhook_payload(
     st: &ApiState,
     req: Request,
 ) -> std::result::Result<(serde_json::Value, Option<(Vec<u8>, &'static str)>), StatusCode> {
+    const MULTIPART_PREFIX: &str = "multipart/form-data";
     let is_multipart = req
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| {
             ct.trim_start()
-                .to_ascii_lowercase()
-                .starts_with("multipart/form-data")
+                .get(..MULTIPART_PREFIX.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(MULTIPART_PREFIX))
         });
 
     if !is_multipart {
@@ -124,9 +129,14 @@ async fn extract_emby_webhook_payload(
         .await
         .map_err(|_| StatusCode::BAD_REQUEST)?
     {
-        let field_name = field.name().unwrap_or_default().to_string();
-        let field_ct = field.content_type().map(String::from);
-        if field_name.eq_ignore_ascii_case("data") || field_name.eq_ignore_ascii_case("payload") {
+        let is_payload_field = field.name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("data") || name.eq_ignore_ascii_case("payload")
+        });
+        let is_image_name = field
+            .name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("image"));
+        let normalized_ct = normalize_uploaded_image_content_type(field.content_type());
+        if is_payload_field {
             let bytes = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
             if bytes.len() > MAX_EMBY_WEBHOOK_JSON_BYTES {
                 return Err(StatusCode::PAYLOAD_TOO_LARGE);
@@ -135,14 +145,10 @@ async fn extract_emby_webhook_payload(
                 serde_json::from_slice::<serde_json::Value>(&bytes)
                     .map_err(|_| StatusCode::BAD_REQUEST)?,
             );
-        } else if uploaded_image.is_none()
-            && (field_name.eq_ignore_ascii_case("image")
-                || normalize_uploaded_image_content_type(field_ct.as_deref()).is_some())
-        {
+        } else if uploaded_image.is_none() && (is_image_name || normalized_ct.is_some()) {
             let bytes = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
             if !bytes.is_empty() && bytes.len() <= IntegrationDispatcher::MAX_EMBY_POSTER_BYTES {
-                let ctype = normalize_uploaded_image_content_type(field_ct.as_deref())
-                    .unwrap_or("image/jpeg");
+                let ctype = normalized_ct.unwrap_or("image/jpeg");
                 uploaded_image = Some((bytes.to_vec(), ctype));
             }
         }

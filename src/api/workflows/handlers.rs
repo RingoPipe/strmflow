@@ -60,14 +60,14 @@ pub(super) async fn update_workflow(
         .coord
         .db
         .update_workflow_atomic(&id, move |existing| {
+            merge_preserved_workflow_node_headers(&mut wf, &existing);
             if wf.webhook_token.trim().is_empty() {
                 wf.webhook_token = if !existing.webhook_token.trim().is_empty() {
-                    existing.webhook_token.clone()
+                    existing.webhook_token
                 } else {
                     Uuid::new_v4().simple().to_string()
                 };
             }
-            merge_preserved_workflow_node_headers(&mut wf, &existing);
             wf.created_at = existing.created_at;
             wf.last_run_at = existing.last_run_at;
             wf.last_status = existing.last_status;

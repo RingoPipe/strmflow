@@ -467,3 +467,127 @@ async fn test_http_webhooks_fail_closed_on_config_error_and_secret_mismatch() {
         .unwrap();
     assert_eq!(gd_204.status(), StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn test_regex_preview_and_emby_webhook_payload_boundaries() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = false;
+    cfg.emby_webhook.callback_secret = "emby-boundary-secret".to_string();
+    db.save_config(&cfg).await.unwrap();
+
+    let invalid_regex_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/test/regex-preview")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "sample_path": "/media/Movies/Test.mkv",
+                        "rules": [{ "regex": "[unclosed", "replacement": "/out" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid_regex_resp.status(), StatusCode::BAD_REQUEST);
+
+    let valid_regex_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/test/regex-preview")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "sample_path": "/media/Movies/Test.mkv",
+                        "rules": [{ "regex": "^/media/", "replacement": "/library/" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(valid_regex_resp.status(), StatusCode::OK);
+    let preview_body = read_json_body(valid_regex_resp).await;
+    assert_eq!(preview_body["output_path"], "/library/Movies/Test.mkv");
+    assert_eq!(preview_body["matched"], true);
+
+    let bad_json = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhook/emby?token=emby-boundary-secret")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{not-valid-json"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_json.status(), StatusCode::BAD_REQUEST);
+
+    let oversized_json = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhook/emby?token=emby-boundary-secret")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(vec![b' '; 2 * 1024 * 1024 + 64]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oversized_json.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let boundary = "----StrmFlowBoundary123";
+    let missing_payload_multipart = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\nhello\r\n--{b}--\r\n",
+        b = boundary
+    );
+    let mp_missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhook/emby?token=emby-boundary-secret")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("MULTIPART/FORM-DATA; boundary={}", boundary),
+                )
+                .body(Body::from(missing_payload_multipart))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mp_missing.status(), StatusCode::BAD_REQUEST);
+
+    let valid_payload_multipart = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"payload\"\r\nContent-Type: application/json\r\n\r\n{{\"Event\":\"system.ping\"}}\r\n--{b}--\r\n",
+        b = boundary
+    );
+    let mp_ok = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhook/emby?token=emby-boundary-secret")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("MULTIPART/FORM-DATA; boundary={}", boundary),
+                )
+                .body(Body::from(valid_payload_multipart))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mp_ok.status(), StatusCode::OK);
+}

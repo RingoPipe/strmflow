@@ -92,7 +92,7 @@ pub(super) async fn cleanup_invalid_accounts(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let mut deleted_accounts: Vec<String> = Vec::new();
+    let mut deleted_count = 0usize;
     let mut removed_from_pool = 0usize;
     let dangling_pruned;
     let mut skipped_bound: Vec<serde_json::Value> = Vec::new();
@@ -106,12 +106,11 @@ pub(super) async fn cleanup_invalid_accounts(
             ));
         }
         let prune_dangling = req.prune_dangling_refs;
-        let targets_for_db = target_set.clone();
         let outcome = st
             .coord
             .db
             .run_blocking_write(move |db| {
-                db.cleanup_remove_from_pool_tx(&pid, &targets_for_db, prune_dangling)
+                db.cleanup_remove_from_pool_tx(&pid, &target_set, prune_dangling)
             })
             .await
             .map_err(internal_err)?;
@@ -123,17 +122,11 @@ pub(super) async fn cleanup_invalid_accounts(
         let allow_bound = req.allow_bound_drives;
         let prune_dangling = req.prune_dangling_refs;
         let target_pid = req.pool_id.trim().to_string();
-        let targets_for_db = target_set.clone();
         let outcome = st
             .coord
             .db
             .run_blocking_write(move |db| {
-                db.cleanup_delete_accounts_tx(
-                    &targets_for_db,
-                    allow_bound,
-                    prune_dangling,
-                    &target_pid,
-                )
+                db.cleanup_delete_accounts_tx(&target_set, allow_bound, prune_dangling, &target_pid)
             })
             .await
             .map_err(internal_err)?;
@@ -142,7 +135,7 @@ pub(super) async fn cleanup_invalid_accounts(
         for aid in &outcome.deleted_accounts {
             st.coord.gdrive.invalidate_account_cache(aid);
         }
-        deleted_accounts = outcome.deleted_accounts;
+        deleted_count = outcome.deleted_accounts.len();
         dangling_pruned = outcome.dangling_pruned;
         skipped_bound = outcome.skipped_bound;
     }
@@ -153,7 +146,7 @@ pub(super) async fn cleanup_invalid_accounts(
         format!(
             "无效账号清理完成 (mode={}): 删除本地账号 {}，移出号池 {}，清理悬空引用 {}，受保护跳过 {}",
             mode,
-            deleted_accounts.len(),
+            deleted_count,
             removed_from_pool,
             dangling_pruned,
             skipped_bound.len()
@@ -163,7 +156,7 @@ pub(super) async fn cleanup_invalid_accounts(
     Ok(Json(json!({
         "ok": true,
         "mode": mode,
-        "deleted_count": deleted_accounts.len(),
+        "deleted_count": deleted_count,
         "removed_from_pool": removed_from_pool,
         "dangling_pruned": dangling_pruned,
         "skipped_bound": skipped_bound,

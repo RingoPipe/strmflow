@@ -36,7 +36,6 @@ pub(in crate::api::workflows) async fn spawn_async_manual_workflow(
 
     let coord = st.coord.clone();
     let shutdown_rx = st.shutdown_rx.clone();
-    let wf_bg = wf.clone();
     let entry_ids = req.entry_node_ids;
     let payload = req.payload;
     let run_id_bg = run_id.clone();
@@ -46,7 +45,7 @@ pub(in crate::api::workflows) async fn spawn_async_manual_workflow(
             drop(wf_guard);
             crate::workflow::cancel_prepersisted_run_record(
                 &coord,
-                &wf_bg,
+                &wf,
                 run_id_bg,
                 "ManualRun",
                 now,
@@ -56,7 +55,7 @@ pub(in crate::api::workflows) async fn spawn_async_manual_workflow(
         }
         if let Err(err) = crate::workflow::execute_reserved_workflow_with_started_at(
             &coord,
-            &wf_bg,
+            &wf,
             "ManualRun",
             entry_ids,
             payload,
@@ -72,7 +71,7 @@ pub(in crate::api::workflows) async fn spawn_async_manual_workflow(
             if coord.is_shutting_down() || msg.contains("服务正在关闭") {
                 crate::workflow::cancel_prepersisted_run_record(
                     &coord,
-                    &wf_bg,
+                    &wf,
                     run_id_bg,
                     "ManualRun",
                     now,
@@ -81,7 +80,7 @@ pub(in crate::api::workflows) async fn spawn_async_manual_workflow(
             } else {
                 crate::workflow::fail_prepersisted_run_record(
                     &coord,
-                    &wf_bg,
+                    &wf,
                     run_id_bg,
                     "ManualRun",
                     now,
@@ -91,7 +90,7 @@ pub(in crate::api::workflows) async fn spawn_async_manual_workflow(
                 coord.emit_log(
                     "ERROR",
                     "Workflow",
-                    format!("工作流 '{}' 后台执行失败: {}", wf_bg.name, err),
+                    format!("工作流 '{}' 后台执行失败: {}", wf.name, err),
                 );
             }
         }
