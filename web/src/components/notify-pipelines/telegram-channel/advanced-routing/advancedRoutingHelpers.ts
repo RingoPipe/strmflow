@@ -25,9 +25,14 @@ export function hasConfiguredAdvancedRouting({
 }
 
 export function parseOptionalThreadId(raw: string): number | null {
-  return raw.trim() ? Number(raw) : null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && Number.isInteger(parsed) ? parsed : null;
 }
 
 export function clampEmbyAggregateWindowSecs(raw: string): number {
-  return Math.max(0, Math.min(30, Number(raw) || 0));
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.max(0, Math.min(30, Math.trunc(parsed)));
 }

@@ -105,6 +105,7 @@ export function StudioModeBar({
         <button
           type="button"
           disabled={transpiling}
+          aria-busy={transpiling}
           onClick={onTranspile}
           className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors disabled:opacity-50"
         >

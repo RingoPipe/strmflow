@@ -8,11 +8,13 @@ import { btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../ui/styles'
 
 export function OutboundWebhooksTab({
   webhooks,
+  busy = false,
   onToggleEnabled,
   onEdit,
   onDelete,
 }: {
   webhooks: OutboundWebhookConfig[];
+  busy?: boolean;
   onToggleEnabled: (idx: number, enabled: boolean) => Promise<void>;
   onEdit: (idx: number, webhook: OutboundWebhookConfig) => void;
   onDelete: (idx: number) => Promise<void>;
@@ -36,12 +38,13 @@ export function OutboundWebhooksTab({
                     <div className="mt-0.5 font-mono text-xs text-ink-secondary break-all">
                       {wh.url}
                     </div>
-                    <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
+                    <div className="mt-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
                       {wh.format} · 超时 {wh.timeout_seconds}s
                     </div>
                   </div>
                   <Switch
                     checked={wh.enabled}
+                    disabled={busy}
                     ariaLabel={`启用 Webhook ${wh.name}`}
                     onChange={(v) => void onToggleEnabled(idx, v)}
                   />
@@ -56,6 +59,7 @@ export function OutboundWebhooksTab({
                   </button>
                   <button
                     type="button"
+                    disabled={busy}
                     aria-label={`删除 Webhook ${wh.name}`}
                     onClick={() => void onDelete(idx)}
                     className={btnDangerCls}
@@ -104,6 +108,7 @@ export function OutboundWebhooksTab({
                   <td className={tableTdCls}>
                     <Switch
                       checked={wh.enabled}
+                      disabled={busy}
                       ariaLabel={`启用 Webhook ${wh.name}`}
                       onChange={(v) => void onToggleEnabled(idx, v)}
                     />
@@ -111,7 +116,9 @@ export function OutboundWebhooksTab({
                   <td className={`${tableTdCls} font-medium`}>{wh.name}</td>
                   <td className={`${tableTdCls} font-mono text-xs`}>{wh.url}</td>
                   <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{wh.format}</td>
-                  <td className={`${tableTdCls} font-mono text-xs`}>{wh.timeout_seconds}s</td>
+                  <td className={`${tableTdCls} font-mono text-xs tabular-nums`}>
+                    {wh.timeout_seconds}s
+                  </td>
                   <td className={`${tableTdCls} text-right whitespace-nowrap`}>
                     <div className="inline-flex items-center gap-1.5">
                       <button
@@ -123,6 +130,7 @@ export function OutboundWebhooksTab({
                       </button>
                       <button
                         type="button"
+                        disabled={busy}
                         aria-label={`删除 Webhook ${wh.name}`}
                         onClick={() => void onDelete(idx)}
                         className={btnDangerCls}

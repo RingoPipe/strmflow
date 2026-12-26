@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import { integrationsApi } from '../../api/integrations';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import type { OutboundWebhookConfig } from '../../types/config';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
@@ -146,8 +148,12 @@ describe('OutboundWebhookModal', () => {
     const secretInput = within(dialog).getByPlaceholderText('留空保持不变');
     expect(secretInput).toHaveAttribute('type', 'password');
 
-    await user.click(within(dialog).getByRole('button', { name: '清除密钥' }));
-    expect(within(dialog).getByRole('button', { name: '取消清除' })).toBeInTheDocument();
+    const clearBtn = within(dialog).getByRole('button', { name: '清除密钥' });
+    expect(clearBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(clearBtn);
+    const cancelClearBtn = within(dialog).getByRole('button', { name: '取消清除' });
+    expect(cancelClearBtn).toBeInTheDocument();
+    expect(cancelClearBtn).toHaveAttribute('aria-pressed', 'true');
     expect(latest!.item.clear_secret).toBe(true);
 
     await user.type(secretInput, 'new-hmac-secret');
@@ -191,5 +197,53 @@ describe('OutboundWebhookModal', () => {
 
     await user.click(within(dialog).getByRole('button', { name: /添加前缀映射/ }));
     expect(latest!.item.path_mappings).toHaveLength(1);
+  });
+
+  it('prevents simulate push double-submit, locks modal footer while testing, suppresses stale unmount toasts, and passes axe', async () => {
+    const user = userEvent.setup();
+    let resolveTest!: (val: { results: string[] }) => void;
+    const testSpy = vi.spyOn(integrationsApi, 'testOutboundWebhook').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveTest = resolve;
+        })
+    );
+
+    const { container, unmount } = render(
+      <OutboundWebhookModal
+        editing={{ idx: 0, item: makeWebhook() }}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '编辑下游 Webhook' });
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+
+    const sendBtn = within(dialog).getByRole('button', { name: '发送' });
+    await user.click(sendBtn);
+
+    expect(testSpy).toHaveBeenCalledTimes(1);
+    const busyBtn = within(dialog).getByRole('button', { name: '发送中...' });
+    expect(busyBtn).toBeDisabled();
+    expect(busyBtn).toHaveAttribute('aria-busy', 'true');
+    expect(within(dialog).getByRole('button', { name: '保存' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeDisabled();
+
+    // Unmount while request is in flight; stale toast must not be emitted
+    const toastsBefore = getToasts().length;
+    unmount();
+
+    resolveTest({ results: ['STALE 200 OK'] });
+    await Promise.resolve();
+    expect(getToasts().slice(toastsBefore)).not.toContainEqual(
+      expect.objectContaining({ text: 'STALE 200 OK' })
+    );
+
+    testSpy.mockRestore();
   });
 });

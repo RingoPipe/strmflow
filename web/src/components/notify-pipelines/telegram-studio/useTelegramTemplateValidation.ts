@@ -15,7 +15,12 @@ export function useTelegramTemplateValidation(params: {
   const [validation, setValidation] = useState<TelegramTemplateValidationResult | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setValidating(false);
+      setValidationError('');
+      setValidation(null);
+      return;
+    }
     let cancelled = false;
     setValidating(true);
     setValidationError('');

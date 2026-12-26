@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { integrationsApi } from '../../../../api/integrations';
 import { notify } from '../../../../stores/toastStore';
 import { buildTestTelegramConfig } from '../studioDraftHelpers';
@@ -6,6 +6,7 @@ import type { UseTelegramStudioActionsParams } from './types';
 
 type RemoteActionParams = Pick<
   UseTelegramStudioActionsParams,
+  | 'open'
   | 'event'
   | 'telegramConfig'
   | 'previewCodeTab'
@@ -23,6 +24,7 @@ type RemoteActionParams = Pick<
 
 export function useTelegramStudioRemoteActions(params: RemoteActionParams) {
   const {
+    open = true,
     event,
     telegramConfig,
     previewCodeTab,
@@ -40,26 +42,59 @@ export function useTelegramStudioRemoteActions(params: RemoteActionParams) {
 
   const [transpiling, setTranspiling] = useState(false);
   const [testingScenario, setTestingScenario] = useState('');
+  const mountedRef = useRef(true);
+  const transpilingRef = useRef(false);
+  const testingRef = useRef(false);
+  const sessionSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    sessionSeqRef.current += 1;
+    transpilingRef.current = false;
+    testingRef.current = false;
+    setTranspiling(false);
+    setTestingScenario('');
+  }, [open, event]);
 
   const handleTranspile = async () => {
+    if (!open || transpilingRef.current) return;
+    const seq = sessionSeqRef.current;
+    transpilingRef.current = true;
     setTranspiling(true);
     try {
       const res = await integrationsApi.transpileTelegramTemplate({
         event,
         standard_template: stdDraft,
       });
+      if (!mountedRef.current || sessionSeqRef.current !== seq) return;
       setRichDraft(res.rich_html);
       setActiveTab('rich');
       setLastCodeTab('rich');
       notify('success', '已按普通模板重新转译为 Rich Message HTML');
     } catch (e) {
+      if (!mountedRef.current || sessionSeqRef.current !== seq) return;
       notify('error', e instanceof Error ? e.message : '转译失败');
     } finally {
-      setTranspiling(false);
+      if (sessionSeqRef.current === seq) {
+        transpilingRef.current = false;
+        if (mountedRef.current) {
+          setTranspiling(false);
+        }
+      }
     }
   };
 
   const handleSendTest = async (scenario: string) => {
+    if (!open || testingRef.current) return;
+    const seq = sessionSeqRef.current;
+    testingRef.current = true;
     setTestingScenario(scenario);
     try {
       const res = await integrationsApi.testTelegramTemplate({
@@ -78,11 +113,18 @@ export function useTelegramStudioRemoteActions(params: RemoteActionParams) {
           defaultButtons,
         }),
       });
+      if (!mountedRef.current || sessionSeqRef.current !== seq) return;
       notify('success', res.message);
     } catch (e) {
+      if (!mountedRef.current || sessionSeqRef.current !== seq) return;
       notify('error', e instanceof Error ? e.message : '发送测试消息失败');
     } finally {
-      setTestingScenario('');
+      if (sessionSeqRef.current === seq) {
+        testingRef.current = false;
+        if (mountedRef.current) {
+          setTestingScenario('');
+        }
+      }
     }
   };
 

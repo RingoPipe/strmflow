@@ -50,7 +50,7 @@ export function TelegramAdvancedDeliveryFields({
             })
           }
           placeholder="留空发往主群"
-          className={`${inputCls} font-mono lg:text-xs sm:max-w-[200px]`}
+          className={`${inputCls} font-mono tabular-nums lg:text-xs sm:max-w-[200px]`}
         />
       </FormRow>
       <FormRow
@@ -67,7 +67,7 @@ export function TelegramAdvancedDeliveryFields({
               emby_aggregate_window_secs: clampEmbyAggregateWindowSecs(e.target.value),
             })
           }
-          className={`${inputCls} font-mono text-xs max-w-[140px]`}
+          className={`${inputCls} font-mono text-xs tabular-nums max-w-[140px]`}
         />
       </FormRow>
       <FormRow
@@ -89,6 +89,7 @@ export function TelegramAdvancedDeliveryFields({
           </div>
           <button
             type="button"
+            aria-pressed={clearTmdbApiKey}
             onClick={() =>
               onPatch({
                 tmdb_api_key: '',

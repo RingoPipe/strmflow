@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppConfig } from '../../../types/config';
 import { integrationsApi } from '../../../api/integrations';
 import { useConfigDraft } from '../../../hooks/useConfigDraft';
@@ -48,33 +48,57 @@ export function useNotifyChannelState({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState('');
   const channelErrors = useFieldErrors<NotifyChannelErrorField>();
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const testingRef = useRef(false);
+  const cancelFocusRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelFocusRef.current?.();
+      cancelFocusRef.current = null;
+    };
+  }, []);
+
+  const notifyIfMounted: typeof notify = (type, message, options) =>
+    mountedRef.current ? notify(type, message, options) : 0;
 
   const saveAll = async () => {
+    if (savingRef.current) return;
     const next = collectNotifyChannelErrors(channelDraft, ['telegram', 'wechat', 'custom'], false);
     const firstKey = Object.keys(next)[0] as NotifyChannelErrorField | undefined;
     if (firstKey) {
       channelErrors.setErrors(next);
       const targetTab = resolveTabForChannelError(firstKey);
       if (tab !== targetTab) setTab(targetTab);
-      scheduleFocusFirstInvalidControl();
+      cancelFocusRef.current?.();
+      cancelFocusRef.current = scheduleFocusFirstInvalidControl();
       return;
     }
     channelErrors.clearAll();
+    savingRef.current = true;
     setSaving(true);
     try {
       await runMutation(async () => {
         await runSave(() => onSaveConfig(mergeChannelDraftIntoConfig(config, channelDraft)));
-        notify('success', '通知配置已保存');
-      }, notify);
+        notifyIfMounted('success', '通知配置已保存');
+      }, notifyIfMounted);
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const testChannel = async (ch: NotifyChannel) => {
+    if (testingRef.current) return;
     if (!channelErrors.validate(() => collectNotifyChannelErrors(channelDraft, [ch], true))) {
       return;
     }
+    testingRef.current = true;
     setTesting(ch);
     try {
       await runMutation(async () => {
@@ -82,10 +106,13 @@ export function useNotifyChannelState({
           ch,
           mergeChannelDraftIntoConfig(config, channelDraft)
         );
-        notify('success', res.message);
-      }, notify);
+        notifyIfMounted('success', res.message);
+      }, notifyIfMounted);
     } finally {
-      setTesting('');
+      testingRef.current = false;
+      if (mountedRef.current) {
+        setTesting('');
+      }
     }
   };
 

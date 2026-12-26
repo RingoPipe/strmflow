@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TelegramSavedTemplate } from '../../../types/config';
 import { notify } from '../../../stores/toastStore';
 import { copyToClipboard } from '../../../utils/clipboard';
@@ -42,6 +42,14 @@ export function useTelegramTemplateActions({
   onChangeRef.current = onChange;
   const activeEventRef = useRef(activeEvent);
   activeEventRef.current = activeEvent;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const commitConfig = useCallback((next: TelegramConfig) => {
     valueRef.current = next;
@@ -142,9 +150,13 @@ export function useTelegramTemplateActions({
   }, [commitConfig]);
 
   const handleCopyToken = useCallback(async (token: string) => {
-    const ok = await copyToClipboard(token);
-    if (ok) {
-      notify('info', `已复制变量 ${token}`);
+    try {
+      const ok = await copyToClipboard(token);
+      if (ok && mountedRef.current) {
+        notify('info', `已复制变量 ${token}`);
+      }
+    } catch {
+      // Ignore clipboard permission failures.
     }
   }, []);
 

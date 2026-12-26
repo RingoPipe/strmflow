@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import type { AppConfig, OutboundWebhookConfig } from '../../../types/config';
 import { useConfigArrayModal } from '../../../hooks/useConfigArrayModal';
 import { notify } from '../../../stores/toastStore';
@@ -16,6 +17,19 @@ export function useOutboundWebhooksState({
   onSaveConfig,
 }: UseOutboundWebhooksStateOptions) {
   const confirmDialog = useConfirm();
+  const [mutatingWh, setMutatingWh] = useState(false);
+  const mountedRef = useRef(true);
+  const mutatingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const notifyIfMounted: typeof notify = (type, message, options) =>
+    mountedRef.current ? notify(type, message, options) : 0;
 
   const {
     editing: editWh,
@@ -28,8 +42,8 @@ export function useOutboundWebhooksState({
     items: config.outbound_webhooks,
     onSaveList: (list) => onSaveConfig({ ...config, outbound_webhooks: list }),
     validateFields: validateOutboundWebhookFields,
-    onSuccess: (msg) => notify('success', msg),
-    onError: (msg) => notify('error', msg),
+    onSuccess: (msg) => notifyIfMounted('success', msg),
+    onError: (msg) => notifyIfMounted('error', msg),
     successMessage: '下游 Webhook 已保存',
   });
 
@@ -45,33 +59,55 @@ export function useOutboundWebhooksState({
   };
 
   const closeWebhookModal = () => {
+    if (savingWh) return;
     setEditWh(null);
   };
 
   const toggleWebhookEnabled = async (idx: number, enabled: boolean) => {
-    await runMutation(
-      () =>
-        onSaveConfig({
-          ...config,
-          outbound_webhooks: toggleWebhookEnabledAt(config.outbound_webhooks, idx, enabled),
-        }),
-      notify
-    );
+    if (mutatingRef.current) return;
+    mutatingRef.current = true;
+    setMutatingWh(true);
+    try {
+      await runMutation(
+        () =>
+          onSaveConfig({
+            ...config,
+            outbound_webhooks: toggleWebhookEnabledAt(config.outbound_webhooks, idx, enabled),
+          }),
+        notifyIfMounted
+      );
+    } finally {
+      mutatingRef.current = false;
+      if (mountedRef.current) {
+        setMutatingWh(false);
+      }
+    }
   };
 
   const deleteWebhook = async (idx: number) => {
+    if (mutatingRef.current) return;
     const target = config.outbound_webhooks[idx];
     if (!(await confirmDialog(buildDeleteWebhookConfirmOptions(target)))) {
       return;
     }
-    await runMutation(
-      () =>
-        onSaveConfig({
-          ...config,
-          outbound_webhooks: removeWebhookAt(config.outbound_webhooks, idx),
-        }),
-      notify
-    );
+    if (!mountedRef.current || mutatingRef.current) return;
+    mutatingRef.current = true;
+    setMutatingWh(true);
+    try {
+      await runMutation(
+        () =>
+          onSaveConfig({
+            ...config,
+            outbound_webhooks: removeWebhookAt(config.outbound_webhooks, idx),
+          }),
+        notifyIfMounted
+      );
+    } finally {
+      mutatingRef.current = false;
+      if (mountedRef.current) {
+        setMutatingWh(false);
+      }
+    }
   };
 
   return {
@@ -79,6 +115,7 @@ export function useOutboundWebhooksState({
     setEditWh,
     editWhDirty,
     savingWh,
+    mutatingWh,
     whFieldErrors,
     saveWebhookModal,
     openAddWebhook,
