@@ -70,5 +70,7 @@ pub(super) fn public_router() -> Router<ApiState> {
 mod tests;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod import_concurrency_tests;
+
+#[cfg(test)]
+mod edge_case_tests;

@@ -50,7 +50,7 @@ pub(super) struct TestDriveSourceReq {
     pub provider_config_json: Option<String>,
 }
 
-fn resolve_openlist_config_input(
+pub(super) fn resolve_openlist_config_input(
     provider_config: Option<OpenListSourceConfig>,
     provider_config_json: Option<&str>,
 ) -> Result<OpenListSourceConfig, String> {

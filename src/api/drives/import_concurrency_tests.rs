@@ -550,28 +550,20 @@ fn test_webhook_grace_state_debug_redacts_previous_secret_and_clamps_channel_id(
     assert!(clamped_utf8.ends_with("..."));
 }
 
-#[tokio::test]
-async fn test_delete_drive_endpoint_stops_watch_channel_and_tolerates_remote_failure() {
-    use crate::api::build_router;
-    use crate::api::test_support::build_test_api_state_with_gdrive_urls;
-    use axum::body::Body;
-    use axum::http::{header, Request, StatusCode};
+async fn spawn_mock_watch_stop_server(
+    stopped_channels: Arc<Mutex<Vec<(String, String)>>>,
+    fail_remote: Arc<std::sync::atomic::AtomicBool>,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use axum::http::StatusCode;
     use axum::routing::post;
-    use axum::Json as AxumJson;
-    use axum::Router;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tower::ServiceExt;
-
-    let stopped_channels: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
-    let fail_remote = Arc::new(AtomicBool::new(false));
-    let stopped_clone = stopped_channels.clone();
-    let fail_clone = fail_remote.clone();
+    use axum::{Json as AxumJson, Router};
+    use std::sync::atomic::Ordering;
 
     let mock_app = Router::new().route(
         "/drive/v3/channels/stop",
         post(move |AxumJson(payload): AxumJson<serde_json::Value>| {
-            let stopped = stopped_clone.clone();
-            let fail = fail_clone.clone();
+            let stopped = stopped_channels.clone();
+            let fail = fail_remote.clone();
             async move {
                 if let (Some(id), Some(res_id)) = (
                     payload.get("id").and_then(|v| v.as_str()),
@@ -592,6 +584,22 @@ async fn test_delete_drive_endpoint_stops_watch_channel_and_tolerates_remote_fai
     let server_handle = tokio::spawn(async move {
         let _ = axum::serve(listener, mock_app).await;
     });
+    (addr, server_handle)
+}
+
+#[tokio::test]
+async fn test_delete_drive_endpoint_stops_watch_channel_and_tolerates_remote_failure() {
+    use crate::api::build_router;
+    use crate::api::test_support::build_test_api_state_with_gdrive_urls;
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tower::ServiceExt;
+
+    let stopped_channels: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let fail_remote = Arc::new(AtomicBool::new(false));
+    let (addr, server_handle) =
+        spawn_mock_watch_stop_server(stopped_channels.clone(), fail_remote.clone()).await;
 
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = AppConfig::default();

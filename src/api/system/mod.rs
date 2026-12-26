@@ -83,3 +83,6 @@ fn format_uptime(secs: u64) -> String {
 #[allow(clippy::too_many_lines)]
 #[path = "../tests/system/mod.rs"]
 mod tests;
+
+#[cfg(test)]
+mod edge_case_tests;

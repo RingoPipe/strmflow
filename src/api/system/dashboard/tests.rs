@@ -83,3 +83,16 @@ fn test_enrich_media_activities_applies_poster_and_release_summary() {
     assert_eq!(deleted[0].poster_url, None);
     assert_eq!(deleted[0].emby_web_url, None);
 }
+
+#[test]
+fn test_enrich_media_activities_without_poster_map_still_builds_release_summary() {
+    let mut added = vec![sample_activity("Arrival", "added")];
+    let mut deleted = vec![sample_activity("Interstellar", "deleted")];
+
+    enrich_media_activities(&mut added, &mut deleted, "", "", None);
+
+    assert!(added[0].release_summary.is_some());
+    assert!(deleted[0].release_summary.is_some());
+    assert_eq!(added[0].poster_url, None);
+    assert_eq!(deleted[0].poster_url, None);
+}
