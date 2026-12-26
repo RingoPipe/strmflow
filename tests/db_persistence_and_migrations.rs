@@ -1628,3 +1628,109 @@ async fn test_kv_store_boundaries_and_drive_tree_cascade_cleanup() {
     drop(reopened);
     drop(dir);
 }
+
+#[tokio::test]
+async fn test_concurrent_writers_atomic_approval_take_and_idempotent_deletes() {
+    let (dir, db_path, db) = open_temp_db("concurrent_and_idempotent.db");
+
+    // Concurrent KV and task writers must serialize cleanly under SQLite WAL + busy_timeout.
+    let mut writer_handles = Vec::new();
+    for idx in 0..8usize {
+        let db_c = db.clone();
+        writer_handles.push(tokio::spawn(async move {
+            let key = format!("concurrent_k_{}", idx);
+            let val = format!("concurrent_v_{}", idx);
+            db_c.set_kv(&key, &val).await.expect("concurrent set_kv");
+            let task = make_task(
+                &format!("task_conc_{}", idx),
+                &format!("T{}", idx),
+                "drv_conc",
+                &format!("/strm/conc/{}", idx),
+            );
+            db_c.upsert_task(&task)
+                .await
+                .expect("concurrent upsert_task");
+        }));
+    }
+    for handle in writer_handles {
+        handle.await.expect("writer task should not panic");
+    }
+
+    for idx in 0..8usize {
+        let got = db.get_kv(&format!("concurrent_k_{}", idx)).await.unwrap();
+        assert_eq!(
+            got.as_deref(),
+            Some(format!("concurrent_v_{}", idx).as_str())
+        );
+    }
+    assert_eq!(db.list_tasks().await.unwrap().len(), 8);
+
+    // Racing take_pending_approval on the same ID must hand the batch to exactly one caller.
+    let race_batch = PendingApprovalBatch {
+        id: "appr_race_once".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: "task_conc_0".to_string(),
+        task_name: "T0".to_string(),
+        created_at: Utc::now(),
+        reason: "race check".to_string(),
+        breaker_meta: None,
+        delete_strm_paths: vec!["/strm/conc/0/a.strm".to_string()],
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
+    };
+    db.save_pending_approval(&race_batch).await.unwrap();
+
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(6));
+    let mut take_handles = Vec::new();
+    for _ in 0..6 {
+        let db_c = db.clone();
+        let bar_c = barrier.clone();
+        take_handles.push(tokio::spawn(async move {
+            bar_c.wait().await;
+            db_c.take_pending_approval("appr_race_once")
+                .await
+                .expect("take_pending_approval should not error")
+        }));
+    }
+    let mut winners = 0usize;
+    for handle in take_handles {
+        if handle.await.unwrap().is_some() {
+            winners += 1;
+        }
+    }
+    assert_eq!(
+        winners, 1,
+        "exactly one concurrent caller must win take_pending_approval"
+    );
+    assert!(db
+        .get_pending_approval("appr_race_once")
+        .await
+        .unwrap()
+        .is_none());
+
+    // Deleting nonexistent entities must be idempotent and never error.
+    db.delete_account("nonexistent_acc").await.unwrap();
+    db.delete_drive("nonexistent_drv").await.unwrap();
+    db.delete_task("nonexistent_task").await.unwrap();
+    db.delete_workflow("nonexistent_wf").await.unwrap();
+    assert!(db
+        .take_pending_approval("nonexistent_appr")
+        .await
+        .unwrap()
+        .is_none());
+
+    // Repeated open/close cycles on an already-migrated DB must preserve existing records.
+    drop(db);
+    for _ in 0..2 {
+        let reopened = Database::open(&db_path).expect("idempotent reopen");
+        assert_eq!(reopened.list_tasks().await.unwrap().len(), 8);
+        assert_eq!(
+            reopened.get_kv("concurrent_k_7").await.unwrap().as_deref(),
+            Some("concurrent_v_7")
+        );
+        drop(reopened);
+    }
+    drop(dir);
+}

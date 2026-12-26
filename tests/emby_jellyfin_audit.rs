@@ -259,9 +259,9 @@ async fn audit_endpoint_reports_drift_honors_sample_limit_and_aborts_on_consecut
         .expect("bind target server");
     let target_addr = target_listener.local_addr().expect("target addr");
     let target_base = format!("http://{}", target_addr);
-    let target_handle = tokio::spawn(async move {
+    let target_handle = common::AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(target_listener, target_app).await;
-    });
+    }));
 
     // Create local fixtures covering indexed/ok, unindexed/broken, and empty invalid STRM cases.
     std::fs::write(
@@ -308,9 +308,9 @@ async fn audit_endpoint_reports_drift_honors_sample_limit_and_aborts_on_consecut
         .await
         .expect("bind mock jf");
     let jf_addr = jf_listener.local_addr().expect("jf addr");
-    let jf_handle = tokio::spawn(async move {
+    let jf_handle = common::AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(jf_listener, jf_app).await;
-    });
+    }));
 
     let mut cfg = srv.harness.coord.db.load_config().expect("load cfg");
     cfg.auth.enabled = false;
@@ -417,4 +417,161 @@ async fn audit_endpoint_reports_drift_honors_sample_limit_and_aborts_on_consecut
 
     target_handle.abort();
     jf_handle.abort();
+}
+
+#[tokio::test]
+async fn test_audit_error_paths_check_302_disabled_and_webhook_path_escape_rejection() {
+    let srv = ApiTestServer::start().await;
+    let strm_root = srv.media_root.join("audit_edge_strm");
+    std::fs::create_dir_all(strm_root.join("Movies")).expect("create strm dir");
+
+    let head_hits = Arc::new(AtomicUsize::new(0));
+    let head_hits_c = Arc::clone(&head_hits);
+    let target_app = Router::new().route(
+        "/file/:kind",
+        head(move || {
+            let hits = Arc::clone(&head_hits_c);
+            async move {
+                hits.fetch_add(1, Ordering::AcqRel);
+                AxumStatusCode::OK.into_response()
+            }
+        }),
+    );
+    let target_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind target server");
+    let target_addr = target_listener.local_addr().expect("target addr");
+    let _target_handle = common::AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(target_listener, target_app).await;
+    }));
+
+    std::fs::write(
+        strm_root.join("Movies/ok.strm"),
+        format!("http://{}/file/ok\n", target_addr),
+    )
+    .expect("write ok strm");
+
+    let jf_app = Router::new().route(
+        "/Items",
+        get(|| async {
+            Json(json!({
+                "Items": [
+                    {
+                        "Id": "item-ok",
+                        "Name": "OK Movie",
+                        "Path": "/jf_edge/Movies/ok.strm"
+                    }
+                ],
+                "TotalRecordCount": 1
+            }))
+        }),
+    );
+    let jf_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock jf");
+    let jf_addr = jf_listener.local_addr().expect("jf addr");
+    let _jf_handle = common::AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(jf_listener, jf_app).await;
+    }));
+
+    let mut cfg = srv.harness.coord.db.load_config().expect("load cfg");
+    cfg.auth.enabled = false;
+    cfg.strm_defaults.default_strm_output_root = strm_root.to_string_lossy().to_string();
+    cfg.emby_webhook.callback_secret = "edge-secret".to_string();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "jf-edge".to_string(),
+        name: "EdgeJF".to_string(),
+        server_type: MediaServerType::Jellyfin,
+        enabled: true,
+        host: format!("http://{}", jf_addr),
+        public_host: String::new(),
+        api_key: "jf-edge-key".to_string(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![PathRule {
+            from_prefix: strm_root.to_string_lossy().replace('\\', "/"),
+            to_prefix: "/jf_edge".to_string(),
+        }],
+    });
+    srv.harness
+        .coord
+        .db
+        .save_config(&cfg)
+        .await
+        .expect("save cfg");
+
+    // Auditing a nonexistent server ID must return 404 Not Found.
+    let missing_srv = srv
+        .client
+        .post(format!("{}/api/emby/does-not-exist/audit", srv.base_url))
+        .json(&json!({ "check_302": false }))
+        .send()
+        .await
+        .expect("call missing server audit");
+    assert_eq!(missing_srv.status(), StatusCode::NOT_FOUND);
+
+    // Auditing with a nonexistent task_id must return a 4xx error.
+    let missing_task = srv
+        .client
+        .post(format!("{}/api/emby/jf-edge/audit", srv.base_url))
+        .json(&json!({ "task_id": "no-such-task", "check_302": false }))
+        .send()
+        .await
+        .expect("call missing task audit");
+    assert!(
+        missing_task.status().is_client_error(),
+        "nonexistent task_id must return 4xx, got {}",
+        missing_task.status()
+    );
+
+    // check_302=false must skip all HEAD probes while still returning accurate counts.
+    let no_probe = srv
+        .client
+        .post(format!("{}/api/emby/jf-edge/audit", srv.base_url))
+        .json(&json!({ "check_302": false, "sample_limit": 50 }))
+        .send()
+        .await
+        .expect("call audit with check_302=false");
+    assert_eq!(no_probe.status(), StatusCode::OK);
+    let no_probe_body: Value = no_probe.json().await.expect("parse no_probe json");
+    assert_eq!(no_probe_body["server_item_count"], 1);
+    assert_eq!(no_probe_body["local_strm_count"], 1);
+    assert_eq!(no_probe_body["probe_summary"]["sampled_count"], 0);
+    assert_eq!(
+        head_hits.load(Ordering::Acquire),
+        0,
+        "check_302=false must not issue any HTTP HEAD probes"
+    );
+
+    // ItemDeleted webhook attempting path traversal outside strm_root must not delete outside files.
+    let outside_strm = srv.media_root.join("outside_secret.strm");
+    std::fs::write(&outside_strm, "https://example.com/keep").expect("write outside strm");
+    let traversal_resp = srv
+        .client
+        .post(format!(
+            "{}/api/webhook/jellyfin?token=edge-secret&server_id=jf-edge",
+            srv.base_url
+        ))
+        .json(&json!({
+            "NotificationType": "ItemDeleted",
+            "Name": "Escape",
+            "Path": "/jf_edge/../outside_secret.strm",
+            "ServerName": "EdgeJF"
+        }))
+        .send()
+        .await
+        .expect("send traversal webhook");
+    assert!(
+        traversal_resp.status().is_success() || traversal_resp.status().is_client_error(),
+        "unexpected status on traversal webhook: {}",
+        traversal_resp.status()
+    );
+    assert!(
+        outside_strm.exists(),
+        "path traversal via ItemDeleted webhook must never delete files outside strm_root"
+    );
 }

@@ -1580,3 +1580,94 @@ async fn test_stream_prepared_archive_cloud_truncation_aborts_without_footer() {
 
     fx.harness.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_read_only_account_blocks_cloud_mutations_and_archive_invalid_inputs() {
+    use strmflow::filemanager::{prepare_archive_plan, FmDownloadArchiveReq};
+
+    let fx = BridgeFixture::new().await;
+    // seed_account defaults read_only_lock = true; verify cloud mutations fail closed before HTTP.
+    fx.harness.seed_account("acc_ro").await;
+    fx.harness.seed_drive("drv_ro", "acc_ro", "tok_ro").await;
+    fx.upsert_node(make_cloud_node(
+        "cloud_ro_file",
+        "drv_ro",
+        "drv_ro",
+        "Protected.mkv",
+        false,
+        2048,
+    ))
+    .await;
+
+    let rename_res = rename_item(
+        &fx.harness.coord,
+        &FmRenameReq {
+            medium: "gdrive".into(),
+            drive_id: "drv_ro".into(),
+            item_id: "cloud_ro_file".into(),
+            new_name: "Tampered.mkv".into(),
+        },
+    )
+    .await;
+    assert!(
+        rename_res.is_err(),
+        "cloud rename on read_only_lock account must be rejected"
+    );
+    assert!(
+        fx.harness.mock.patch_requests().is_empty(),
+        "read_only_lock rejection must happen before any PATCH request is sent"
+    );
+
+    // Invalid archive preparation inputs must fail cleanly with errors.
+    let empty_items = prepare_archive_plan(
+        &fx.harness.coord,
+        &FmDownloadArchiveReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_ids: Vec::new(),
+            archive_name: Some("empty".into()),
+            format: "zip".into(),
+        },
+    )
+    .await;
+    assert!(empty_items.is_err(), "empty item_ids must be rejected");
+
+    let local_file = fx.media_root.join("ok.txt");
+    std::fs::write(&local_file, b"hello").unwrap();
+    let bad_format = prepare_archive_plan(
+        &fx.harness.coord,
+        &FmDownloadArchiveReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_ids: vec![local_file.to_string_lossy().to_string()],
+            archive_name: Some("badfmt".into()),
+            format: "rar".into(),
+        },
+    )
+    .await;
+    assert!(
+        bad_format.is_err(),
+        "unsupported archive format must be rejected"
+    );
+
+    let outside_dir = TempDir::new().expect("create outside dir");
+    let outside_file = outside_dir.path().join("outside.txt");
+    std::fs::write(&outside_file, b"secret").unwrap();
+    let outside_plan = prepare_archive_plan(
+        &fx.harness.coord,
+        &FmDownloadArchiveReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_ids: vec![outside_file.to_string_lossy().to_string()],
+            archive_name: Some("escape".into()),
+            format: "zip".into(),
+        },
+    )
+    .await;
+    assert!(
+        outside_plan.is_err(),
+        "archive plan targeting path outside allowed roots must be rejected"
+    );
+
+    fx.harness.coord.shutdown_log_writer().await;
+}

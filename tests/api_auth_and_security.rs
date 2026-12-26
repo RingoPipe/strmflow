@@ -1518,3 +1518,127 @@ async fn test_domain_restriction_and_csrf_referer_sec_fetch_boundaries() {
         .unwrap();
     assert_eq!(empty_token_resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn test_multi_session_isolation_malformed_credentials_and_origin_null_csrf() {
+    let srv = ApiTestServer::start().await;
+    srv.configure_auth("admin", "StrongPass123!", "tok-multi-sess")
+        .await;
+
+    // Concurrent valid logins must succeed and issue independent session tokens.
+    let (resp_a, resp_b) = tokio::join!(
+        srv.client
+            .post(srv.url("/api/auth/login"))
+            .json(&json!({ "username": "admin", "password": "StrongPass123!" }))
+            .send(),
+        srv.client
+            .post(srv.url("/api/auth/login"))
+            .json(&json!({ "username": "admin", "password": "StrongPass123!" }))
+            .send(),
+    );
+    let resp_a = resp_a.expect("login A response");
+    let resp_b = resp_b.expect("login B response");
+    assert_eq!(resp_a.status(), StatusCode::OK);
+    assert_eq!(resp_b.status(), StatusCode::OK);
+
+    let cookie_a = extract_cookie_pair(&resp_a).expect("session cookie A");
+    let cookie_b = extract_cookie_pair(&resp_b).expect("session cookie B");
+    assert_ne!(
+        cookie_a, cookie_b,
+        "concurrent logins must generate distinct session tokens"
+    );
+
+    // Malformed Authorization headers and forged cookies must be rejected with 401.
+    for bad_auth in [
+        "Bearer ",
+        "Bearer wrong-token",
+        "Basic YWRtaW46cGFzcw==",
+        "Token tok-multi-sess",
+    ] {
+        let resp = srv
+            .client
+            .get(srv.url("/api/overview"))
+            .header(reqwest::header::AUTHORIZATION, bad_auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "malformed Authorization header {:?} must be rejected",
+            bad_auth
+        );
+    }
+
+    for bad_cookie in [
+        "strmflow_session=",
+        "strmflow_session=not-a-valid-session-token",
+        "other_cookie=abc",
+    ] {
+        let resp = srv
+            .client
+            .get(srv.url("/api/overview"))
+            .header(COOKIE, bad_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "invalid cookie {:?} must be rejected",
+            bad_cookie
+        );
+    }
+
+    // Origin: null (sandboxed iframe / data URL) must be blocked on cookie-authenticated mutations.
+    let origin_null_post = srv
+        .client
+        .post(srv.url("/api/pools"))
+        .header(COOKIE, &cookie_a)
+        .header(ORIGIN, "null")
+        .json(&json!({ "name": "BlockedNullOrigin" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(origin_null_post.status(), StatusCode::FORBIDDEN);
+
+    // Safe GET requests with a valid session cookie remain allowed even with Origin: null.
+    let origin_null_get = srv
+        .client
+        .get(srv.url("/api/overview"))
+        .header(COOKIE, &cookie_a)
+        .header(ORIGIN, "null")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(origin_null_get.status(), StatusCode::OK);
+
+    // Logging out session A must revoke only session A while session B remains usable.
+    let logout_a = srv
+        .client
+        .post(srv.url("/api/auth/logout"))
+        .header(COOKIE, &cookie_a)
+        .header(ORIGIN, &srv.origin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(logout_a.status(), StatusCode::OK);
+
+    let after_logout_a = srv
+        .client
+        .get(srv.url("/api/overview"))
+        .header(COOKIE, &cookie_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_logout_a.status(), StatusCode::UNAUTHORIZED);
+
+    let still_valid_b = srv
+        .client
+        .get(srv.url("/api/overview"))
+        .header(COOKIE, &cookie_b)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(still_valid_b.status(), StatusCode::OK);
+}

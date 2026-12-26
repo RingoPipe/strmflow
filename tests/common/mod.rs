@@ -122,7 +122,13 @@ struct MockStateInner {
     on_stop_hook: Option<StopHook>,
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub struct AbortOnDrop(pub tokio::task::JoinHandle<()>);
+
+impl AbortOnDrop {
+    pub fn abort(&self) {
+        self.0.abort();
+    }
+}
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

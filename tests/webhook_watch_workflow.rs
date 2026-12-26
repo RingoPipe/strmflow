@@ -66,9 +66,9 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
     let app = build_router(api_state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let _srv = tokio::spawn(async move {
+    let _srv = common::AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
-    });
+    }));
     let webhook_url = format!("http://{}/gd-webhook", addr);
     let client = reqwest::Client::new();
 
@@ -578,7 +578,7 @@ async fn spawn_test_api_server(
     String,
     String,
     tokio::sync::watch::Sender<bool>,
-    tokio::task::JoinHandle<()>,
+    common::AbortOnDrop,
 ) {
     let cfg = h.db.load_config().unwrap();
     let api_token = cfg.auth.api_token.clone();
@@ -614,9 +614,9 @@ async fn spawn_test_api_server(
     let app = build_router(api_state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let srv = tokio::spawn(async move {
+    let srv = common::AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
-    });
+    }));
     (format!("http://{}", addr), api_token, shutdown_tx, srv)
 }
 
@@ -1425,7 +1425,7 @@ async fn spawn_test_api_server_with_grace(
     String,
     Arc<Mutex<strmflow::api::WebhookGraceState>>,
     tokio::sync::watch::Sender<bool>,
-    tokio::task::JoinHandle<()>,
+    common::AbortOnDrop,
 ) {
     let cfg = h.db.load_config().unwrap();
     let api_token = cfg.auth.api_token.clone();
@@ -1462,9 +1462,9 @@ async fn spawn_test_api_server_with_grace(
     let app = build_router(api_state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let srv = tokio::spawn(async move {
+    let srv = common::AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
-    });
+    }));
     (
         format!("http://{}", addr),
         api_token,

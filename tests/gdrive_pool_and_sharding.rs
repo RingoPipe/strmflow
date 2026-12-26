@@ -81,14 +81,14 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
-async fn spawn_router(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_router(app: Router) -> (String, common::AbortOnDrop) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind local mock server on 127.0.0.1:0");
     let addr = listener.local_addr().expect("mock server local_addr");
-    let handle = tokio::spawn(async move {
+    let handle = common::AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
-    });
+    }));
     (format!("http://{}", addr), handle)
 }
 
@@ -170,7 +170,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
     tokio::time::timeout(Duration::from_secs(5), arrived.notified())
         .await
         .expect("first token request should reach mock /token");
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
     proceed.notify_one();
 
     let mut tokens = Vec::with_capacity(8);
@@ -1511,7 +1511,7 @@ async fn handle_sharded_files(
     )
 }
 
-async fn spawn_sharded_mock(state: Arc<ShardedMockState>) -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_sharded_mock(state: Arc<ShardedMockState>) -> (String, common::AbortOnDrop) {
     let app = Router::new()
         .route(
             "/drive/v3/changes/startPageToken",
