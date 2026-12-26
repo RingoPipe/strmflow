@@ -74,8 +74,7 @@ pub(in crate::api) async fn auth_guard_middleware(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
-        .map(|t| constant_time_eq(t.as_bytes(), expected_token))
-        .unwrap_or(false);
+        .is_some_and(|t| constant_time_eq(t.as_bytes(), expected_token));
 
     if header_ok {
         return next.run(req).await;
@@ -92,4 +91,157 @@ pub(in crate::api) async fn auth_guard_middleware(
     }
 
     err_resp(StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::api::auth::cookies::{auth_credentials_fingerprint, AuthSession};
+    use crate::api::build_router;
+    use crate::api::test_support::build_test_api_state;
+    use crate::models::AppConfig;
+    use chrono::Utc;
+    use tower::ServiceExt;
+
+    #[test]
+    fn domain_restriction_exempt_paths_are_exact() {
+        assert!(is_domain_restriction_exempt_path("/healthz"));
+        assert!(is_domain_restriction_exempt_path("/readyz"));
+        assert!(is_domain_restriction_exempt_path("/metrics"));
+        assert!(!is_domain_restriction_exempt_path("/healthz/extra"));
+        assert!(!is_domain_restriction_exempt_path("/api/pools"));
+    }
+
+    #[tokio::test]
+    async fn domain_restriction_rejects_missing_host_and_allows_forwarded_host() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.server.restrict_to_domain = true;
+        cfg.server.public_url = "https://panel.example.com".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state.clone());
+
+        // Missing Host and X-Forwarded-Host must fail closed with 403.
+        let no_host = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_host.status(), StatusCode::FORBIDDEN);
+
+        // Matching X-Forwarded-Host overrides mismatched internal Host.
+        let forwarded_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header("x-forwarded-host", "panel.example.com, internal-proxy")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded_ok.status(), StatusCode::OK);
+
+        // Empty/invalid public_url with restrict_to_domain enabled must fail closed.
+        state
+            .coord
+            .db
+            .update_config(|live| {
+                live.server.public_url = String::new();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let invalid_public = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::HOST, "panel.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid_public.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn auth_guard_fails_closed_on_empty_token_and_enforces_patch_csrf() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".into();
+        cfg.auth.api_token = String::new();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state.clone());
+
+        // Auth enabled with empty api_token fails closed even with Authorization header.
+        let empty_token_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/pools")
+                    .header(header::AUTHORIZATION, "Bearer ")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_token_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Configure valid token and session, then verify PATCH requires CSRF for cookie auth.
+        state
+            .coord
+            .db
+            .update_config(|live| {
+                live.auth.api_token = "guard-token".into();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let live_cfg = state.coord.db.load_config().unwrap();
+        let now = Utc::now();
+        state.auth_sessions.lock().insert(
+            "guard-sess".into(),
+            AuthSession {
+                auth_fingerprint: auth_credentials_fingerprint(&live_cfg.auth),
+                created_at: now,
+                expires_at: now + chrono::Duration::seconds(300),
+            },
+        );
+
+        let patch_no_csrf = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/pools")
+                    .header(header::COOKIE, "strmflow_session=guard-sess")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_no_csrf.status(), StatusCode::FORBIDDEN);
+
+        // Non-Bearer scheme is rejected with 401.
+        let basic_auth = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/pools")
+                    .header(header::AUTHORIZATION, "Basic dXNlcjpwYXNz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(basic_auth.status(), StatusCode::UNAUTHORIZED);
+    }
 }

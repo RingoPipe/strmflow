@@ -73,3 +73,57 @@ pub(in super::super) async fn exchange_oauth_code_manual(
         .map_err(OAuthExchangeError::into_api_error)?;
     Ok(Json(redact_account(acc)))
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::api::oauth::state::PendingOAuthState;
+    use crate::api::test_support::build_test_api_state;
+    use crate::models::AppConfig;
+
+    #[tokio::test]
+    async fn manual_exchange_rejects_empty_input_and_missing_credentials_and_consumes_state() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+
+        // Blank code_or_url returns 400 immediately.
+        let err = exchange_oauth_code_manual(
+            State(state.clone()),
+            Json(ManualCodeExchangeReq {
+                code_or_url: "   ".into(),
+                draft: None,
+                state: None,
+            }),
+        )
+        .await
+        .expect_err("blank code_or_url must fail with 400");
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+        // Pending state with blank client credentials is consumed and returns 400.
+        state.oauth_states.lock().insert(
+            "pending-blank-creds".into(),
+            PendingOAuthState {
+                draft: OAuthAppDraft::default(),
+                created_at: Utc::now(),
+            },
+        );
+        let err = exchange_oauth_code_manual(
+            State(state.clone()),
+            Json(ManualCodeExchangeReq {
+                code_or_url: "raw-code-123".into(),
+                draft: Some(OAuthAppDraft {
+                    account_remark: "Override Remark".into(),
+                    ..Default::default()
+                }),
+                state: Some("  pending-blank-creds  ".into()),
+            }),
+        )
+        .await
+        .expect_err("missing credentials must fail with 400");
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert!(!state
+            .oauth_states
+            .lock()
+            .contains_key("pending-blank-creds"));
+    }
+}

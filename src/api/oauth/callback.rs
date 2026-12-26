@@ -220,3 +220,104 @@ pub(super) async fn handle_oauth_callback(
         ),
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::api::oauth::state::{PendingOAuthState, OAUTH_STATE_TTL_SECS};
+    use crate::api::test_support::build_test_api_state;
+    use crate::models::{AppConfig, OAuthAppDraft};
+    use axum::http::{Method, Uri};
+
+    #[test]
+    fn normalized_oauth_callback_path_filters_invalid_and_root_uris() {
+        assert_eq!(normalized_oauth_callback_path(""), None);
+        assert_eq!(normalized_oauth_callback_path("   "), None);
+        assert_eq!(normalized_oauth_callback_path("not-a-url"), None);
+        assert_eq!(
+            normalized_oauth_callback_path("ftp://example.com/callback"),
+            None
+        );
+        assert_eq!(normalized_oauth_callback_path("https://example.com"), None);
+        assert_eq!(normalized_oauth_callback_path("https://example.com/"), None);
+        assert_eq!(
+            normalized_oauth_callback_path("  https://example.com/api/auth/callback/// "),
+            Some("/api/auth/callback".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_oauth_callback_query_decodes_known_fields_and_ignores_others() {
+        let empty = parse_oauth_callback_query(None);
+        assert!(empty.code.is_empty());
+        assert!(empty.state.is_empty());
+        assert!(empty.error.is_empty());
+
+        let parsed = parse_oauth_callback_query(Some(
+            "foo=1&code=4%2Fabc+def&state=st-9&error=access_denied",
+        ));
+        assert_eq!(parsed.code, "4/abc def");
+        assert_eq!(parsed.state, "st-9");
+        assert_eq!(parsed.error, "access_denied");
+    }
+
+    #[tokio::test]
+    async fn dynamic_oauth_callback_ignores_non_get_default_path_empty_query_and_expired_state() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.server.oauth_redirect_uri = "https://panel.example.com/api/auth/callback".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Non-GET requests must never be intercepted.
+        let post_uri: Uri = "/api/auth/callback?error=denied".parse().unwrap();
+        assert!(
+            maybe_handle_dynamic_oauth_callback(&state, &Method::POST, &post_uri)
+                .await
+                .is_none()
+        );
+
+        // Default callback path is handled by static routes, not dynamic fallback.
+        let default_uri: Uri = "/api/oauth/callback/?error=denied".parse().unwrap();
+        assert!(
+            maybe_handle_dynamic_oauth_callback(&state, &Method::GET, &default_uri)
+                .await
+                .is_none()
+        );
+
+        // Matching path with no OAuth query parameters must not be intercepted.
+        let no_params_uri: Uri = "/api/auth/callback?foo=bar".parse().unwrap();
+        assert!(
+            maybe_handle_dynamic_oauth_callback(&state, &Method::GET, &no_params_uri)
+                .await
+                .is_none()
+        );
+
+        // Expired pending state for a custom unconfigured path must not match.
+        let expired_draft = OAuthAppDraft {
+            redirect_uri: "https://panel.example.com/custom/expired-cb".into(),
+            ..Default::default()
+        };
+        state.oauth_states.lock().insert(
+            "expired-dyn".into(),
+            PendingOAuthState {
+                draft: expired_draft,
+                created_at: Utc::now() - chrono::Duration::seconds(OAUTH_STATE_TTL_SECS + 5),
+            },
+        );
+        let expired_uri: Uri = "/custom/expired-cb?code=c1&state=expired-dyn"
+            .parse()
+            .unwrap();
+        assert!(
+            maybe_handle_dynamic_oauth_callback(&state, &Method::GET, &expired_uri)
+                .await
+                .is_none()
+        );
+
+        // Trailing slash on configured custom callback path still routes to the callback handler.
+        let trailing_uri: Uri = "/api/auth/callback/?error=access_denied".parse().unwrap();
+        let resp = maybe_handle_dynamic_oauth_callback(&state, &Method::GET, &trailing_uri)
+            .await
+            .expect("trailing slash dynamic callback should match");
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+}

@@ -24,6 +24,7 @@ pub struct LoginRateLimiter {
 }
 
 impl LoginRateLimiter {
+    #[must_use]
     pub fn new() -> Self {
         Self::with_limits(LoginRateLimits::default())
     }
@@ -176,5 +177,82 @@ impl LoginRateLimiter {
 impl Default for LoginRateLimiter {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn evict_to_capacity_preserves_locked_ips_over_unlocked_noise() {
+        let t0 = Instant::now();
+        let limits = LoginRateLimits {
+            per_ip_window: Duration::from_secs(300),
+            per_ip_max_failures: 2,
+            base_lockout_secs: 60,
+            max_lockout_secs: 300,
+            global_window: Duration::from_secs(60),
+            global_max_failures: 100,
+            global_lockout_secs: 30,
+            max_entries: 2,
+            prune_interval: Duration::from_secs(600),
+        };
+        let mut limiter = LoginRateLimiter::with_limits(limits);
+
+        let locked_ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let unlocked_ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+        let newcomer_ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+        limiter.record_failure(locked_ip, t0);
+        limiter.record_failure(locked_ip, t0 + Duration::from_secs(1));
+        assert!(limiter
+            .check_throttled(locked_ip, t0 + Duration::from_secs(2))
+            .is_some());
+
+        // Unlocked IP arrives later, then a third IP triggers eviction.
+        limiter.record_failure(unlocked_ip, t0 + Duration::from_secs(3));
+        limiter.record_failure(newcomer_ip, t0 + Duration::from_secs(4));
+
+        assert!(limiter.per_ip.contains_key(&locked_ip));
+        assert!(!limiter.per_ip.contains_key(&unlocked_ip));
+        assert!(limiter.per_ip.contains_key(&newcomer_ip));
+    }
+
+    #[test]
+    fn check_throttled_returns_max_of_global_and_per_ip_lockout() {
+        let t0 = Instant::now();
+        let limits = LoginRateLimits {
+            per_ip_window: Duration::from_secs(300),
+            per_ip_max_failures: 2,
+            base_lockout_secs: 45,
+            max_lockout_secs: 300,
+            global_window: Duration::from_secs(60),
+            global_max_failures: 2,
+            global_lockout_secs: 20,
+            max_entries: 16,
+            prune_interval: Duration::from_secs(600),
+        };
+        let mut limiter = LoginRateLimiter::with_limits(limits);
+        let ip_a = IpAddr::V4(Ipv4Addr::new(10, 1, 0, 1));
+        let ip_b = IpAddr::V4(Ipv4Addr::new(10, 1, 0, 2));
+
+        limiter.record_failure(ip_a, t0);
+        limiter.record_failure(ip_a, t0);
+
+        // Both per-IP (45s) and global (20s) locks are active; ip_a sees max(45, 20) = 45.
+        assert_eq!(limiter.check_throttled(ip_a, t0), Some(45));
+        // Unrelated ip_b sees global lockout (20s), then clears once global expires.
+        assert_eq!(limiter.check_throttled(ip_b, t0), Some(20));
+        assert_eq!(
+            limiter.check_throttled(ip_b, t0 + Duration::from_secs(20)),
+            None
+        );
+        // ip_a remains locked for the remaining 25s.
+        assert_eq!(
+            limiter.check_throttled(ip_a, t0 + Duration::from_secs(20)),
+            Some(25)
+        );
     }
 }

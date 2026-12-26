@@ -56,3 +56,52 @@ pub(super) fn insert_oauth_state(
         },
     );
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn insert_existing_key_at_capacity_does_not_evict_other_entries() {
+        let mut states = HashMap::new();
+        let base = Utc::now();
+        let draft = OAuthAppDraft::default();
+
+        for i in 0..MAX_OAUTH_STATES {
+            let ts = base + chrono::Duration::seconds(i as i64);
+            insert_oauth_state(&mut states, format!("k-{i:03}"), draft.clone(), ts);
+        }
+        assert_eq!(states.len(), MAX_OAUTH_STATES);
+
+        // Updating an existing key at full capacity preserves all peers.
+        let refresh_ts = base + chrono::Duration::seconds(MAX_OAUTH_STATES as i64);
+        insert_oauth_state(&mut states, "k-000".to_string(), draft, refresh_ts);
+        assert_eq!(states.len(), MAX_OAUTH_STATES);
+        assert!(states.contains_key("k-000"));
+        assert!(states.contains_key("k-001"));
+    }
+
+    #[test]
+    fn prune_oauth_states_tie_breaks_lexicographically_and_handles_zero_cap() {
+        let mut states = HashMap::new();
+        let ts = Utc::now();
+        for key in ["state-c", "state-a", "state-b"] {
+            states.insert(
+                key.to_string(),
+                PendingOAuthState {
+                    draft: OAuthAppDraft::default(),
+                    created_at: ts,
+                },
+            );
+        }
+
+        prune_oauth_states(&mut states, ts, 2);
+        assert_eq!(states.len(), 2);
+        assert!(!states.contains_key("state-a"));
+        assert!(states.contains_key("state-b"));
+        assert!(states.contains_key("state-c"));
+
+        prune_oauth_states(&mut states, ts, 0);
+        assert!(states.is_empty());
+    }
+}
