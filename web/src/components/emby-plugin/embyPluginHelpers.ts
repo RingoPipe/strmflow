@@ -13,6 +13,7 @@ export const JELLYFIN_WEBHOOK_TEMPLATE = `{
   "ServerId": "{{ServerId}}",
   "ServerName": "{{ServerName}}",
   "SeriesName": "{{SeriesName}}",
+  "SeriesId": "{{SeriesId}}",
   "SeasonNumber": "{{SeasonNumber}}",
   "EpisodeNumber": "{{EpisodeNumber}}",
   "Year": "{{Year}}"

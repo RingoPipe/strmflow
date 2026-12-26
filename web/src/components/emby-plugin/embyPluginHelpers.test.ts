@@ -3,6 +3,7 @@ import type { EmbyServerConfig } from '../../types/config';
 import { makeTask } from '../../test/fixtures';
 import {
   HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER,
+  JELLYFIN_WEBHOOK_TEMPLATE,
   buildEmbyServerWebhookUrls,
   buildEmbyWebhookUrl,
   buildTaskPathMapping,
@@ -222,5 +223,14 @@ describe('embyPluginHelpers', () => {
     expect(validateForceRefreshPath('')).toBe('请填写刷新路径');
     expect(validateForceRefreshPath('   ')).toBe('请填写刷新路径');
     expect(validateForceRefreshPath('/mnt/strm/Anime')).toBeNull();
+  });
+
+  it('provides a valid Jellyfin webhook JSON template including SeriesId and episode fields', () => {
+    const parsed = JSON.parse(JELLYFIN_WEBHOOK_TEMPLATE) as Record<string, string>;
+    expect(parsed.NotificationType).toBe('{{NotificationType}}');
+    expect(parsed.SeriesId).toBe('{{SeriesId}}');
+    expect(parsed.SeasonNumber).toBe('{{SeasonNumber}}');
+    expect(parsed.EpisodeNumber).toBe('{{EpisodeNumber}}');
+    expect(parsed.Year).toBe('{{Year}}');
   });
 });
