@@ -38,7 +38,7 @@ pub(super) fn scan_parent_dir_for_single_gc(
             if let Some(st) = p.file_stem().and_then(|s| s.to_str()) {
                 surviving_strms_in_dir.push(st.to_string());
             }
-        } else if is_dir && !is_ignored_aux_dirname(&fname.to_lowercase()) {
+        } else if is_dir && !is_ignored_aux_dirname(&fname) {
             non_ignored_subdirs.push(p.clone());
         }
         entries.push((p, fname, is_dir));
@@ -73,7 +73,7 @@ pub(super) fn scan_parent_dir_for_batch_gc(
             if let Some(st) = p.file_stem().and_then(|s| s.to_str()) {
                 surviving_strms_in_dir.insert(st.to_string());
             }
-        } else if is_dir && !is_ignored_aux_dirname(&fname.to_lowercase()) {
+        } else if is_dir && !is_ignored_aux_dirname(&fname) {
             non_ignored_subdirs.push(p.clone());
         }
         entries.push((p, fname, is_dir));

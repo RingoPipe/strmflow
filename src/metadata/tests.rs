@@ -1062,3 +1062,683 @@ async fn test_gc_batch_empty_missing_and_multi_season_dry_run_with_subtitles() {
     assert!(!show.join("tvshow.nfo").exists());
     assert!(s1_shared_sub.exists());
 }
+
+#[test]
+fn test_parse_nfo_str_tmdb_priority_and_boundaries() {
+    assert_eq!(parse_nfo_str(""), ParsedNfoMetadata::default());
+    assert_eq!(
+        parse_nfo_str("not valid xml at all <title>unclosed"),
+        ParsedNfoMetadata::default()
+    );
+
+    // uniqueid with type="tmdb" takes precedence over <tmdbid>.
+    let both = r#"
+        <movie>
+            <uniqueid type="imdb">tt0133093</uniqueid>
+            <uniqueid default="true" type='TMDB'>  603  </uniqueid>
+            <tmdbid>999</tmdbid>
+        </movie>
+    "#;
+    assert_eq!(parse_nfo_str(both).tmdb_id, Some(603));
+
+    // Falls back to <tmdbid> when only non-TMDB uniqueid tags exist.
+    let fallback = r#"
+        <tvshow>
+            <uniqueid type="tvdb">121361</uniqueid>
+            <tmdbid> 1399 </tmdbid>
+        </tvshow>
+    "#;
+    assert_eq!(parse_nfo_str(fallback).tmdb_id, Some(1399));
+
+    // Zero or overflowing numeric IDs are rejected.
+    assert_eq!(
+        parse_nfo_str(r#"<movie><uniqueid type="tmdb">0</uniqueid></movie>"#).tmdb_id,
+        None
+    );
+    assert_eq!(
+        parse_nfo_str(r#"<movie><tmdbid>0</tmdbid></movie>"#).tmdb_id,
+        None
+    );
+    assert_eq!(
+        parse_nfo_str(r#"<movie><tmdbid>999999999999999999999999</tmdbid></movie>"#).tmdb_id,
+        None
+    );
+    assert_eq!(
+        parse_nfo_str(r#"<movie><uniqueid type="tmdb">abc</uniqueid></movie>"#).tmdb_id,
+        None
+    );
+}
+
+#[test]
+fn test_parse_nfo_str_tags_entities_cdata_year_and_season() {
+    let xml = r#"
+        <tvshow>
+            <TITLE><![CDATA[  Tom &amp; Jerry &lt;Classic&gt;  ]]></TITLE>
+            <originaltitle>Tom &quot;Cat&quot; &apos;s &#39;Show&#39;</originaltitle>
+            <year>2024-01-15</year>
+            <status>Continuing</status>
+            <plot>Line 1 &amp; more
+Line 2 &gt; end</plot>
+            <seasonnumber>0</seasonnumber>
+        </tvshow>
+    "#;
+    let parsed = parse_nfo_str(xml);
+    assert_eq!(parsed.title, "Tom & Jerry <Classic>");
+    assert_eq!(parsed.original_title, "Tom \"Cat\" 's 'Show'");
+    assert_eq!(parsed.year, Some(2024));
+    assert_eq!(parsed.status, "Continuing");
+    assert_eq!(parsed.plot, "Line 1 & more\nLine 2 > end");
+    assert_eq!(parsed.season_number, Some(0));
+
+    // Year boundaries (1900..=2100) and <premiered> fallback.
+    assert_eq!(parse_nfo_str("<m><year>1900</year></m>").year, Some(1900));
+    assert_eq!(parse_nfo_str("<m><year>2100</year></m>").year, Some(2100));
+    assert_eq!(parse_nfo_str("<m><year>1899</year></m>").year, None);
+    assert_eq!(parse_nfo_str("<m><year>2101</year></m>").year, None);
+    assert_eq!(
+        parse_nfo_str("<m><year>1899</year><premiered>2023-11-20</premiered></m>").year,
+        Some(2023)
+    );
+    assert_eq!(
+        parse_nfo_str("<m><premiered>1850-01-01</premiered></m>").year,
+        None
+    );
+
+    // Invalid seasonnumber values yield None.
+    assert_eq!(
+        parse_nfo_str("<s1><seasonnumber>12</seasonnumber></s1>").season_number,
+        Some(12)
+    );
+    assert_eq!(
+        parse_nfo_str("<s1><seasonnumber>-1</seasonnumber></s1>").season_number,
+        None
+    );
+    assert_eq!(
+        parse_nfo_str("<s1><seasonnumber>special</seasonnumber></s1>").season_number,
+        None
+    );
+}
+
+#[test]
+fn test_parse_nfo_file_missing_directory_lossy_utf8_and_size_cap() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+
+    assert!(parse_nfo_file(&root.join("missing.nfo")).is_none());
+    assert!(parse_nfo_file(root).is_none());
+
+    // Valid UTF-8 file.
+    let valid = root.join("movie.nfo");
+    std::fs::write(
+        &valid,
+        "<movie><title>Spirited Away</title><tmdbid>129</tmdbid></movie>",
+    )
+    .unwrap();
+    let parsed = parse_nfo_file(&valid).unwrap();
+    assert_eq!(parsed.title, "Spirited Away");
+    assert_eq!(parsed.tmdb_id, Some(129));
+
+    // Invalid UTF-8 bytes are decoded lossily without failing.
+    let lossy = root.join("lossy.nfo");
+    let mut raw = b"<movie><title>Bad".to_vec();
+    raw.extend_from_slice(&[0xff, 0xfe]);
+    raw.extend_from_slice(b"Title</title><year>2020</year></movie>");
+    std::fs::write(&lossy, &raw).unwrap();
+    let lossy_parsed = parse_nfo_file(&lossy).unwrap();
+    assert!(lossy_parsed.title.starts_with("Bad"));
+    assert!(lossy_parsed.title.ends_with("Title"));
+    assert_eq!(lossy_parsed.year, Some(2020));
+
+    // Files larger than the 256 KiB read cap are truncated cleanly.
+    let huge = root.join("huge.nfo");
+    let mut huge_bytes = b"<movie><title>BeforeCap</title>".to_vec();
+    huge_bytes.resize(260 * 1024, b' ');
+    huge_bytes.extend_from_slice(b"<tmdbid>777</tmdbid></movie>");
+    std::fs::write(&huge, &huge_bytes).unwrap();
+    let huge_parsed = parse_nfo_file(&huge).unwrap();
+    assert_eq!(huge_parsed.title, "BeforeCap");
+    assert_eq!(huge_parsed.tmdb_id, None);
+}
+
+#[test]
+fn test_smart_delete_confinement_missing_and_root_guard() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("strm_root");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let exts: HashSet<String> = [".nfo", ".jpg"].into_iter().map(String::from).collect();
+
+    // Missing target folder returns default zeros.
+    let missing_res =
+        smart_delete_local_folder_subtree(&root, &root.join("Missing"), &exts, false, true, false)
+            .unwrap();
+    assert!(!missing_res.used_direct_fastpath);
+    assert_eq!(missing_res.deleted_strm_count, 0);
+    assert_eq!(missing_res.deleted_meta_count, 0);
+    assert_eq!(missing_res.spared_unmanaged_count, 0);
+
+    // Target outside strm_root is refused without touching disk.
+    let outside_file = outside.join("keep.strm");
+    std::fs::write(&outside_file, b"u").unwrap();
+    let out_res =
+        smart_delete_local_folder_subtree(&root, &outside, &exts, false, true, false).unwrap();
+    assert!(!out_res.used_direct_fastpath);
+    assert_eq!(out_res.deleted_strm_count, 0);
+    assert!(outside_file.exists());
+
+    // Targeting strm_root itself must never use direct fastpath or delete strm_root.
+    let nested = root.join("Show/Season 1");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("E01.strm"), b"u").unwrap();
+    std::fs::write(nested.join("E01.nfo"), b"n").unwrap();
+    let root_res =
+        smart_delete_local_folder_subtree(&root, &root, &exts, false, true, false).unwrap();
+    assert!(!root_res.used_direct_fastpath);
+    assert_eq!(root_res.deleted_strm_count, 1);
+    assert_eq!(root_res.deleted_meta_count, 1);
+    assert!(root.exists());
+    assert!(!root.join("Show").exists());
+}
+
+#[test]
+fn test_smart_delete_dry_run_fastpath_and_selective_fallback() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let exts: HashSet<String> = [".nfo"].into_iter().map(String::from).collect();
+
+    // Dry-run on fastpath candidate reports counts and leaves all files intact.
+    let dry_fast = root.join("DryFast");
+    std::fs::create_dir_all(&dry_fast).unwrap();
+    std::fs::write(dry_fast.join("E01.strm"), b"u").unwrap();
+    std::fs::write(dry_fast.join("E01.nfo"), b"n").unwrap();
+    let r_dry_fast =
+        smart_delete_local_folder_subtree(root, &dry_fast, &exts, false, true, true).unwrap();
+    assert!(r_dry_fast.used_direct_fastpath);
+    assert_eq!(r_dry_fast.deleted_strm_count, 1);
+    assert_eq!(r_dry_fast.deleted_meta_count, 1);
+    assert!(dry_fast.join("E01.strm").exists());
+    assert!(dry_fast.join("E01.nfo").exists());
+
+    // allow_fastpath = false uses selective sweep and prunes empty directories bottom-up.
+    let no_fast = root.join("NoFast");
+    let no_fast_s1 = no_fast.join("Season 1");
+    std::fs::create_dir_all(&no_fast_s1).unwrap();
+    std::fs::write(no_fast_s1.join("E01.strm"), b"u").unwrap();
+    std::fs::write(no_fast_s1.join("E01.nfo"), b"n").unwrap();
+    let r_no_fast =
+        smart_delete_local_folder_subtree(root, &no_fast, &exts, false, false, false).unwrap();
+    assert!(!r_no_fast.used_direct_fastpath);
+    assert_eq!(r_no_fast.deleted_strm_count, 1);
+    assert_eq!(r_no_fast.deleted_meta_count, 1);
+    assert!(!no_fast.exists());
+
+    // Unmanaged local video file is spared while sibling empty directories are pruned.
+    let mixed = root.join("Mixed");
+    let keep_dir = mixed.join("Keep");
+    let empty_dir = mixed.join("EmptyAfterSweep");
+    std::fs::create_dir_all(&keep_dir).unwrap();
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    std::fs::write(keep_dir.join("local.mkv"), b"video").unwrap();
+    std::fs::write(empty_dir.join("E01.strm"), b"u").unwrap();
+    std::fs::write(empty_dir.join("E01.nfo"), b"n").unwrap();
+
+    // Dry-run selective sweep counts unmanaged file without deleting anything.
+    let r_dry_mixed =
+        smart_delete_local_folder_subtree(root, &mixed, &exts, false, true, true).unwrap();
+    assert!(!r_dry_mixed.used_direct_fastpath);
+    assert_eq!(r_dry_mixed.spared_unmanaged_count, 1);
+    assert!(empty_dir.join("E01.strm").exists());
+
+    // Live selective sweep removes managed files and empty sibling dir, preserving local.mkv.
+    let r_mixed =
+        smart_delete_local_folder_subtree(root, &mixed, &exts, false, true, false).unwrap();
+    assert!(!r_mixed.used_direct_fastpath);
+    assert_eq!(r_mixed.deleted_strm_count, 1);
+    assert_eq!(r_mixed.deleted_meta_count, 1);
+    assert_eq!(r_mixed.spared_unmanaged_count, 1);
+    assert!(keep_dir.join("local.mkv").exists());
+    assert!(!empty_dir.exists());
+}
+
+#[test]
+fn test_smart_delete_fastpath_tier5_show_root_cascade_and_asset_classification() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let empty_exts: HashSet<String> = HashSet::new();
+
+    // Deleting Season 1 when Season 2 survives keeps show-root public assets.
+    let show = root.join("TwoSeasonShow");
+    let s1 = show.join("Season 1");
+    let s2 = show.join("Season 2");
+    let extrafanart = s1.join("EXTRAFANART");
+    std::fs::create_dir_all(&extrafanart).unwrap();
+    std::fs::create_dir_all(&s2).unwrap();
+    std::fs::write(show.join("tvshow.nfo"), b"<tvshow/>").unwrap();
+    std::fs::write(show.join("poster.jpg"), b"p").unwrap();
+    // Stream tech cache, public file, and public subdir file are classified as managed even with empty exts.
+    std::fs::write(s1.join("E01.strm"), b"u1").unwrap();
+    std::fs::write(s1.join("E01-mediainfo.json"), b"{}").unwrap();
+    std::fs::write(s1.join("theme.mp3"), b"audio").unwrap();
+    std::fs::write(extrafanart.join("art.custom"), b"art").unwrap();
+    std::fs::write(s2.join("E01.strm"), b"u2").unwrap();
+
+    let r1 = smart_delete_local_folder_subtree(root, &s1, &empty_exts, true, true, false).unwrap();
+    assert!(r1.used_direct_fastpath);
+    assert_eq!(r1.deleted_strm_count, 1);
+    assert_eq!(r1.deleted_meta_count, 3);
+    assert!(!s1.exists());
+    assert!(show.join("tvshow.nfo").exists());
+    assert!(show.join("poster.jpg").exists());
+
+    // Deleting the last surviving season cascades Tier 5 cleanup to show_root.
+    let r2 = smart_delete_local_folder_subtree(root, &s2, &empty_exts, true, true, false).unwrap();
+    assert!(r2.used_direct_fastpath);
+    assert_eq!(r2.deleted_strm_count, 1);
+    // tvshow.nfo, poster.jpg, and the emptied show directory are accounted for in extra cleanup.
+    assert!(r2.deleted_meta_count >= 2);
+    assert!(!s2.exists());
+    assert!(!show.exists());
+}
+
+#[test]
+fn test_matcher_patterns_stream_cache_subtitles_and_shared_prefix() {
+    // Stream tech cache detection.
+    for cache_name in [
+        "Movie-mediainfo.json",
+        "Movie.MEDIAINFO.JSON",
+        "Movie-320-10.bif",
+        "Movie.BIF",
+        "Movie.trickplay",
+        "Movie.TrickPlay",
+    ] {
+        assert!(
+            is_stream_tech_cache(cache_name),
+            "expected stream cache match for {cache_name}"
+        );
+    }
+    for non_cache in [
+        "mediainfo.json",
+        "Movie.json",
+        "Movie.nfo",
+        "Movie.bif.bak",
+        "",
+    ] {
+        assert!(
+            !is_stream_tech_cache(non_cache),
+            "unexpected stream cache match for {non_cache}"
+        );
+    }
+
+    // Subtitle detection across all supported extensions and casings.
+    for sub in [
+        "a.ass",
+        "a.SRT",
+        "a.ssa",
+        "a.SuP",
+        "a.sub",
+        "a.IDX",
+        "a.zh-CN.vtt",
+    ] {
+        assert!(is_subtitle_file(sub), "expected subtitle match for {sub}");
+    }
+    for non_sub in ["a.nfo", "a.strm", "a.txt", "ass", ""] {
+        assert!(
+            !is_subtitle_file(non_sub),
+            "unexpected subtitle match for {non_sub}"
+        );
+    }
+
+    // Shared episode and movie multi-version prefix extraction.
+    assert_eq!(
+        extract_shared_episode_or_base_prefix("凡人修仙传 - S01E01 - 2160p.WEB-DL").as_deref(),
+        Some("凡人修仙传 - S01E01")
+    );
+    assert_eq!(
+        extract_shared_episode_or_base_prefix("Show.s1e1000.1080p").as_deref(),
+        Some("Show.s1e1000")
+    );
+    assert_eq!(
+        extract_shared_episode_or_base_prefix("Movie Name (2024) - 2160p Bluray").as_deref(),
+        Some("Movie Name (2024)")
+    );
+    // Exact episode stem with no variant suffix falls through to movie " - " split when present.
+    assert_eq!(
+        extract_shared_episode_or_base_prefix("Show - S01E01").as_deref(),
+        Some("Show")
+    );
+    assert_eq!(extract_shared_episode_or_base_prefix("S01E01"), None);
+    assert_eq!(extract_shared_episode_or_base_prefix(" - 1080p"), None);
+    assert_eq!(extract_shared_episode_or_base_prefix("SingleMovie"), None);
+    assert_eq!(extract_shared_episode_or_base_prefix(""), None);
+
+    // Stem pairing edge cases: empty stem, exact match, uppercase .STRM, all dash suffixes, Unicode.
+    assert!(!is_paired_to_stem("Movie.nfo", ""));
+    assert!(!is_paired_to_stem("Movie", "Movie"));
+    assert!(!is_paired_to_stem("Movie.STRM", "Movie"));
+    assert!(is_paired_to_stem("Café.nfo", "Café"));
+    assert!(!is_paired_to_stem("Café2.nfo", "Café"));
+    assert!(is_paired_to_stem("Movie-320-10.BIF", "Movie"));
+    assert!(!is_paired_to_stem("Movie-320-10.jpg", "Movie"));
+    for suffix in [
+        "-thumb.jpg",
+        "-POSTER.PNG",
+        "-fanart.jpg",
+        "-banner.jpg",
+        "-landscape.jpg",
+        "-clearlogo.png",
+        "-clearart.png",
+        "-logo.png",
+        "-disc.png",
+        "-backdrop.jpg",
+        "-mediainfo.json",
+    ] {
+        let candidate = format!("Film{suffix}");
+        assert!(
+            is_paired_to_stem(&candidate, "Film"),
+            "expected paired match for {candidate}"
+        );
+    }
+}
+
+#[test]
+fn test_surviving_strm_ignores_directory_named_dot_strm() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("fake.strm")).unwrap();
+    assert!(!has_surviving_main_strm(root));
+    assert_eq!(count_surviving_main_strms(root), 0);
+}
+
+#[test]
+fn test_gc_single_edge_cases_identical_stem_subdir_guard_and_show_root_boundary() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+
+    // Path without parent or without file_stem returns empty without error.
+    assert!(
+        gc_after_strm_deleted(root, Path::new("/"), false, true, false)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        gc_after_strm_deleted(root, Path::new(""), false, true, false)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Identical-stem surviving .STRM (different casing) short-circuits GC immediately.
+    let dup_dir = root.join("DupStem");
+    std::fs::create_dir_all(&dup_dir).unwrap();
+    let lower_strm = dup_dir.join("Ep01.strm");
+    let upper_strm = dup_dir.join("Ep01.STRM");
+    let ep_nfo = dup_dir.join("Ep01.nfo");
+    std::fs::write(&upper_strm, b"alive").unwrap();
+    std::fs::write(&ep_nfo, b"nfo").unwrap();
+    let removed_dup = gc_after_strm_deleted(root, &lower_strm, false, true, false).unwrap();
+    assert!(removed_dup.is_empty());
+    assert!(ep_nfo.exists());
+
+    // Surviving .strm in a non-ignored child directory blocks Tier 4 cleanup of parent_dir.
+    let show_nested = root.join("NestedGuard");
+    let child = show_nested.join("BonusDisc");
+    std::fs::create_dir_all(&child).unwrap();
+    let top_ep = show_nested.join("Main.strm");
+    let top_nfo = show_nested.join("Main.nfo");
+    let top_poster = show_nested.join("poster.jpg");
+    std::fs::write(&top_nfo, b"nfo").unwrap();
+    std::fs::write(&top_poster, b"poster").unwrap();
+    std::fs::write(child.join("Extra.strm"), b"alive").unwrap();
+    let removed_nested = gc_after_strm_deleted(root, &top_ep, false, true, false).unwrap();
+    assert!(removed_nested.contains(&top_nfo));
+    assert!(!top_nfo.exists());
+    assert!(top_poster.exists());
+
+    // Movie folder directly under strm_root cleans MovieDir (Tier 4) without touching strm_root (Tier 5 guard).
+    let root_poster = root.join("poster.jpg");
+    std::fs::write(&root_poster, b"root-poster").unwrap();
+    let movie_dir = root.join("SoloMovie");
+    std::fs::create_dir_all(&movie_dir).unwrap();
+    let movie_ep = movie_dir.join("SoloMovie.strm");
+    let movie_nfo = movie_dir.join("movie.nfo");
+    let movie_unmanaged = movie_dir.join("notes.txt");
+    std::fs::write(&movie_nfo, b"<movie/>").unwrap();
+    std::fs::write(&movie_unmanaged, b"keep-me").unwrap();
+    gc_after_strm_deleted(root, &movie_ep, false, true, false).unwrap();
+    assert!(!movie_nfo.exists());
+    assert!(movie_unmanaged.exists());
+    assert!(movie_dir.exists());
+    assert!(root_poster.exists());
+
+    // Season 0 (S00) cleans both season00-* and season0-* artwork in show_root.
+    let specials_show = root.join("SpecialsShow");
+    let s0 = specials_show.join("S00");
+    std::fs::create_dir_all(&s0).unwrap();
+    let s0_ep = s0.join("SpecialsShow - S00E01.strm");
+    std::fs::write(specials_show.join("season00-poster.jpg"), b"p00").unwrap();
+    std::fs::write(specials_show.join("season0-banner.jpg"), b"p0").unwrap();
+    std::fs::write(specials_show.join("tvshow.nfo"), b"<tvshow/>").unwrap();
+    gc_after_strm_deleted(root, &s0_ep, false, true, false).unwrap();
+    assert!(!specials_show.exists());
+}
+
+#[test]
+fn test_gc_batch_edge_cases_duplicates_nested_dirs_and_flags() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("strm_root");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // Duplicate deleted paths and nested directories (Season 1 + parent Show) are deduplicated and ordered deepest-first.
+    let show = root.join("NestedBatch");
+    let s1 = show.join("Season 1");
+    std::fs::create_dir_all(&s1).unwrap();
+    let s1_ep = s1.join("NestedBatch - S01E01 - 1080p.strm");
+    let s1_nfo = s1.join("NestedBatch - S01E01 - 1080p.nfo");
+    let s1_sub = s1.join("NestedBatch - S01E01 - 1080p.srt");
+    let top_ep = show.join("NestedBatch - Special.strm");
+    let top_nfo = show.join("NestedBatch - Special.nfo");
+    std::fs::write(&s1_nfo, b"n1").unwrap();
+    std::fs::write(&s1_sub, b"sub").unwrap();
+    std::fs::write(&top_nfo, b"n2").unwrap();
+    std::fs::write(show.join("tvshow.nfo"), b"<tvshow/>").unwrap();
+
+    // Also include a path outside strm_root to verify Tier 4 does not touch outside folder assets.
+    let out_ep = outside.join("Out.strm");
+    let out_nfo = outside.join("Out.nfo");
+    let out_poster = outside.join("poster.jpg");
+    std::fs::write(&out_nfo, b"out").unwrap();
+    std::fs::write(&out_poster, b"poster").unwrap();
+
+    // Passing duplicate s1_ep with protect_subtitles = false and clean_empty_folders = false.
+    let removed = gc_after_strms_deleted_batch(
+        &root,
+        &[s1_ep.clone(), s1_ep, top_ep, out_ep],
+        false,
+        false,
+        false,
+    )
+    .unwrap();
+    let unique_count: HashSet<&PathBuf> = removed.iter().collect();
+    assert_eq!(unique_count.len(), removed.len());
+    assert!(!s1_nfo.exists());
+    assert!(!s1_sub.exists());
+    assert!(!top_nfo.exists());
+    assert!(!show.join("tvshow.nfo").exists());
+    // clean_empty_folders = false preserves empty directories.
+    assert!(s1.exists());
+    assert!(show.exists());
+    // Outside paired metadata removed, outside folder public asset preserved.
+    assert!(!out_nfo.exists());
+    assert!(out_poster.exists());
+
+    // Surviving identical-stem .STRM in batch skips that directory cleanly.
+    let alive_dir = root.join("AliveStem");
+    std::fs::create_dir_all(&alive_dir).unwrap();
+    let del_ep = alive_dir.join("Movie.strm");
+    std::fs::write(alive_dir.join("Movie.STRM"), b"alive").unwrap();
+    let alive_nfo = alive_dir.join("Movie.nfo");
+    std::fs::write(&alive_nfo, b"nfo").unwrap();
+    let res_alive = gc_after_strms_deleted_batch(&root, &[del_ep], false, true, false).unwrap();
+    assert!(res_alive.is_empty());
+    assert!(alive_nfo.exists());
+}
+
+#[test]
+fn test_evaluate_alive_metadata_state1_and_state5_local_only_exhaustive() {
+    use crate::models::{MetaConflictPolicy, MetaLocalOnlyPolicy};
+
+    let mut task = make_metadata_eval_task(MetaConflictPolicy::KeepLocal);
+
+    // State 1: neither cloud nor local exists -> always NoOp.
+    assert_eq!(
+        evaluate_alive_metadata(
+            &task,
+            AliveMetaInput {
+                cloud_exists: false,
+                local_exists: false,
+                same_content: false,
+                cloud_mtime: 0,
+                local_mtime: 0,
+                cloud_explicitly_deleted_event: true,
+                allowed_for_upload: true,
+            },
+        ),
+        AliveMetaDecision::NoOp
+    );
+
+    // State 5: cloud_exists = false, local_exists = true across all MetaLocalOnlyPolicy variants.
+    let cases = [
+        (
+            MetaLocalOnlyPolicy::DeleteLocal,
+            false,
+            false,
+            AliveMetaDecision::DeleteLocal,
+        ),
+        (
+            MetaLocalOnlyPolicy::DeleteLocal,
+            true,
+            true,
+            AliveMetaDecision::DeleteLocal,
+        ),
+        (
+            MetaLocalOnlyPolicy::KeepLocal,
+            false,
+            true,
+            AliveMetaDecision::NoOp,
+        ),
+        (
+            MetaLocalOnlyPolicy::KeepLocal,
+            true,
+            true,
+            AliveMetaDecision::NoOp,
+        ),
+        (
+            MetaLocalOnlyPolicy::KeepUnlessCloudDeleted,
+            false,
+            true,
+            AliveMetaDecision::NoOp,
+        ),
+        (
+            MetaLocalOnlyPolicy::KeepUnlessCloudDeleted,
+            true,
+            false,
+            AliveMetaDecision::DeleteLocal,
+        ),
+        (
+            MetaLocalOnlyPolicy::UploadToCloud,
+            false,
+            true,
+            AliveMetaDecision::UploadNewToCloud,
+        ),
+        (
+            MetaLocalOnlyPolicy::UploadToCloud,
+            false,
+            false,
+            AliveMetaDecision::NoOp,
+        ),
+        (
+            MetaLocalOnlyPolicy::UploadToCloud,
+            true,
+            true,
+            AliveMetaDecision::DeleteLocal,
+        ),
+        (
+            MetaLocalOnlyPolicy::UploadToCloud,
+            true,
+            false,
+            AliveMetaDecision::DeleteLocal,
+        ),
+    ];
+
+    for (policy, cloud_deleted, allowed_for_upload, expected) in cases {
+        task.local_only_policy = policy;
+        assert_eq!(
+            evaluate_alive_metadata(
+                &task,
+                AliveMetaInput {
+                    cloud_exists: false,
+                    local_exists: true,
+                    same_content: false,
+                    cloud_mtime: 0,
+                    local_mtime: 100,
+                    cloud_explicitly_deleted_event: cloud_deleted,
+                    allowed_for_upload,
+                },
+            ),
+            expected,
+            "mismatch for local_only_policy={policy:?}, cloud_deleted={cloud_deleted}, allowed={allowed_for_upload}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_sync_hash_and_reconcile_error_paths() {
+    use crate::models::MetaConflictPolicy;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let missing = root.join("does-not-exist.nfo");
+
+    // compute_file_md5 and compute_file_md5_async fail on missing files and directories.
+    assert!(compute_file_md5(&missing).is_err());
+    assert!(compute_file_md5(root).is_err());
+    assert!(compute_file_md5_async(missing).await.is_err());
+    assert!(compute_file_md5_async(root.to_path_buf()).await.is_err());
+
+    // Negative cloud_size with empty cloud_md5 treats content as different without hashing.
+    let local_file = root.join("item.nfo");
+    std::fs::write(&local_file, b"<movie/>").unwrap();
+    test_reset_md5_calls_for_path(&local_file);
+    let task_overwrite = make_metadata_eval_task(MetaConflictPolicy::CloudOverwrite);
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_overwrite,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: -1,
+                cloud_md5: "",
+                cloud_mtime: 0,
+                allowed_for_upload: false,
+            },
+        ),
+        AliveMetaDecision::OverwriteLocalFromCloud
+    );
+    assert_eq!(test_md5_calls_for_path(&local_file), 0);
+
+    // When local_path is a directory, MD5 error gracefully falls back to diff_decision.
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_overwrite,
+            CloudAliveMetaInput {
+                local_path: root,
+                cloud_size: -1,
+                cloud_md5: "d41d8cd98f00b204e9800998ecf8427e",
+                cloud_mtime: 0,
+                allowed_for_upload: false,
+            },
+        ),
+        AliveMetaDecision::OverwriteLocalFromCloud
+    );
+}

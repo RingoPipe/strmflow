@@ -61,10 +61,12 @@ pub(in crate::metadata) const FOLDER_PUBLIC_SUBDIRS: &[&str] = &[
 /// Ensures deleting `E01` never matches `E010.nfo`, and deleting `钢铁侠` never matches `钢铁侠2.nfo`.
 #[must_use]
 pub fn is_paired_to_stem(candidate_file_name: &str, stem: &str) -> bool {
-    if stem.is_empty() || !candidate_file_name.starts_with(stem) {
+    if stem.is_empty() {
         return false;
     }
-    let rest = &candidate_file_name[stem.len()..];
+    let Some(rest) = candidate_file_name.strip_prefix(stem) else {
+        return false;
+    };
     if rest.is_empty() {
         return false;
     }
