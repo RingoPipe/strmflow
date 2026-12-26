@@ -54,8 +54,7 @@ pub(super) async fn resolve_and_queue_local_uploads(
             let fname = item
                 .local_path
                 .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string_lossy().to_string());
             pending_local_uploads.push(MetaUploadItem {
                 drive_id: drive_id.to_string(),
                 parent_id: parent_fid.clone(),
@@ -96,7 +95,7 @@ pub(super) async fn preload_local_upload_bytes(
         (pending_local_uploads, cancelled)
     })
     .await
-    .map_err(|e| anyhow!("预读本地元数据任务异常: {}", e))?;
+    .map_err(|e| anyhow!("预读本地元数据任务异常: {e}"))?;
     if cancelled {
         state.was_cancelled = true;
     } else {

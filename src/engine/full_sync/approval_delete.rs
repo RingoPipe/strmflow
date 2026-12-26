@@ -66,24 +66,21 @@ async fn reverify_approval_batch_and_task(
         .db
         .get_pending_approval(batch_id)
         .await?
-        .ok_or_else(|| anyhow!("待审批批次 '{}' 不存在", batch_id))?;
+        .ok_or_else(|| anyhow!("待审批批次 '{batch_id}' 不存在"))?;
     let cfg = coord.db.load_config()?;
     let (live_task, effective_roots) = resolve_delete_approval_target(coord, &batch, &cfg).await?;
     let target_label = live_task
         .as_ref()
-        .map(|t| t.name.as_str())
-        .unwrap_or(batch.task_name.as_str());
+        .map_or(batch.task_name.as_str(), |t| t.name.as_str());
     if normalized_strm_root_keys(&effective_roots) != *locked_root_keys {
         bail!(
-            "关联同步任务 '{}' 的 STRM 输出目录在等待锁期间发生变更，已拒绝执行挂起删除批次，请重试",
-            target_label
+            "关联同步任务 '{target_label}' 的 STRM 输出目录在等待锁期间发生变更，已拒绝执行挂起删除批次，请重试"
         );
     }
     if let Some(drive_id) = expected_drive_id {
         if live_task.as_ref().map(|t| t.drive_id.as_str()) != Some(drive_id) {
             bail!(
-                "关联同步任务 '{}' 的绑定网盘在等待锁期间发生变更，已拒绝执行挂起删除批次，请重试",
-                target_label
+                "关联同步任务 '{target_label}' 的绑定网盘在等待锁期间发生变更，已拒绝执行挂起删除批次，请重试"
             );
         }
     }

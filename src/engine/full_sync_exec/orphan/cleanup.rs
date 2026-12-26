@@ -40,7 +40,7 @@ pub(in crate::engine::full_sync_exec) async fn execute_or_guard_orphan_strms(
     let (deleted_cnt, gc_cnt, sample_actions, del_events) =
         tokio::task::spawn_blocking(move || {
             delete_stale_strms_blocking(
-                stale_strms,
+                &stale_strms,
                 enable_gc,
                 protect_subs,
                 clean_empty,
@@ -49,7 +49,7 @@ pub(in crate::engine::full_sync_exec) async fn execute_or_guard_orphan_strms(
             )
         })
         .await
-        .map_err(|e| anyhow!("清理失效 STRM 任务异常: {}", e))?;
+        .map_err(|e| anyhow!("清理失效 STRM 任务异常: {e}"))?;
 
     state.stats.strm_deleted += deleted_cnt;
     state.stats.meta_deleted_or_gc += gc_cnt;
@@ -65,7 +65,7 @@ pub(in crate::engine::full_sync_exec) async fn execute_or_guard_orphan_strms(
 }
 
 fn delete_stale_strms_blocking(
-    stale_strms: Vec<(PathBuf, PathBuf)>,
+    stale_strms: &[(PathBuf, PathBuf)],
     enable_gc: bool,
     protect_subs: bool,
     clean_empty: bool,
@@ -77,7 +77,7 @@ fn delete_stale_strms_blocking(
     let mut samples: Vec<String> = Vec::new();
     let mut events: Vec<DownstreamChangeEvent> = Vec::with_capacity(stale_strms.len());
     let mut gc_batches_by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-    for (sp, m_strm_root) in &stale_strms {
+    for (sp, m_strm_root) in stale_strms {
         if !dry_run {
             let _ = std::fs::remove_file(sp);
         }
@@ -112,4 +112,57 @@ fn delete_stale_strms_blocking(
         }
     }
     (del_cnt, gc_total, samples, events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_stale_strms_blocking_dry_run_preserves_files_and_caps_samples() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("strm");
+        std::fs::create_dir_all(&root).unwrap();
+        let s1 = root.join("a.strm");
+        let s2 = root.join("b.strm");
+        std::fs::write(&s1, b"u1").unwrap();
+        std::fs::write(&s2, b"u2").unwrap();
+
+        let stale = vec![(s1.clone(), root.clone()), (s2.clone(), root)];
+        let (del_cnt, gc_cnt, samples, events) =
+            delete_stale_strms_blocking(&stale, true, true, false, true, 1);
+
+        assert_eq!(del_cnt, 2);
+        assert_eq!(gc_cnt, 0);
+        assert_eq!(samples.len(), 1);
+        assert_eq!(events.len(), 2);
+        assert!(s1.exists());
+        assert!(s2.exists());
+    }
+
+    #[test]
+    fn delete_stale_strms_blocking_deletes_strms_and_runs_paired_gc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("strm");
+        let dir = root.join("Movie");
+        std::fs::create_dir_all(&dir).unwrap();
+        let strm = dir.join("Movie.strm");
+        let nfo = dir.join("Movie.nfo");
+        let srt = dir.join("Movie.zh.srt");
+        std::fs::write(&strm, b"url").unwrap();
+        std::fs::write(&nfo, b"<movie/>").unwrap();
+        std::fs::write(&srt, b"sub").unwrap();
+
+        let stale = vec![(strm.clone(), root)];
+        let (del_cnt, gc_cnt, samples, events) =
+            delete_stale_strms_blocking(&stale, true, true, false, false, 10);
+
+        assert_eq!(del_cnt, 1);
+        assert_eq!(gc_cnt, 1);
+        assert_eq!(samples.len(), 1);
+        assert_eq!(events.len(), 1);
+        assert!(!strm.exists());
+        assert!(!nfo.exists());
+        assert!(srt.exists());
+    }
 }

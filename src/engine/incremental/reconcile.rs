@@ -74,3 +74,16 @@ pub(super) async fn reconcile_drive_after_cloud_mutation(
         | IncrementalSyncStatus::CasExhausted => Ok(ReconcileOutcome::FallbackRequired),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ReconcileOutcome;
+
+    #[test]
+    fn reconcile_outcome_only_writes_sqlite_fallback_when_untokenized() {
+        assert!(ReconcileOutcome::Untokenized.should_write_sqlite_fallback());
+        assert!(!ReconcileOutcome::Committed.should_write_sqlite_fallback());
+        assert!(!ReconcileOutcome::Deferred.should_write_sqlite_fallback());
+        assert!(!ReconcileOutcome::FallbackRequired.should_write_sqlite_fallback());
+    }
+}

@@ -28,8 +28,7 @@ fn stage_incremental_pass1_blocking(
 ) -> Result<Option<Pass1StagedBatch>> {
     let cur_token = db
         .get_drive(drive_id)?
-        .map(|d| d.start_page_token)
-        .unwrap_or_default();
+        .map_or_default(|d| d.start_page_token);
     if cur_token != base_token {
         return Ok(None);
     }
@@ -65,17 +64,14 @@ fn stage_incremental_pass1_blocking(
             .map(|n| n.is_dir)
             .or_else(|| old_node.as_ref().map(|o| o.is_dir))
             .unwrap_or(false);
-        let (old_parent_id, old_name, old_md5, old_size) = old_node
-            .as_ref()
-            .map(|o| {
-                (
-                    o.parent_id.clone(),
-                    o.name.clone(),
-                    o.md5_checksum.clone(),
-                    o.size,
-                )
-            })
-            .unwrap_or_default();
+        let (old_parent_id, old_name, old_md5, old_size) = old_node.as_ref().map_or_default(|o| {
+            (
+                o.parent_id.clone(),
+                o.name.clone(),
+                o.md5_checksum.clone(),
+                o.size,
+            )
+        });
 
         let sc = StagedChange {
             entry: ch,

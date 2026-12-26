@@ -18,12 +18,11 @@ pub(in crate::engine::full_sync) async fn cleanup_orphaned_strm_artifacts_locked
         if coord.is_shutting_down() || ctrl.as_ref().is_some_and(|c| c.is_cancelled()) {
             break;
         }
-        let guard = match coord
+        let Ok(guard) = coord
             .lock_for_strm_dirs_cancellable(std::slice::from_ref(root), ctrl.as_deref())
             .await
-        {
-            Ok(guard) => guard,
-            Err(_) => break,
+        else {
+            break;
         };
         let root_owned = root.clone();
         let ctrl_bg = ctrl.clone();

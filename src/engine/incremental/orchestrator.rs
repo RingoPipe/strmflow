@@ -42,7 +42,7 @@ pub(super) async fn run_drive_incremental_sync_with_outcome(
                 }
             }
             Err(err) => {
-                if parent_ctrl.is_some_and(|c| c.is_cancelled()) || is_cancelled_error(err) {
+                if parent_ctrl.is_some_and(JobControl::is_cancelled) || is_cancelled_error(err) {
                     "cancelled"
                 } else {
                     "error"
@@ -63,7 +63,7 @@ async fn run_drive_incremental_sync_with_job_inner(
     existing_job_id: Option<&str>,
     parent_ctrl: Option<&JobControl>,
 ) -> Result<IncrementalSyncOutcome> {
-    if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+    if parent_ctrl.is_some_and(JobControl::is_cancelled) {
         bail!("任务已取消");
     }
     let (initial_drive, tasks, cfg) =
