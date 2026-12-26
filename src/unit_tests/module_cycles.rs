@@ -97,9 +97,9 @@ fn tokenize_rust_without_comments_or_strings(src: &str) -> Vec<Token> {
             }
         }
 
-        // Skip normal and byte string literals
-        if b == b'"' || (b == b'b' && i + 1 < len && bytes[i + 1] == b'"') {
-            i += if b == b'b' { 2 } else { 1 };
+        // Skip normal, byte, and C-string literals
+        if b == b'"' || ((b == b'b' || b == b'c') && i + 1 < len && bytes[i + 1] == b'"') {
+            i += if b == b'"' { 1 } else { 2 };
             while i < len {
                 if bytes[i] == b'\\' {
                     i += 2;
@@ -393,7 +393,7 @@ fn extract_crate_deps_from_source(src: &str, known_modules: &BTreeSet<String>) -
             _ => {}
         }
 
-        if matches!(&tokens[i], Token::Ident(name) if name == "crate")
+        if matches!(&tokens[i], Token::Ident(name) if name == "crate" || name == "strmflow")
             && tokens.get(i + 1) == Some(&Token::ColonColon)
         {
             match tokens.get(i + 2) {
@@ -478,6 +478,8 @@ fn is_test_source_file(rel_path: &Path) -> bool {
         if file_name == "tests.rs"
             || file_name == "test_support.rs"
             || file_name == "test_helpers.rs"
+            || file_name == "test_harness.rs"
+            || file_name == "testing.rs"
             || file_name.ends_with("_tests.rs")
             || (file_name.starts_with("tests_") && file_name.ends_with(".rs"))
         {
@@ -631,6 +633,61 @@ fn test_no_top_level_module_cycles() {
         cycles
     );
 
+    // Verify all current top-level backend modules are discovered and tracked.
+    for expected_mod in [
+        "api",
+        "app",
+        "cli",
+        "cloud_source",
+        "cron_expr",
+        "db",
+        "drive_role",
+        "engine",
+        "filemanager",
+        "gdrive",
+        "integrations",
+        "job_control",
+        "logging",
+        "media_catalog",
+        "metadata",
+        "metadata_transfer",
+        "metrics",
+        "models",
+        "outbound",
+        "path_confinement",
+        "path_utils",
+        "sa_provision",
+        "strm",
+        "updater",
+        "workflow",
+    ] {
+        assert!(
+            graph.contains_key(expected_mod),
+            "expected top-level module '{}' to be discovered in module graph",
+            expected_mod
+        );
+    }
+
+    // Verify binary entry module `app` tracks its `strmflow::` dependencies and is never imported by lib modules.
+    for required_dep in ["api", "cli", "db", "engine", "logging"] {
+        assert!(
+            graph["app"].contains(required_dep),
+            "binary entry module 'app' should track dependency on '{}' (deps: {:?})",
+            required_dep,
+            graph["app"]
+        );
+    }
+    for (src_mod, deps) in &graph {
+        if src_mod != "app" {
+            assert!(
+                !deps.contains("app"),
+                "library module '{}' must not depend on binary module 'app' (deps: {:?})",
+                src_mod,
+                deps
+            );
+        }
+    }
+
     // Verify all previously cyclic edges remain broken
     for src_mod in ["db", "engine", "integrations", "strm"] {
         assert!(
@@ -648,7 +705,16 @@ fn test_no_top_level_module_cycles() {
             graph["metrics"]
         );
     }
-    for target in ["strm", "path_confinement"] {
+    for target in [
+        "api",
+        "app",
+        "db",
+        "engine",
+        "filemanager",
+        "path_confinement",
+        "strm",
+        "workflow",
+    ] {
         assert!(
             !graph["path_utils"].contains(target),
             "module 'path_utils' must not depend on '{}' (deps: {:?})",
@@ -656,23 +722,15 @@ fn test_no_top_level_module_cycles() {
             graph["path_utils"]
         );
     }
-    for forbidden in [
-        "api",
-        "db",
-        "engine",
-        "filemanager",
-        "integrations",
-        "logging",
-        "strm",
-        "workflow",
-    ] {
-        assert!(
-            !graph["path_confinement"].contains(forbidden),
-            "leaf module 'path_confinement' must not depend on '{}' (deps: {:?})",
-            forbidden,
-            graph["path_confinement"]
-        );
-    }
+    let expected_path_confinement_deps: BTreeSet<String> = ["models", "path_utils"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        graph["path_confinement"], expected_path_confinement_deps,
+        "module 'path_confinement' should only depend on 'models' and 'path_utils' (deps: {:?})",
+        graph["path_confinement"]
+    );
 
     // Verify pure leaf modules have zero internal crate dependencies.
     for leaf in [
@@ -756,6 +814,67 @@ fn test_no_top_level_module_cycles() {
                 graph[layer]
             );
         }
+    }
+
+    // Verify newer subsystems respect layered boundaries.
+    for forbidden in [
+        "api",
+        "app",
+        "db",
+        "engine",
+        "filemanager",
+        "media_catalog",
+        "metadata",
+        "metadata_transfer",
+        "workflow",
+    ] {
+        assert!(
+            !graph["cloud_source"].contains(forbidden),
+            "module 'cloud_source' must not depend on '{}' (deps: {:?})",
+            forbidden,
+            graph["cloud_source"]
+        );
+    }
+    for forbidden in [
+        "api",
+        "app",
+        "db",
+        "engine",
+        "filemanager",
+        "gdrive",
+        "integrations",
+        "media_catalog",
+        "workflow",
+    ] {
+        assert!(
+            !graph["metadata"].contains(forbidden),
+            "module 'metadata' must not depend on '{}' (deps: {:?})",
+            forbidden,
+            graph["metadata"]
+        );
+    }
+    for forbidden in [
+        "api",
+        "app",
+        "engine",
+        "filemanager",
+        "media_catalog",
+        "workflow",
+    ] {
+        assert!(
+            !graph["metadata_transfer"].contains(forbidden),
+            "module 'metadata_transfer' must not depend on '{}' (deps: {:?})",
+            forbidden,
+            graph["metadata_transfer"]
+        );
+    }
+    for forbidden in ["api", "app", "workflow"] {
+        assert!(
+            !graph["media_catalog"].contains(forbidden),
+            "module 'media_catalog' must not depend on '{}' (deps: {:?})",
+            forbidden,
+            graph["media_catalog"]
+        );
     }
 }
 
@@ -878,6 +997,8 @@ fn test_is_test_source_file_excludes_test_helpers_and_keeps_production() {
     for test_file in [
         "api/test_support.rs",
         "db/test_helpers.rs",
+        "engine/task_apply/test_harness.rs",
+        "gdrive/testing.rs",
         "workflow/nodes/tests_drive.rs",
         "workflow/nodes/tests_integrations.rs",
         "filemanager/security/tests.rs",
@@ -1049,4 +1170,54 @@ fn test_tokenizer_handles_utf8_char_literals_raw_c_strings_and_inner_cfg_test() 
         use crate::gamma::ignored_whole_file;
     "#;
     assert!(extract_crate_deps_from_source(file_level_test, &known).is_empty());
+}
+
+#[test]
+fn test_extractor_handles_multiline_nested_groups_aliases_c_strings_and_bin_crate_imports() {
+    let known: BTreeSet<String> = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+    let src = r#"
+        const CSTR: &std::ffi::CStr = c"crate::zeta::ignored_in_cstr()";
+
+        use crate::{
+            self as root,
+            alpha::{
+                deep::{
+                    leaf_a,
+                    leaf_b,
+                },
+                sibling,
+            },
+            beta as beta_alias,
+        };
+
+        use strmflow::{
+            gamma::service,
+            delta::{nested_x, nested_y},
+        };
+
+        #[cfg(test)]
+        use crate::{
+            zeta::test_only_a,
+            zeta::test_only_b,
+        };
+
+        pub fn call_multiline() {
+            let _ = strmflow
+                ::
+                epsilon
+                ::
+                run();
+        }
+    "#;
+
+    let deps = extract_crate_deps_from_source(src, &known);
+    let expected: BTreeSet<String> = ["alpha", "beta", "gamma", "delta", "epsilon"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(deps, expected);
 }

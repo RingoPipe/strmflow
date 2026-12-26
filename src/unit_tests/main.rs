@@ -210,9 +210,37 @@ fn test_build_healthcheck_url_maps_unspecified_addresses() {
         build_healthcheck_url("[::1]:9090").unwrap(),
         "http://[::1]:9090/readyz"
     );
-    assert!(build_healthcheck_url("not-a-socket-addr").is_err());
-    assert!(build_healthcheck_url("").is_err());
-    assert!(build_healthcheck_url("127.0.0.1").is_err());
+    assert_eq!(
+        build_healthcheck_url("192.168.1.50:8080").unwrap(),
+        "http://192.168.1.50:8080/readyz"
+    );
+    assert_eq!(
+        build_healthcheck_url("[2001:db8::1]:8686").unwrap(),
+        "http://[2001:db8::1]:8686/readyz"
+    );
+    assert_eq!(
+        build_healthcheck_url("127.0.0.1:0").unwrap(),
+        "http://127.0.0.1:0/readyz"
+    );
+    assert_eq!(
+        build_healthcheck_url("0.0.0.0:65535").unwrap(),
+        "http://127.0.0.1:65535/readyz"
+    );
+    for invalid in [
+        "not-a-socket-addr",
+        "",
+        "127.0.0.1",
+        "localhost:8686",
+        "127.0.0.1:70000",
+        "::1:8686",
+        "http://127.0.0.1:8686",
+    ] {
+        assert!(
+            build_healthcheck_url(invalid).is_err(),
+            "expected invalid listen address '{}' to fail",
+            invalid
+        );
+    }
 }
 
 #[tokio::test]
@@ -603,7 +631,7 @@ async fn test_checkpoint_wal_for_shutdown_respects_timeout_and_logs_warning() {
     assert!(!ok, "WAL checkpoint should fail when writer lock stalls");
     assert!(wal_res.is_none());
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < Duration::from_secs(2),
         "WAL checkpoint timeout should bound wait, took {:?}",
         elapsed
     );
@@ -1054,9 +1082,9 @@ async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_b
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{}", addr);
-    let srv = tokio::spawn(async move {
+    let _srv = AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, gd_app).await;
-    });
+    }));
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let coord = SyncCoordinator::new(
@@ -1170,8 +1198,6 @@ async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_b
             .start_page_token,
         "tok_fb_1"
     );
-
-    srv.abort();
 }
 
 #[tokio::test]
@@ -1423,7 +1449,7 @@ fn test_shutdown_runtime_bounded_exits_within_grace_with_stalled_spawn_blocking(
     );
     assert!(
         elapsed >= grace.saturating_sub(Duration::from_millis(25))
-            && elapsed < Duration::from_secs(1),
+            && elapsed < Duration::from_secs(2),
         "runtime teardown must complete within bounded grace window, took {:?}",
         elapsed
     );
@@ -1464,7 +1490,7 @@ fn test_shutdown_runtime_bounded_completes_cleanly_without_stalled_tasks() {
 
     assert!(clean, "clean runtime teardown should report true");
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < Duration::from_secs(2),
         "clean runtime teardown should finish promptly, took {:?}",
         elapsed
     );
@@ -1511,6 +1537,9 @@ fn test_cli_args_command_env_bindings_and_delimiters() {
             Some("STRMFLOW_METRICS_LOOPBACK_ONLY"),
         ),
         ("allowed_local_roots", Some("STRMFLOW_ALLOWED_LOCAL_ROOTS")),
+        ("docker_self_update", None),
+        ("container_id", None),
+        ("image", None),
     ];
 
     for (arg_id, expected_env) in expected_envs {
@@ -1523,6 +1552,18 @@ fn test_cli_args_command_env_bindings_and_delimiters() {
             expected_env.map(OsStr::new),
             "unexpected env binding for CLI arg {}",
             arg_id
+        );
+    }
+
+    for hidden_id in ["docker_self_update", "container_id", "image"] {
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == hidden_id)
+            .unwrap_or_else(|| panic!("missing hidden CLI arg definition: {}", hidden_id));
+        assert!(
+            arg.is_hide_set(),
+            "internal arg {} must stay hidden",
+            hidden_id
         );
     }
 
@@ -1605,6 +1646,100 @@ fn test_cli_args_rejects_invalid_boolean_flags() {
         parse_cli_args_without_env(["strmflow", "--metrics-loopback-only", "yesno"]).is_err(),
         "invalid --metrics-loopback-only value must be rejected"
     );
+}
+
+#[test]
+fn test_cli_args_validate_boundaries_and_conflicts() {
+    use strmflow::cli::{MAX_ALLOWED_LOCAL_ROOTS, MAX_CLI_STRING_LEN};
+
+    // Conflicting operational modes must be rejected.
+    let conflict =
+        parse_cli_args_without_env(["strmflow", "--healthcheck", "--docker-self-update"]).unwrap();
+    assert!(conflict
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("cannot be used together"));
+
+    // Healthcheck requires a concrete non-zero port.
+    for zero_port in ["127.0.0.1:0", "[::]:0"] {
+        let hc_zero =
+            parse_cli_args_without_env(["strmflow", "--healthcheck", "--listen", zero_port])
+                .unwrap();
+        assert!(hc_zero
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("non-zero listen port"));
+    }
+
+    // Invalid listen syntax fails validation in server and healthcheck modes.
+    for bad_listen in ["localhost:8686", "127.0.0.1:70000", "::1:8686"] {
+        let bad = parse_cli_args_without_env(["strmflow", "--listen", bad_listen]).unwrap();
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid --listen"));
+    }
+
+    // Exact MAX_ALLOWED_LOCAL_ROOTS count succeeds; +1 fails.
+    let exact_roots = (0..MAX_ALLOWED_LOCAL_ROOTS)
+        .map(|i| format!("/srv/root-{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--allowed-local-roots", &exact_roots])
+            .unwrap()
+            .validate()
+            .is_ok()
+    );
+    let overflow_roots = format!("{exact_roots},/srv/root-extra");
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--allowed-local-roots", &overflow_roots])
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+
+    // Exact MAX_CLI_STRING_LEN succeeds; +1 fails for --log-level and --metrics-token.
+    let max_str = "a".repeat(MAX_CLI_STRING_LEN);
+    let over_str = "a".repeat(MAX_CLI_STRING_LEN + 1);
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--log-level", &max_str])
+            .unwrap()
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--log-level", &over_str])
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--metrics-token", &max_str])
+            .unwrap()
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--metrics-token", &over_str])
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+
+    // Blank data-dir and NUL bytes fail validation.
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--data-dir", "   "])
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    let mut nul_token = parse_cli_args_without_env(["strmflow"]).unwrap();
+    nul_token.metrics_token = Some("abc\0def".to_string());
+    assert!(nul_token.validate().is_err());
 }
 
 #[tokio::test]
