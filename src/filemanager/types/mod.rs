@@ -5,7 +5,7 @@ mod sync;
 mod transfer;
 
 #[cfg(test)]
-mod tests;
+mod serde_tests;
 
 pub use browse::*;
 pub use rename::*;
