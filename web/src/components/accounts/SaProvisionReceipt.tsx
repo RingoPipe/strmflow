@@ -10,7 +10,7 @@ export function SaProvisionReceipt({ report }: { report: SaProvisionRunReport })
       title={
         <span className="inline-flex flex-wrap items-center gap-2">
           <span>执行回执</span>
-          <span className="rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-zinc-300">
+          <span className="rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] font-mono tabular-nums text-ink-secondary">
             耗时 {(report.duration_ms / 1000).toFixed(1)}s
           </span>
           {report.cancelled && (
@@ -62,19 +62,23 @@ export function SaProvisionReceipt({ report }: { report: SaProvisionRunReport })
 
         {report.steps.length > 0 && (
           <div className="space-y-1.5">
-            <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
-              执行步骤明细
-            </div>
+            <div className="text-xs font-semibold text-ink-secondary">执行步骤明细</div>
             <div className="rounded-lg border border-border-subtle divide-y divide-border-subtle">
               {report.steps.map((st, idx) => (
                 <div
                   key={idx}
-                  className="px-3 py-2 text-xs flex items-start gap-2 text-slate-700 dark:text-zinc-300"
+                  className="px-3 py-2 text-xs flex items-start gap-2 text-ink-secondary"
                 >
                   {st.ok ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                    <CheckCircle2
+                      className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
                   ) : (
-                    <XCircle className="h-3.5 w-3.5 text-red-500 shrink-0 mt-0.5" />
+                    <XCircle
+                      className="h-3.5 w-3.5 text-red-500 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
                   )}
                   <span>{st.message}</span>
                 </div>

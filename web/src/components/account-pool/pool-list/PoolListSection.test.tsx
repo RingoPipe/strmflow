@@ -1,5 +1,6 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
 import type {
@@ -567,5 +568,108 @@ describe('PoolListSection', () => {
     expect(
       screen.getByText('点击右上角「检测网盘权限」识别各成员在「目标盘」中的真实角色')
     ).toBeInTheDocument();
+  });
+
+  it('renders no_access, manager, contributor role tags, live test report banner, aria-busy flags, and passes axe-core', async () => {
+    const saMgr = makeAccount({ id: 'sa-mgr', name: 'SA Manager', read_only_lock: false });
+    const saContrib = makeAccount({ id: 'sa-contrib', name: 'SA Contrib', read_only_lock: false });
+    const saDenied = makeAccount({ id: 'sa-denied', name: 'SA Denied', read_only_lock: false });
+    const pool = makePool({
+      id: 'pool-a11y',
+      name: '全角色池',
+      account_ids: ['sa-mgr', 'sa-contrib', 'sa-denied'],
+    });
+    const drive = makeDrive({ drive_id: 'drv-a11y', drive_name: '主盘', pool_id: 'pool-a11y' });
+    const roleMap = new Map<string, AccountDriveRole>([
+      [
+        'sa-mgr::drv-a11y',
+        {
+          account_id: 'sa-mgr',
+          drive_id: 'drv-a11y',
+          role: 'manager',
+          can_read: true,
+          can_upload: true,
+          can_trash_move: true,
+          error: '',
+          checked_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+      [
+        'sa-contrib::drv-a11y',
+        {
+          account_id: 'sa-contrib',
+          drive_id: 'drv-a11y',
+          role: 'contributor',
+          can_read: true,
+          can_upload: true,
+          can_trash_move: false,
+          error: '',
+          checked_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+      [
+        'sa-denied::drv-a11y',
+        {
+          account_id: 'sa-denied',
+          drive_id: 'drv-a11y',
+          role: 'no_access',
+          can_read: false,
+          can_upload: false,
+          can_trash_move: false,
+          error: '403',
+          checked_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    ]);
+
+    const ctrl = createMockController({
+      accounts: [saMgr, saContrib, saDenied],
+      pools: [pool],
+      drives: [drive],
+      roleMap,
+      probingRolesPoolId: 'pool-a11y',
+      testingPoolId: 'pool-a11y',
+      testReports: {
+        'pool-a11y': {
+          total: 3,
+          ok_count: 2,
+          results: [
+            {
+              account_id: 'sa-mgr',
+              name: 'SA Manager',
+              email: 'mgr@example.com',
+              ok: true,
+              latency_ms: 90,
+              message: 'ok',
+            },
+          ],
+        },
+      },
+    });
+
+    const { container, rerender } = render(<PoolListSection ctrl={ctrl} />);
+
+    expect(screen.getByText('管理员 1')).toBeInTheDocument();
+    expect(screen.getByText('贡献者 1')).toBeInTheDocument();
+    expect(screen.getByText('无权限 1')).toBeInTheDocument();
+
+    const statusBanner = screen.getByRole('status');
+    expect(statusBanner).toHaveAttribute('aria-live', 'polite');
+    expect(statusBanner).toHaveTextContent('最近测活结果：正常 2 / 3');
+
+    expect(screen.getByRole('button', { name: /检测网盘权限/ })).toHaveAttribute(
+      'aria-busy',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: /批量测活/ })).toHaveAttribute('aria-busy', 'true');
+
+    expect(
+      (await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations
+    ).toEqual([]);
+
+    rerender(<PoolListSection ctrl={createMockController({ pools: [] })} />);
+    expect(
+      (await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations
+    ).toEqual([]);
   });
 });

@@ -386,4 +386,32 @@ describe('AddAccountModal', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('prevents native OAuth form submission and surfaces rclone import API errors', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'POST /api/accounts/import-rclone': () => jsonResponse({ error: 'invalid rclone conf' }, 400),
+    });
+    const { onClose } = renderModal();
+
+    const oauthForm = screen.getByRole('dialog').querySelector('form');
+    expect(oauthForm).not.toBeNull();
+    const submitEvent = new Event('submit', { bubbles: true, cancelable: true });
+    oauthForm?.dispatchEvent(submitEvent);
+    expect(submitEvent.defaultPrevented).toBe(true);
+
+    await user.click(screen.getByRole('tab', { name: '导入 rclone.conf' }));
+    fireEvent.change(screen.getByPlaceholderText(/\[gd\]/), {
+      target: { value: '[gd]\ntype = drive' },
+    });
+    await user.click(screen.getByRole('button', { name: '解析并导入' }));
+
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'invalid rclone conf' })
+      );
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('invalid rclone conf');
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

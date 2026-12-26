@@ -58,10 +58,9 @@ export function CopySaEmailsBox({ emails, groupEmail }: { emails: string[]; grou
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs text-slate-600 dark:text-zinc-300">
-          共{' '}
-          <span className="font-semibold text-slate-900 dark:text-zinc-100">{emails.length}</span>{' '}
-          个 SA 邮箱，已按 Google 免费群组单次上限拆分为{' '}
+        <div className="text-xs text-ink-secondary">
+          共 <span className="font-semibold text-ink-primary">{emails.length}</span> 个 SA
+          邮箱，已按 Google 免费群组单次上限拆分为{' '}
           <span className="font-semibold text-ink-primary">{chunks.length}</span> 批（每批最多 10
           个，英文逗号分隔，可直接粘贴至添加成员框）。
         </div>
@@ -72,9 +71,9 @@ export function CopySaEmailsBox({ emails, groupEmail }: { emails: string[]; grou
             className={btnSecondaryCls}
           >
             {copiedKey === 'all' ? (
-              <Check className="h-3.5 w-3.5 text-emerald-600" />
+              <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
             ) : (
-              <Copy className="h-3.5 w-3.5" />
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             复制全部 ({emails.length})
           </button>
@@ -84,26 +83,26 @@ export function CopySaEmailsBox({ emails, groupEmail }: { emails: string[]; grou
             rel="noopener noreferrer"
             className={btnSecondaryCls}
           >
-            <ExternalLink className="h-3.5 w-3.5" />
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
             打开 Google Groups
           </a>
         </div>
       </div>
 
       {groupEmail && (
-        <div className="rounded-lg border border-border-default bg-surface-subtle/70 px-3 py-2 text-xs text-slate-700 dark:text-zinc-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-lg border border-border-default bg-surface-subtle/70 px-3 py-2 text-xs text-ink-secondary flex flex-wrap items-center justify-between gap-2">
           <span>
             目标群组邮箱：<span className="font-mono font-semibold">{groupEmail}</span>
           </span>
           <button
             type="button"
             onClick={() => void copyText('group', groupEmail, '群组邮箱')}
-            className="inline-flex items-center gap-1 rounded border border-control-border bg-surface-card px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-surface-subtle"
+            className="inline-flex items-center gap-1 rounded border border-control-border bg-surface-card px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
           >
             {copiedKey === 'group' ? (
-              <Check className="h-3.5 w-3.5 text-emerald-600" />
+              <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
             ) : (
-              <Copy className="h-3.5 w-3.5" />
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             复制群组邮箱
           </button>
@@ -122,7 +121,7 @@ export function CopySaEmailsBox({ emails, groupEmail }: { emails: string[]; grou
               className="rounded-lg border border-border-subtle bg-surface-subtle/70 p-2.5 space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-700 dark:text-zinc-200">
+                <span className="text-[11px] font-semibold text-ink-primary">
                   第 {idx + 1} 批（#{start}～#{end}，共 {chunk.length} 个）
                 </span>
                 <button
@@ -133,9 +132,9 @@ export function CopySaEmailsBox({ emails, groupEmail }: { emails: string[]; grou
                   className="inline-flex items-center gap-1 rounded border border-border-default bg-surface-card px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary"
                 >
                   {copiedKey === key ? (
-                    <Check className="h-3 w-3 text-emerald-600" />
+                    <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
                   ) : (
-                    <Copy className="h-3 w-3" />
+                    <Copy className="h-3 w-3" aria-hidden="true" />
                   )}
                   {copiedKey === key ? '已复制' : '一键复制本批'}
                 </button>

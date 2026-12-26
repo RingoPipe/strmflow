@@ -47,13 +47,14 @@ export function OrgGroupAuthSection() {
             <button
               type="button"
               disabled={loadingOrgGroups || !orgGroupAccountId}
+              aria-busy={loadingOrgGroups || undefined}
               onClick={() => void onLoadOrgGroups(orgGroupAccountId)}
               className={`${btnSecondaryCls} shrink-0`}
             >
               {loadingOrgGroups ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               读取已有群组
             </button>

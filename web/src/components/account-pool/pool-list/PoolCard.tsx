@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { AccountPool } from '../../../types/accounts';
 import { Panel } from '../../ui/Layout';
 import type { AccountPoolsController } from '../useAccountPools';
@@ -54,7 +55,10 @@ export function PoolCard({ pool, ctrl }: PoolCardProps) {
     poolRec,
   } = resolvePoolDrives(pool, drives, selectedRoleDriveByPool[pool.id]);
   const healthyCount = countHealthyMembers(members, healthMap, activeRoleDriveId);
-  const driveNamesById = new Map(drives.map((d) => [d.drive_id, d.drive_name]));
+  const driveNamesById = useMemo(
+    () => new Map(drives.map((d) => [d.drive_id, d.drive_name])),
+    [drives]
+  );
   const roleBreakdown = computeRoleBreakdown(members, activeRoleDriveId, roleMap);
   const isCollapsed = Boolean(collapsedPools[pool.id]);
 

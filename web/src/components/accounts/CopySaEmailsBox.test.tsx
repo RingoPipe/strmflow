@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clipboardWriteTextMock } from '../../test/setup';
 import { getToasts } from '../../stores/toastStore';
@@ -106,5 +107,35 @@ describe('CopySaEmailsBox', () => {
     } finally {
       document.execCommand = origExecCommand;
     }
+  });
+
+  it('ignores clipboard resolution after unmount and passes axe-core', async () => {
+    let resolveWrite!: () => void;
+    clipboardWriteTextMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveWrite = resolve;
+        })
+    );
+
+    const { container, unmount } = render(
+      <CopySaEmailsBox
+        emails={['sa-1@proj.iam.gserviceaccount.com', 'sa-2@proj.iam.gserviceaccount.com']}
+        groupEmail="pool@googlegroups.com"
+      />
+    );
+
+    expect(
+      (await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations
+    ).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: /复制全部 \(2\)/ }));
+    unmount();
+    await act(async () => {
+      resolveWrite();
+      await Promise.resolve();
+    });
+
+    expect(getToasts()).toHaveLength(0);
   });
 });

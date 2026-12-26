@@ -14,14 +14,18 @@ export function DirectSaExecutionProgress({ activeJob }: DirectSaExecutionProgre
       : null;
 
   return (
-    <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-1.5">
-      <div className="flex items-center justify-between text-slate-800 dark:text-zinc-100">
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-1.5"
+    >
+      <div className="flex items-center justify-between text-ink-primary">
         <span className="inline-flex items-center gap-1.5 font-medium">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" aria-hidden="true" />
           {activeJob?.phase || '正在执行 SA 联动清理流...'}
         </span>
         {hasTotal && activeJob && (
-          <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-zinc-300">
+          <span className="font-mono text-[11px] tabular-nums text-ink-secondary">
             {activeJob.processed} / {activeJob.total}
           </span>
         )}

@@ -89,4 +89,40 @@ describe('usePoolDeleteAction', () => {
       expect.objectContaining({ type: 'error', text: '权限不足' })
     );
   });
+
+  it('ignores concurrent delete confirmations and skips state updates after unmount', async () => {
+    let resolveDelete!: (value: { ok: boolean; deleted_sa_count: number }) => void;
+    const deleteSpy = vi.spyOn(accountsApi, 'deletePool').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDelete = resolve;
+        })
+    );
+    const refreshSpy = vi
+      .spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockResolvedValue(undefined);
+    const pool = makePool({ id: 'pool-race', name: '并发号池' });
+    const { result, unmount } = renderHook(() => usePoolDeleteAction());
+
+    act(() => {
+      result.current.setDeletingPool(pool);
+    });
+
+    let firstPromise!: Promise<void>;
+    act(() => {
+      firstPromise = result.current.handleConfirmDeletePool();
+      void result.current.handleConfirmDeletePool();
+    });
+
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.deletingPoolBusy).toBe(true);
+
+    unmount();
+    resolveDelete({ ok: true, deleted_sa_count: 1 });
+    await act(async () => {
+      await firstPromise;
+    });
+
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+  });
 });

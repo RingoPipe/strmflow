@@ -4,7 +4,7 @@ import { inputCls, selectCls } from '../../../ui/styles';
 import { POOL_STRATEGY_OPTIONS, parseCooldownBaseSecs } from './poolEditorHelpers';
 import type { EditingPoolDraft } from './poolEditorTypes';
 
-export interface PoolEditorFieldsSectionProps {
+interface PoolEditorFieldsSectionProps {
   editingPool: EditingPoolDraft;
   nameError?: string;
   onNameTouched: () => void;

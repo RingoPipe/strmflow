@@ -21,7 +21,7 @@ export interface PoolTestReport {
   }[];
 }
 
-export interface PoolRoleProbeSummary {
+interface PoolRoleProbeSummary {
   drives_probed: number;
   summary_by_drive: {
     drive_name: string;
