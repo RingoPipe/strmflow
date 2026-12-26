@@ -82,11 +82,7 @@ async fn test_dedupe_cancelled_live_run_still_runs_decoupled_catchup() {
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
     gdrive.seed_test_access_token(&acc.id, "tok_dc");
@@ -222,11 +218,7 @@ async fn test_dedupe_untokenized_drive_runs_full_tree_refresh() {
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
     gdrive.seed_test_access_token(&acc.id, "tok_du");
@@ -327,11 +319,7 @@ async fn test_dedupe_skips_catchup_when_server_is_shutting_down() {
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
     gdrive.seed_test_access_token(&acc.id, "tok_ds");

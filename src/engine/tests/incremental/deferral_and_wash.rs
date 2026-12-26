@@ -19,8 +19,8 @@ async fn test_incremental_deferral_cap_force_advances_and_suppresses_retry_notif
         Json, Router,
     };
 
-    let tmp_dir =
-        std::env::temp_dir().join(format!("sf_inc_cap_storm_{}", Uuid::new_v4().simple()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mount");
     std::fs::create_dir_all(strm_dir.join("ShowA")).unwrap();
@@ -122,11 +122,7 @@ async fn test_incremental_deferral_cap_force_advances_and_suppresses_retry_notif
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let mut cfg = AppConfig::default();
@@ -356,7 +352,6 @@ async fn test_incremental_deferral_cap_force_advances_and_suppresses_retry_notif
     );
 
     coord.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -396,18 +391,7 @@ async fn test_incremental_same_path_meta_and_folder_replace_survive_post_commit_
             get(|| async { "<new-tvshow/>" }),
         );
 
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let _srv = AbortOnDrop(tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    }));
+    let (base_url, _srv) = spawn_mock_axum_server(app).await;
 
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -619,18 +603,7 @@ async fn test_incremental_extension_wash_with_paired_orphan_gc_preserves_updated
             get(|| async { "<updated-ep01-nfo/>" }),
         );
 
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let _srv = AbortOnDrop(tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    }));
+    let (base_url, _srv) = spawn_mock_axum_server(app).await;
 
     let coord = SyncCoordinator::new(
         db.clone(),

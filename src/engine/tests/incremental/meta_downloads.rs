@@ -9,7 +9,7 @@ use chrono::Utc;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[tokio::test]
 async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_ordering() {
@@ -25,7 +25,8 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
         in_flight: Arc<AtomicUsize>,
         max_in_flight: Arc<AtomicUsize>,
         tokens_seen: Arc<Mutex<HashSet<String>>>,
-        delay_ms: u64,
+        barrier_entered: Arc<AtomicUsize>,
+        concurrency_barrier: Arc<tokio::sync::Barrier>,
     }
 
     async fn handle_download(
@@ -38,7 +39,12 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
         if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
             st.tokens_seen.lock().insert(auth.to_string());
         }
-        tokio::time::sleep(Duration::from_millis(st.delay_ms)).await;
+        // Synchronize the first 4 requests deterministically to prove concurrent execution
+        // without relying on wall-clock sleeps.
+        if st.barrier_entered.fetch_add(1, Ordering::AcqRel) < 4 {
+            let _ =
+                tokio::time::timeout(Duration::from_secs(5), st.concurrency_barrier.wait()).await;
+        }
         st.in_flight.fetch_sub(1, Ordering::AcqRel);
         (StatusCode::OK, format!("<nfo>{}</nfo>", file_id))
     }
@@ -47,16 +53,13 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
         in_flight: Arc::new(AtomicUsize::new(0)),
         max_in_flight: Arc::new(AtomicUsize::new(0)),
         tokens_seen: Arc::new(Mutex::new(HashSet::new())),
-        delay_ms: 60,
+        barrier_entered: Arc::new(AtomicUsize::new(0)),
+        concurrency_barrier: Arc::new(tokio::sync::Barrier::new(4)),
     };
     let app = Router::new()
         .route("/files/:file_id", get(handle_download))
         .with_state(mock_state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, server_handle) = spawn_mock_axum_server(app).await;
 
     let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
     let tmp_dir = _tmp_dir_guard.path().to_path_buf();
@@ -68,7 +71,7 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
 
     let db = Database::open(&tmp_dir.join("inc_meta.db")).unwrap();
     let hub = GoogleDriveHub::new("", 1000.0).unwrap();
-    hub.set_test_drive_api_base(format!("http://{}", addr));
+    hub.set_test_drive_api_base(base_url);
 
     let mut pool_account_ids = Vec::new();
     for i in 0..4 {
@@ -198,7 +201,6 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
     expected_event_order.push(("folder", "/MediaDrive/ShowA".to_string()));
 
     db.reset_query_stats();
-    let t0 = Instant::now();
     let (stats, pd) = coord
         .apply_changes_to_task(
             crate::engine::task_apply::TaskApplyTestReq {
@@ -214,7 +216,6 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
         )
         .await
         .unwrap();
-    let elapsed_ms = t0.elapsed().as_millis();
 
     assert_eq!(stats.strm_created, 2);
     assert_eq!(stats.meta_downloaded, 12);
@@ -258,13 +259,6 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
         distinct_tokens >= 2,
         "Expected downloads distributed across multiple pool accounts, saw {}",
         distinct_tokens
-    );
-    let serial_baseline_ms = 12 * mock_state.delay_ms as u128;
-    assert!(
-        elapsed_ms < serial_baseline_ms,
-        "Concurrent download ({} ms) must be faster than serial baseline ({} ms)",
-        elapsed_ms,
-        serial_baseline_ms
     );
 
     // Verify exact DownstreamChangeEvent ordering (interleaved STRM + metadata, then folder).

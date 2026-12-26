@@ -112,18 +112,7 @@ async fn test_incremental_batched_meta_uploads_pooled_outside_strm_dir_locks_and
         )
         .with_state(mock_state.clone());
 
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let _srv = AbortOnDrop(tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    }));
+    let (base_url, _srv) = spawn_mock_axum_server(app).await;
 
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -282,11 +271,7 @@ async fn test_incremental_sync_oversized_meta_queueing_and_bypass_modes() {
         )
         .with_state(requested_srv);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let tmp = tempfile::TempDir::new().unwrap();
     let strm_dir = tmp.path().join("strm");

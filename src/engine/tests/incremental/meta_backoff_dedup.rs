@@ -8,7 +8,6 @@ use crate::integrations::IntegrationDispatcher;
 use crate::models::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 #[tokio::test]
 async fn test_concurrent_meta_downloads_429_backoff_and_pool_rotation() {
@@ -54,11 +53,7 @@ async fn test_concurrent_meta_downloads_429_backoff_and_pool_rotation() {
     let app = Router::new()
         .route("/files/:file_id", get(handle_rl))
         .with_state(rl_state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, server_handle) = spawn_mock_axum_server(app).await;
 
     let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
     let tmp_dir = _tmp_dir_guard.path().to_path_buf();
@@ -66,7 +61,7 @@ async fn test_concurrent_meta_downloads_429_backoff_and_pool_rotation() {
     std::fs::create_dir_all(&strm_dir).unwrap();
     let db = Database::open(&tmp_dir.join("rl.db")).unwrap();
     let hub = GoogleDriveHub::new("", 1000.0).unwrap();
-    hub.set_test_drive_api_base(format!("http://{}", addr));
+    hub.set_test_drive_api_base(base_url);
 
     let mut accts = Vec::new();
     for i in 0..3 {
@@ -165,7 +160,6 @@ async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() 
         AxumPath(file_id): AxumPath<String>,
     ) -> (StatusCode, String) {
         st.download_calls.fetch_add(1, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(25)).await;
         (
             StatusCode::OK,
             format!("<movie id=\"{}\">intact</movie>", file_id),
@@ -178,11 +172,7 @@ async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() 
     let app = Router::new()
         .route("/files/:file_id", get(handle_dup_dl))
         .with_state(mock_state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, server_handle) = spawn_mock_axum_server(app).await;
 
     let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
     let tmp_dir = _tmp_dir_guard.path().to_path_buf();
@@ -193,7 +183,7 @@ async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() 
 
     let db = Database::open(&tmp_dir.join("dup.db")).unwrap();
     let hub = GoogleDriveHub::new("", 1000.0).unwrap();
-    hub.set_test_drive_api_base(format!("http://{}", addr));
+    hub.set_test_drive_api_base(base_url);
 
     let acc = make_test_sa_account("sa_dup", "proj_dup", true);
     db.upsert_account(&acc).await.unwrap();

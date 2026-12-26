@@ -121,11 +121,7 @@ async fn test_reconcile_drive_after_cloud_mutation_typed_outcomes() {
         }),
     );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
     gdrive.seed_test_access_token(&acc.id, "tok_rec");
@@ -461,11 +457,7 @@ async fn test_reconcile_bulk_shared_drive_runs_healthy_task_and_aggregates_failu
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
     gdrive.seed_test_access_token(&acc.id, "tok_bulk");

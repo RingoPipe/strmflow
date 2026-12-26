@@ -13,11 +13,8 @@ async fn test_bulk_dedupe_reconciles_all_enabled_tasks_and_defers_window_token_u
     };
 
     async fn run_case(fail_task_b_mount: bool) {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "sf_bulk_dedupe_reconcile_{}_{}",
-            fail_task_b_mount,
-            Uuid::new_v4().simple()
-        ));
+        let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+        let tmp_dir = _tmp_dir_guard.path().to_path_buf();
         let strm_a = tmp_dir.join("strm_a");
         let strm_b = tmp_dir.join("strm_b");
         let mount_a = tmp_dir.join("mount_a");
@@ -206,12 +203,7 @@ async fn test_bulk_dedupe_reconciles_all_enabled_tasks_and_defers_window_token_u
                 }),
             );
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base_url = format!("http://{}", addr);
-        let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let (base_url, srv) = spawn_mock_axum_server(app).await;
 
         let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
         gdrive.set_test_token_uri_override(format!("{}/token", base_url));
@@ -266,7 +258,6 @@ async fn test_bulk_dedupe_reconciles_all_enabled_tasks_and_defers_window_token_u
         }
 
         coord.shutdown_log_writer().await;
-        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     run_case(false).await;

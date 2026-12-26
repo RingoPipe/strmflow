@@ -56,7 +56,7 @@ async fn test_spawn_reconcile_drive_duplicates_cancels_maint_lock_and_is_tracked
     coord.shutdown_log_writer().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_dedupe_acquire_permit_cancellable_unblocks_when_permits_exhausted() {
     let sem = Arc::new(tokio::sync::Semaphore::new(1));
     let held_permit = sem.clone().acquire_owned().await.unwrap();
@@ -65,12 +65,16 @@ async fn test_dedupe_acquire_permit_cancellable_unblocks_when_permits_exhausted(
     let ctrl = Arc::new(JobControl::new());
     let sem_waiter = Arc::clone(&sem);
     let ctrl_waiter = Arc::clone(&ctrl);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let started_bg = Arc::clone(&started);
     let waiter = tokio::spawn(async move {
+        started_bg.notify_one();
         crate::engine::dedupe::acquire_permit_cancellable(&sem_waiter, Some(ctrl_waiter.as_ref()))
             .await
     });
 
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    started.notified().await;
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
     assert!(
         !waiter.is_finished(),
         "waiter should block while permits are exhausted and not cancelled"
@@ -89,7 +93,7 @@ async fn test_dedupe_acquire_permit_cancellable_unblocks_when_permits_exhausted(
     assert_eq!(sem.available_permits(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_dedupe_acquire_permit_cancellable_pauses_without_holding_permit() {
     let sem = Arc::new(tokio::sync::Semaphore::new(1));
     let ctrl = Arc::new(JobControl::new());
@@ -98,12 +102,16 @@ async fn test_dedupe_acquire_permit_cancellable_pauses_without_holding_permit() 
     ctrl.pause();
     let sem_waiter = Arc::clone(&sem);
     let ctrl_waiter = Arc::clone(&ctrl);
+    let started1 = Arc::new(tokio::sync::Notify::new());
+    let started1_bg = Arc::clone(&started1);
     let waiter = tokio::spawn(async move {
+        started1_bg.notify_one();
         crate::engine::dedupe::acquire_permit_cancellable(&sem_waiter, Some(ctrl_waiter.as_ref()))
             .await
     });
 
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    started1.notified().await;
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
     assert!(
         !waiter.is_finished(),
         "waiter should stay parked while paused"
@@ -129,17 +137,21 @@ async fn test_dedupe_acquire_permit_cancellable_pauses_without_holding_permit() 
     let held_permit = sem.clone().acquire_owned().await.unwrap();
     let sem_waiter2 = Arc::clone(&sem);
     let ctrl_waiter2 = Arc::clone(&ctrl);
+    let started2 = Arc::new(tokio::sync::Notify::new());
+    let started2_bg = Arc::clone(&started2);
     let waiter2 = tokio::spawn(async move {
+        started2_bg.notify_one();
         crate::engine::dedupe::acquire_permit_cancellable(&sem_waiter2, Some(ctrl_waiter2.as_ref()))
             .await
     });
 
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    started2.notified().await;
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
     assert!(!waiter2.is_finished());
 
     ctrl.pause();
     drop(held_permit);
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
     assert!(
         !waiter2.is_finished(),
         "waiter paused during acquisition must drop the permit and re-park"

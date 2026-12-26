@@ -115,11 +115,7 @@ async fn test_incremental_sync_releases_strm_dir_lock_for_download_and_upload_an
         )
         .with_state(mock_state);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -339,11 +335,7 @@ async fn test_incremental_sync_concurrent_folder_delete_during_download_does_not
         )
         .with_state(mock_state);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (base_url, srv) = spawn_mock_axum_server(app).await;
 
     let coord = SyncCoordinator::new(
         db.clone(),

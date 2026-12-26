@@ -161,11 +161,7 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
             }
         }),
     );
-    let rc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let rc_addr = rc_listener.local_addr().unwrap();
-    let rc_srv = tokio::spawn(async move {
-        let _ = axum::serve(rc_listener, rclone_app).await;
-    });
+    let (rc_base, rc_srv) = spawn_mock_axum_server(rclone_app).await;
 
     let bf_hit_srv = Arc::clone(&backfill_hit);
     let meta_hit_srv = Arc::clone(&meta_dl_hit);
@@ -263,12 +259,7 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
                     }
                 }),
             );
-    let gd_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gd_addr = gd_listener.local_addr().unwrap();
-    let gd_base = format!("http://{}", gd_addr);
-    let gd_srv = tokio::spawn(async move {
-        let _ = axum::serve(gd_listener, gd_app).await;
-    });
+    let (gd_base, gd_srv) = spawn_mock_axum_server(gd_app).await;
 
     let mut cfg = AppConfig::default();
     cfg.server.rclone_wait_seconds = 30;
@@ -276,7 +267,7 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
         id: "rc_inc".into(),
         name: "MockRcloneInc".into(),
         enabled: true,
-        host: format!("http://{}", rc_addr),
+        host: rc_base,
         endpoint: "/vfs/refresh".into(),
         username: String::new(),
         password: String::new(),
@@ -511,13 +502,6 @@ async fn test_incremental_post_commit_cancellation_completes_committed_task_appl
             }),
         )
         .with_state(st);
-
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
 
     let _srv = AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;

@@ -246,8 +246,39 @@ pub(in crate::engine::tests) fn make_test_sa_account_with_token_uri(
     }
 }
 
-pub(in crate::engine::tests) async fn spawn_barrier_http_server(
-) -> (String, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+pub(in crate::engine::tests) struct AbortOnDrop(
+    pub(in crate::engine::tests) tokio::task::JoinHandle<()>,
+);
+
+impl AbortOnDrop {
+    pub(in crate::engine::tests) fn abort(&self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(in crate::engine::tests) async fn spawn_mock_axum_server(
+    app: axum::Router,
+) -> (String, AbortOnDrop) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{}", addr), AbortOnDrop(handle))
+}
+
+pub(in crate::engine::tests) async fn spawn_barrier_http_server() -> (
+    String,
+    Arc<tokio::sync::Notify>,
+    Arc<tokio::sync::Notify>,
+    AbortOnDrop,
+) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -258,12 +289,13 @@ pub(in crate::engine::tests) async fn spawn_barrier_http_server(
     let entered_srv = entered.clone();
     let release_srv = release.clone();
     let released_srv = released.clone();
-    tokio::spawn(async move {
+    let server = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
         while let Ok((mut stream, _)) = listener.accept().await {
             let entered_req = entered_srv.clone();
             let release_req = release_srv.clone();
             let released_req = released_srv.clone();
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf).await;
                 if !released_req.load(Ordering::SeqCst) {
@@ -293,5 +325,10 @@ pub(in crate::engine::tests) async fn spawn_barrier_http_server(
             });
         }
     });
-    (format!("http://{}", addr), entered, release)
+    (
+        format!("http://{}", addr),
+        entered,
+        release,
+        AbortOnDrop(server),
+    )
 }

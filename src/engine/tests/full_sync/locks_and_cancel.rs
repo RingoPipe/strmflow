@@ -20,7 +20,7 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
     let webhook_target = strm_dir.join("OldMovie.strm");
     std::fs::write(&webhook_target, "/mnt/media/OldMovie.mkv").unwrap();
 
-    let (base_url, entered, release) = spawn_barrier_http_server().await;
+    let (base_url, entered, release, _barrier_srv) = spawn_barrier_http_server().await;
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
 
     let mut cfg = db.load_config().unwrap();

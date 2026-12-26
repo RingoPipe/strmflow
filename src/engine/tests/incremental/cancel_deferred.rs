@@ -72,18 +72,7 @@ async fn test_incremental_cancel_during_deferred_meta_download_preserves_cursor(
         )
         .with_state(mock_state);
 
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let _srv = AbortOnDrop(tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    }));
+    let (base_url, _srv) = spawn_mock_axum_server(app).await;
 
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -260,18 +249,7 @@ async fn test_incremental_cancel_during_deferred_meta_upload_preserves_cursor() 
         )
         .with_state(mock_state);
 
-    struct AbortOnDrop(tokio::task::JoinHandle<()>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let _srv = AbortOnDrop(tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    }));
+    let (base_url, _srv) = spawn_mock_axum_server(app).await;
 
     let coord = SyncCoordinator::new(
         db.clone(),
