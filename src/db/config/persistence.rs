@@ -50,7 +50,24 @@ impl BlockingWriteDb {
         };
         match serde_json::from_str::<AppConfig>(&s) {
             Ok(mut cfg) => {
-                normalize_loaded_config_secrets(&mut cfg);
+                if normalize_loaded_config_secrets(&mut cfg) {
+                    let normalized = match serde_json::to_string(&cfg) {
+                        Ok(val) => val,
+                        Err(e) => {
+                            let msg = format!("Failed to serialize normalized AppConfig: {}", e);
+                            *self.inner.config_cache.write() = Err(msg.clone());
+                            return Err(anyhow::anyhow!(msg));
+                        }
+                    };
+                    if let Err(e) = conn.execute(
+                        "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
+                        params![normalized],
+                    ) {
+                        let msg = format!("Failed to persist normalized AppConfig: {}", e);
+                        *self.inner.config_cache.write() = Err(msg.clone());
+                        return Err(anyhow::anyhow!(msg));
+                    }
+                }
                 *self.inner.config_cache.write() = Ok(cfg.clone());
                 Ok(cfg)
             }

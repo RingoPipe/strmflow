@@ -65,7 +65,7 @@ impl ReaderPool {
     }
 
     pub(in crate::db) fn close_and_drain(&self, wait_timeout: Duration) -> bool {
-        let deadline = Instant::now() + wait_timeout;
+        let deadline = Instant::now().checked_add(wait_timeout);
         let idle_conns = {
             let mut guard = self.state.lock();
             guard.closing = true;
@@ -78,8 +78,12 @@ impl ReaderPool {
 
         let mut guard = self.state.lock();
         while guard.checked_out > 0 {
-            if self.drained.wait_until(&mut guard, deadline).timed_out() {
-                break;
+            if let Some(deadline) = deadline {
+                if self.drained.wait_until(&mut guard, deadline).timed_out() {
+                    break;
+                }
+            } else {
+                self.drained.wait(&mut guard);
             }
         }
         guard.checked_out == 0

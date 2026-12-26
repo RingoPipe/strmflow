@@ -24,14 +24,13 @@ impl BlockingWriteDb {
     }
 
     pub fn delete_pool(&self, id: &str) -> Result<()> {
-        let mut conn = self.lock_writer();
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM gd_account_pools WHERE id = ?1", params![id])?;
-        tx.execute(
-            "UPDATE gd_drives SET pool_id = '' WHERE pool_id = ?1",
-            params![id],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.with_immediate_tx(|tx| {
+            tx.execute("DELETE FROM gd_account_pools WHERE id = ?1", params![id])?;
+            tx.execute(
+                "UPDATE gd_drives SET pool_id = '' WHERE pool_id = ?1",
+                params![id],
+            )?;
+            Ok(())
+        })
     }
 }

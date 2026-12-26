@@ -61,7 +61,7 @@ impl BlockingReadDb {
         let sql = format!(
             "SELECT {} FROM cross_drive_move_stash
              WHERE file_id = ?1 AND claimed_at IS NULL AND expires_at > ?2
-             ORDER BY created_at DESC LIMIT 1",
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
             SELECT_STASH_COLS
         );
         let rec = conn
@@ -78,7 +78,7 @@ impl BlockingReadDb {
         let sql = format!(
             "SELECT {} FROM cross_drive_move_stash
              WHERE claimed_at IS NULL AND expires_at > ?1
-             ORDER BY created_at DESC LIMIT 256",
+             ORDER BY created_at DESC, rowid DESC LIMIT 256",
             SELECT_STASH_COLS
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -125,7 +125,7 @@ impl BlockingReadDb {
         let sql = format!(
             "SELECT {} FROM cross_drive_move_stash
              WHERE claimed_at IS NULL AND expires_at <= ?1
-             ORDER BY expires_at ASC LIMIT 256",
+             ORDER BY expires_at ASC, rowid ASC LIMIT 256",
             SELECT_STASH_COLS
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -158,7 +158,7 @@ impl BlockingWriteDb {
                     rec.src_local_path,
                     rec.stash_dir_path,
                     rec.fingerprint_json,
-                    rec.meta_count as i64,
+                    i64::try_from(rec.meta_count).unwrap_or(i64::MAX),
                     rec.created_at,
                     rec.expires_at,
                     rec.claimed_by_drive_id,

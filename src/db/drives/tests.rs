@@ -1265,3 +1265,80 @@ async fn test_drives_async_api_round_trip() {
     db.delete_drive("drv_async_1").await.unwrap();
     assert!(db.get_drive("drv_async_1").await.unwrap().is_none());
 }
+
+#[test]
+fn test_drive_inputs_debug_redaction_watch_resource_clear_and_bounds() {
+    let upsert = DriveMetadataUpsert {
+        drive_id: "drv_sec".into(),
+        account_id: "acc_1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        drive_name: "SameName".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        provider_type: CloudProviderType::GoogleDrive,
+        provider_config_json: r#"{"token":"top-secret-token","password":"p"}"#.into(),
+    };
+    let upsert_dbg = format!("{:?}", upsert);
+    assert!(!upsert_dbg.contains("top-secret-token"));
+    assert!(upsert_dbg.contains("[REDACTED]"));
+
+    let settings = DriveSettingsUpdate {
+        provider_config_json: Some(r#"{"token":"another-secret"}"#.into()),
+        ..Default::default()
+    };
+    let settings_dbg = format!("{:?}", settings);
+    assert!(!settings_dbg.contains("another-secret"));
+    assert!(settings_dbg.contains("[REDACTED]"));
+
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("drives_hardening.db"))
+        .unwrap()
+        .blocking();
+
+    // Deterministic list_drives tie-breaking when drive_name is equal.
+    db.upsert_drive_metadata(&DriveMetadataUpsert {
+        drive_id: "drv_b".into(),
+        drive_name: "Shared".into(),
+        provider_config_json: "{}".into(),
+        ..upsert.clone()
+    })
+    .unwrap();
+    db.upsert_drive_metadata(&DriveMetadataUpsert {
+        drive_id: "drv_a".into(),
+        drive_name: "Shared".into(),
+        provider_config_json: "{}".into(),
+        ..upsert
+    })
+    .unwrap();
+    let ids: Vec<String> = db
+        .list_drives()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.drive_id)
+        .collect();
+    assert_eq!(ids, vec!["drv_a", "drv_b"]);
+
+    // Resource-only watch state must be cleared when effective watch account changes.
+    db.update_drive_watch_channel("drv_a", "", "res-only", Some(1_900_000_000_000))
+        .unwrap();
+    let outcome = db
+        .update_drive_settings(
+            "drv_a",
+            &DriveSettingsUpdate {
+                watch_account_id: Some("acc_2".into()),
+                pull_concurrency_mode: Some("manual".into()),
+                pull_concurrency: Some(usize::MAX),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let cleared = outcome
+        .cleared_watch
+        .expect("resource-only watch must be reported as cleared");
+    assert_eq!(cleared.account_id, "acc_1");
+    assert_eq!(cleared.resource_id, "res-only");
+    assert!(outcome.drive.watch_resource_id.is_empty());
+    assert_eq!(outcome.drive.pull_concurrency, i64::MAX as usize);
+}

@@ -494,3 +494,54 @@ async fn test_async_config_and_kv_operations_and_data_dir() {
     assert_eq!(after_change.logging.retention_days, 21);
     assert_eq!(db.load_config().unwrap().logging.retention_days, 21);
 }
+
+#[test]
+fn test_reload_config_and_set_kv_persist_normalized_secrets_stably() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("cfg_normalize_persist.db");
+    let db_handle = Database::open(&db_path).unwrap();
+    let db = db_handle.blocking();
+
+    let mut blank = db.load_config().unwrap();
+    blank.auth.username = "  ".to_string();
+    blank.auth.api_token.clear();
+    blank.server.gd_webhook_secret.clear();
+    blank.emby_webhook.callback_secret.clear();
+    let blank_json = serde_json::to_string(&blank).unwrap();
+
+    // Inject raw blank secrets without cache update, then reload twice: secrets must stabilize.
+    db_handle
+        .corrupt_kv_row_without_cache_for_test("config", &blank_json)
+        .unwrap();
+    let first = db.reload_config().unwrap();
+    let second = db.reload_config().unwrap();
+    assert_eq!(first.auth.username, "admin");
+    assert!(!first.auth.api_token.is_empty());
+    assert_eq!(first.auth.api_token, second.auth.api_token);
+    assert_eq!(
+        first.server.gd_webhook_secret,
+        second.server.gd_webhook_secret
+    );
+    assert_eq!(
+        first.emby_webhook.callback_secret,
+        second.emby_webhook.callback_secret
+    );
+
+    // set_kv("config", ...) with blank secrets normalizes and persists consistent cache + DB values.
+    db.set_kv("config", &blank_json).unwrap();
+    let cached = db.load_config().unwrap();
+    let persisted: AppConfig =
+        serde_json::from_str(&db.get_kv("config").unwrap().unwrap()).unwrap();
+    assert_eq!(cached.auth.username, "admin");
+    assert!(!cached.auth.api_token.is_empty());
+    assert_eq!(persisted.auth.username, cached.auth.username);
+    assert_eq!(persisted.auth.api_token, cached.auth.api_token);
+    assert_eq!(
+        persisted.server.gd_webhook_secret,
+        cached.server.gd_webhook_secret
+    );
+    assert_eq!(
+        persisted.emby_webhook.callback_secret,
+        cached.emby_webhook.callback_secret
+    );
+}

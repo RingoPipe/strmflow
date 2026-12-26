@@ -1,4 +1,4 @@
-use super::super::metrics::refresh_pending_approval_metrics_on_conn;
+use super::super::metrics::count_pending_approvals_by_kind_on_conn;
 use super::paths::MergedDeletePaths;
 use super::reconcile::{finalize_merged_batch, is_matching_emby_delete_batch};
 use crate::db::BlockingWriteDb;
@@ -26,6 +26,9 @@ fn load_matching_batches(
             if is_matching_emby_delete_batch(&existing, task_id) {
                 accumulator.push_batch(&existing);
                 if primary_existing.is_none() {
+                    if row_id != existing.id {
+                        duplicate_ids.push(row_id);
+                    }
                     primary_existing = Some(existing);
                 } else {
                     duplicate_ids.push(row_id);
@@ -61,18 +64,19 @@ impl BlockingWriteDb {
         &self,
         batch: &PendingApprovalBatch,
     ) -> Result<String> {
-        let mut conn = self.lock_writer();
-        let tx = conn.transaction()?;
-        let mut merged_paths = MergedDeletePaths::new();
+        let (saved_id, delete_batches, oversized_batches) = self.with_immediate_tx(|tx| {
+            let mut merged_paths = MergedDeletePaths::new();
+            let (primary_existing, duplicate_ids) =
+                load_matching_batches(tx, &batch.task_id, &mut merged_paths)?;
+            merged_paths.push_batch(batch);
 
-        let (primary_existing, duplicate_ids) =
-            load_matching_batches(&tx, &batch.task_id, &mut merged_paths)?;
-        merged_paths.push_batch(batch);
-
-        let to_save = finalize_merged_batch(primary_existing, batch, merged_paths);
-        persist_merged_batch(&tx, &to_save, &duplicate_ids)?;
-        tx.commit()?;
-        refresh_pending_approval_metrics_on_conn(&conn);
-        Ok(to_save.id)
+            let to_save = finalize_merged_batch(primary_existing, batch, merged_paths);
+            persist_merged_batch(tx, &to_save, &duplicate_ids)?;
+            let (delete_batches, oversized_batches) = count_pending_approvals_by_kind_on_conn(tx);
+            Ok((to_save.id, delete_batches, oversized_batches))
+        })?;
+        crate::metrics::set_pending_approval_batches(delete_batches);
+        crate::metrics::set_pending_oversized_meta_batches(oversized_batches);
+        Ok(saved_id)
     }
 }

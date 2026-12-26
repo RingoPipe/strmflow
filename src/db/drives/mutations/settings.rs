@@ -125,8 +125,8 @@ impl BlockingWriteDb {
         } else {
             new_account_id.as_str()
         };
-        let clear_watch =
-            new_eff_watch_id != old_eff_watch_id && !current.watch_channel_id.is_empty();
+        let clear_watch = new_eff_watch_id != old_eff_watch_id
+            && (!current.watch_channel_id.is_empty() || !current.watch_resource_id.is_empty());
         let cleared_watch = if clear_watch {
             Some(ClearedWatchChannel {
                 account_id: old_eff_watch_id,
@@ -160,8 +160,8 @@ impl BlockingWriteDb {
                 new_watch_account_id,
                 new_pool_id,
                 new_pull_concurrency_mode,
-                new_pull_concurrency as i64,
-                new_pull_stream_cap as i64,
+                i64::try_from(new_pull_concurrency).unwrap_or(i64::MAX),
+                i64::try_from(new_pull_stream_cap).unwrap_or(i64::MAX),
                 if clear_calibration { 1i64 } else { 0i64 },
                 new_drive_name,
                 new_remark,

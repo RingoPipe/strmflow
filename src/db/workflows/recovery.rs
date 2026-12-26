@@ -44,6 +44,7 @@ impl BlockingWriteDb {
                     .iter()
                     .filter(|r| r.status == "skipped")
                     .count();
+                rec.id = id.clone();
                 rec.status = "interrupted".to_string();
                 rec.summary = format!(
                     "服务重启中断（已记录节点：成功 {} / 失败 {} / 跳过 {}）",
@@ -52,7 +53,7 @@ impl BlockingWriteDb {
                 let updated_json = serde_json::to_string(&rec)?;
                 tx.execute(
                     "UPDATE workflow_runs SET json = ?2 WHERE id = ?1",
-                    params![rec.id, updated_json],
+                    params![id, updated_json],
                 )?;
                 report.interrupted_runs += 1;
                 latest_by_workflow.insert(rec.workflow_id.clone(), rec);

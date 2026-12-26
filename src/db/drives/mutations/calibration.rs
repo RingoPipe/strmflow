@@ -23,7 +23,11 @@ impl BlockingWriteDb {
             "UPDATE gd_drives
              SET pull_concurrency = ?2, pull_calibrated_at = ?3
              WHERE drive_id = ?1 AND pull_concurrency_mode != 'manual'",
-            params![drive_id, concurrency.max(1) as i64, cal_ts],
+            params![
+                drive_id,
+                i64::try_from(concurrency.max(1)).unwrap_or(i64::MAX),
+                cal_ts
+            ],
         )?;
         Ok(())
     }

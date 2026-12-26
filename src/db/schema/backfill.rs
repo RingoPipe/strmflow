@@ -62,7 +62,7 @@ impl Database {
                     };
                     let (title, ep, fname) = parse_media_title_and_episode(raw_path);
                     let meta_gc = if kind == "deleted" {
-                        st.meta_deleted_or_gc as i64
+                        i64::try_from(st.meta_deleted_or_gc).unwrap_or(i64::MAX)
                     } else {
                         0
                     };

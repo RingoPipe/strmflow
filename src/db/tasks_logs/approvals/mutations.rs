@@ -1,6 +1,4 @@
-use super::metrics::{
-    count_pending_approvals_by_kind_on_conn, refresh_pending_approval_metrics_on_conn,
-};
+use super::metrics::count_pending_approvals_by_kind_on_conn;
 use crate::db::BlockingWriteDb;
 use crate::models::{
     format_oversized_meta_reason, ApprovalBatchKind, PendingApprovalBatch, PendingOversizedMetaItem,
@@ -73,7 +71,9 @@ pub(crate) fn save_pending_approval_on_tx(
                 .then_with(|| a.rel_path.cmp(&b.rel_path))
         });
         items.truncate(200);
-        let total_bytes: i64 = items.iter().map(|i| i.file_size.max(0)).sum();
+        let total_bytes: i64 = items
+            .iter()
+            .fold(0i64, |acc, i| acc.saturating_add(i.file_size.max(0)));
         let limit_mb = items.first().map_or(0, |i| i.limit_mb);
         to_save.reason = format_oversized_meta_reason(items.len(), total_bytes, limit_mb);
         to_save.oversized_meta_items = items;
@@ -94,11 +94,12 @@ pub(crate) fn save_pending_approval_on_tx(
 
 impl BlockingWriteDb {
     pub fn save_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
-        let mut conn = self.lock_writer();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        save_pending_approval_on_tx(&tx, batch)?;
-        tx.commit()?;
-        refresh_pending_approval_metrics_on_conn(&conn);
+        let (delete_batches, oversized_batches) = self.with_immediate_tx(|tx| {
+            save_pending_approval_on_tx(tx, batch)?;
+            Ok(count_pending_approvals_by_kind_on_conn(tx))
+        })?;
+        crate::metrics::set_pending_approval_batches(delete_batches);
+        crate::metrics::set_pending_oversized_meta_batches(oversized_batches);
         Ok(())
     }
 
@@ -111,18 +112,15 @@ impl BlockingWriteDb {
             return Ok(());
         }
         let now = Utc::now().to_rfc3339();
-        let mut conn = self.lock_writer();
-        let tx = conn.transaction()?;
-        {
+        self.with_immediate_tx(|tx| {
             let mut stmt = tx.prepare(
                 "INSERT OR REPLACE INTO ignored_oversized_meta (task_id, item_key, file_size, ignored_at) VALUES (?1, ?2, ?3, ?4)",
             )?;
             for (item_key, file_size) in items {
                 stmt.execute(params![task_id, item_key, file_size, &now])?;
             }
-        }
-        tx.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn replace_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {

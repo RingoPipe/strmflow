@@ -13,9 +13,11 @@ pub(super) fn load_pool_in_tx(tx: &Transaction<'_>, pool_id: &str) -> Result<Opt
             |r| r.get(0),
         )
         .optional()?;
-    Ok(raw_pool.and_then(|s| {
-        crate::db::deserialize_json_row::<AccountPool>("gd_account_pools", pool_id, &s)
-    }))
+    raw_pool
+        .map(|s| {
+            crate::db::deserialize_json_row_strict::<AccountPool>("gd_account_pools", pool_id, &s)
+        })
+        .transpose()
 }
 
 impl BlockingReadDb {

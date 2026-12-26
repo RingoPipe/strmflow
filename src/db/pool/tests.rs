@@ -320,3 +320,15 @@ async fn test_blocking_read_conn_sources_and_with_immediate_tx_commit_rollback()
         Some("committed")
     );
 }
+
+#[tokio::test]
+async fn test_drain_and_close_readers_handles_duration_max_without_overflow() {
+    let idle_pool = ReaderPool::new(vec![Connection::open_in_memory().unwrap()]);
+    assert!(idle_pool.close_and_drain(Duration::MAX));
+    assert_eq!(idle_pool.open_connection_count(), 0);
+
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("drain_max_dur.db")).unwrap();
+    assert!(db.drain_and_close_readers(Duration::MAX).await);
+    assert_eq!(db.open_reader_connections(), 0);
+}

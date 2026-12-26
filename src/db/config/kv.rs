@@ -1,3 +1,4 @@
+use super::init::normalize_loaded_config_secrets;
 #[cfg(test)]
 use crate::db::Database;
 use crate::db::{BlockingReadDb, BlockingWriteDb};
@@ -18,18 +19,23 @@ impl BlockingReadDb {
 
 impl BlockingWriteDb {
     pub fn set_kv(&self, key: &str, val: &str) -> Result<()> {
-        let parsed_config = if key == "config" {
-            Some(
-                serde_json::from_str::<AppConfig>(val)
-                    .context("Failed to deserialize AppConfig for key 'config'")?,
-            )
+        let (parsed_config, persisted_val) = if key == "config" {
+            let mut cfg = serde_json::from_str::<AppConfig>(val)
+                .context("Failed to deserialize AppConfig for key 'config'")?;
+            let normalized_val = if normalize_loaded_config_secrets(&mut cfg) {
+                Some(serde_json::to_string(&cfg)?)
+            } else {
+                None
+            };
+            (Some(cfg), normalized_val)
         } else {
-            None
+            (None, None)
         };
+        let value_to_store = persisted_val.as_deref().unwrap_or(val);
         let conn = self.lock_writer();
         conn.execute(
             "INSERT OR REPLACE INTO app_kv (key, val) VALUES (?1, ?2)",
-            params![key, val],
+            params![key, value_to_store],
         )?;
         if let Some(cfg) = parsed_config {
             *self.inner.config_cache.write() = Ok(cfg);

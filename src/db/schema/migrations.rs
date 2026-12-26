@@ -99,6 +99,12 @@ impl Database {
         migrations: &[SchemaMigration],
     ) -> Result<()> {
         let current_version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if current_version < 0 {
+            anyhow::bail!(
+                "Database schema version {} is invalid (must be non-negative). Restore a valid database backup.",
+                current_version
+            );
+        }
         let max_supported_version = migrations
             .iter()
             .map(|step| step.version)

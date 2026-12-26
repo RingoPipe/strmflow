@@ -13,7 +13,7 @@ mod tests;
 
 use crate::models::{CloudProviderType, GoogleAccount};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DriveMetadataUpsert {
     pub drive_id: String,
     pub account_id: String,
@@ -26,7 +26,26 @@ pub struct DriveMetadataUpsert {
     pub provider_config_json: String,
 }
 
-#[derive(Debug, Clone, Default)]
+impl std::fmt::Debug for DriveMetadataUpsert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriveMetadataUpsert")
+            .field("drive_id", &self.drive_id)
+            .field("account_id", &self.account_id)
+            .field("watch_account_id", &self.watch_account_id)
+            .field("pool_id", &self.pool_id)
+            .field("drive_name", &self.drive_name)
+            .field("remark", &self.remark)
+            .field("is_team_drive", &self.is_team_drive)
+            .field("provider_type", &self.provider_type)
+            .field(
+                "provider_config_json",
+                &redact_provider_config_debug(&self.provider_config_json),
+            )
+            .finish()
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct DriveSettingsUpdate {
     pub account_id: Option<String>,
     pub watch_account_id: Option<String>,
@@ -38,6 +57,38 @@ pub struct DriveSettingsUpdate {
     pub remark: String,
     pub provider_type: Option<CloudProviderType>,
     pub provider_config_json: Option<String>,
+}
+
+impl std::fmt::Debug for DriveSettingsUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriveSettingsUpdate")
+            .field("account_id", &self.account_id)
+            .field("watch_account_id", &self.watch_account_id)
+            .field("pool_id", &self.pool_id)
+            .field("pull_concurrency_mode", &self.pull_concurrency_mode)
+            .field("pull_concurrency", &self.pull_concurrency)
+            .field("pull_stream_cap", &self.pull_stream_cap)
+            .field("drive_name", &self.drive_name)
+            .field("remark", &self.remark)
+            .field("provider_type", &self.provider_type)
+            .field(
+                "provider_config_json",
+                &self
+                    .provider_config_json
+                    .as_deref()
+                    .map(redact_provider_config_debug),
+            )
+            .finish()
+    }
+}
+
+fn redact_provider_config_debug(raw: &str) -> &'static str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        "{}"
+    } else {
+        "[REDACTED]"
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
