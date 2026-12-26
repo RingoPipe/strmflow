@@ -109,7 +109,8 @@ test.describe('Live SSE log stream ingestion', () => {
       },
     });
 
-    await page.clock.install();
+    // Pause fake clock before navigation so background SSE reconnect timers stay frozen until manual reconnect.
+    await page.clock.pauseAt(new Date('2026-01-01T11:00:00Z'));
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
@@ -126,10 +127,6 @@ test.describe('Live SSE log stream ingestion', () => {
     const disconnectAlert = page.locator('[role="alert"]', {
       hasText: '实时日志流已断开，新日志暂不会自动推送。',
     });
-    await expect(disconnectAlert).toBeVisible();
-
-    // Freeze background reconnect timers before switching mock mode so manual reconnect is deterministic.
-    await page.clock.pauseAt(await page.evaluate(() => Date.now()));
     await expect(disconnectAlert).toBeVisible();
 
     sseMode = 'stream';
