@@ -16,6 +16,8 @@ export const CanvasPendingConnectionBanner = memo(function CanvasPendingConnecti
 
   return (
     <div
+      role="region"
+      aria-label="连线模式提示"
       onPointerDown={(e) => e.stopPropagation()}
       className="absolute bottom-3 left-3 sm:bottom-auto sm:top-14 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface-card/95 px-3 py-1.5 text-xs text-ink-primary shadow-sm backdrop-blur-sm"
     >

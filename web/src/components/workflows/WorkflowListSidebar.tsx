@@ -48,7 +48,7 @@ export function WorkflowListSidebar({
             onClick={onToggleTemplates}
             className="inline-flex items-center justify-center gap-1 rounded-md border border-border-default px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs lg:text-[11px] text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
           >
-            <LayoutTemplate className="h-3 w-3 text-ink-muted" /> 模板
+            <LayoutTemplate className="h-3 w-3 text-ink-muted" aria-hidden="true" /> 模板
           </button>
           <button
             type="button"
@@ -57,7 +57,7 @@ export function WorkflowListSidebar({
             onClick={() => onCreateWorkflow()}
             className="inline-flex items-center justify-center rounded-md bg-surface-accent min-h-[44px] min-w-[44px] h-11 w-11 lg:min-h-6 lg:min-w-6 lg:h-6 lg:w-6 lg:p-1 text-ink-accent hover:opacity-90 transition-opacity"
           >
-            <Plus className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+            <Plus className="h-4 w-4 lg:h-3.5 lg:w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -108,7 +108,7 @@ export function WorkflowListSidebar({
               onClick={() => onCreateWorkflow(buildStarterTemplate('nightly_tree', drives, tasks))}
               className={btnSecondaryCls}
             >
-              <LayoutTemplate className="h-3.5 w-3.5" /> 导入示例模板
+              <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" /> 导入示例模板
             </button>
           </div>
         ) : (

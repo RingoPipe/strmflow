@@ -7,7 +7,6 @@ import { selectTargetWorkflow } from '../workflowPersistenceHelpers';
 import type { UseWorkflowListLoaderOptions } from './types';
 
 export function useWorkflowListLoader({
-  activeId,
   activeIdRef,
   setActiveId,
   setWorkflows,
@@ -20,6 +19,7 @@ export function useWorkflowListLoader({
 
   const abortWorkflowsLoad = useCallback(() => {
     workflowsAbortRef.current?.abort();
+    workflowsAbortRef.current = null;
   }, []);
 
   const loadWorkflows = useCallback(
@@ -32,7 +32,7 @@ export function useWorkflowListLoader({
         const list = await workflowsApi.listWorkflows({ signal: ctrl.signal });
         if (workflowsAbortRef.current !== ctrl) return;
         setWorkflows(list);
-        const target = selectTargetWorkflow(list, preferId, activeId);
+        const target = selectTargetWorkflow(list, preferId, activeIdRef.current);
         if (target) {
           activeIdRef.current = target.id;
           setActiveId(target.id);
@@ -45,7 +45,7 @@ export function useWorkflowListLoader({
           resetRuns();
         }
       } catch (e: unknown) {
-        if (isAbortError(e)) return;
+        if (isAbortError(e) || workflowsAbortRef.current !== ctrl || ctrl.signal.aborted) return;
         notify('error', getErrorMessage(e));
       } finally {
         if (workflowsAbortRef.current === ctrl) {
@@ -53,7 +53,7 @@ export function useWorkflowListLoader({
         }
       }
     },
-    [activeId, activeIdRef, loadRuns, resetHistory, resetRuns, setActiveId, setWorkflows]
+    [activeIdRef, loadRuns, resetHistory, resetRuns, setActiveId, setWorkflows]
   );
 
   return {

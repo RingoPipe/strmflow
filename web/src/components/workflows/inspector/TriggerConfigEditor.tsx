@@ -127,7 +127,7 @@ export function TriggerConfigEditor({
               />
               {visibleWebhookToken && (
                 <IconButton label="复制触发地址" onClick={onCopyWebhook} className={btnGhostCls}>
-                  <Copy className="h-3.5 w-3.5" />
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 </IconButton>
               )}
               <IconButton
@@ -136,7 +136,10 @@ export function TriggerConfigEditor({
                 onClick={onRotateWebhookToken}
                 className={btnGhostCls}
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${rotatingToken ? 'animate-spin' : ''}`} />
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${rotatingToken ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
               </IconButton>
             </div>
           </FormField>

@@ -25,6 +25,7 @@ describe('CanvasControls', () => {
       </div>
     );
 
+    expect(screen.getByRole('toolbar', { name: '画布视图控制' })).toBeInTheDocument();
     expect(screen.getByText('85%')).toBeInTheDocument();
     const panGroup = screen.getByRole('group', { name: '画布平移控制' });
     expect(panGroup).toBeInTheDocument();

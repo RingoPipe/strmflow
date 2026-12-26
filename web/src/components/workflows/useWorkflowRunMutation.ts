@@ -53,6 +53,7 @@ export function useWorkflowRunMutation({
 
   const abortRunRefresh = useCallback(() => {
     runRefreshAbortRef.current?.abort();
+    runRefreshAbortRef.current = null;
   }, []);
 
   const runCurrentWorkflow = async () => {

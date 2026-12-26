@@ -130,7 +130,7 @@ export function WorkflowInspector() {
                 onClick={() => onDeleteNode(selectedNode.id)}
                 className={`${btnDangerCls} w-full`}
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 删除节点
               </button>
             </div>

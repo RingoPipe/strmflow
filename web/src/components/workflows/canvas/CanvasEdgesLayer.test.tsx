@@ -254,4 +254,73 @@ describe('CanvasEdgesLayer', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('renders false and default wiring preview strokes, stops pointerDown on delete button, and cleans edgeRefs on unmount', () => {
+    const edgeRefs = { current: {} as Record<string, SVGGElement | null> };
+    const parentPointerDown = vi.fn();
+    const baseWiring: WiringState = {
+      sourceId: 'n2',
+      sourcePort: 'false',
+      startClientX: 500,
+      startClientY: 120,
+      startX: 588,
+      startY: 150,
+      curX: 720,
+      curY: 180,
+      hasDragged: true,
+    };
+
+    const { container, rerender, unmount } = render(
+      <div onPointerDown={parentPointerDown}>
+        <CanvasEdgesLayer
+          edges={EDGES}
+          nodeById={NODES}
+          selectedEdgeId="e-true"
+          focusedEdgeId="e-out"
+          wiring={baseWiring}
+          edgeRefs={edgeRefs}
+          onSelectNode={vi.fn()}
+          onSelectEdge={vi.fn()}
+          onFocusEdge={vi.fn()}
+          onDeleteEdge={vi.fn()}
+          announce={vi.fn()}
+        />
+      </div>
+    );
+
+    expect(edgeRefs.current['e-out']).toBeInstanceOf(SVGGElement);
+    expect(container.querySelector('path[stroke-dasharray="6 4"]')).toHaveAttribute(
+      'stroke',
+      'var(--edge-false)'
+    );
+
+    const deleteBtn = screen.getByRole('button', { name: '删除连线：条件判断 到 成功通知' });
+    fireEvent.pointerDown(deleteBtn);
+    expect(parentPointerDown).not.toHaveBeenCalled();
+
+    rerender(
+      <div onPointerDown={parentPointerDown}>
+        <CanvasEdgesLayer
+          edges={EDGES}
+          nodeById={NODES}
+          selectedEdgeId={null}
+          focusedEdgeId={null}
+          wiring={{ ...baseWiring, sourcePort: 'out' }}
+          edgeRefs={edgeRefs}
+          onSelectNode={vi.fn()}
+          onSelectEdge={vi.fn()}
+          onFocusEdge={vi.fn()}
+          onDeleteEdge={vi.fn()}
+          announce={vi.fn()}
+        />
+      </div>
+    );
+    expect(container.querySelector('path[stroke-dasharray="6 4"]')).toHaveAttribute(
+      'stroke',
+      'var(--edge-active)'
+    );
+
+    unmount();
+    expect(Object.keys(edgeRefs.current)).toHaveLength(0);
+  });
 });

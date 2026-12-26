@@ -83,7 +83,7 @@ export function WorkflowEditorToolbar() {
             title="撤销 (Ctrl+Z)"
             className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <Undo2 className="h-3.5 w-3.5" />
+            <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -93,18 +93,18 @@ export function WorkflowEditorToolbar() {
             title="重做 (Ctrl+Shift+Z)"
             className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <Redo2 className="h-3.5 w-3.5" />
+            <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
 
         <AddNodePopover onAddNode={onAddNode} />
 
         <button type="button" disabled={saving} onClick={onSave} className={btnSecondaryCls}>
-          <Save className="h-3.5 w-3.5" /> {saving ? '保存中...' : '保存'}
+          <Save className="h-3.5 w-3.5" aria-hidden="true" /> {saving ? '保存中...' : '保存'}
         </button>
 
         <button type="button" disabled={running} onClick={onRun} className={btnPrimaryCls}>
-          <Play className="h-3.5 w-3.5" /> {running ? '运行中...' : '立即运行'}
+          <Play className="h-3.5 w-3.5" aria-hidden="true" /> {running ? '运行中...' : '立即运行'}
         </button>
 
         <button
@@ -114,7 +114,7 @@ export function WorkflowEditorToolbar() {
           onClick={onDeleteWorkflow}
           className={btnDangerCls}
         >
-          <Trash2 className="h-3.5 w-3.5" />
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
 
         {onToggleRight && (

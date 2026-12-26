@@ -50,7 +50,9 @@ export function NodePositionSection({
         <div className="block text-[11px] font-medium text-ink-muted mb-1">节点位置</div>
         <div className="flex items-center gap-1.5">
           <div className="flex items-center gap-1 flex-1 min-w-0">
-            <span className="text-[11px] font-medium text-ink-muted shrink-0">X</span>
+            <span aria-hidden="true" className="text-[11px] font-medium text-ink-muted shrink-0">
+              X
+            </span>
             <input
               type="number"
               step={10}
@@ -66,7 +68,9 @@ export function NodePositionSection({
             />
           </div>
           <div className="flex items-center gap-1 flex-1 min-w-0">
-            <span className="text-[11px] font-medium text-ink-muted shrink-0">Y</span>
+            <span aria-hidden="true" className="text-[11px] font-medium text-ink-muted shrink-0">
+              Y
+            </span>
             <input
               type="number"
               step={10}
@@ -93,7 +97,7 @@ export function NodePositionSection({
               }
               className={`${btnGhostCls} lg:h-8 !px-1.5`}
             >
-              <ChevronUp className="h-3.5 w-3.5" />
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
             <IconButton
               label="下移节点"
@@ -102,7 +106,7 @@ export function NodePositionSection({
               }
               className={`${btnGhostCls} lg:h-8 !px-1.5`}
             >
-              <ChevronDown className="h-3.5 w-3.5" />
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
             <IconButton
               label="左移节点"
@@ -111,7 +115,7 @@ export function NodePositionSection({
               }
               className={`${btnGhostCls} lg:h-8 !px-1.5`}
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
             <IconButton
               label="右移节点"
@@ -120,7 +124,7 @@ export function NodePositionSection({
               }
               className={`${btnGhostCls} lg:h-8 !px-1.5`}
             >
-              <ChevronRight className="h-3.5 w-3.5" />
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
           </div>
         </div>

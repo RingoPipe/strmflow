@@ -130,6 +130,51 @@ describe('canvasViewportGeometry', () => {
     expect(fitted.isReset).toBe(false);
     expect(fitted.zoom).toBeGreaterThanOrEqual(0.55);
     expect(fitted.zoom).toBeLessThanOrEqual(1.05);
+
+    // Very wide graph clamps to FIT_VIEW_MIN_ZOOM (0.55)
+    const wideFitted = computeFitViewTransform(
+      [makeNode('n1', -400, -200), makeNode('n2', 3200, 1400)],
+      { width: 800, height: 400 }
+    );
+    expect(wideFitted.isReset).toBe(false);
+    expect(wideFitted.zoom).toBe(0.55);
+
+    // Single compact node in a large viewport clamps to FIT_VIEW_MAX_ZOOM (1.05)
+    const compactFitted = computeFitViewTransform([makeNode('n1', 0, 0)], {
+      width: 2400,
+      height: 1600,
+    });
+    expect(compactFitted.isReset).toBe(false);
+    expect(compactFitted.zoom).toBe(1.05);
+  });
+
+  it('ignores pinch gestures with non-positive start distance and clamps pinch zoom bounds', () => {
+    const zeroStartPinch = {
+      startDist: 0,
+      startZoom: 1,
+      startPanX: 0,
+      startPanY: 0,
+      startMidX: 200,
+      startMidY: 200,
+    };
+    expect(
+      computePinchTransform(zeroStartPinch, { x: 100, y: 200 }, { x: 300, y: 200 }, null)
+    ).toBeNull();
+
+    const extremeZoomOut = computePinchTransform(
+      {
+        startDist: 200,
+        startZoom: 0.6,
+        startPanX: 20,
+        startPanY: 20,
+        startMidX: 300,
+        startMidY: 300,
+      },
+      { x: 295, y: 300 },
+      { x: 305, y: 300 },
+      { left: 0, top: 0 }
+    );
+    expect(extremeZoomOut?.zoom).toBe(0.45);
   });
 
   it('applies drag preview only to the dragged node', () => {

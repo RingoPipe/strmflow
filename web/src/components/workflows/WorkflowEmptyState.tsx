@@ -29,10 +29,11 @@ export function WorkflowEmptyState({
           onClick={() => onCreateWorkflow(buildStarterTemplate('nightly_tree', drives, tasks))}
           className={btnPrimaryCls}
         >
-          <LayoutTemplate className="h-3.5 w-3.5" /> 创建「每晚拉树 + 树同步」模板
+          <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" /> 创建「每晚拉树 +
+          树同步」模板
         </button>
         <button type="button" onClick={() => onCreateWorkflow()} className={btnSecondaryCls}>
-          <Plus className="h-3.5 w-3.5" /> 新建空白画布
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 新建空白画布
         </button>
       </div>
     </div>

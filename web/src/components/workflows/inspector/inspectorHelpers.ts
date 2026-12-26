@@ -42,7 +42,7 @@ export function getAvailableTargetNodes(
 
 export function parseNodeCoordinate(raw: string): number | null {
   const val = Number(raw);
-  if (Number.isNaN(val)) return null;
+  if (!Number.isFinite(val)) return null;
   return Math.round(val);
 }
 
@@ -63,11 +63,15 @@ export function conditionRuleRequiresKeyword(rule: string | undefined): boolean 
 }
 
 export function normalizeThresholdInput(raw: string): number {
-  return Number(raw) || 1;
+  const val = Number(raw);
+  if (!Number.isFinite(val) || val < 1) return 1;
+  return Math.round(val);
 }
 
 export function normalizeDelaySecondsInput(raw: string): number {
-  return Number(raw) || 0;
+  const val = Number(raw);
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  return Math.min(3600, Math.round(val));
 }
 
 export function resolveTaskSyncMode(config: Record<string, unknown>): string {

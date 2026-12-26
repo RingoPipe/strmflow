@@ -25,6 +25,8 @@ export const CanvasControls = React.memo(function CanvasControls({
 }) {
   return (
     <div
+      role="toolbar"
+      aria-label="画布视图控制"
       onPointerDown={(e) => e.stopPropagation()}
       className="absolute top-3 right-3 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-end gap-1 rounded-lg border border-border-default bg-surface-elevated/95 px-1.5 py-1 shadow-sm text-xs backdrop-blur-sm"
     >
@@ -35,7 +37,7 @@ export const CanvasControls = React.memo(function CanvasControls({
         onClick={() => onZoomBy(-0.1)}
         className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
       >
-        <ZoomOut className="h-3.5 w-3.5" />
+        <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
       <span className="font-mono text-[11px] w-10 text-center text-slate-600 dark:text-zinc-300">
         {Math.round(zoom * 100)}%
@@ -47,9 +49,9 @@ export const CanvasControls = React.memo(function CanvasControls({
         onClick={() => onZoomBy(0.1)}
         className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
       >
-        <ZoomIn className="h-3.5 w-3.5" />
+        <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
-      <span className="h-3.5 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5" />
+      <span aria-hidden="true" className="h-3.5 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5" />
       <button
         type="button"
         title="适配画布视野"
@@ -57,7 +59,7 @@ export const CanvasControls = React.memo(function CanvasControls({
         onClick={onFitView}
         className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
       >
-        <Maximize2 className="h-3.5 w-3.5" />
+        <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -66,10 +68,13 @@ export const CanvasControls = React.memo(function CanvasControls({
         onClick={onAutoLayout}
         className="inline-flex items-center gap-1 h-7 min-h-6 px-2 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
       >
-        <LayoutGrid className="h-3.5 w-3.5" />
+        <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
         <span>排版</span>
       </button>
-      <span className="hidden sm:inline-block h-3.5 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5" />
+      <span
+        aria-hidden="true"
+        className="hidden sm:inline-block h-3.5 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5"
+      />
       <div className="flex items-center gap-1" role="group" aria-label="画布平移控制">
         <button
           type="button"
@@ -78,7 +83,7 @@ export const CanvasControls = React.memo(function CanvasControls({
           onClick={(e) => onPanBy(0, e.shiftKey ? 120 : 40, '向上平移画布')}
           className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
         >
-          <ChevronUp className="h-3.5 w-3.5" />
+          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -87,7 +92,7 @@ export const CanvasControls = React.memo(function CanvasControls({
           onClick={(e) => onPanBy(0, -(e.shiftKey ? 120 : 40), '向下平移画布')}
           className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
         >
-          <ChevronDown className="h-3.5 w-3.5" />
+          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -96,7 +101,7 @@ export const CanvasControls = React.memo(function CanvasControls({
           onClick={(e) => onPanBy(e.shiftKey ? 120 : 40, 0, '向左平移画布')}
           className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
         >
-          <ChevronLeft className="h-3.5 w-3.5" />
+          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -105,7 +110,7 @@ export const CanvasControls = React.memo(function CanvasControls({
           onClick={(e) => onPanBy(-(e.shiftKey ? 120 : 40), 0, '向右平移画布')}
           className="inline-flex items-center justify-center h-7 w-7 min-h-6 min-w-6 rounded hover:bg-surface-subtle text-slate-600 dark:text-zinc-300"
         >
-          <ChevronRight className="h-3.5 w-3.5" />
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
     </div>
