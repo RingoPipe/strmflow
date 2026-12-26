@@ -13,21 +13,20 @@ const CAPSULE_TONE_CLS: Record<StatusTone, string> = {
   neutral: 'bg-indicator-neutral',
 };
 
-export function CapsuleBar({
-  segments,
-  title,
-  className = 'w-12 sm:w-[88px]',
-}: {
+export interface CapsuleBarProps {
   segments: CapsuleSegment[];
   title?: string;
   className?: string;
-}) {
-  const visible = segments.filter((seg) => seg.percent > 0);
+}
+
+export function CapsuleBar({ segments, title, className = 'w-12 sm:w-[88px]' }: CapsuleBarProps) {
+  const visible = segments.filter((seg) => Number.isFinite(seg.percent) && seg.percent > 0);
   return (
     <span
       title={title}
       role={title ? 'img' : undefined}
       aria-label={title}
+      aria-hidden={title ? undefined : true}
       className={`inline-flex items-center gap-[2px] h-[5px] rounded-full bg-surface-subtle overflow-hidden ${className}`.trim()}
     >
       {visible.map((seg) => (

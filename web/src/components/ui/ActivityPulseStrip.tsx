@@ -1,14 +1,26 @@
-export function ActivityPulseStrip({
-  buckets,
-  label,
-}: {
-  buckets: Array<{ count: number; hasError?: boolean }>;
+export interface ActivityPulseBucket {
+  count: number;
+  hasError?: boolean;
+}
+
+export interface ActivityPulseStripProps {
+  buckets: ActivityPulseBucket[];
   label?: string;
-}) {
-  const max = Math.max(...buckets.map((b) => b.count), 1);
-  const activeCount = buckets.filter((b) => b.count > 0 || b.hasError).length;
-  const errorCount = buckets.filter((b) => Boolean(b.hasError)).length;
-  const summary = `共 ${buckets.length} 个时段，活跃 ${activeCount}，异常 ${errorCount}`;
+}
+
+function normalizeCount(count: number): number {
+  return Number.isFinite(count) && count > 0 ? count : 0;
+}
+
+export function ActivityPulseStrip({ buckets, label }: ActivityPulseStripProps) {
+  const normalized = buckets.map((b) => ({
+    count: normalizeCount(b.count),
+    hasError: Boolean(b.hasError),
+  }));
+  const max = Math.max(...normalized.map((b) => b.count), 1);
+  const activeCount = normalized.filter((b) => b.count > 0 || b.hasError).length;
+  const errorCount = normalized.filter((b) => b.hasError).length;
+  const summary = `共 ${normalized.length} 个时段，活跃 ${activeCount}，异常 ${errorCount}`;
   const accessibleLabel = label ? `${label}：${summary}` : `同步活动节拍：${summary}`;
 
   return (
@@ -19,8 +31,8 @@ export function ActivityPulseStrip({
       className="inline-flex items-end gap-[2px] h-4"
       data-testid="activity-pulse-strip"
     >
-      {buckets.map((bucket, idx) => {
-        const isError = Boolean(bucket.hasError);
+      {normalized.map((bucket, idx) => {
+        const isError = bucket.hasError;
         const isEmpty = bucket.count === 0 && !isError;
         const rawPct = isEmpty ? 18 : Math.max(25, Math.round((bucket.count / max) * 100));
         const pct = isError ? Math.min(rawPct, 75) : rawPct;

@@ -33,4 +33,27 @@ describe('PageHeader', () => {
     expect(screen.getByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
+
+  it('renders zero numeric count, string count, ReactNode description, and custom className', () => {
+    const { rerender } = render(
+      <PageHeader
+        title="告警日志"
+        count={0}
+        description={
+          <span>
+            最近 <strong>24 小时</strong>无错误
+          </span>
+        }
+        className="pt-2"
+      />
+    );
+
+    const header = screen.getByTestId('page-header');
+    expect(header).toHaveClass('pt-2');
+    expect(screen.getByText('0')).toBeInTheDocument();
+    expect(screen.getByText('24 小时')).toBeInTheDocument();
+
+    rerender(<PageHeader title="告警日志" count="3 / 10" />);
+    expect(screen.getByText('3 / 10')).toBeInTheDocument();
+  });
 });

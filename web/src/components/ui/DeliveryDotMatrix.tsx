@@ -1,10 +1,11 @@
-export function DeliveryDotMatrix({
-  states,
-  label,
-}: {
-  states: Array<'ok' | 'fail' | 'idle'>;
+export type DeliveryDotState = 'ok' | 'fail' | 'idle';
+
+export interface DeliveryDotMatrixProps {
+  states: DeliveryDotState[];
   label?: string;
-}) {
+}
+
+export function DeliveryDotMatrix({ states, label }: DeliveryDotMatrixProps) {
   const okCount = states.filter((st) => st === 'ok').length;
   const failCount = states.filter((st) => st === 'fail').length;
   const idleCount = states.filter((st) => st === 'idle').length;

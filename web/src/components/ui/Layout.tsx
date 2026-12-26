@@ -1,17 +1,14 @@
 import React, { useId } from 'react';
 import { CollapsiblePanel } from './CollapsiblePanel';
 
-export function Toolbar({
-  title,
-  count,
-  left,
-  right,
-}: {
+export interface ToolbarProps {
   title?: string;
   count?: number;
   left?: React.ReactNode;
   right?: React.ReactNode;
-}) {
+}
+
+export function Toolbar({ title, count, left, right }: ToolbarProps) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2.5">
@@ -69,7 +66,8 @@ export function Panel({
   const hasHeader = Boolean(title || right || count !== undefined);
   const isCollapsible = collapsed !== undefined;
   const isCollapsed = Boolean(collapsed);
-  const containerClass = `w-full rounded-xl border border-border-default surface-card transition-shadow duration-200 ${className}`;
+  const containerClass =
+    `w-full rounded-xl border border-border-default surface-card transition-shadow duration-200 ${className}`.trim();
   const bodyClass = noPad ? `overflow-hidden ${hasHeader ? 'rounded-b-xl' : 'rounded-xl'}` : 'p-5';
 
   const content = (

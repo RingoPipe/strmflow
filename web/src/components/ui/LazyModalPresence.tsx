@@ -2,13 +2,13 @@ import { Fragment, useRef, useState } from 'react';
 import type React from 'react';
 import { MODAL_EXIT_DURATION_MS, useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 
-interface BooleanLazyModalPresenceProps {
+export interface BooleanLazyModalPresenceProps {
   open: boolean;
   exitDurationMs?: number;
   children: React.ReactNode | ((open: boolean) => React.ReactNode);
 }
 
-interface DataLazyModalPresenceProps<T> {
+export interface DataLazyModalPresenceProps<T> {
   data: T | null | undefined;
   open?: boolean;
   exitDurationMs?: number;
