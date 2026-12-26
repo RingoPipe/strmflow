@@ -112,4 +112,48 @@ describe('MigrationRuleCard', () => {
     expect(screen.getByText('0 4 * * *')).toBeInTheDocument();
     expect(screen.getByText('最近执行：上次命中 3 项')).toBeInTheDocument();
   });
+
+  it('disables controls appropriately while live-running, toggling, or deleting', () => {
+    const { rerender } = render(
+      <MigrationRuleCard
+        rule={AUTO_RULE}
+        taskNameById={new Map([['t2', '完结动漫']])}
+        busy={true}
+        runningMode="live"
+        toggling={true}
+        deleting={false}
+        onToggleEnabled={vi.fn()}
+        onDryRun={vi.fn()}
+        onRunNow={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText('启用')).toBeDisabled();
+    expect(screen.getByRole('button', { name: '立即执行' })).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByRole('button', { name: '模拟演练' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '删除' })).toBeDisabled();
+
+    rerender(
+      <MigrationRuleCard
+        rule={AUTO_RULE}
+        taskNameById={new Map([['t2', '完结动漫']])}
+        busy={false}
+        runningMode={null}
+        toggling={false}
+        deleting={true}
+        onToggleEnabled={vi.fn()}
+        onDryRun={vi.fn()}
+        onRunNow={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: '删除' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '删除' })).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByRole('button', { name: '编辑' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '模拟演练' })).toBeDisabled();
+  });
 });

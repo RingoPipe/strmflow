@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Clapperboard, Loader2 } from 'lucide-react';
+import { AlertCircle, ArrowRightLeft, Clapperboard, Loader2, RefreshCw } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import type { MediaCatalogCard } from '../../types/mediaCatalog';
 import type { SyncTask } from '../../types/tasks';
@@ -54,7 +54,7 @@ export function SeriesDetailDrawer({
               type="button"
               onClick={onClose}
               disabled={ctrl.migrating}
-              className="rounded-lg border border-border-default bg-surface-card px-3.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50"
+              className="rounded-lg border border-border-default bg-surface-card px-3.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
             >
               取消
             </button>
@@ -63,12 +63,15 @@ export function SeriesDetailDrawer({
               onClick={() => void ctrl.handleMigrate()}
               disabled={
                 ctrl.migrating ||
+                !ctrl.detail ||
                 !ctrl.dstTaskId ||
+                Boolean(ctrl.dstSubpathError) ||
+                ctrl.isCustomPostMergeIncomplete ||
                 (ctrl.granularity === 'season' && !ctrl.canMigrateSeason) ||
                 (ctrl.granularity === 'version' && !ctrl.selectedVersion)
               }
               aria-busy={ctrl.migrating || undefined}
-              className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-4 py-1.5 text-xs font-semibold shadow-sm disabled:opacity-50"
+              className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-4 py-1.5 text-xs font-semibold shadow-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
             >
               {ctrl.migrating ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -89,6 +92,25 @@ export function SeriesDetailDrawer({
         >
           <Loader2 className="w-6 h-6 animate-spin text-ink-success" aria-hidden="true" />
           <span>正在解析多版本分集进度与官方编集信息...</span>
+        </div>
+      ) : ctrl.loadError && !ctrl.detail ? (
+        <div
+          role="alert"
+          className="flex flex-col items-center justify-center py-14 px-4 text-center space-y-3 rounded-xl border border-border-danger bg-surface-danger/60"
+        >
+          <AlertCircle className="w-6 h-6 text-ink-danger" aria-hidden="true" />
+          <div className="space-y-1">
+            <div className="text-sm font-medium text-ink-primary">加载条目详情失败</div>
+            <div className="text-xs text-ink-danger">{ctrl.loadError}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void ctrl.loadDetail(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-surface-card px-3.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
+          >
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            重新加载
+          </button>
         </div>
       ) : ctrl.detail ? (
         <div className="space-y-5">
@@ -115,9 +137,9 @@ export function SeriesDetailDrawer({
             />
           )}
 
-          {!ctrl.isMovie && ctrl.detail.seasons.length > 0 && (
+          {!ctrl.isMovie && ctrl.safeSeasons.length > 0 && (
             <SeasonProgressSection
-              seasons={ctrl.detail.seasons}
+              seasons={ctrl.safeSeasons}
               activeSeason={ctrl.activeSeason}
               currentSeason={ctrl.currentSeason}
               groupingMode={ctrl.detail.card.grouping_mode}
@@ -146,11 +168,13 @@ export function SeriesDetailDrawer({
             onPostMergeChoiceChange={ctrl.setPostMergeChoice}
             postMergeCustomGroup={ctrl.postMergeCustomGroup}
             onPostMergeCustomGroupChange={ctrl.setPostMergeCustomGroup}
+            customPostMergeError={ctrl.customPostMergeError}
             targetTasks={ctrl.targetTasks}
             dstTaskId={ctrl.dstTaskId}
             onDstTaskIdChange={ctrl.setDstTaskId}
             dstSubpath={ctrl.dstSubpath}
             onDstSubpathChange={ctrl.setDstSubpath}
+            dstSubpathError={ctrl.dstSubpathError}
             conflictPolicy={ctrl.conflictPolicy}
             onConflictPolicyChange={ctrl.setConflictPolicy}
             sharedMetaMode={ctrl.sharedMetaMode}

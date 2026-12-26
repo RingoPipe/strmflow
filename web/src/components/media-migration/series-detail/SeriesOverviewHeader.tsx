@@ -106,8 +106,9 @@ export function SeriesOverviewHeader({
             type="button"
             onClick={onRefresh}
             disabled={loading}
+            aria-busy={loading || undefined}
             title="仅向 TMDB / Bangumi 重新查询官方剧集与完结状态，不会刷新 Emby 媒体库"
-            className="ml-auto inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
+            className="ml-auto inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
           >
             <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} aria-hidden="true" />
             刷新官方数据
@@ -135,11 +136,14 @@ export function SeriesOverviewHeader({
               value={selectedGroupingValue}
               disabled={savingGrouping}
               onChange={(e) => onGroupingChange(e.target.value)}
-              className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1 text-xs text-ink-primary"
+              className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1 text-xs text-ink-primary disabled:opacity-50"
             >
               <option value="auto">自动识别（当前：{detail.card.grouping_label}）</option>
               <option value="tmdb_default">TMDB 默认季</option>
-              {detail.available_episode_groups.map((g) => (
+              {(Array.isArray(detail.available_episode_groups)
+                ? detail.available_episode_groups
+                : []
+              ).map((g) => (
                 <option key={g.id} value={`eg:${g.id}`}>
                   TMDB 剧集组：{g.name}（{g.group_count} 组 / {g.episode_count} 集）
                 </option>
@@ -147,11 +151,14 @@ export function SeriesOverviewHeader({
               {detail.bangumi_enabled && <option value="bangumi">Bangumi 番剧</option>}
             </select>
             {savingGrouping && (
-              <Loader2
+              <span
                 role="status"
-                aria-label="正在保存编集方式"
-                className="w-3.5 h-3.5 animate-spin text-ink-success"
-              />
+                aria-live="polite"
+                className="inline-flex items-center text-ink-success"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                <span className="sr-only">正在保存编集方式</span>
+              </span>
             )}
           </div>
         )}

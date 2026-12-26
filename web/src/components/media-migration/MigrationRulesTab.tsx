@@ -10,6 +10,7 @@ interface MigrationRulesTabProps {
 }
 
 export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
+  const safeTasks = Array.isArray(tasks) ? tasks : [];
   const {
     cachedRules,
     rules,
@@ -21,6 +22,9 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
     setGroupsText,
     saving,
     runningId,
+    runningMode,
+    togglingIds,
+    deletingIds,
     previewReport,
     openCreate,
     openEdit,
@@ -30,9 +34,9 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
     handleToggleEnabled,
     handleDelete,
     handleRun,
-  } = useMigrationRulesState(tasks);
+  } = useMigrationRulesState(safeTasks);
 
-  const taskNameById = new Map(tasks.map((t) => [t.id, t.name]));
+  const taskNameById = new Map(safeTasks.map((t) => [t.id, t.name]));
 
   return (
     <div className="space-y-4">
@@ -45,7 +49,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
         <button
           type="button"
           onClick={openCreate}
-          className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold"
+          className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
         >
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
           新建自动归档规则
@@ -77,6 +81,9 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
               rule={rule}
               taskNameById={taskNameById}
               busy={runningId === rule.id}
+              runningMode={runningId === rule.id ? runningMode : null}
+              toggling={Boolean(togglingIds[rule.id])}
+              deleting={Boolean(deletingIds[rule.id])}
               onToggleEnabled={(r) => void handleToggleEnabled(r)}
               onDryRun={(r) => void handleRun(r, true)}
               onRunNow={(r) => void handleRun(r, false)}
@@ -92,7 +99,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
         draft={draft}
         groupsText={groupsText}
         saving={saving}
-        tasks={tasks}
+        tasks={safeTasks}
         onDraftChange={setDraft}
         onGroupsTextChange={setGroupsText}
         onClose={closeEditor}

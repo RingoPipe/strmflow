@@ -13,7 +13,9 @@ import {
   parseGranularity,
   parseSharedMetaMode,
   parseVersionPolicy,
+  validateCronExpr,
   validateRuleDraft,
+  validateSubpath,
 } from './ruleHelpers';
 
 interface RuleEditorModalProps {
@@ -41,7 +43,11 @@ export function RuleEditorModal({
 }: RuleEditorModalProps) {
   const formId = useId();
   const taskErrorId = useId();
+  const cronErrorId = useId();
+  const subpathErrorId = useId();
   const validation = validateRuleDraft(draft);
+  const cronError = validateCronExpr(draft.cron_expr);
+  const subpathError = validateSubpath(draft.dst_subpath);
   const canSave = !saving && validation.valid;
 
   return (
@@ -108,11 +114,15 @@ export function RuleEditorModal({
               onChange={(e) => onDraftChange({ ...draft, src_task_id: e.target.value })}
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
             >
-              {tasks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
+              {tasks.length === 0 ? (
+                <option value="">暂无可用同步任务</option>
+              ) : (
+                tasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))
+              )}
             </select>
           </label>
           <label className="block space-y-1">
@@ -124,11 +134,15 @@ export function RuleEditorModal({
               onChange={(e) => onDraftChange({ ...draft, dst_task_id: e.target.value })}
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
             >
-              {tasks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
+              {tasks.length === 0 ? (
+                <option value="">暂无可用同步任务</option>
+              ) : (
+                tasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))
+              )}
             </select>
           </label>
         </div>
@@ -305,21 +319,35 @@ export function RuleEditorModal({
             <span className="text-ink-muted">定时扫描 Cron（留空则仅手动/工作流触发）</span>
             <input
               type="text"
+              aria-invalid={Boolean(cronError) || undefined}
+              aria-describedby={cronError ? cronErrorId : undefined}
               value={draft.cron_expr}
               onChange={(e) => onDraftChange({ ...draft, cron_expr: e.target.value })}
               placeholder="0 4 * * *"
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-3 py-1.5 font-mono text-ink-primary"
             />
+            {cronError && (
+              <span id={cronErrorId} role="alert" className="block text-[11px] text-ink-danger">
+                {cronError}
+              </span>
+            )}
           </label>
           <label className="block space-y-1">
             <span className="text-ink-muted">目标子目录（可选）</span>
             <input
               type="text"
+              aria-invalid={Boolean(subpathError) || undefined}
+              aria-describedby={subpathError ? subpathErrorId : undefined}
               value={draft.dst_subpath}
               onChange={(e) => onDraftChange({ ...draft, dst_subpath: e.target.value })}
               placeholder="留空则直接放入目标任务根目录"
               className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-3 py-1.5 text-ink-primary"
             />
+            {subpathError && (
+              <span id={subpathErrorId} role="alert" className="block text-[11px] text-ink-danger">
+                {subpathError}
+              </span>
+            )}
           </label>
         </div>
       </form>

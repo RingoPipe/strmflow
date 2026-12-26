@@ -7,6 +7,9 @@ interface RulePreviewModalProps {
 }
 
 export function RulePreviewModal({ report, onClose }: RulePreviewModalProps) {
+  const errors = Array.isArray(report?.errors) ? report.errors : [];
+  const candidates = Array.isArray(report?.candidates) ? report.candidates : [];
+
   return (
     <Modal
       open={report !== null}
@@ -17,7 +20,7 @@ export function RulePreviewModal({ report, onClose }: RulePreviewModalProps) {
         <button
           type="button"
           onClick={onClose}
-          className="sf-btn-primary rounded-lg border px-4 py-1.5 text-xs font-semibold"
+          className="sf-btn-primary rounded-lg border px-4 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
         >
           关闭
         </button>
@@ -29,26 +32,26 @@ export function RulePreviewModal({ report, onClose }: RulePreviewModalProps) {
             共命中 <strong className="text-ink-primary tabular-nums">{report.matched_count}</strong>{' '}
             项可归档媒体（演练模式未改动网盘和本地文件）。
           </div>
-          {report.errors.length > 0 && (
+          {errors.length > 0 && (
             <div
               role="alert"
               className="rounded-xl border border-border-danger bg-surface-danger p-3 space-y-1 text-ink-danger"
             >
-              <div className="font-semibold">演练警告（{report.errors.length}）</div>
+              <div className="font-semibold">演练警告（{errors.length}）</div>
               <ul className="list-disc pl-4 space-y-0.5">
-                {report.errors.map((err, idx) => (
+                {errors.map((err, idx) => (
                   <li key={`${idx}-${err}`}>{err}</li>
                 ))}
               </ul>
             </div>
           )}
-          {report.candidates.length === 0 ? (
+          {candidates.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border-default p-6 text-center text-ink-muted">
               当前暂无满足完结与多版本齐集条件的条目
             </div>
           ) : (
             <ul className="divide-y divide-border-subtle rounded-xl border border-border-default bg-surface-subtle/40">
-              {report.candidates.map((c) => (
+              {candidates.map((c) => (
                 <li key={c.item_key} className="px-3 py-2 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="font-medium text-ink-primary truncate">{c.title}</span>

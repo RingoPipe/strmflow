@@ -7,10 +7,15 @@ import type {
 } from '../../../types/mediaCatalog';
 
 export function resolveInitialSeason(seasons: SeasonCatalogDetail[], prevSeason: number): number {
-  if (seasons.some((s) => s.season_number === prevSeason)) {
+  const safeSeasons = Array.isArray(seasons) ? seasons : [];
+  if (safeSeasons.some((s) => s.season_number === prevSeason)) {
     return prevSeason;
   }
-  return seasons.find((s) => s.season_number > 0)?.season_number ?? seasons[0]?.season_number ?? 1;
+  return (
+    safeSeasons.find((s) => s.season_number > 0)?.season_number ??
+    safeSeasons[0]?.season_number ??
+    1
+  );
 }
 
 export function buildPosterSrc(posterUrl: string | undefined, effectiveBust: number): string {
@@ -20,7 +25,7 @@ export function buildPosterSrc(posterUrl: string | undefined, effectiveBust: num
 }
 
 export function resolveSelectedGroupingValue(detail: MediaCatalogEntryDetail | null): string {
-  if (!detail) return 'auto';
+  if (!detail?.card) return 'auto';
   if (detail.card.grouping_mode === 'tmdb_episode_group' && detail.selected_episode_group_id) {
     return `eg:${detail.selected_episode_group_id}`;
   }
@@ -40,6 +45,9 @@ export function parseGroupingOverride(
   let grouping_mode = 'auto';
   let episode_group_id = '';
   let episode_group_name = '';
+  const groups = Array.isArray(detail?.available_episode_groups)
+    ? detail.available_episode_groups
+    : [];
   if (value === 'tmdb_default') {
     grouping_mode = 'tmdb_default';
   } else if (value === 'bangumi') {
@@ -47,8 +55,7 @@ export function parseGroupingOverride(
   } else if (value.startsWith('eg:')) {
     grouping_mode = 'tmdb_episode_group';
     episode_group_id = value.slice(3);
-    episode_group_name =
-      detail.available_episode_groups.find((g) => g.id === episode_group_id)?.name ?? '';
+    episode_group_name = groups.find((g) => g.id === episode_group_id)?.name ?? '';
   }
   return { grouping_mode, episode_group_id, episode_group_name };
 }

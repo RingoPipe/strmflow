@@ -12,6 +12,38 @@ import type { SyncTask } from '../../../types/tasks';
 export const MIN_QUIET_DAYS = 0;
 export const MAX_QUIET_DAYS = 90;
 
+const CRON_FIELD_RE = /^[0-9A-Za-z*,/?#LW-]+$/;
+
+export function validateCronExpr(raw?: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const fields = trimmed.split(/\s+/);
+  if (fields.length !== 5 && fields.length !== 6) {
+    return 'Cron 表达式需为 5 段或 6 段（例如 0 4 * * *）';
+  }
+  for (const field of fields) {
+    if (!CRON_FIELD_RE.test(field)) {
+      return 'Cron 表达式包含非法字符';
+    }
+  }
+  return null;
+}
+
+export function validateSubpath(raw?: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('\0')) {
+    return '目标子目录不能包含空字符';
+  }
+  const segments = trimmed.split(/[/\\]+/);
+  if (segments.some((seg) => seg === '..')) {
+    return '目标子目录不能包含上级路径遍历（..）';
+  }
+  return null;
+}
+
 export function parseGranularity(value: string): MediaMigrationGranularity {
   if (value === 'series' || value === 'season' || value === 'version') {
     return value;
@@ -67,12 +99,13 @@ export interface RuleDraftValidation {
 }
 
 export function validateRuleDraft(
-  draft: Pick<MediaMigrationRule, 'name' | 'src_task_id' | 'dst_task_id'>
+  draft: Pick<MediaMigrationRule, 'name' | 'src_task_id' | 'dst_task_id'> &
+    Partial<Pick<MediaMigrationRule, 'cron_expr' | 'dst_subpath'>>
 ): RuleDraftValidation {
   const sameTaskError = Boolean(
     draft.src_task_id && draft.dst_task_id && draft.src_task_id === draft.dst_task_id
   );
-  if (!draft.name.trim()) {
+  if (!(draft.name ?? '').trim()) {
     return { valid: false, sameTaskError, error: '请输入规则名称' };
   }
   if (!draft.src_task_id || !draft.dst_task_id) {
@@ -80,6 +113,14 @@ export function validateRuleDraft(
   }
   if (sameTaskError) {
     return { valid: false, sameTaskError: true, error: '源同步任务与目标同步任务不能相同' };
+  }
+  const cronError = validateCronExpr(draft.cron_expr);
+  if (cronError) {
+    return { valid: false, sameTaskError: false, error: cronError };
+  }
+  const subpathError = validateSubpath(draft.dst_subpath);
+  if (subpathError) {
+    return { valid: false, sameTaskError: false, error: subpathError };
   }
   return { valid: true, sameTaskError: false, error: null };
 }
@@ -110,10 +151,15 @@ export function emptyDraft(tasks: SyncTask[]): MediaMigrationRule {
 }
 
 export function parsePreferredGroups(groupsText: string): string[] {
-  return groupsText
-    .split(/[,，;\n]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  if (typeof groupsText !== 'string') return [];
+  return Array.from(
+    new Set(
+      groupsText
+        .split(/[,，;\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
 }
 
 export function formatGranularityLabel(granularity: MediaMigrationGranularity): string {
@@ -131,7 +177,8 @@ export function formatVersionPolicyLabel(
 ): string {
   if (rule.version_policy === 'all_versions') return '全版本齐集';
   if (rule.version_policy === 'preferred_groups') {
-    return `优先组 (${rule.preferred_groups.join('/') || '任意'})`;
+    const groups = Array.isArray(rule.preferred_groups) ? rule.preferred_groups : [];
+    return `优先组 (${groups.join('/') || '任意'})`;
   }
   return `任一版本 + 静默 ${rule.quiet_days} 天`;
 }

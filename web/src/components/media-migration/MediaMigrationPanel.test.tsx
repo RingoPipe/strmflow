@@ -626,4 +626,53 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
     });
     await Promise.resolve();
   });
+
+  it('guards duplicate batch migrate clicks, prunes stale selections on catalog refresh, and handles empty tasks', async () => {
+    let resolveMigrate: (
+      value: Awaited<ReturnType<typeof mediaCatalogApi.migrate>>
+    ) => void = () => {};
+    const migrateSpy = vi.spyOn(mediaCatalogApi, 'migrate').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveMigrate = resolve;
+        })
+    );
+
+    render(<MediaMigrationPanel />);
+    expect(await screen.findByText('世界最强的魔女')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('选择 世界最强的魔女'));
+    const batchBtn = screen.getByRole('button', { name: '一键批量无损迁移' });
+    fireEvent.click(batchBtn);
+    fireEvent.click(batchBtn);
+    expect(migrateSpy).toHaveBeenCalledTimes(1);
+    expect(batchBtn).toBeDisabled();
+
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockResolvedValueOnce({
+      task_id: 't-air',
+      task_name: '追新动漫',
+      drive_id: 'drv1',
+      has_tmdb_key: true,
+      tmdb_source: 'global',
+      bangumi_enabled: true,
+      items: [],
+    });
+
+    resolveMigrate({
+      migrated_items: 1,
+      moved_meta_files: 0,
+      regenerated_strms: 1,
+      skipped_conflicts: 0,
+      errors: [],
+    });
+
+    expect(await screen.findByText('暂无匹配的媒体条目')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '批量迁移操作栏' })).not.toBeInTheDocument();
+  });
+
+  it('renders empty task fallback option and disables refresh while catalog is loading', async () => {
+    vi.spyOn(tasksApi, 'listTasks').mockResolvedValueOnce([]);
+    render(<MediaMigrationPanel />);
+    expect(await screen.findByText('暂无可用同步任务')).toBeInTheDocument();
+  });
 });

@@ -57,7 +57,7 @@ export function MovieVersionsCard({
                 aria-pressed={isSelected}
                 onClick={() => onSelectVersionForMigrate(v.version_key)}
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors',
+                  'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
                   isSelected
                     ? 'sf-btn-primary border-transparent'
                     : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'

@@ -227,4 +227,70 @@ describe('MigrationRulesTab', () => {
     });
     await Promise.resolve();
   });
+
+  it('guards duplicate save/toggle/delete/run submissions while requests are in flight', async () => {
+    let resolveToggle: (value: MediaMigrationRule) => void = () => {};
+    const updateSpy = vi.spyOn(mediaCatalogApi, 'updateRule').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveToggle = resolve;
+        })
+    );
+
+    let resolveRun: (value: Awaited<ReturnType<typeof mediaCatalogApi.runRule>>) => void = () => {};
+    const runSpy = vi.spyOn(mediaCatalogApi, 'runRule').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRun = resolve;
+        })
+    );
+
+    let resolveDelete: (value: { deleted: boolean; id: string }) => void = () => {};
+    const deleteSpy = vi.spyOn(mediaCatalogApi, 'deleteRule').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDelete = resolve;
+        })
+    );
+
+    render(<MigrationRulesTab tasks={TASKS} />);
+    expect(await screen.findByText('完结新番归档')).toBeInTheDocument();
+
+    const toggleCheckbox = screen.getByLabelText('启用');
+    fireEvent.click(toggleCheckbox);
+    fireEvent.click(toggleCheckbox);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(toggleCheckbox).toBeDisabled();
+
+    resolveToggle({ ...RULE, enabled: false });
+    await waitFor(() => expect(toggleCheckbox).not.toBeDisabled());
+
+    const dryRunBtn = screen.getByRole('button', { name: '模拟演练' });
+    fireEvent.click(dryRunBtn);
+    fireEvent.click(dryRunBtn);
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(dryRunBtn).toBeDisabled();
+
+    resolveRun({
+      rule_id: 'rule-1',
+      rule_name: '完结新番归档',
+      dry_run: true,
+      matched_count: 0,
+      executed_count: 0,
+      approval_batch_id: null,
+      candidates: [],
+      errors: [],
+    });
+    expect(await screen.findByText(/模拟演练结果/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    const deleteBtn = screen.getByRole('button', { name: '删除' });
+    fireEvent.click(deleteBtn);
+    fireEvent.click(deleteBtn);
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(deleteBtn).toBeDisabled();
+
+    resolveDelete({ deleted: true, id: 'rule-1' });
+    await waitFor(() => expect(screen.queryByText('完结新番归档')).not.toBeInTheDocument());
+  });
 });

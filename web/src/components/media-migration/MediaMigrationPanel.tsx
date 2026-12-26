@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   CheckSquare,
@@ -42,7 +42,7 @@ const FILTER_OPTIONS: { key: MediaMigrationStatusFilter; label: string }[] = [
 export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   const store = useMediaCatalogStore();
   const {
-    tasks,
+    tasks: rawTasks,
     subTab,
     srcTaskId,
     dstTaskId,
@@ -54,13 +54,26 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
     posterBust,
   } = store;
 
+  const tasks = useMemo(() => (Array.isArray(rawTasks) ? rawTasks : []), [rawTasks]);
   const catalog = srcTaskId ? (catalogByTaskId[srcTaskId] ?? null) : null;
+  const catalogItems = useMemo(
+    () => (Array.isArray(catalog?.items) ? catalog.items : []),
+    [catalog?.items]
+  );
   const loading = Boolean(srcTaskId && loadingTaskId === srcTaskId);
 
+  const srcSelectId = useId();
+  const dstSelectId = useId();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchMigrating, setBatchMigrating] = useState(false);
   const [detailCard, setDetailCard] = useState<MediaCatalogCard | null>(null);
   const mountedRef = useRef(true);
+  const batchMigratingRef = useRef(false);
+  const activeSrcTaskIdRef = useRef(srcTaskId);
+
+  useEffect(() => {
+    activeSrcTaskIdRef.current = srcTaskId;
+  }, [srcTaskId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -72,27 +85,38 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
 
   useEffect(() => {
     setSelectedIds([]);
+    setDetailCard(null);
   }, [srcTaskId]);
 
+  useEffect(() => {
+    if (!catalog) return;
+    const validIds = new Set(catalogItems.map((it) => it.folder_id));
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [catalog, catalogItems]);
+
   const filteredItems = useMemo(() => {
-    const raw = catalog?.items ?? [];
-    const q = search.trim().toLowerCase();
-    return raw.filter((item) => {
+    const q = (search ?? '').trim().toLowerCase();
+    return catalogItems.filter((item) => {
+      if (!item) return false;
       if (filter === 'ready' && !item.ready_for_archive) return false;
       if (filter === 'season_ended' && !item.any_season_ended) return false;
       if (filter === 'series_ended' && !item.series_ended) return false;
       if (filter === 'airing' && (item.series_ended || item.media_kind === 'movie')) return false;
       if (
         q &&
-        !item.title.toLowerCase().includes(q) &&
-        !item.original_title.toLowerCase().includes(q) &&
-        !item.folder_name.toLowerCase().includes(q)
+        !(item.title ?? '').toLowerCase().includes(q) &&
+        !(item.original_title ?? '').toLowerCase().includes(q) &&
+        !(item.folder_name ?? '').toLowerCase().includes(q)
       ) {
         return false;
       }
       return true;
     });
-  }, [catalog, filter, search]);
+  }, [catalogItems, filter, search]);
 
   const toggleSelect = (folderId: string) => {
     setSelectedIds((prev) =>
@@ -113,7 +137,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   };
 
   const handleBatchMigrate = async () => {
-    if (batchMigrating) return;
+    if (batchMigratingRef.current) return;
     if (!srcTaskId || !dstTaskId || selectedIds.length === 0) {
       notify('error', '请先选择目标同步任务与待迁移条目');
       return;
@@ -122,36 +146,45 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
       notify('error', '目标同步任务不能与源任务相同');
       return;
     }
+    const reqSrcTaskId = srcTaskId;
+    const reqDstTaskId = dstTaskId;
+    const reqFolderIds = [...selectedIds];
+    batchMigratingRef.current = true;
     setBatchMigrating(true);
     try {
       const resp = await mediaCatalogApi.migrate({
-        src_task_id: srcTaskId,
-        dst_task_id: dstTaskId,
+        src_task_id: reqSrcTaskId,
+        dst_task_id: reqDstTaskId,
         conflict_policy: 'skip_existing',
         refresh_emby: true,
         refresh_rclone: true,
-        items: selectedIds.map((folder_id) => ({
+        items: reqFolderIds.map((folder_id) => ({
           folder_id,
           granularity: 'series',
         })),
       });
-      if (resp.errors.length > 0) {
-        notify('error', `批量迁移完成，有 ${resp.errors.length} 项警告：${resp.errors[0]}`);
+      const respErrors = Array.isArray(resp?.errors) ? resp.errors : [];
+      if (respErrors.length > 0) {
+        notify('error', `批量迁移完成，有 ${respErrors.length} 项警告：${respErrors[0]}`);
       } else {
         notify(
           'success',
           `批量迁移成功：${resp.migrated_items} 部条目，无损搬移 ${resp.moved_meta_files} 个元数据，重建 ${resp.regenerated_strms} 个 STRM`
         );
       }
-      if (mountedRef.current) {
-        setSelectedIds([]);
+      invalidateMediaTaskCache(reqSrcTaskId);
+      invalidateMediaTaskCache(reqDstTaskId);
+      if (!mountedRef.current || activeSrcTaskIdRef.current !== reqSrcTaskId) {
+        return;
       }
-      invalidateMediaTaskCache(srcTaskId);
-      invalidateMediaTaskCache(dstTaskId);
-      await loadMediaCatalog(srcTaskId, true);
+      setSelectedIds([]);
+      await loadMediaCatalog(reqSrcTaskId, true);
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : '批量迁移失败');
+      if (mountedRef.current) {
+        notify('error', err instanceof Error ? err.message : '批量迁移失败');
+      }
     } finally {
+      batchMigratingRef.current = false;
       if (mountedRef.current) {
         setBatchMigrating(false);
       }
@@ -180,28 +213,40 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
           <div className="rounded-xl border border-border-default surface-card p-3 space-y-2.5">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-ink-muted shrink-0">源任务</span>
+                <label htmlFor={srcSelectId} className="text-ink-muted shrink-0">
+                  源任务
+                </label>
                 <select
+                  id={srcSelectId}
                   aria-label="选择源同步任务"
                   value={srcTaskId}
+                  disabled={tasks.length === 0}
                   onChange={(e) => selectMediaSrcTask(e.target.value)}
-                  className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink-primary"
+                  className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink-primary disabled:opacity-50"
                 >
-                  {tasks.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
+                  {tasks.length === 0 ? (
+                    <option value="">暂无可用同步任务</option>
+                  ) : (
+                    tasks.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-ink-muted shrink-0">默认归档目标</span>
+                <label htmlFor={dstSelectId} className="text-ink-muted shrink-0">
+                  默认归档目标
+                </label>
                 <select
+                  id={dstSelectId}
                   aria-label="选择目标同步任务"
                   value={dstTaskId}
+                  disabled={tasks.length === 0}
                   onChange={(e) => selectMediaDstTask(e.target.value)}
-                  className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink-primary"
+                  className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink-primary disabled:opacity-50"
                 >
                   <option value="">请选择目标任务...</option>
                   {tasks
@@ -240,7 +285,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                     aria-pressed={density === 'compact'}
                     onClick={() => setPosterWallDensity('compact')}
                     className={cn(
-                      'rounded-md px-2 py-1 font-medium transition-colors',
+                      'rounded-md px-2 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
                       density === 'compact'
                         ? 'bg-surface-accent text-ink-accent'
                         : 'text-ink-secondary hover:text-ink-primary'
@@ -253,7 +298,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                     aria-pressed={density === 'comfortable'}
                     onClick={() => setPosterWallDensity('comfortable')}
                     className={cn(
-                      'rounded-md px-2 py-1 font-medium transition-colors',
+                      'rounded-md px-2 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
                       density === 'comfortable'
                         ? 'bg-surface-accent text-ink-accent'
                         : 'text-ink-secondary hover:text-ink-primary'
@@ -265,9 +310,10 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
 
                 <button
                   type="button"
-                  disabled={!srcTaskId}
+                  disabled={!srcTaskId || loading}
+                  aria-busy={loading || undefined}
                   onClick={() => void loadMediaCatalog(srcTaskId, true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
                 >
                   <RefreshCw
                     className={cn('w-3.5 h-3.5', loading && 'animate-spin')}
@@ -291,7 +337,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                     aria-pressed={filter === opt.key}
                     onClick={() => setMediaFilter(opt.key)}
                     className={cn(
-                      'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                      'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
                       filter === opt.key
                         ? 'bg-surface-accent text-ink-accent'
                         : 'bg-surface-subtle text-ink-secondary hover:text-ink-primary'
@@ -330,7 +376,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                     type="button"
                     aria-pressed={allFilteredSelected}
                     onClick={toggleSelectAllFiltered}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary hover:text-ink-primary"
+                    className="inline-flex items-center gap-1 rounded px-1 text-xs font-medium text-ink-secondary hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
                   >
                     {allFilteredSelected ? (
                       <CheckSquare className="w-3.5 h-3.5 text-ink-success" aria-hidden="true" />
@@ -343,6 +389,12 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
               </div>
             </div>
           </div>
+
+          {catalog && (
+            <div aria-live="polite" aria-atomic="true" className="sr-only">
+              当前共筛选出 {filteredItems.length} 部媒体条目
+            </div>
+          )}
 
           {loading && !catalog ? (
             <div
@@ -390,13 +442,17 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
               aria-label="批量迁移操作栏"
               className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 flex flex-wrap items-center gap-3 rounded-xl border border-border-strong surface-elevated px-4 py-2.5 backdrop-blur-md"
             >
-              <span className="text-xs font-semibold text-ink-primary tabular-nums">
+              <span
+                aria-live="polite"
+                className="text-xs font-semibold text-ink-primary tabular-nums"
+              >
                 已选中 {selectedIds.length} 部条目
               </span>
               <button
                 type="button"
+                disabled={batchMigrating}
                 onClick={() => setSelectedIds([])}
-                className="text-xs text-ink-muted hover:text-ink-primary"
+                className="rounded px-1 text-xs text-ink-muted hover:text-ink-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
               >
                 清空
               </button>
@@ -405,7 +461,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                 disabled={batchMigrating || !dstTaskId}
                 aria-busy={batchMigrating || undefined}
                 onClick={() => void handleBatchMigrate()}
-                className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+                className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
               >
                 {batchMigrating ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />

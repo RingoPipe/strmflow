@@ -63,10 +63,11 @@ export function SeasonProgressSection({
             }}
             type="button"
             aria-pressed={activeSeason === s.season_number}
+            title={s.season_ended ? '本季已完结' : undefined}
             onClick={() => onSelectSeason(s.season_number)}
             onKeyDown={(e) => handleSeasonKeyDown(e, idx)}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+              'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
               activeSeason === s.season_number
                 ? 'border-border-success bg-surface-success text-ink-success'
                 : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'

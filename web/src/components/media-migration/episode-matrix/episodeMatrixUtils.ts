@@ -1,10 +1,27 @@
 import type { SeasonCatalogDetail, VersionEpisodeCell } from '../../../types/mediaCatalog';
 
+export const MAX_RENDERED_EPISODES = 500;
+
 export function formatBytesShort(bytes: number): string {
-  if (!bytes || bytes <= 0) return '';
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
   return `${Math.round(bytes / 1024)} KB`;
+}
+
+export function formatCellStateLabel(state: VersionEpisodeCell['state']): string {
+  if (state === 'present') return '已入库';
+  if (state === 'aired_missing') return '已播缺集';
+  return '未播出';
+}
+
+export function validateReleaseGroupName(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return '请输入目标制作组名称';
+  if (/[/\\\0]/.test(trimmed) || trimmed.includes('..')) {
+    return '制作组名称不能包含路径分隔符或 ..';
+  }
+  return null;
 }
 
 export function buildCellTooltip(cell: VersionEpisodeCell): string {
@@ -24,6 +41,8 @@ export function buildCellTooltip(cell: VersionEpisodeCell): string {
 
 export interface MatrixLayoutMetrics {
   epCount: number;
+  rawEpCount: number;
+  truncatedCount: number;
   epNumbers: number[];
   cellMinPx: number;
   denseGrid: boolean;
@@ -35,11 +54,19 @@ export function computeMatrixLayout(
   season: SeasonCatalogDetail,
   showQuickMigrate: boolean
 ): MatrixLayoutMetrics {
-  const epCount = Math.max(
-    season.expected_episodes,
-    ...season.versions.map((v) => v.cells.length),
-    0
-  );
+  const safeExpected =
+    Number.isFinite(season?.expected_episodes) && season.expected_episodes > 0
+      ? Math.trunc(season.expected_episodes)
+      : 0;
+  const safeVersions = Array.isArray(season?.versions) ? season.versions : [];
+  let maxCells = 0;
+  for (const version of safeVersions) {
+    const len = Array.isArray(version?.cells) ? version.cells.length : 0;
+    if (len > maxCells) maxCells = len;
+  }
+  const rawEpCount = Math.max(safeExpected, maxCells, 0);
+  const epCount = Math.min(rawEpCount, MAX_RENDERED_EPISODES);
+  const truncatedCount = Math.max(0, rawEpCount - epCount);
   const epNumbers = Array.from({ length: epCount }, (_, idx) => idx + 1);
   const cellMinPx = epCount <= 16 ? 20 : epCount <= 26 ? 14 : 12;
   const denseGrid = epCount > 16;
@@ -50,6 +77,8 @@ export function computeMatrixLayout(
 
   return {
     epCount,
+    rawEpCount,
+    truncatedCount,
     epNumbers,
     cellMinPx,
     denseGrid,

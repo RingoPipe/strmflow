@@ -15,7 +15,9 @@ import {
   parsePreferredGroups,
   parseSharedMetaMode,
   parseVersionPolicy,
+  validateCronExpr,
   validateRuleDraft,
+  validateSubpath,
 } from './ruleHelpers';
 
 describe('ruleHelpers', () => {
@@ -157,5 +159,47 @@ describe('ruleHelpers', () => {
       sameTaskError: false,
       error: null,
     });
+  });
+
+  it('validates cron expressions, target subpaths, and deduplicates preferred groups', () => {
+    expect(validateCronExpr('')).toBeNull();
+    expect(validateCronExpr('0 4 * * *')).toBeNull();
+    expect(validateCronExpr('0 0 4 * * ?')).toBeNull();
+    expect(validateCronExpr('0 4 *')).toBe('Cron 表达式需为 5 段或 6 段（例如 0 4 * * *）');
+    expect(validateCronExpr('0 4 * * bad$')).toBe('Cron 表达式包含非法字符');
+
+    expect(validateSubpath('')).toBeNull();
+    expect(validateSubpath('2026Q1/Anime')).toBeNull();
+    expect(validateSubpath('../secret')).toBe('目标子目录不能包含上级路径遍历（..）');
+    expect(validateSubpath('dir/..')).toBe('目标子目录不能包含上级路径遍历（..）');
+    expect(validateSubpath('bad\0path')).toBe('目标子目录不能包含空字符');
+
+    expect(
+      validateRuleDraft({
+        name: 'ok',
+        src_task_id: 't1',
+        dst_task_id: 't2',
+        cron_expr: '0 4 *',
+      })
+    ).toEqual({
+      valid: false,
+      sameTaskError: false,
+      error: 'Cron 表达式需为 5 段或 6 段（例如 0 4 * * *）',
+    });
+
+    expect(
+      validateRuleDraft({
+        name: 'ok',
+        src_task_id: 't1',
+        dst_task_id: 't2',
+        dst_subpath: 'a/../b',
+      })
+    ).toEqual({
+      valid: false,
+      sameTaskError: false,
+      error: '目标子目录不能包含上级路径遍历（..）',
+    });
+
+    expect(parsePreferredGroups('LoliHouse, ANi, LoliHouse, ANi')).toEqual(['LoliHouse', 'ANi']);
   });
 });
