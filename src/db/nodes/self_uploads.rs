@@ -158,11 +158,35 @@ mod tests {
         assert!(!BlockingReadDb::is_self_upload_match(&map, "su_1", "wrong"));
         assert!(!BlockingReadDb::is_self_upload_match(&map, "missing", ""));
 
-        // Negative TTL clamps to 0 (cutoff = now) and does not prune freshly inserted rows.
+        // Positive TTL retains freshly inserted rows with a generous margin.
+        let retained_pruned = db
+            .blocking()
+            .prune_expired_self_uploads(60)
+            .expect("positive ttl retain");
+        assert_eq!(retained_pruned, 0);
+
+        // Negative TTL clamps to 0 (cutoff = now): prunes past rows while keeping future rows
+        // that an unclamped negative TTL (now + 3600) would have deleted.
+        let now = Utc::now().timestamp();
+        {
+            let conn = db.lock_writer_raw();
+            conn.execute(
+                "UPDATE self_uploads SET uploaded_at = ?1 WHERE file_id = 'su_1'",
+                params![now - 60],
+            )
+            .expect("set past uploaded_at");
+            conn.execute(
+                "UPDATE self_uploads SET uploaded_at = ?1 WHERE file_id = 'su_2'",
+                params![now + 60],
+            )
+            .expect("set future uploaded_at");
+        }
         let pruned = db
             .blocking()
             .prune_expired_self_uploads(-3600)
             .expect("negative ttl clamp");
-        assert_eq!(pruned, 0);
+        assert_eq!(pruned, 1);
+        assert!(!read.is_self_upload("su_1", "md5_a").expect("su_1 pruned"));
+        assert!(read.is_self_upload("su_2", "md5_b").expect("su_2 retained"));
     }
 }
