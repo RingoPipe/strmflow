@@ -1,4 +1,4 @@
-export type EpisodeCellState = 'present' | 'aired_missing' | 'unaired';
+type EpisodeCellState = 'present' | 'aired_missing' | 'unaired';
 
 export interface VersionEpisodeCell {
   episode: number;
@@ -36,7 +36,7 @@ export interface MergeableVersionCluster {
   suggested_release_group: string;
 }
 
-export interface SeasonBriefSummary {
+interface SeasonBriefSummary {
   season_number: number;
   season_name: string;
   folder_id: string;
@@ -61,7 +61,7 @@ export interface SeasonCatalogDetail {
   mergeable_clusters?: MergeableVersionCluster[];
 }
 
-export interface TmdbEpisodeGroupBrief {
+interface TmdbEpisodeGroupBrief {
   id: string;
   name: string;
   group_type: number;
@@ -142,7 +142,7 @@ export type MediaMigrationVersionPolicy =
   'all_versions' | 'preferred_groups' | 'any_version_quiet_days';
 export type MediaMigrationExecutionMode = 'approval' | 'auto';
 
-export interface MediaCatalogMigrateItemReq {
+interface MediaCatalogMigrateItemReq {
   folder_id: string;
   granularity: MediaMigrationGranularity;
   season_number?: number | null;
@@ -211,7 +211,7 @@ export interface MediaMigrationRule {
   last_summary: string;
 }
 
-export interface RuleMatchCandidate {
+interface RuleMatchCandidate {
   item_key: string;
   folder_id: string;
   title: string;

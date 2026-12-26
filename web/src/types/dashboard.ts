@@ -2,7 +2,7 @@ import type { ActiveJob } from './common';
 import type { EmbyLibraryBrief } from './config';
 import type { SyncExecutionStats } from './tasks';
 
-export interface MountProbeStatus {
+interface MountProbeStatus {
   rule_id: string;
   rule_name: string;
   healthy: boolean;
@@ -10,7 +10,7 @@ export interface MountProbeStatus {
   checked_at: string;
 }
 
-export interface WatchHealthSummary {
+interface WatchHealthSummary {
   drive_id: string;
   drive_name: string;
   status: 'expired' | 'expiring_soon' | 'renewal_failed' | 'non_https_skipped' | string;
