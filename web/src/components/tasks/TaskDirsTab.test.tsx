@@ -285,4 +285,30 @@ describe('TaskDirsTab', () => {
       screen.queryByRole('option', { name: /已删除的检测组 \(deleted-rule-99\)/ })
     ).not.toBeInTheDocument();
   });
+
+  it('marks the first mapping cloud_path input aria-invalid when fieldErrors.folder_mappings is set', () => {
+    render(
+      <TaskDirsTab
+        editing={makeTask({
+          folder_mappings: [
+            {
+              cloud_path: '',
+              cloud_folder_id: '',
+              strm_sub_dir: '',
+              local_mount_path: '',
+            },
+          ],
+        })}
+        drives={[makeDrive({ drive_id: 'drv-1', drive_name: 'Movies Drive' })]}
+        config={makeConfig()}
+        fieldErrors={{ folder_mappings: '请至少填写一条监控目录路径' }}
+        onChange={vi.fn()}
+        onSetMappings={vi.fn()}
+        onOpenDirPicker={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText('第 1 条网盘源目录路径')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('请至少填写一条监控目录路径')).toBeInTheDocument();
+  });
 });

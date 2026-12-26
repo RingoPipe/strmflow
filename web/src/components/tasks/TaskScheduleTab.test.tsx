@@ -77,9 +77,9 @@ describe('TaskScheduleTab', () => {
       <Harness
         initialTask={makeTask({
           num_threads: 0,
-          meta_download_cap: 0,
+          meta_download_cap: 5,
           meta_upload_streams: 0,
-          meta_upload_cap: 0,
+          meta_upload_cap: 3,
         })}
         onChangeSpy={onChangeSpy}
       />
@@ -105,5 +105,17 @@ describe('TaskScheduleTab', () => {
     await user.click(manualButtons[1]);
     const afterUpload = onChangeSpy.mock.calls[onChangeSpy.mock.calls.length - 1]?.[0] as SyncTask;
     expect(afterUpload.meta_upload_streams).toBeGreaterThan(0);
+
+    // Adjust custom download and upload stream cap inputs
+    const downloadCapInput = screen.getByRole('spinbutton', { name: '自定义下载流上限' });
+    const uploadCapInput = screen.getByRole('spinbutton', { name: '自定义上传流上限' });
+    await user.clear(downloadCapInput);
+    await user.type(downloadCapInput, '6');
+    await user.clear(uploadCapInput);
+    await user.type(uploadCapInput, '4');
+
+    const afterCaps = onChangeSpy.mock.calls[onChangeSpy.mock.calls.length - 1]?.[0] as SyncTask;
+    expect(afterCaps.meta_download_cap).toBe(16);
+    expect(afterCaps.meta_upload_cap).toBe(14);
   });
 });
