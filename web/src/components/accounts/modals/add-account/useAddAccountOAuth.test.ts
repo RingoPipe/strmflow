@@ -158,4 +158,44 @@ describe('useAddAccountOAuth', () => {
       expect.objectContaining({ type: 'success', text: '已绑定账号 Named Account' })
     );
   });
+
+  it('rejects non-HTTPS and unsafe OAuth URLs in handleOpenOAuth without opening a window', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    let urlToReturn = 'http://accounts.google.com/o/oauth2/auth?state=plain-http';
+    installFetchRouter({
+      'POST /api/oauth/url': () => ({ url: urlToReturn, state: 's-unsafe' }),
+    });
+
+    const { result, setSubmitError } = setupHook();
+
+    act(() => {
+      result.current.setDraft({
+        ...result.current.draft,
+        client_id: 'cid-1',
+        client_secret: 'sec-1',
+      });
+    });
+
+    for (const candidate of [
+      'http://accounts.google.com/o/oauth2/auth?state=plain-http',
+      'https://user:pass@accounts.google.com/o/oauth2/auth',
+      'https:///evil.example/auth',
+      'javascript:alert(1)',
+    ]) {
+      urlToReturn = candidate;
+      await act(async () => {
+        await result.current.handleOpenOAuth();
+      });
+    }
+
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(setSubmitError).toHaveBeenCalledWith('生成的授权链接无效，请检查 OAuth 配置后重试');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: '生成的授权链接无效，请检查 OAuth 配置后重试',
+      })
+    );
+    openSpy.mockRestore();
+  });
 });

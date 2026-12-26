@@ -4,6 +4,7 @@ import { refreshAccountsDomain, refreshConfig } from '../../../../../stores/appD
 import { notify } from '../../../../../stores/toastStore';
 import type { AppConfig, OAuthAppDraft } from '../../../../../types/config';
 import { getErrorMessage } from '../../../../../utils/error';
+import { sanitizeOAuthAuthUrl } from '../../../../oauth-studio/oauthSessionSecurity';
 import { toSafeHttpUrl } from '../../../gcpApiHelpers';
 import { buildCustomOAuthScopes, type OAuthPermSelection } from '../../../oauthScopeHelpers';
 import { buildOAuthSubmissionDraft } from '../addAccountHelpers';
@@ -73,7 +74,7 @@ export function useOAuthActions({
       const submissionDraft = buildOAuthSubmissionDraft(draft, addPerms);
       const res = await accountsApi.generateOAuthUrl(submissionDraft);
       if (!mountedRef.current) return;
-      const safeUrl = toSafeHttpUrl(res.url);
+      const safeUrl = sanitizeOAuthAuthUrl(toSafeHttpUrl(res.url));
       if (!safeUrl) {
         const msg = '生成的授权链接无效，请检查 OAuth 配置后重试';
         setSubmitError(msg);

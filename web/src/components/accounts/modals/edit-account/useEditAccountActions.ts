@@ -4,6 +4,7 @@ import { accountsApi } from '../../../../api/accounts';
 import { refreshAccountsDomain } from '../../../../stores/appDomainsStore';
 import { notify } from '../../../../stores/toastStore';
 import { getErrorMessage } from '../../../../utils/error';
+import { sanitizeOAuthAuthUrl } from '../../../oauth-studio/oauthSessionSecurity';
 import { toSafeHttpUrl } from '../../gcpApiHelpers';
 import { buildCustomOAuthScopes } from '../../oauthScopeHelpers';
 import { buildEditReauthDraft, buildSaveAccountPayload } from './editAccountHelpers';
@@ -108,7 +109,7 @@ export function useEditAccountActions({
         buildEditReauthDraft(editingAcc, window.location.origin, defaultOAuthRedirectUri)
       );
       if (!mountedRef.current) return;
-      const safeUrl = toSafeHttpUrl(res.url);
+      const safeUrl = sanitizeOAuthAuthUrl(toSafeHttpUrl(res.url));
       if (!safeUrl) {
         const msg = '生成的授权链接无效，请检查 OAuth 配置后重试';
         setSubmitError(msg);

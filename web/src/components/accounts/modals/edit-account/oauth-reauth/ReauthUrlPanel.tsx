@@ -1,4 +1,5 @@
 import { ExternalLink } from 'lucide-react';
+import { sanitizeOAuthAuthUrl } from '../../../../oauth-studio/oauthSessionSecurity';
 import { CopyButton } from '../../../../ui/CopyButton';
 import { toSafeHttpUrl } from '../../../gcpApiHelpers';
 
@@ -8,7 +9,10 @@ interface ReauthUrlPanelProps {
 }
 
 export function ReauthUrlPanel({ reauthUrl, accountLabel }: ReauthUrlPanelProps) {
-  const safeReauthUrl = toSafeHttpUrl(reauthUrl);
+  const safeReauthUrl = sanitizeOAuthAuthUrl(toSafeHttpUrl(reauthUrl));
+  if (!safeReauthUrl) {
+    return null;
+  }
   return (
     <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -16,22 +20,20 @@ export function ReauthUrlPanel({ reauthUrl, accountLabel }: ReauthUrlPanelProps)
           重新授权链接已生成（完成后将自动原位更新当前账号）
         </span>
         <div className="inline-flex items-center gap-1.5">
-          {safeReauthUrl && (
-            <a
-              href={safeReauthUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-7 items-center gap-1 rounded-md bg-surface-accent hover:opacity-90 px-2.5 text-xs font-medium text-ink-accent transition-opacity"
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              打开 Google 授权页
-            </a>
-          )}
-          <CopyButton text={safeReauthUrl || reauthUrl} label="复制链接" />
+          <a
+            href={safeReauthUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-7 items-center gap-1 rounded-md bg-surface-accent hover:opacity-90 px-2.5 text-xs font-medium text-ink-accent transition-opacity"
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            打开 Google 授权页
+          </a>
+          <CopyButton text={safeReauthUrl} label="复制链接" />
         </div>
       </div>
       <div className="truncate rounded bg-surface-card border border-border-default px-2 py-1 font-mono text-[11px] text-slate-600 dark:text-zinc-300">
-        {reauthUrl}
+        {safeReauthUrl}
       </div>
       <div className="text-[11px] text-ink-muted">
         打开后确认选中 <b>{accountLabel}</b> 并同意权限；网页回调成功后页面会自动刷新生效。如提示{' '}

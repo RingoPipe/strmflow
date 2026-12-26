@@ -55,12 +55,30 @@ export function isGcpApiDisabledError(errorText = ''): boolean {
   );
 }
 
+function hasDisallowedUrlChars(raw: string, trimmed: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return /\s/.test(trimmed);
+}
+
 export function toSafeHttpUrl(rawUrl?: string | null): string {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return '';
+  const raw = rawUrl || '';
+  const trimmed = raw.trim();
+  if (!trimmed || hasDisallowedUrlChars(raw, trimmed) || /^https?:\/\/[/\\]/i.test(trimmed)) {
+    return '';
+  }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    if (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      parsed.hostname.length > 0 &&
+      !parsed.username &&
+      !parsed.password
+    ) {
       return parsed.href;
     }
     return '';
