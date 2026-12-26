@@ -217,11 +217,12 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
   it('surfaces error toast when OAuth callback code exchange fails without crashing the modal', async () => {
     const user = userEvent.setup();
 
-    installFetchRouter({
+    const calls = installFetchRouter({
       'GET /api/config': () => makeConfig(),
       'GET /api/accounts': () => [makeAccount()],
       'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
       'GET /api/drives': () => [makeDrive()],
+      'GET /api/overview': () => ({}),
       'POST /api/oauth/url': () => ({
         url: 'https://accounts.google.com/o/oauth2/v2/auth?state=err-state',
         state: 'err-state',
@@ -255,8 +256,13 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       target: { value: 'client-secret-err' },
     });
     await user.click(screen.getByRole('button', { name: /打开 Google 授权页/ }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url === '/api/oauth/url')).toBe(true);
+      expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/config')).toHaveLength(1);
+      expect(screen.getByRole('button', { name: '换取 Token' })).toBeEnabled();
+    });
 
-    const codeInput = await screen.findByPlaceholderText(/粘贴回调 URL/, {}, { timeout: 5000 });
+    const codeInput = screen.getByPlaceholderText(/粘贴回调 URL/);
     fireEvent.change(codeInput, {
       target: { value: 'http://localhost:8686/api/oauth/callback?code=expired' },
     });
@@ -269,8 +275,8 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
           text: expect.stringContaining('invalid_grant'),
         })
       );
+      expect(screen.getByRole('button', { name: '换取 Token' })).toBeEnabled();
     });
-    expect(screen.getByRole('button', { name: '换取 Token' })).toBeEnabled();
   });
 });
 
@@ -604,7 +610,7 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
           text: expect.stringContaining('IAM quota exceeded'),
         })
       );
+      expect(screen.getByRole('button', { name: /签发.*SA/ })).toBeEnabled();
     });
-    expect(screen.getByRole('button', { name: /签发.*SA/ })).toBeEnabled();
   });
 });
