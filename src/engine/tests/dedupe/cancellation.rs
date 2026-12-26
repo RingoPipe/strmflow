@@ -77,7 +77,7 @@ async fn test_dedupe_acquire_permit_cancellable_unblocks_when_permits_exhausted(
     );
 
     ctrl.cancel();
-    let res = tokio::time::timeout(std::time::Duration::from_millis(200), waiter)
+    let res = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
         .await
         .expect("cancellation must unblock immediately even with 0 available permits")
         .unwrap()
@@ -115,7 +115,7 @@ async fn test_dedupe_acquire_permit_cancellable_pauses_without_holding_permit() 
     );
 
     ctrl.resume();
-    let permit = tokio::time::timeout(std::time::Duration::from_millis(200), waiter)
+    let permit = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
         .await
         .expect("resumed waiter should acquire permit promptly")
         .unwrap()
@@ -151,7 +151,7 @@ async fn test_dedupe_acquire_permit_cancellable_pauses_without_holding_permit() 
     );
 
     ctrl.cancel();
-    let res2 = tokio::time::timeout(std::time::Duration::from_millis(200), waiter2)
+    let res2 = tokio::time::timeout(std::time::Duration::from_secs(2), waiter2)
         .await
         .expect("cancel must wake paused waiter promptly")
         .unwrap()

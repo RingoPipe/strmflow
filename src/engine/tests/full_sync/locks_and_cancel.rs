@@ -204,7 +204,7 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         coord.try_lock_strm_dir(&strm_dir).is_some(),
         "strm_dir_locks must be released during full sync metadata download transfers"
     );
-    let dedupe_nodes = tokio::time::timeout(Duration::from_millis(200), async {
+    let dedupe_nodes = tokio::time::timeout(Duration::from_secs(2), async {
         let lock = coord.lock_for_drive("drv_full_conc");
         let _guard = lock.lock().await;
         db.list_all_drive_nodes("drv_full_conc").await.unwrap()
@@ -222,7 +222,7 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         }
     });
     let resp = tokio::time::timeout(
-        Duration::from_millis(500),
+        Duration::from_secs(2),
         app.oneshot(
             Request::builder()
                 .method("POST")

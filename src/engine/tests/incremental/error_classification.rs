@@ -543,3 +543,158 @@ async fn test_incremental_permanent_errors_advance_immediately_without_stalling_
     coord.shutdown_log_writer().await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_incremental_sync_rejects_missing_drive_and_non_cursor_provider() {
+    let (_tmp, db, coord) = open_test_coordinator("inc_provider_err.db");
+
+    let missing_err = coord
+        .run_drive_incremental_sync("drv_missing_inc", "Manual", false)
+        .await
+        .unwrap_err();
+    assert!(missing_err.to_string().contains("drv_missing_inc"));
+
+    let mut openlist_drive =
+        build_test_drive_record("drv_openlist_inc", "", "OpenListDrive", "tok_1");
+    openlist_drive.provider_type = CloudProviderType::OpenList;
+    db.upsert_drive(&openlist_drive).await.unwrap();
+
+    let provider_err = coord
+        .run_drive_incremental_sync("drv_openlist_inc", "Manual", false)
+        .await
+        .unwrap_err();
+    assert!(
+        provider_err.to_string().contains("不支持增量游标同步"),
+        "expected unsupported incremental cursor error, got: {}",
+        provider_err
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_incremental_empty_changes_and_out_of_scope_sibling_prefix_are_idempotent() {
+    use axum::{routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let db = Database::open(&tmp.path().join("inc_scope_idem.db")).unwrap();
+    let acc = make_test_oauth_account("acc_inc_scope", "IncScope", "incscope@test.local", true);
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = build_test_drive_record("drv_inc_scope", &acc.id, "MediaDrive", "tok_s1");
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            make_test_dir_node("drv_inc_scope", "dir_anime", "drv_inc_scope", "Anime", 10),
+            make_test_dir_node("drv_inc_scope", "dir_anime2", "drv_inc_scope", "Anime2", 10),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_inc_scope", &strm_dir, &mount_dir);
+    task.id = "task_inc_scope".into();
+    task.name = "AnimeOnlyTask".into();
+    task.cloud_monitor_path = "/MediaDrive/Anime".into();
+    task.cloud_monitor_folder_id = "dir_anime".into();
+    task.download_missing_meta = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let call_idx = Arc::new(AtomicUsize::new(0));
+    let call_idx_srv = Arc::clone(&call_idx);
+    let app = Router::new().route(
+        "/drive/v3/changes",
+        get(move || {
+            let idx = call_idx_srv.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if idx == 0 {
+                    // Empty changes with token bump.
+                    Json(serde_json::json!({
+                        "newStartPageToken": "tok_s2",
+                        "changes": []
+                    }))
+                } else {
+                    // Change in sibling folder `/MediaDrive/Anime2/Ep01.mkv` outside `/MediaDrive/Anime`.
+                    Json(serde_json::json!({
+                        "newStartPageToken": "tok_s3",
+                        "changes": [{
+                            "fileId": "f_sibling",
+                            "removed": false,
+                            "file": {
+                                "id": "f_sibling",
+                                "name": "Ep01.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["dir_anime2"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_sib",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            }
+                        }]
+                    }))
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token(&acc.id, "tok_inc_scope");
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+    // First run: empty changes advances token cleanly without touching local disk.
+    let rep1 = coord
+        .run_drive_incremental_sync("drv_inc_scope", "IntervalPoll", false)
+        .await
+        .unwrap();
+    assert!(rep1
+        .iter()
+        .all(|r| r.strm_created == 0 && r.errors.is_empty()));
+    assert_eq!(
+        db.get_drive("drv_inc_scope")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_s2"
+    );
+
+    // Second run: sibling prefix `/MediaDrive/Anime2` must not match `/MediaDrive/Anime`.
+    let rep2 = coord
+        .run_drive_incremental_sync("drv_inc_scope", "IntervalPoll", false)
+        .await
+        .unwrap();
+    srv.abort();
+
+    assert!(rep2
+        .iter()
+        .all(|r| r.strm_created == 0 && r.errors.is_empty()));
+    assert!(
+        std::fs::read_dir(&strm_dir).unwrap().next().is_none(),
+        "out-of-scope sibling prefix must not create any local STRM files"
+    );
+    assert_eq!(
+        db.get_drive("drv_inc_scope")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_s3"
+    );
+    assert!(db.get_node("f_sibling").await.unwrap().is_some());
+
+    coord.shutdown_log_writer().await;
+}

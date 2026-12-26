@@ -11,58 +11,11 @@ fn test_apply_window_changes_to_db_handles_create_rename_and_unresolved_delete()
     let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
 
-    let drive = DriveRecord {
-        drive_id: "drv1".into(),
-        account_id: "acc1".into(),
-        watch_account_id: String::new(),
-        pool_id: String::new(),
-        pull_concurrency_mode: "auto".into(),
-        pull_concurrency: 0,
-        pull_stream_cap: 0,
-        pull_calibrated_at: None,
-        drive_name: "pilipili2".into(),
-        remark: String::new(),
-        is_team_drive: true,
-        start_page_token: "100".into(),
-        watch_channel_id: String::new(),
-        watch_resource_id: String::new(),
-        watch_expiration: None,
-        total_nodes: 0,
-        last_full_sync_at: None,
-        last_inc_sync_at: None,
-        provider_type: Default::default(),
-        provider_config_json: "{}".to_string(),
-    };
+    let drive = build_test_drive_record("drv1", "acc1", "pilipili2", "100");
     db.blocking().upsert_drive(&drive).unwrap();
     let initial_nodes = vec![
-        CloudNode {
-            id: "sb".into(),
-            drive_id: "drv1".into(),
-            parent_id: "drv1".into(),
-            name: "_strmflow_e2e_test".into(),
-            mime_type: "application/vnd.google-apps.folder".into(),
-            is_dir: true,
-            size: 0,
-            md5_checksum: String::new(),
-            modified_time: 1,
-            shortcut_target_id: String::new(),
-            shortcut_target_mime: String::new(),
-            trashed: false,
-        },
-        CloudNode {
-            id: "ep_old".into(),
-            drive_id: "drv1".into(),
-            parent_id: "sb".into(),
-            name: "E01.mkv".into(),
-            mime_type: "video/x-matroska".into(),
-            is_dir: false,
-            size: 100,
-            md5_checksum: "m1".into(),
-            modified_time: 1,
-            shortcut_target_id: String::new(),
-            shortcut_target_mime: String::new(),
-            trashed: false,
-        },
+        make_test_dir_node("drv1", "sb", "drv1", "_strmflow_e2e_test", 1),
+        make_test_file_node("drv1", "ep_old", "sb", "E01.mkv", 100, "m1", 1),
     ];
     db.blocking()
         .replace_drive_tree(&drive, &initial_nodes)
@@ -229,57 +182,18 @@ async fn test_stage_window_changes_is_read_only_and_cas_prevents_backwards_token
     let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
 
-    let drive = DriveRecord {
-        drive_id: "drv_win".into(),
-        drive_name: "WinDrive".into(),
-        account_id: "acc1".into(),
-        watch_account_id: String::new(),
-        pool_id: String::new(),
-        pull_concurrency_mode: "auto".into(),
-        pull_concurrency: 0,
-        pull_stream_cap: 0,
-        pull_calibrated_at: None,
-        remark: String::new(),
-        is_team_drive: true,
-        start_page_token: "tok_100".into(),
-        watch_channel_id: String::new(),
-        watch_resource_id: String::new(),
-        watch_expiration: None,
-        total_nodes: 0,
-        last_full_sync_at: None,
-        last_inc_sync_at: None,
-        provider_type: Default::default(),
-        provider_config_json: "{}".to_string(),
-    };
+    let drive = build_test_drive_record("drv_win", "acc1", "WinDrive", "tok_100");
     let initial_nodes = vec![
-        CloudNode {
-            id: "dir_movies".into(),
-            drive_id: "drv_win".into(),
-            parent_id: "drv_win".into(),
-            name: "Movies".into(),
-            mime_type: "application/vnd.google-apps.folder".into(),
-            is_dir: true,
-            size: 0,
-            md5_checksum: String::new(),
-            modified_time: 1000,
-            shortcut_target_id: String::new(),
-            shortcut_target_mime: String::new(),
-            trashed: false,
-        },
-        CloudNode {
-            id: "file_old".into(),
-            drive_id: "drv_win".into(),
-            parent_id: "dir_movies".into(),
-            name: "Old.mkv".into(),
-            mime_type: "video/x-matroska".into(),
-            is_dir: false,
-            size: 1000,
-            md5_checksum: "md5old".into(),
-            modified_time: 1000,
-            shortcut_target_id: String::new(),
-            shortcut_target_mime: String::new(),
-            trashed: false,
-        },
+        make_test_dir_node("drv_win", "dir_movies", "drv_win", "Movies", 1000),
+        make_test_file_node(
+            "drv_win",
+            "file_old",
+            "dir_movies",
+            "Old.mkv",
+            1000,
+            "md5old",
+            1000,
+        ),
     ];
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(&drive, &initial_nodes).await.unwrap();
@@ -481,71 +395,19 @@ fn test_stage_window_changes_skips_pure_attribute_touch_and_marks_deleted_dir() 
     let tmp_dir = tempfile::TempDir::new().unwrap();
     let db = Database::open(&tmp_dir.path().join("stage_attr_dir.db")).unwrap();
 
-    let drive = DriveRecord {
-        drive_id: "drv_attr".into(),
-        drive_name: "AttrDrive".into(),
-        account_id: "acc1".into(),
-        watch_account_id: String::new(),
-        pool_id: String::new(),
-        pull_concurrency_mode: "auto".into(),
-        pull_concurrency: 0,
-        pull_stream_cap: 0,
-        pull_calibrated_at: None,
-        remark: String::new(),
-        is_team_drive: true,
-        start_page_token: "tok_1".into(),
-        watch_channel_id: String::new(),
-        watch_resource_id: String::new(),
-        watch_expiration: None,
-        total_nodes: 0,
-        last_full_sync_at: None,
-        last_inc_sync_at: None,
-        provider_type: Default::default(),
-        provider_config_json: "{}".to_string(),
-    };
+    let drive = build_test_drive_record("drv_attr", "acc1", "AttrDrive", "tok_1");
     let initial_nodes = vec![
-        CloudNode {
-            id: "dir_show".into(),
-            drive_id: "drv_attr".into(),
-            parent_id: "drv_attr".into(),
-            name: "Show".into(),
-            mime_type: "application/vnd.google-apps.folder".into(),
-            is_dir: true,
-            size: 0,
-            md5_checksum: String::new(),
-            modified_time: 100,
-            shortcut_target_id: String::new(),
-            shortcut_target_mime: String::new(),
-            trashed: false,
-        },
-        CloudNode {
-            id: "dir_obsolete".into(),
-            drive_id: "drv_attr".into(),
-            parent_id: "drv_attr".into(),
-            name: "Obsolete".into(),
-            mime_type: "application/vnd.google-apps.folder".into(),
-            is_dir: true,
-            size: 0,
-            md5_checksum: String::new(),
-            modified_time: 100,
-            shortcut_target_id: String::new(),
-            shortcut_target_mime: String::new(),
-            trashed: false,
-        },
-        CloudNode {
-            id: "file_same".into(),
-            drive_id: "drv_attr".into(),
-            parent_id: "dir_show".into(),
-            name: "Ep01.mkv".into(),
-            mime_type: "video/x-matroska".into(),
-            is_dir: false,
-            size: 4096,
-            md5_checksum: "md5_same".into(),
-            modified_time: 100,
-            shortcut_target_id: String::new(),
-            shortcut_target_mime: String::new(),
-            trashed: false,
-        },
+        make_test_dir_node("drv_attr", "dir_show", "drv_attr", "Show", 100),
+        make_test_dir_node("drv_attr", "dir_obsolete", "drv_attr", "Obsolete", 100),
+        make_test_file_node(
+            "drv_attr",
+            "file_same",
+            "dir_show",
+            "Ep01.mkv",
+            4096,
+            "md5_same",
+            100,
+        ),
     ];
     let bdb = db.blocking();
     bdb.upsert_drive(&drive).unwrap();
@@ -631,4 +493,249 @@ fn test_select_affected_tasks_supports_multiple_folder_mappings_and_non_matching
         false,
     );
     assert!(unmatched.is_empty());
+}
+
+#[test]
+fn test_stage_and_apply_window_changes_empty_partial_and_idempotent_boundaries() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("stage_bounds.db")).unwrap();
+    let drive = build_test_drive_record("drv_sb", "acc1", "StageDrive", "tok_10");
+    let bdb = db.blocking();
+    bdb.upsert_drive(&drive).unwrap();
+    bdb.replace_drive_tree(
+        &drive,
+        &[make_test_dir_node(
+            "drv_sb", "d_root", "drv_sb", "Movies", 10,
+        )],
+    )
+    .unwrap();
+
+    // Empty change list produces empty overlay, hints, paths, and unresolved_del=false.
+    let (overlay_empty, hints_empty, paths_empty, unresolved_empty) =
+        SyncCoordinator::stage_window_changes(&bdb, Vec::new()).unwrap();
+    assert!(overlay_empty.ordered_upserts().is_empty());
+    assert!(overlay_empty.deleted_dir_ids.is_empty());
+    assert!(overlay_empty.deleted_file_ids.is_empty());
+    assert!(hints_empty.is_empty());
+    assert!(paths_empty.is_empty());
+    assert!(!unresolved_empty);
+
+    // Partial/malformed entry (removed_or_trashed=false with node=None) does not panic.
+    let partial = vec![DriveChangeEntry {
+        file_id: "ghost_alive".into(),
+        removed_or_trashed: false,
+        node: None,
+    }];
+    let (overlay_partial, hints_partial, paths_partial, unresolved_partial) =
+        SyncCoordinator::stage_window_changes(&bdb, partial).unwrap();
+    assert!(overlay_partial.ordered_upserts().is_empty());
+    assert!(hints_partial.is_empty());
+    assert!(paths_partial.is_empty());
+    assert!(!unresolved_partial);
+
+    // Applying a batch with token_to_commit=None preserves existing start_page_token,
+    // and re-applying the exact same batch is idempotent.
+    let batch = vec![DriveChangeEntry {
+        file_id: "f_idem".into(),
+        removed_or_trashed: false,
+        node: Some(make_test_file_node(
+            "drv_sb",
+            "f_idem",
+            "d_root",
+            "Movie.mkv",
+            4096,
+            "md5_idem",
+            20,
+        )),
+    }];
+    let (hints1, paths1, unresolved1) =
+        SyncCoordinator::apply_window_changes_to_db(&bdb, "drv_sb", batch.clone(), None).unwrap();
+    assert!(!unresolved1);
+    assert_eq!(hints1.len(), 1);
+    assert_eq!(paths1, vec!["/StageDrive/Movies/Movie.mkv".to_string()]);
+    assert_eq!(
+        bdb.get_drive("drv_sb").unwrap().unwrap().start_page_token,
+        "tok_10"
+    );
+
+    // Second identical apply sees identical path/md5/size and treats it as a pure attribute touch.
+    let (hints2, paths2, unresolved2) =
+        SyncCoordinator::apply_window_changes_to_db(&bdb, "drv_sb", batch, None).unwrap();
+    assert!(!unresolved2);
+    assert!(hints2.is_empty());
+    assert!(paths2.is_empty());
+    assert_eq!(
+        bdb.resolve_node_path("f_idem").unwrap().as_deref(),
+        Some("/StageDrive/Movies/Movie.mkv")
+    );
+}
+
+#[tokio::test]
+async fn test_commit_deferred_window_changes_cas_missing_drive_and_noop_empty_commit() {
+    let (_tmp, db, coord) = open_test_coordinator("cas_bounds.db");
+
+    // Missing drive with non-empty expected token must return Ok(false).
+    let applied_missing = coord
+        .commit_deferred_window_changes_cas_locked(
+            "drv_nonexistent",
+            "GhostDrive",
+            "tok_1",
+            Vec::new(),
+            Some("tok_2"),
+        )
+        .await
+        .unwrap();
+    assert!(!applied_missing);
+
+    // Matching cursor with empty changes and pending_window_token=None succeeds as a clean no-op.
+    let drive = build_test_drive_record("drv_noop", "acc1", "NoopDrive", "tok_same");
+    db.upsert_drive(&drive).await.unwrap();
+    let applied_noop = coord
+        .commit_deferred_window_changes_cas_locked(
+            "drv_noop",
+            "NoopDrive",
+            "tok_same",
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(applied_noop);
+    assert_eq!(
+        db.get_drive("drv_noop")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_same"
+    );
+}
+
+#[test]
+fn test_select_affected_tasks_boundary_cases_and_sibling_prefix_isolation() {
+    let anime_task = SyncTask {
+        id: "t_anime".into(),
+        name: "Anime".into(),
+        enabled: true,
+        drive_id: "drv1".into(),
+        cloud_monitor_path: "/DriveA/Anime".into(),
+        ..Default::default()
+    };
+    let root_task = SyncTask {
+        id: "t_root".into(),
+        name: "Root".into(),
+        enabled: true,
+        drive_id: "drv1".into(),
+        cloud_monitor_path: "/".into(),
+        ..Default::default()
+    };
+
+    // Empty tasks list always returns empty even with unresolved delete.
+    assert!(SyncCoordinator::select_affected_tasks_for_window_changes(
+        &[],
+        "DriveA",
+        &["/DriveA/Anime/E01.mkv".to_string()],
+        true,
+    )
+    .is_empty());
+
+    // Empty changed paths with unresolved_del=false matches nothing.
+    assert!(SyncCoordinator::select_affected_tasks_for_window_changes(
+        std::slice::from_ref(&anime_task),
+        "DriveA",
+        &[],
+        false,
+    )
+    .is_empty());
+
+    // Sibling prefix `/DriveA/Anime2/E01.mkv` must not match `/DriveA/Anime`,
+    // while root `/` monitor path matches everything on the drive.
+    let affected = SyncCoordinator::select_affected_tasks_for_window_changes(
+        &[anime_task, root_task],
+        "DriveA",
+        &["/DriveA/Anime2/E01.mkv".to_string()],
+        false,
+    );
+    let ids: Vec<&str> = affected.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, vec!["t_root"]);
+}
+
+#[tokio::test]
+async fn test_resolve_drive_read_pool_fallbacks_and_clamping() {
+    let (_tmp, db, coord) = open_test_coordinator("pool_fallback.db");
+    let primary = make_test_sa_account("sa_primary", "proj_p", true);
+    let disabled_a = make_test_sa_account("sa_dis_a", "proj_d", false);
+    let enabled_clamp = make_test_sa_account("sa_clamp", "proj_c", true);
+    for a in [&primary, &disabled_a, &enabled_clamp] {
+        db.upsert_account(a).await.unwrap();
+    }
+
+    // Empty pool_id falls back to primary account with Failover defaults.
+    let drive_no_pool = build_test_drive_record("drv_p1", &primary.id, "DriveP1", "1");
+    let (accts, pkey, strat, conc, cd) = coord
+        .resolve_drive_read_pool(&drive_no_pool, &primary)
+        .await;
+    assert_eq!(accts.len(), 1);
+    assert_eq!(accts[0].id, "sa_primary");
+    assert_eq!(pkey, "drive:drv_p1");
+    assert_eq!(strat, PoolScheduleStrategy::Failover);
+    assert_eq!(conc, 1);
+    assert_eq!(cd, 15);
+
+    // Missing pool_id falls back to primary account.
+    let mut drive_missing_pool = drive_no_pool.clone();
+    drive_missing_pool.pool_id = "pool_does_not_exist".into();
+    let (accts_m, pkey_m, _, _, _) = coord
+        .resolve_drive_read_pool(&drive_missing_pool, &primary)
+        .await;
+    assert_eq!(accts_m.len(), 1);
+    assert_eq!(accts_m[0].id, "sa_primary");
+    assert_eq!(pkey_m, "drive:drv_p1");
+
+    // Pool where all accounts are disabled falls back to primary account.
+    db.upsert_pool(&AccountPool {
+        id: "pool_all_disabled".into(),
+        name: "AllDisabled".into(),
+        description: String::new(),
+        account_ids: vec![disabled_a.id.clone()],
+        strategy: PoolScheduleStrategy::RoundRobin,
+        max_concurrency: 4,
+        cooldown_base_secs: 20,
+        created_at: Utc::now(),
+    })
+    .await
+    .unwrap();
+    let mut drive_dis_pool = drive_no_pool.clone();
+    drive_dis_pool.pool_id = "pool_all_disabled".into();
+    let (accts_d, pkey_d, strat_d, _, _) = coord
+        .resolve_drive_read_pool(&drive_dis_pool, &primary)
+        .await;
+    assert_eq!(accts_d.len(), 1);
+    assert_eq!(accts_d[0].id, "sa_primary");
+    assert_eq!(pkey_d, "drive:drv_p1");
+    assert_eq!(strat_d, PoolScheduleStrategy::Failover);
+
+    // Pool concurrency is clamped to 1..=16 and cooldown_base_secs to >= 5.
+    db.upsert_pool(&AccountPool {
+        id: "pool_clamp_high".into(),
+        name: "ClampHigh".into(),
+        description: String::new(),
+        account_ids: vec![enabled_clamp.id.clone()],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 99,
+        cooldown_base_secs: 1,
+        created_at: Utc::now(),
+    })
+    .await
+    .unwrap();
+    let mut drive_clamp = drive_no_pool;
+    drive_clamp.pool_id = "pool_clamp_high".into();
+    let (accts_c, pkey_c, strat_c, conc_c, cd_c) =
+        coord.resolve_drive_read_pool(&drive_clamp, &primary).await;
+    assert_eq!(accts_c.len(), 1);
+    assert_eq!(accts_c[0].id, "sa_clamp");
+    assert_eq!(pkey_c, "pool_clamp_high");
+    assert_eq!(strat_c, PoolScheduleStrategy::LeastInflight);
+    assert_eq!(conc_c, 16);
+    assert_eq!(cd_c, 5);
 }
