@@ -21,8 +21,11 @@ import { DrivesPanel } from './DrivesPanel';
 import { EmbyPluginPanel } from './EmbyPluginPanel';
 import { LogsCenterPanel } from './LogsCenterPanel';
 import { OAuthStudioPanel } from './OAuthStudioPanel';
+import { SaAutoProvisionTab } from './SaAutoProvisionTab';
 import { StoragePanel } from './StoragePanel';
 import { TasksPanel } from './TasksPanel';
+import { NotifyPipelinesPanel } from './notify-pipelines';
+import { SystemSettingsPanel } from './system-settings';
 import { DrivesListTable } from './drives/list/DrivesListTable';
 import { DuplicatesTable } from './drives/DuplicatesTable';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
@@ -88,6 +91,33 @@ describe('Heading hierarchy across primary views', () => {
       <AccountPoolTab accounts={[makeAccount()]} pools={[makePool()]} healthList={[]} />
     );
     await expectValidHeadingHierarchy(container, '账号授权', '号池分组');
+  });
+
+  it('exposes sole h1 and visible h2 panels on SaAutoProvisionTab', async () => {
+    installFetchRouter({
+      'GET /api/sa-provision/free-groups': () => [
+        {
+          email: 'team@googlegroups.com',
+          drive_names: ['Movies TD'],
+          source: 'history',
+          manage_url: 'https://groups.google.com/g/team/members',
+        },
+      ],
+    });
+    const { container } = renderViewShell(
+      '账号授权',
+      <SaAutoProvisionTab
+        accounts={[makeAccount()]}
+        pools={[makePool()]}
+        drives={[makeDrive()]}
+        onOpenAddOAuth={vi.fn()}
+      />
+    );
+    expect(
+      await screen.findByRole('button', { name: /team@googlegroups\.com/ })
+    ).toBeInTheDocument();
+    await expectValidHeadingHierarchy(container, '账号授权', 'SA 来源配置');
+    expect(screen.getByRole('heading', { level: 2, name: '共享盘授权方式' })).toBeInTheDocument();
   });
 
   it('exposes sole h1 and visible h2 on DrivesListTable and DuplicatesTable', async () => {
@@ -333,6 +363,11 @@ describe('Heading hierarchy across primary views', () => {
         today_deleted_count: 0,
       }),
       'GET /api/logs': () => [],
+      'GET /api/logs/level': () => ({
+        configured_level: 'info',
+        effective_level: 'info',
+        overridden: false,
+      }),
       'GET /api/history': () => [],
     });
 
@@ -408,6 +443,18 @@ describe('Heading hierarchy across primary views', () => {
           />
         ),
       },
+      {
+        name: 'NotifyPipelinesPanel',
+        expectedH1: '消息与 Webhook',
+        expectedH2: '消息模板与预览',
+        element: <NotifyPipelinesPanel />,
+      },
+      {
+        name: 'SystemSettingsPanel',
+        expectedH1: '系统设置',
+        expectedH2: '常规与访问鉴权',
+        element: <SystemSettingsPanel />,
+      },
     ];
 
     for (const tc of cases) {
@@ -416,10 +463,12 @@ describe('Heading hierarchy across primary views', () => {
           <main>{tc.element}</main>
         </ConfirmProvider>
       );
+      expect(
+        await screen.findByRole('heading', { level: 2, name: tc.expectedH2 }, { timeout: 5000 })
+      ).toBeInTheDocument();
       const h1s = screen.getAllByRole('heading', { level: 1 });
       expect(h1s, `${tc.name} should expose a sole h1`).toHaveLength(1);
       expect(h1s[0]).toHaveTextContent(tc.expectedH1);
-      expect(screen.getByRole('heading', { level: 2, name: tc.expectedH2 })).toBeInTheDocument();
 
       const results = await axe.run(container, {
         rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },

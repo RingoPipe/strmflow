@@ -103,6 +103,69 @@ describe('CleanupStageList', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('wires aria-describedby to stage descriptions, uses ordered list semantics, and enforces 44px mobile touch targets', async () => {
+    const { container } = render(
+      <CleanupStageList
+        stages={[
+          {
+            id: 'stage-a11y',
+            title: '阶段 1 · 收回权限',
+            description: '仅撤销当前号池关联的 SA 权限',
+            checked: true,
+            onToggle: vi.fn(),
+          },
+        ]}
+      />
+    );
+
+    const list = screen.getByRole('list');
+    expect(list.tagName).toBe('OL');
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+
+    const checkbox = screen.getByRole('checkbox', { name: '阶段 1 · 收回权限' });
+    expect(checkbox).toHaveAccessibleDescription('仅撤销当前号池关联的 SA 权限');
+
+    const label = checkbox.closest('label');
+    expect(label).toHaveClass('min-h-[44px]', 'lg:min-h-6');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('prevents toggling disabled stages via pointer or keyboard and passes axe', async () => {
+    const user = userEvent.setup();
+    const onToggle = vi.fn();
+
+    const { container } = render(
+      <CleanupStageList
+        stages={[
+          {
+            id: 'stage-disabled',
+            title: '阶段 4 · 删除云端 SA',
+            description: '当前处于只读模式',
+            checked: false,
+            disabled: true,
+            onToggle,
+          },
+        ]}
+      />
+    );
+
+    const checkbox = screen.getByRole('checkbox', { name: '阶段 4 · 删除云端 SA' });
+    expect(checkbox).toBeDisabled();
+    await user.click(checkbox);
+    checkbox.focus();
+    await user.keyboard(' ');
+    expect(onToggle).not.toHaveBeenCalled();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });
 
 describe('CleanupStepRows', () => {
@@ -127,8 +190,12 @@ describe('CleanupStepRows', () => {
 
     expect(okText.parentElement?.className).toContain('text-ink-muted');
     expect(failText.parentElement?.className).toContain('text-ink-danger');
-    expect(screen.getByText('403 Forbidden: insufficient permissions')).toBeInTheDocument();
-    expect(screen.getByText('429 Too Many Requests')).toBeInTheDocument();
+    expect(okText.parentElement).toHaveTextContent('成功：已收回 3 条共享盘权限');
+    expect(failText.parentElement).toHaveTextContent('失败：移出群组成员失败');
+
+    const alertRegion = screen.getByRole('alert');
+    expect(alertRegion).toHaveTextContent('403 Forbidden: insufficient permissions');
+    expect(alertRegion).toHaveTextContent('429 Too Many Requests');
 
     const icons = container.querySelectorAll('svg');
     expect(icons).toHaveLength(4);
@@ -140,8 +207,15 @@ describe('CleanupStepRows', () => {
     expect(results.violations).toEqual([]);
   });
 
-  it('renders error summary even when steps array is empty', () => {
+  it('renders error summary as role=alert even when steps array is empty', () => {
     render(<CleanupStepRows steps={[]} errors={['网络连接超时']} />);
-    expect(screen.getByText('网络连接超时')).toBeInTheDocument();
+    const alertRegion = screen.getByRole('alert');
+    expect(alertRegion).toHaveTextContent('网络连接超时');
+  });
+
+  it('omits role=alert when only steps are present without errors', () => {
+    render(<CleanupStepRows steps={[{ ok: true, message: '已清理 2 个本地 SA' }]} />);
+    expect(screen.getByText('已清理 2 个本地 SA')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

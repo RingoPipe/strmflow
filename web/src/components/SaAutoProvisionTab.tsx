@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { LiveStatus } from './ui/Status';
 import { SaProvisionReceipt } from './accounts/SaProvisionReceipt';
 import { SaAuthExecutionPanel } from './accounts/sa-provision/SaAuthExecutionPanel';
@@ -16,26 +17,46 @@ export type { SaAutoProvisionTabProps };
 
 export function SaAutoProvisionTab(props: SaAutoProvisionTabProps) {
   const ctrl = useSaAutoProvision(props);
+  const { setShowHostApiLinks } = ctrl;
+
+  const handleToggleHostApiLinks = useCallback(() => {
+    setShowHostApiLinks((v) => !v);
+  }, [setShowHostApiLinks]);
+
+  const handleDismissHostApiLinks = useCallback(() => {
+    setShowHostApiLinks(false);
+  }, [setShowHostApiLinks]);
+
+  const isBusy = ctrl.running || ctrl.loadingProjects || ctrl.loadingPoolEmails;
+  const liveStatusMessage = ctrl.running
+    ? '正在执行 SA 签发与授权...'
+    : formatSaProvisionReceiptSummary(ctrl.report);
 
   return (
-    <div className="relative space-y-4">
-      <SaProvisionToolbar
-        clientId={ctrl.selectedGcpAccount?.client_id || ''}
-        highlightOrgGroup={ctrl.authMode === 'org_group'}
-        gcpApiError={ctrl.gcpApiError}
-        showHostApiLinks={ctrl.showHostApiLinks}
-        onToggleHostApiLinks={() => ctrl.setShowHostApiLinks((v) => !v)}
-        onDismissHostApiLinks={() => ctrl.setShowHostApiLinks(false)}
-        onOpenAddOAuth={props.onOpenAddOAuth}
-      />
+    <div className="relative">
+      <div className="space-y-4" aria-busy={isBusy || undefined}>
+        <SaProvisionToolbar
+          clientId={ctrl.selectedGcpAccount?.client_id || ''}
+          highlightOrgGroup={ctrl.authMode === 'org_group'}
+          gcpApiError={ctrl.gcpApiError}
+          showHostApiLinks={ctrl.showHostApiLinks}
+          onToggleHostApiLinks={handleToggleHostApiLinks}
+          onDismissHostApiLinks={handleDismissHostApiLinks}
+          onOpenAddOAuth={props.onOpenAddOAuth}
+        />
 
-      <SaSourceConfigPanel ctrl={ctrl} pools={props.pools} onOpenAddOAuth={props.onOpenAddOAuth} />
+        <SaSourceConfigPanel
+          ctrl={ctrl}
+          pools={props.pools}
+          onOpenAddOAuth={props.onOpenAddOAuth}
+        />
 
-      <SaAuthExecutionPanel ctrl={ctrl} />
+        <SaAuthExecutionPanel ctrl={ctrl} />
 
-      {ctrl.report && <SaProvisionReceipt report={ctrl.report} />}
+        {ctrl.report && <SaProvisionReceipt report={ctrl.report} />}
+      </div>
 
-      <LiveStatus visuallyHidden message={formatSaProvisionReceiptSummary(ctrl.report)} />
+      <LiveStatus visuallyHidden className="!mt-0" message={liveStatusMessage} />
     </div>
   );
 }
