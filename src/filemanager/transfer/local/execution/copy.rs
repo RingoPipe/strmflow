@@ -5,6 +5,7 @@ use crate::filemanager::security::{
     canonicalize_clean, check_symlink_confined, is_path_within_allowed_roots,
     path_to_display_slash, resolve_allowed_target_path_with_roots, ACCESS_DENIED_PREFIX,
 };
+use crate::path_utils::{path_eq_or_starts_with, sync_dir_perms_from_parent, to_windows_io_path};
 use anyhow::{bail, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -67,13 +68,26 @@ fn copy_local_recursive_inner(
             );
         }
         // Guard against copying folder into itself
-        if resolved_dst.starts_with(&canon_src) {
+        if path_eq_or_starts_with(&resolved_dst, &canon_src) {
             active_ancestors.remove(&canon_src);
             bail!("不能将文件夹复制到自身子目录内");
         }
+        if std::fs::symlink_metadata(to_windows_io_path(&resolved_dst)).is_ok() {
+            active_ancestors.remove(&canon_src);
+            bail!(
+                "目标路径 '{}' 已存在，拒绝覆盖",
+                path_to_display_slash(&resolved_dst)
+            );
+        }
+        if let Err(err) = std::fs::create_dir(to_windows_io_path(&resolved_dst)) {
+            active_ancestors.remove(&canon_src);
+            return map_copy_io_error(err, &resolved_dst, cancel);
+        }
+        if let Some(parent) = resolved_dst.parent() {
+            sync_dir_perms_from_parent(&resolved_dst, parent);
+        }
         let res = (|| -> Result<()> {
-            crate::path_utils::create_dir_all_inheriting_perms(&resolved_dst)?;
-            for entry in std::fs::read_dir(&canon_src)? {
+            for entry in std::fs::read_dir(to_windows_io_path(&canon_src))? {
                 check_blocking_fs_cancelled(cancel, "本地复制")?;
                 let entry = entry?;
                 let child_src = entry.path();
@@ -92,9 +106,12 @@ fn copy_local_recursive_inner(
             Ok(())
         })();
         active_ancestors.remove(&canon_src);
+        if res.is_err() && depth == 0 {
+            let _ = std::fs::remove_dir_all(to_windows_io_path(&resolved_dst));
+        }
         return res;
     }
-    if std::fs::symlink_metadata(&resolved_dst).is_ok() {
+    if std::fs::symlink_metadata(to_windows_io_path(&resolved_dst)).is_ok() {
         bail!(
             "目标路径 '{}' 已存在，拒绝覆盖",
             path_to_display_slash(&resolved_dst)

@@ -339,6 +339,28 @@ fn test_validate_journal_entry_for_recovery_covers_all_rejection_branches() {
     assert!(validate_journal_entry_for_recovery(&protected)
         .unwrap_err()
         .contains("protected system path"));
+
+    // Non-rooted multi-segment relative paths are rejected.
+    let relative_pair = LocalRenameJournalEntry {
+        src: PathBuf::from("relative/shows/ep01.mkv"),
+        tmp: PathBuf::from("relative/shows/.__sf_tmp_0123456789ab"),
+        final_dst: PathBuf::from("relative/shows/S01E01.mkv"),
+    };
+    assert_eq!(
+        validate_journal_entry_for_recovery(&relative_pair).unwrap_err(),
+        "journal paths must be rooted"
+    );
+
+    // Identical tmp and src paths are rejected.
+    let same_path = LocalRenameJournalEntry {
+        src: dir.join(".__sf_tmp_0123456789ab"),
+        tmp: dir.join(".__sf_tmp_0123456789ab"),
+        final_dst: dir.join("S01E01.mkv"),
+    };
+    assert_eq!(
+        validate_journal_entry_for_recovery(&same_path).unwrap_err(),
+        "tmp and src paths must be distinct"
+    );
 }
 
 #[test]

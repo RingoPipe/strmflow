@@ -144,11 +144,10 @@ pub(super) async fn load_and_verify_transfer_nodes(
                 return Ok(nodes_map);
             }
 
-            let clean_ids: Vec<String> = item_ids_check
-                .iter()
-                .map(|id| id.trim().to_string())
-                .filter(|id| !id.is_empty())
-                .collect();
+            let mut clean_ids = Vec::with_capacity(item_ids_check.len());
+            for raw_id in &item_ids_check {
+                clean_ids.push(validate_cloud_id(raw_id, "云端节点 ID")?);
+            }
             if clean_ids.is_empty() {
                 return Ok(HashMap::new());
             }

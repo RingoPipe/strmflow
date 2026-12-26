@@ -639,3 +639,145 @@ async fn test_execute_cloud_batch_rename_pooled_failover_on_403_429_401() {
     run_batch_rename_fault_case(RenameFaultKind::RateLimit429).await;
     run_batch_rename_fault_case(RenameFaultKind::AuthDead401).await;
 }
+
+#[tokio::test]
+async fn test_local_rename_rejects_invalid_names_and_batch_duplicates_upfront() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let root = tmp.path().join("media");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+
+    let file_a = root.join("a.mkv");
+    let file_b = root.join("b.mkv");
+    std::fs::write(&file_a, b"A").unwrap();
+    std::fs::write(&file_b, b"B").unwrap();
+
+    let db = Database::open(&data_dir.join("rename_edge.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r-media".into(),
+        name: "Media".into(),
+        path: root.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+    let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+    // Invalid, empty, dot, traversal, and NUL filenames must be rejected upfront.
+    for bad_name in ["", "   ", ".", "..", "sub/a.mkv", "sub\\a.mkv", "bad\0name"] {
+        let err = rename_item(
+            &coord,
+            &FmRenameReq {
+                medium: "local".into(),
+                drive_id: String::new(),
+                item_id: file_a.to_string_lossy().to_string(),
+                new_name: bad_name.into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("不合法"),
+            "expected invalid filename error for {:?}, got: {}",
+            bad_name,
+            err
+        );
+    }
+    assert!(file_a.exists());
+
+    // Duplicate source paths in a batch must fail upfront without mutating disk.
+    let dup_src_err = execute_batch_rename(
+        &coord,
+        &FmBatchRenameExecuteReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            items: vec![
+                FmBatchRenamePreviewRow {
+                    id: file_a.to_string_lossy().to_string(),
+                    old_name: "a.mkv".into(),
+                    new_name: "a1.mkv".into(),
+                    changed: true,
+                    conflict: None,
+                },
+                FmBatchRenamePreviewRow {
+                    id: format!("  {}  ", file_a.to_string_lossy()),
+                    old_name: "a.mkv".into(),
+                    new_name: "a2.mkv".into(),
+                    changed: true,
+                    conflict: None,
+                },
+            ],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(dup_src_err.to_string().contains("重复源路径"));
+    assert!(file_a.exists());
+    assert!(!root.join("a1.mkv").exists());
+
+    // Duplicate target names in a batch must fail upfront without mutating disk.
+    let dup_dst_err = execute_batch_rename(
+        &coord,
+        &FmBatchRenameExecuteReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            items: vec![
+                FmBatchRenamePreviewRow {
+                    id: file_a.to_string_lossy().to_string(),
+                    old_name: "a.mkv".into(),
+                    new_name: "same.mkv".into(),
+                    changed: true,
+                    conflict: None,
+                },
+                FmBatchRenamePreviewRow {
+                    id: file_b.to_string_lossy().to_string(),
+                    old_name: "b.mkv".into(),
+                    new_name: "same.mkv".into(),
+                    changed: true,
+                    conflict: None,
+                },
+            ],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(dup_dst_err.to_string().contains("重复目标名称"));
+    assert!(file_a.exists());
+    assert!(file_b.exists());
+    assert!(!root.join("same.mkv").exists());
+
+    // Cyclic swap with surrounding whitespace on item IDs succeeds cleanly.
+    let swap_res = execute_batch_rename(
+        &coord,
+        &FmBatchRenameExecuteReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            items: vec![
+                FmBatchRenamePreviewRow {
+                    id: format!(" {} ", file_a.to_string_lossy()),
+                    old_name: "a.mkv".into(),
+                    new_name: "b.mkv".into(),
+                    changed: true,
+                    conflict: None,
+                },
+                FmBatchRenamePreviewRow {
+                    id: format!(" {} ", file_b.to_string_lossy()),
+                    old_name: "b.mkv".into(),
+                    new_name: "a.mkv".into(),
+                    changed: true,
+                    conflict: None,
+                },
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(swap_res.succeeded, 2);
+    assert_eq!(swap_res.failed, 0);
+    assert_eq!(std::fs::read(&file_a).unwrap(), b"B");
+    assert_eq!(std::fs::read(&file_b).unwrap(), b"A");
+
+    coord.shutdown_log_writer().await;
+}
