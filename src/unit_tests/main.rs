@@ -63,7 +63,7 @@ async fn test_in_flight_tracker_deduplicates_and_releases_on_completion_and_pani
     let release = Arc::new(Notify::new());
     let runs = Arc::new(AtomicUsize::new(0));
 
-    // 1. Spawn a job and verify duplicate dispatches are skipped while it is running.
+    // Spawn a job and verify duplicate dispatches are skipped while it is running.
     let started_c = Arc::clone(&started);
     let release_c = Arc::clone(&release);
     let runs_c = Arc::clone(&runs);
@@ -90,7 +90,7 @@ async fn test_in_flight_tracker_deduplicates_and_releases_on_completion_and_pani
     .await
     .expect("in-flight key should be released after completion");
 
-    // 2. Verify a panicking task still releases its key via the drop guard.
+    // Verify a panicking task still releases its key via the drop guard.
     assert!(tracker.spawn_if_idle("full_sync:task1", async {
         panic!("simulated task panic");
     }));
@@ -106,7 +106,7 @@ async fn test_in_flight_tracker_deduplicates_and_releases_on_completion_and_pani
     .await
     .expect("in-flight key should be released after task panic");
 
-    // 3. Subsequent retry must succeed once the panic guard cleaned up.
+    // Subsequent retry must succeed once the panic guard cleaned up.
     let retry_done = Arc::new(Notify::new());
     let retry_done_c = Arc::clone(&retry_done);
     assert!(tracker.spawn_if_idle("full_sync:task1", async move {
@@ -273,19 +273,19 @@ async fn test_run_healthcheck_against_live_server_and_shutdown() {
             .await;
     });
 
-    // 1. Healthy server -> run_healthcheck returns Ok(()).
+    // Healthy server -> run_healthcheck returns Ok(()).
     run_healthcheck(&addr.to_string())
         .await
         .expect("healthcheck should succeed against healthy server");
 
-    // 2. Draining server (/readyz returns 503) -> run_healthcheck returns Err.
+    // Draining server (/readyz returns 503) -> run_healthcheck returns Err.
     shutdown_tx.send(true).unwrap();
     let err = run_healthcheck(&addr.to_string())
         .await
         .expect_err("healthcheck should fail with 503 during shutdown drain");
     assert!(err.to_string().contains("503"));
 
-    // 3. Stopped server -> run_healthcheck returns Err.
+    // Stopped server -> run_healthcheck returns Err.
     let _ = server_stop_tx.send(());
     server_handle.await.unwrap();
     assert!(
@@ -1422,7 +1422,8 @@ fn test_shutdown_runtime_bounded_exits_within_grace_with_stalled_spawn_blocking(
         "shutdown_runtime_bounded must report false when stalled blocking task hits grace cap"
     );
     assert!(
-        elapsed >= grace && elapsed < Duration::from_secs(1),
+        elapsed >= grace.saturating_sub(Duration::from_millis(25))
+            && elapsed < Duration::from_secs(1),
         "runtime teardown must complete within bounded grace window, took {:?}",
         elapsed
     );

@@ -1,14 +1,23 @@
+#[cfg(test)]
 use super::extract::extract_filename_template;
 use super::nodes::TemplateNode;
+#[cfg(test)]
 use super::parse::parse_template_nodes;
 
 pub(in super::super) fn canonical_var_key(raw: &str) -> Option<&'static str> {
-    let norm: String = raw
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    match norm.as_str() {
+    let mut buf = [0u8; 32];
+    let mut len = 0usize;
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() {
+            if len == buf.len() {
+                return None;
+            }
+            buf[len] = b.to_ascii_lowercase();
+            len += 1;
+        }
+    }
+    let norm = std::str::from_utf8(&buf[..len]).ok()?;
+    match norm {
         "title" | "entitle" | "originaltitle" | "originalname" | "name" => Some("title"),
         "year" => Some("year"),
         "seasonepisode" => Some("season_episode"),
@@ -29,7 +38,7 @@ pub(in super::super) fn canonical_var_key(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn nodes_mention_var(nodes: &[TemplateNode], expected: &str) -> bool {
+pub(in super::super) fn nodes_mention_var(nodes: &[TemplateNode], expected: &str) -> bool {
     nodes.iter().any(|n| match n {
         TemplateNode::Var(raw) => canonical_var_key(raw) == Some(expected),
         TemplateNode::Conditional { branches, .. } => {
@@ -39,6 +48,7 @@ fn nodes_mention_var(nodes: &[TemplateNode], expected: &str) -> bool {
     })
 }
 
+#[cfg(test)]
 pub(in super::super) fn template_mentions_var(template: &str, expected: &str) -> bool {
     let filename_tpl = extract_filename_template(template);
     if filename_tpl.is_empty() {
