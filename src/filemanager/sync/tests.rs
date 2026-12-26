@@ -2024,3 +2024,212 @@ async fn test_fm_sync_selected_releases_locks_before_tokenized_reconcile() {
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_local_organize_selective_flags_nested_empty_dirs_and_symlink_safety() {
+    use crate::filemanager::types::FmLocalOrganizeReq;
+    use crate::models::FileManagerRoot;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let root = tmp.path().join("organize_root");
+    let nested_empty = root.join("EmptyOuter").join("EmptyInner");
+    let orphan_dir = root.join("OrphanDir");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&nested_empty).unwrap();
+    std::fs::create_dir_all(&orphan_dir).unwrap();
+
+    let zero_file = root.join("empty.txt");
+    let orphan_nfo = orphan_dir.join("ghost.nfo");
+    std::fs::write(&zero_file, b"").unwrap();
+    std::fs::write(&orphan_nfo, b"<movie/>").unwrap();
+
+    #[cfg(unix)]
+    let zero_symlink = {
+        let link = root.join("zero_link.txt");
+        std::os::unix::fs::symlink(&zero_file, &link).unwrap();
+        link
+    };
+
+    let db = Database::open(&data_dir.join("org_flags.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r1".into(),
+        name: "OrgRoot".into(),
+        path: root.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    );
+
+    // Passing a file path instead of a directory must fail.
+    let file_err = organize_local_dir(
+        &coord,
+        &FmLocalOrganizeReq {
+            root_path: zero_file.to_string_lossy().to_string(),
+            dry_run: true,
+            clean_empty_dirs: true,
+            clean_orphan_metas: true,
+            clean_zero_files: true,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(file_err.to_string().contains("不是目录"));
+
+    // All toggles disabled produces zero findings and deletes nothing.
+    let noop = organize_local_dir(
+        &coord,
+        &FmLocalOrganizeReq {
+            root_path: root.to_string_lossy().to_string(),
+            dry_run: false,
+            clean_empty_dirs: false,
+            clean_orphan_metas: false,
+            clean_zero_files: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(noop.zero_files, 0);
+    assert_eq!(noop.orphan_metas, 0);
+    assert_eq!(noop.empty_dirs, 0);
+    assert_eq!(noop.deleted_total, 0);
+
+    // Dry-run cascades bottom-up: EmptyInner -> EmptyOuter and OrphanDir after ghost.nfo.
+    let dry = organize_local_dir(
+        &coord,
+        &FmLocalOrganizeReq {
+            root_path: root.to_string_lossy().to_string(),
+            dry_run: true,
+            clean_empty_dirs: true,
+            clean_orphan_metas: true,
+            clean_zero_files: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(dry.zero_files, 1);
+    assert_eq!(dry.orphan_metas, 1);
+    assert_eq!(dry.empty_dirs, 3);
+    assert_eq!(dry.deleted_total, 0);
+    assert!(zero_file.exists());
+    assert!(orphan_nfo.exists());
+    assert!(nested_empty.exists());
+
+    // Real execution deletes regular zero-byte file, orphan nfo, and all three empty dirs,
+    // while leaving symlinks untouched.
+    let real = organize_local_dir(
+        &coord,
+        &FmLocalOrganizeReq {
+            root_path: root.to_string_lossy().to_string(),
+            dry_run: false,
+            clean_empty_dirs: true,
+            clean_orphan_metas: true,
+            clean_zero_files: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(real.zero_files, 1);
+    assert_eq!(real.orphan_metas, 1);
+    assert_eq!(real.empty_dirs, 3);
+    assert_eq!(real.deleted_total, 5);
+    assert!(!zero_file.exists());
+    assert!(!orphan_nfo.exists());
+    assert!(!root.join("EmptyOuter").exists());
+    assert!(!orphan_dir.exists());
+    #[cfg(unix)]
+    assert!(std::fs::symlink_metadata(&zero_symlink).is_ok());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[test]
+fn test_apply_sync_overrides_preserves_mount_root_when_blank_and_trims() {
+    use super::cloud_sync::resolve_sync_task_and_paths;
+    use crate::filemanager::types::FmSyncSelectedReq;
+    use crate::models::{
+        AppConfig, CloudLinkType, DriveRecord, MetaDownloadSource, StrmMode, SyncTask,
+    };
+
+    let drive = DriveRecord {
+        drive_id: "drv_ov".into(),
+        drive_name: "OvDrive".into(),
+        account_id: "acc1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".into(),
+    };
+    let existing_task = SyncTask {
+        drive_id: "drv_ov".into(),
+        cloud_monitor_path: "/OvDrive".into(),
+        local_mount_root: "/mnt/original".into(),
+        strm_output_dir: "/tmp/strm".into(),
+        ..SyncTask::default()
+    };
+
+    let blank_mount_req: FmSyncSelectedReq = serde_json::from_value(serde_json::json!({
+        "drive_id": "drv_ov",
+        "item_ids": [],
+        "local_mount_root": "   ",
+        "strm_mode": "cloud",
+        "cloud_link_type": "alist",
+        "cloud_base_url": "  https://example.com  ",
+        "cloud_url_suffix": "  ?raw=1  ",
+        "strm_strip_prefix": "  /OvDrive  ",
+        "strm_exts": " .mkv,.mp4 ",
+        "min_video_size_mb": 42,
+        "exclude_keywords": " sample,trailer ",
+        "skip_bdmv_fragments": false,
+        "force_overwrite_strm": true,
+        "download_missing_meta": false,
+        "meta_download_source": "local_mount",
+        "meta_exts": " .nfo,.srt ",
+        "conflict_policy": "cloud_overwrite",
+        "upload_meta_whitelist": " .nfo "
+    }))
+    .unwrap();
+
+    let (task, _, _) = resolve_sync_task_and_paths(
+        &drive,
+        &AppConfig::default(),
+        Some(existing_task),
+        "/OvDrive/Movies/a.mkv",
+        &blank_mount_req,
+    )
+    .unwrap();
+    assert_eq!(task.local_mount_root, "/mnt/original");
+    assert_eq!(task.strm_mode, StrmMode::Cloud);
+    assert_eq!(task.cloud_link_type, CloudLinkType::Alist);
+    assert_eq!(task.cloud_base_url, "https://example.com");
+    assert_eq!(task.cloud_url_suffix, "?raw=1");
+    assert_eq!(task.strm_strip_prefix, "/OvDrive");
+    assert_eq!(task.strm_exts, ".mkv,.mp4");
+    assert_eq!(task.min_video_size_mb, 42);
+    assert_eq!(task.exclude_keywords, "sample,trailer");
+    assert!(!task.skip_bdmv_fragments);
+    assert!(task.force_overwrite_strm);
+    assert!(!task.download_missing_meta);
+    assert_eq!(task.meta_download_source, MetaDownloadSource::LocalMount);
+    assert_eq!(task.meta_exts, ".nfo,.srt");
+    assert_eq!(task.conflict_policy, MetaConflictPolicy::CloudOverwrite);
+    assert_eq!(task.upload_meta_whitelist, ".nfo");
+}

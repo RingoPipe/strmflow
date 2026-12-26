@@ -409,3 +409,100 @@ async fn test_run_pooled_meta_uploads_cancels_promptly_on_shutdown() {
     srv.abort();
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_transfer_shutdown_guard_immediate_and_live_cancel() {
+    use super::shutdown::TransferShutdownGuard;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("shutdown_guard.db")).unwrap();
+
+    // Already shut down coordinator marks JobControl cancelled immediately.
+    let (_tx_done, rx_done) = tokio::sync::watch::channel(true);
+    let coord_done = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(rx_done);
+    let guard_done = TransferShutdownGuard::new(&coord_done);
+    assert!(guard_done.control_arc().is_cancelled());
+    drop(guard_done);
+    coord_done.shutdown_log_writer().await;
+
+    // Live coordinator propagates shutdown signal to JobControl.
+    let (tx_live, rx_live) = tokio::sync::watch::channel(false);
+    let coord_live = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(rx_live);
+    let guard_live = TransferShutdownGuard::new(&coord_live);
+    let ctrl = guard_live.control_arc();
+    assert!(!ctrl.is_cancelled());
+    tx_live.send(true).unwrap();
+    tokio::time::timeout(Duration::from_millis(600), ctrl.cancelled())
+        .await
+        .expect("shutdown watcher must cancel JobControl promptly");
+    assert!(ctrl.is_cancelled());
+    drop(guard_live);
+    coord_live.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_run_pooled_meta_uploads_empty_write_pool_records_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("empty_write_pool.db")).unwrap();
+    let acc = make_test_account("acc_ro");
+    let drive = make_test_drive("drv_ro", &acc.id);
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        gdrive.clone(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let pipeline = MetadataTransferPipeline::new(gdrive, db);
+    let base_task = SyncTask::default();
+    let ctx = SyncTransferContext {
+        coord: &coord,
+        pipeline: &pipeline,
+        drive: &drive,
+        acc: &acc,
+        base_task: &base_task,
+    };
+    let empty_pool = MetaWritePool {
+        accounts: Arc::new(vec![]),
+        pool_key: "empty".into(),
+        strategy: PoolScheduleStrategy::RoundRobin,
+        cooldown_base_secs: 60,
+    };
+    let pending = vec![
+        MetaUploadItem {
+            drive_id: drive.drive_id.clone(),
+            parent_id: drive.drive_id.clone(),
+            existing_file_id: None,
+            file_name: "a.nfo".into(),
+            rel_path: "Movies/a.nfo".into(),
+            src: tmp.path().join("a.nfo"),
+            preloaded_bytes: None,
+        },
+        MetaUploadItem {
+            drive_id: drive.drive_id.clone(),
+            parent_id: drive.drive_id.clone(),
+            existing_file_id: None,
+            file_name: "b.nfo".into(),
+            rel_path: "Movies/b.nfo".into(),
+            src: tmp.path().join("b.nfo"),
+            preloaded_bytes: None,
+        },
+    ];
+    let mut out = empty_sync_resp(tmp.path());
+    let uploaded = run_pooled_meta_uploads(&ctx, &empty_pool, pending, &mut out).await;
+    assert!(uploaded.is_empty());
+    assert_eq!(out.failed, 2);
+    assert_eq!(out.errors.len(), 2);
+    assert!(out.errors.iter().all(|e| e.contains("无可用可写账号")));
+
+    coord.shutdown_log_writer().await;
+}

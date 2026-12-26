@@ -4,7 +4,6 @@ mod shutdown;
 mod upload;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod tests;
 
 use crate::engine::SyncCoordinator;
