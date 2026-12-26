@@ -42,14 +42,12 @@ export function usePoolDiagnostics({ expandPool }: UsePoolDiagnosticsParams) {
     try {
       const res = await runTestPool((signal) => accountsApi.testPoolAccounts(poolId, { signal }), {
         onSuccess: (data) => {
-          if (testPoolReqIdRef.current !== reqId) return;
           setTestReports((prev) => ({ ...prev, [poolId]: data }));
           expandPool(poolId);
           const toast = formatTestPoolToast(data);
           notify(toast.type, toast.text);
         },
         onError: (e) => {
-          if (testPoolReqIdRef.current !== reqId) return;
           notify('error', getErrorMessage(e, '批量测活失败'));
         },
       });
@@ -85,11 +83,9 @@ export function usePoolDiagnostics({ expandPool }: UsePoolDiagnosticsParams) {
         (signal) => accountsApi.probePoolRoles(pool.id, targetDriveId, { signal }),
         {
           onSuccess: (data) => {
-            if (probeRolesReqIdRef.current !== reqId) return;
             notify('success', formatProbeRolesToast(data));
           },
           onError: (e) => {
-            if (probeRolesReqIdRef.current !== reqId) return;
             notify('error', getErrorMessage(e, '检测网盘权限失败'));
           },
         }

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeAccount, makePool } from '../../test/fixtures';
 import {
+  COLLAPSED_POOLS_STORAGE_KEY,
   buildAccountMap,
   buildHealthMap,
   buildRoleMap,
@@ -9,7 +10,13 @@ import {
   formatProbeRolesToast,
   formatTestPoolToast,
   getPoolAuthModalInitialState,
+  readCollapsedPoolsStorage,
+  writeCollapsedPoolsStorage,
 } from './accountPoolHelpers';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('accountPoolHelpers', () => {
   it('builds lookup maps for accounts, health snapshots, and drive roles', () => {
@@ -120,5 +127,41 @@ describe('accountPoolHelpers', () => {
       pool,
       initialTab: 'cleanup',
     });
+  });
+
+  it('safely reads and writes collapsed pool storage across corrupted, non-object, and error cases', () => {
+    localStorage.removeItem(COLLAPSED_POOLS_STORAGE_KEY);
+    expect(readCollapsedPoolsStorage()).toEqual({});
+
+    localStorage.setItem(COLLAPSED_POOLS_STORAGE_KEY, '{invalid');
+    expect(readCollapsedPoolsStorage()).toEqual({});
+
+    localStorage.setItem(COLLAPSED_POOLS_STORAGE_KEY, 'null');
+    expect(readCollapsedPoolsStorage()).toEqual({});
+
+    localStorage.setItem(COLLAPSED_POOLS_STORAGE_KEY, '[true, false]');
+    expect(readCollapsedPoolsStorage()).toEqual({});
+
+    localStorage.setItem(COLLAPSED_POOLS_STORAGE_KEY, '"plain-string"');
+    expect(readCollapsedPoolsStorage()).toEqual({});
+
+    localStorage.setItem(
+      COLLAPSED_POOLS_STORAGE_KEY,
+      JSON.stringify({ 'pool-1': true, 'pool-2': false, bad: 'yes', num: 1 })
+    );
+    expect(readCollapsedPoolsStorage()).toEqual({ 'pool-1': true, 'pool-2': false });
+
+    writeCollapsedPoolsStorage({ 'pool-3': true });
+    expect(localStorage.getItem(COLLAPSED_POOLS_STORAGE_KEY)).toBe('{"pool-3":true}');
+
+    vi.spyOn(localStorage, 'getItem').mockImplementationOnce(() => {
+      throw new Error('SecurityError');
+    });
+    expect(readCollapsedPoolsStorage()).toEqual({});
+
+    vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => {
+      throw new Error('QuotaExceededError');
+    });
+    expect(() => writeCollapsedPoolsStorage({ 'pool-4': true })).not.toThrow();
   });
 });
