@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Play } from 'lucide-react';
 import type { RegexMappingRule } from '../../../types/common';
 import { integrationsApi } from '../../../api/integrations';
@@ -18,8 +18,10 @@ export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) 
     null
   );
   const [previewErr, setPreviewErr] = useState('');
+  const requestSeqRef = useRef(0);
 
   const runPreview = async () => {
+    const reqId = ++requestSeqRef.current;
     setPreviewErr('');
     try {
       const res = await integrationsApi.previewRegexRules({
@@ -27,8 +29,10 @@ export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) 
         shared_rules: sharedRules,
         rules,
       });
+      if (reqId !== requestSeqRef.current) return;
       setPreviewOut(res);
     } catch (e: unknown) {
+      if (reqId !== requestSeqRef.current) return;
       setPreviewErr(getErrorMessage(e));
     }
   };
@@ -44,7 +48,7 @@ export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) 
           className={`${inputCls} font-mono lg:text-xs flex-1`}
         />
         <button type="button" onClick={runPreview} className={btnSecondaryCls}>
-          <Play className="h-3.5 w-3.5" /> 测试匹配
+          <Play className="h-3.5 w-3.5" aria-hidden="true" /> 测试匹配
         </button>
       </div>
       {previewErr && (

@@ -8,7 +8,7 @@ export interface HeadersEditorProps {
 }
 
 export function HeadersEditor({ headers, onChange }: HeadersEditorProps) {
-  const entries = Object.entries(headers || {});
+  const entries = Object.entries(headers ?? {});
 
   return (
     <div className="space-y-1.5">
@@ -38,7 +38,7 @@ export function HeadersEditor({ headers, onChange }: HeadersEditorProps) {
             onClick={() => onChange(removeHeaderEntry(headers, k))}
             className={`${btnDangerCls} max-sm:justify-self-end`}
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       ))}
@@ -47,7 +47,7 @@ export function HeadersEditor({ headers, onChange }: HeadersEditorProps) {
         onClick={() => onChange(addHeaderEntry(headers))}
         className={btnSecondaryCls}
       >
-        <Plus className="h-3.5 w-3.5" /> 添加请求头
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加请求头
       </button>
     </div>
   );

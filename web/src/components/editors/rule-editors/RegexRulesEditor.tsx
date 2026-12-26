@@ -58,7 +58,7 @@ export function RegexRulesEditor({
             onClick={() => onChange(rules.filter((_, i) => i !== idx))}
             className={`${btnDangerCls} max-sm:justify-self-end`}
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       ))}
@@ -68,7 +68,7 @@ export function RegexRulesEditor({
         onClick={() => onChange([...rules, { regex: '', replacement: '' }])}
         className={btnSecondaryCls}
       >
-        <Plus className="h-3.5 w-3.5" /> 添加正则规则
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加正则规则
       </button>
 
       {showTester && <RegexRulesTester rules={rules} sharedRules={sharedRules} />}

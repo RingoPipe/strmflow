@@ -233,4 +233,118 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
     await user.click(screen.getByRole('checkbox', { name: `选择 ${longDirName}` }));
     expect(onToggleSelect).toHaveBeenCalledTimes(1);
   });
+
+  it('supports list view defaults without isItemSelected, loading with stale items, custom classNames, and keyboard activation', async () => {
+    const user = userEvent.setup();
+    const onToggleSelect = vi.fn();
+    const onEnterDir = vi.fn();
+
+    const { container, rerender } = render(
+      <CloudDirTree
+        breadcrumbs={[]}
+        onNavigateBreadcrumb={vi.fn()}
+        items={DIRS}
+        onToggleSelect={onToggleSelect}
+        onEnterDir={onEnterDir}
+        listClassName="custom-list-box"
+        breadcrumbClassName="custom-crumb-bar"
+      />
+    );
+
+    expect(container.querySelector('.custom-list-box')).toBeInTheDocument();
+    const firstCheckbox = screen.getByRole('checkbox', { name: '选择 4K Remux' });
+    expect(firstCheckbox).not.toBeChecked();
+
+    firstCheckbox.focus();
+    await user.keyboard(' ');
+    expect(onToggleSelect).toHaveBeenCalledWith(DIRS[0]);
+
+    const enterBtn = screen.getByRole('button', { name: '进入下级 4K Remux' });
+    enterBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(onEnterDir).toHaveBeenCalledWith(DIRS[0]);
+
+    // Loading takes precedence over stale items
+    rerender(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={vi.fn()}
+        items={DIRS}
+        loading
+        onToggleSelect={onToggleSelect}
+        onEnterDir={onEnterDir}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it('supports table variant hideBreadcrumbs, custom labels, loading over stale items, and passes axe', async () => {
+    const onNavigateBreadcrumb = vi.fn();
+    const tableHead = (
+      <tr>
+        <th scope="col">名称</th>
+        <th scope="col">ID</th>
+      </tr>
+    );
+    const renderRow = (item: CloudDirTreeNode) => (
+      <tr key={item.id}>
+        <td>{item.name}</td>
+        <td>{item.id}</td>
+      </tr>
+    );
+
+    const { container, rerender } = render(
+      <CloudDirTree
+        variant="table"
+        colSpan={2}
+        tableLabel="自定义云端表"
+        scrollContainerClassName="custom-scroll-box"
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={DIRS}
+        tableHead={tableHead}
+        renderRow={renderRow}
+      />
+    );
+
+    expect(container.querySelector('.custom-scroll-box')).toBeInTheDocument();
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    rerender(
+      <CloudDirTree
+        variant="table"
+        colSpan={2}
+        hideBreadcrumbs
+        loading
+        loadingText="正在加载表格..."
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={DIRS}
+        tableHead={tableHead}
+        renderRow={renderRow}
+      />
+    );
+    expect(screen.queryByRole('navigation', { name: '目录路径' })).not.toBeInTheDocument();
+    expect(screen.getByText('正在加载表格...')).toHaveAttribute('colspan', '2');
+    expect(screen.queryByText('4K Remux')).not.toBeInTheDocument();
+
+    rerender(
+      <CloudDirTree
+        variant="table"
+        colSpan={2}
+        hideBreadcrumbs
+        emptyText="表格无数据"
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={[]}
+        tableHead={tableHead}
+        renderRow={renderRow}
+      />
+    );
+    expect(screen.getByText('表格无数据')).toHaveAttribute('colspan', '2');
+  });
 });

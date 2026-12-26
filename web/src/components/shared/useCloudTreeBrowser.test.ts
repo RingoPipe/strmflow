@@ -19,6 +19,15 @@ describe('useCloudTreeBrowser', () => {
     vi.restoreAllMocks();
   });
 
+  it('initializes with default options when called with no arguments', () => {
+    const { result } = renderHook(() => useCloudTreeBrowser());
+    expect(result.current.rootId).toBe('');
+    expect(result.current.currentPath).toBe('/');
+    expect(result.current.breadcrumbs).toEqual([]);
+    expect(result.current.items).toEqual([]);
+    expect(result.current.loading).toBe(false);
+  });
+
   it('returns false without calling loader when nextRootId is empty', async () => {
     const loader = vi.fn<CloudTreeNodeLoader<SimpleNode>>();
     const { result } = renderHook(() => useCloudTreeBrowser({ loader }));
@@ -208,5 +217,187 @@ describe('useCloudTreeBrowser', () => {
     expect(browseSpy).toHaveBeenCalledWith('drv-1', 'drv-1', { signal: controller.signal });
     expect(res.currentPath).toBe('/Anime');
     expect(res.items).toHaveLength(1);
+
+    await defaultCloudTreeLoader({
+      rootId: 'drv-1',
+      folderId: 'folder-sub',
+      signal: controller.signal,
+    });
+    expect(browseSpy).toHaveBeenLastCalledWith('drv-1', 'folder-sub', {
+      signal: controller.signal,
+    });
+  });
+
+  it('falls back to nextRootId when rootLabel is empty, resets breadcrumbs when navigating to rootId, and preserves breadcrumbs when folderLabel is empty', async () => {
+    const loader = vi.fn<CloudTreeNodeLoader<SimpleNode>>(async ({ folderId }) => ({
+      currentPath: folderId === 'drv-1' ? '/' : `/${folderId}`,
+      items: [],
+    }));
+
+    const { result } = renderHook(() => useCloudTreeBrowser({ initialRootId: 'drv-init', loader }));
+    expect(result.current.rootId).toBe('drv-init');
+
+    act(() => {
+      result.current.setRootId('drv-manual');
+    });
+    expect(result.current.rootId).toBe('drv-manual');
+
+    await act(async () => {
+      await result.current.browse('drv-1', '');
+    });
+    expect(result.current.breadcrumbs).toEqual([{ id: 'drv-1', name: 'drv-1' }]);
+
+    await act(async () => {
+      await result.current.browse('drv-1', 'Drive 1', 'f-sub', 'Sub');
+    });
+    expect(result.current.breadcrumbs).toEqual([
+      { id: 'drv-1', name: 'drv-1' },
+      { id: 'f-sub', name: 'Sub' },
+    ]);
+
+    // Empty folderLabel keeps existing breadcrumbs intact while still updating path/items
+    await act(async () => {
+      await result.current.browse('drv-1', 'Drive 1', 'f-hidden', '');
+    });
+    expect(result.current.currentPath).toBe('/f-hidden');
+    expect(result.current.breadcrumbs).toEqual([
+      { id: 'drv-1', name: 'drv-1' },
+      { id: 'f-sub', name: 'Sub' },
+    ]);
+
+    // Explicitly passing folderId === nextRootId resets breadcrumbs to the root entry
+    await act(async () => {
+      await result.current.browse('drv-1', 'Drive 1', 'drv-1');
+    });
+    expect(result.current.breadcrumbs).toEqual([{ id: 'drv-1', name: 'Drive 1' }]);
+  });
+
+  it('normalizes non-Error rejections, tolerates omitted onError, and ignores stale rejections', async () => {
+    const onError = vi.fn();
+    let rejectFirst!: (reason: unknown) => void;
+    let resolveSecond!: (val: CloudTreeLoadResult<SimpleNode>) => void;
+
+    const loader = vi
+      .fn<CloudTreeNodeLoader<SimpleNode>>()
+      .mockRejectedValueOnce('plain string failure')
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    const { result, rerender } = renderHook(
+      ({ errorHandler }: { errorHandler?: (err: Error) => void }) =>
+        useCloudTreeBrowser({ loader, onError: errorHandler }),
+      { initialProps: { errorHandler: onError as ((err: Error) => void) | undefined } }
+    );
+
+    await act(async () => {
+      expect(await result.current.browse('drv-1', 'Drive 1')).toBe(false);
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0]).toBeInstanceOf(Error);
+    expect(onError.mock.calls[0][0].message).toBe('plain string failure');
+
+    // Start two overlapping requests; reject the superseded first request while the second is pending
+    let p1!: Promise<boolean>;
+    let p2!: Promise<boolean>;
+    act(() => {
+      p1 = result.current.browse('drv-1', 'Drive 1');
+      p2 = result.current.browse('drv-2', 'Drive 2');
+    });
+
+    await act(async () => {
+      rejectFirst(new Error('stale failure'));
+      expect(await p1).toBe(false);
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(result.current.loading).toBe(true);
+
+    await act(async () => {
+      resolveSecond({ currentPath: '/D2', items: [] });
+      expect(await p2).toBe(true);
+    });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.currentPath).toBe('/D2');
+
+    // Removing onError still handles rejections cleanly
+    loader.mockRejectedValueOnce(new Error('unhandled'));
+    rerender({ errorHandler: undefined });
+    await act(async () => {
+      expect(await result.current.browse('drv-3', 'Drive 3')).toBe(false);
+    });
+    expect(result.current.loading).toBe(false);
+  });
+
+  it('aborts in-flight requests on reset and ignores late resolution after reset', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let resolveLate!: (val: CloudTreeLoadResult<SimpleNode>) => void;
+    const loader = vi.fn<CloudTreeNodeLoader<SimpleNode>>(({ signal }) => {
+      capturedSignal = signal;
+      return new Promise((resolve) => {
+        resolveLate = resolve;
+      });
+    });
+
+    const { result } = renderHook(() => useCloudTreeBrowser({ loader }));
+
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = result.current.browse('drv-1', 'Drive 1');
+    });
+    expect(result.current.loading).toBe(true);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    act(() => {
+      result.current.reset();
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(result.current.loading).toBe(false);
+
+    await act(async () => {
+      resolveLate({
+        currentPath: '/Stale',
+        items: [{ id: 'stale', name: 'Stale', is_dir: true }],
+      });
+      expect(await pending).toBe(false);
+    });
+    expect(result.current.currentPath).toBe('/');
+    expect(result.current.items).toEqual([]);
+    expect(result.current.breadcrumbs).toEqual([]);
+  });
+
+  it('uses latest loader callback across rerenders without changing browse identity', async () => {
+    const loaderA = vi.fn<CloudTreeNodeLoader<SimpleNode>>(async () => ({
+      currentPath: '/A',
+      items: [],
+    }));
+    const loaderB = vi.fn<CloudTreeNodeLoader<SimpleNode>>(async () => ({
+      currentPath: '/B',
+      items: [],
+    }));
+
+    const { result, rerender } = renderHook(
+      ({ loader }: { loader: CloudTreeNodeLoader<SimpleNode> }) => useCloudTreeBrowser({ loader }),
+      { initialProps: { loader: loaderA } }
+    );
+
+    const initialBrowse = result.current.browse;
+    rerender({ loader: loaderB });
+    expect(result.current.browse).toBe(initialBrowse);
+
+    await act(async () => {
+      await result.current.browse('drv-1', 'Drive 1');
+    });
+    expect(loaderA).not.toHaveBeenCalled();
+    expect(loaderB).toHaveBeenCalledTimes(1);
+    expect(result.current.currentPath).toBe('/B');
   });
 });

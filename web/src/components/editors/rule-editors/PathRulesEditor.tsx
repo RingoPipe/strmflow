@@ -57,7 +57,7 @@ export function PathRulesEditor({
             onClick={() => onChange(rules.filter((_, i) => i !== idx))}
             className={`${btnDangerCls} max-sm:justify-self-end`}
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       ))}
@@ -66,7 +66,7 @@ export function PathRulesEditor({
         onClick={() => onChange([...rules, { from_prefix: '', to_prefix: '' }])}
         className={btnSecondaryCls}
       >
-        <Plus className="h-3.5 w-3.5" /> 添加前缀映射
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加前缀映射
       </button>
     </div>
   );
