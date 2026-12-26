@@ -159,3 +159,57 @@ pub fn should_run_log_retention_cleanup(
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_log_file_date_leap_year_and_mtime_fallback_cleanup() {
+        assert_eq!(
+            parse_log_file_date("strmflow-2024-02-29.log"),
+            NaiveDate::from_ymd_opt(2024, 2, 29)
+        );
+        assert_eq!(parse_log_file_date("strmflow-2025-02-29.log"), None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let log_dir = tmp.path().join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        // Non-dated strmflow-*.log falls back to mtime comparison against cutoff_sys.
+        let custom_log = log_dir.join("strmflow-custom.log");
+        std::fs::write(&custom_log, "custom\n").unwrap();
+        // A subdirectory whose name matches strmflow-*.log must never be deleted.
+        let dir_named_log = log_dir.join("strmflow-2020-01-01.log");
+        std::fs::create_dir_all(&dir_named_log).unwrap();
+
+        let future_now = Utc::now() + chrono::Duration::days(30);
+        assert_eq!(cleanup_expired_logs_in_dir(&log_dir, 7, future_now), 1);
+        assert!(!custom_log.exists());
+        assert!(dir_named_log.is_dir());
+
+        // clear_log_files_in_dir must also skip the directory named strmflow-*.log.
+        assert_eq!(clear_log_files_in_dir(&log_dir), 0);
+        assert!(dir_named_log.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_retention_and_clear_ignore_symlink_dir_with_trailing_slash() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_dir = tmp.path().join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let old_log = real_dir.join("strmflow-2020-01-01.log");
+        std::fs::write(&old_log, "old\n").unwrap();
+
+        let link_dir = tmp.path().join("link");
+        symlink(&real_dir, &link_dir).unwrap();
+        let trailing = std::path::PathBuf::from(format!("{}/", link_dir.display()));
+
+        assert_eq!(cleanup_expired_logs_in_dir(&trailing, 7, Utc::now()), 0);
+        assert_eq!(clear_log_files_in_dir(&trailing), 0);
+        assert!(old_log.exists());
+    }
+}

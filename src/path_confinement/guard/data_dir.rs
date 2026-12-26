@@ -4,7 +4,14 @@ use super::normalize::{
 use crate::path_utils::{
     canonicalize_clean, path_eq_or_starts_with, path_strictly_within, strip_windows_verbatim_prefix,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+fn clean_non_empty_path(p: &Path) -> Option<PathBuf> {
+    let clean = lexical_normalize(&strip_trailing_separators(&strip_windows_verbatim_prefix(
+        p,
+    )));
+    (!clean.as_os_str().is_empty()).then_some(clean)
+}
 
 pub(crate) fn is_in_data_dir_lexical(data_dir: Option<&Path>, p: &Path) -> bool {
     let Some(data_dir) = data_dir else {
@@ -36,18 +43,10 @@ pub(crate) fn is_ancestor_of_data_dir_path(data_dir: Option<&Path>, p: &Path) ->
     let Some(data_dir) = data_dir else {
         return false;
     };
-    let clean_p = lexical_normalize(&strip_trailing_separators(&strip_windows_verbatim_prefix(
-        p,
-    )));
-    if clean_p.as_os_str().is_empty() {
+    let (Some(clean_p), Some(clean_dd)) = (clean_non_empty_path(p), clean_non_empty_path(data_dir))
+    else {
         return false;
-    }
-    let clean_dd = lexical_normalize(&strip_trailing_separators(&strip_windows_verbatim_prefix(
-        data_dir,
-    )));
-    if clean_dd.as_os_str().is_empty() {
-        return false;
-    }
+    };
     let canon_p = resolve_best_effort_canonical(&clean_p);
     let canon_dd = resolve_best_effort_canonical(&clean_dd);
 
@@ -68,18 +67,10 @@ pub(crate) fn overlaps_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool 
     let Some(data_dir) = data_dir else {
         return false;
     };
-    let clean_p = lexical_normalize(&strip_trailing_separators(&strip_windows_verbatim_prefix(
-        p,
-    )));
-    if clean_p.as_os_str().is_empty() {
+    let (Some(clean_p), Some(clean_dd)) = (clean_non_empty_path(p), clean_non_empty_path(data_dir))
+    else {
         return false;
-    }
-    let clean_dd = lexical_normalize(&strip_trailing_separators(&strip_windows_verbatim_prefix(
-        data_dir,
-    )));
-    if clean_dd.as_os_str().is_empty() {
-        return false;
-    }
+    };
     let canon_p = resolve_best_effort_canonical(&clean_p);
     let canon_dd = resolve_best_effort_canonical(&clean_dd);
 

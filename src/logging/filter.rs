@@ -120,3 +120,44 @@ pub fn init_tracing(format: LogFormat, initial_filter: EnvFilter) -> LogFilterRe
 
     reloader
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_env_filter_multi_directive_and_nonstandard_bare_token_edges() {
+        let off_trace = try_env_filter_from_log_level("off,strmflow=trace")
+            .unwrap()
+            .to_string();
+        assert!(off_trace.contains("off"), "got {}", off_trace);
+        assert!(off_trace.contains("strmflow=trace"), "got {}", off_trace);
+
+        let multi_mod = try_env_filter_from_log_level("error,hyper=warn,strmflow::logging=debug")
+            .unwrap()
+            .to_string();
+        assert!(multi_mod.contains("error"), "got {}", multi_mod);
+        assert!(multi_mod.contains("hyper=warn"), "got {}", multi_mod);
+        assert!(
+            multi_mod.contains("strmflow::logging=debug"),
+            "got {}",
+            multi_mod
+        );
+
+        // Aliases like `quiet` and `warning` are only valid as standalone levels, not bare tokens in directive lists.
+        for bad in [
+            "quiet,strmflow=debug",
+            "warning,strmflow=debug",
+            "=",
+            ",",
+            "strmflow=debug,=",
+        ] {
+            assert!(
+                try_env_filter_from_log_level(bad).is_err(),
+                "expected {:?} to be rejected",
+                bad
+            );
+            assert_eq!(env_filter_from_log_level(bad).to_string(), "info");
+        }
+    }
+}

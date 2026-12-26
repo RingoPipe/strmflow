@@ -712,3 +712,135 @@ fn test_roots_symlink_confinement_and_mutation_path_handling() {
         ));
     }
 }
+
+#[test]
+fn test_scoped_root_nonexistent_base_file_parent_without_roots_and_sibling_prefix_collision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let future_base = tmp.path().join("not_yet_created").join("media");
+    let mut validator = ScopedRootValidator::new(&future_base).unwrap();
+    let joined = validator.safe_join("Movies/film.strm").unwrap();
+    assert_eq!(joined, future_base.join("Movies").join("film.strm"));
+    assert_eq!(validator.verified_dir_count(), 0);
+
+    // Without allowed_roots, a regular file used as parent does not bail in safe_join.
+    let existing_base = tmp.path().join("existing_base");
+    std::fs::create_dir_all(&existing_base).unwrap();
+    std::fs::write(existing_base.join("file_parent"), b"x").unwrap();
+    let mut unguarded = ScopedRootValidator::new(&existing_base).unwrap();
+    assert!(unguarded.safe_join("file_parent/child.strm").is_ok());
+
+    // Sibling prefix collision (/allowed vs /allowed2) must be rejected across root resolvers.
+    let data_dir = tmp.path().join("data");
+    let allowed = tmp.path().join("allowed");
+    let allowed2 = tmp.path().join("allowed2");
+    let sibling_file = allowed2.join("video.mkv");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&allowed2).unwrap();
+    std::fs::write(&sibling_file, b"ok").unwrap();
+
+    let allowed_roots = vec![canonicalize_clean(&allowed).unwrap()];
+    let sibling_str = sibling_file.to_string_lossy();
+    assert!(is_access_denied_error(
+        &resolve_allowed_existing_path_with_roots_for_data_dir(
+            Some(&data_dir),
+            &sibling_str,
+            &allowed_roots,
+        )
+        .unwrap_err()
+        .to_string()
+    ));
+    assert!(is_access_denied_error(
+        &resolve_allowed_target_path_with_roots_for_data_dir(
+            Some(&data_dir),
+            &allowed2.join("new.strm").to_string_lossy(),
+            &allowed_roots,
+        )
+        .unwrap_err()
+        .to_string()
+    ));
+    assert!(is_access_denied_error(
+        &resolve_allowed_existing_mutation_path_with_roots_for_data_dir(
+            Some(&data_dir),
+            &sibling_str,
+            &allowed_roots,
+        )
+        .unwrap_err()
+        .to_string()
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_symlink_chains_traversed_symlink_no_cache_and_trailing_slash_mutation() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let base = tmp.path().join("root");
+    let outside = tmp.path().join("outside");
+    let real_sub = base.join("real").join("nested");
+    let real_file = real_sub.join("ep.strm");
+    let outside_file = outside.join("secret.strm");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&real_sub).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(&real_file, b"ok").unwrap();
+    std::fs::write(&outside_file, b"secret").unwrap();
+
+    // Multi-hop symlink chain staying inside root vs escaping outside root.
+    symlink(base.join("real"), base.join("hop1_in")).unwrap();
+    symlink(base.join("hop1_in"), base.join("hop2_in")).unwrap();
+    symlink(&outside, base.join("hop1_out")).unwrap();
+    symlink(base.join("hop1_out"), base.join("hop2_out")).unwrap();
+
+    let canon_base = canonicalize_clean(&base).unwrap();
+    let mut validator = ScopedRootValidator::with_guards(
+        &base,
+        Some(vec![canon_base.clone()]),
+        Some(data_dir.clone()),
+    )
+    .unwrap();
+
+    // Traversing symlink -> real subdir -> existing file succeeds and does not cache traversed dirs.
+    assert!(validator.safe_join("hop2_in/nested/ep.strm").is_ok());
+    assert_eq!(
+        validator.verified_dir_count(),
+        0,
+        "directories traversed through symlinks must not be cached in verified_dirs"
+    );
+    assert!(validator.safe_join("hop2_out/secret.strm").is_err());
+
+    // Trailing slash on a confined directory symlink must still resolve with is_symlink == true.
+    let allowed_roots = vec![canon_base.clone()];
+    let trailing = format!("{}/", base.join("hop1_in").display());
+    let mut_res = resolve_allowed_existing_mutation_path_with_roots_for_data_dir(
+        Some(&data_dir),
+        &trailing,
+        &allowed_roots,
+    )
+    .unwrap();
+    assert!(mut_res.is_symlink);
+    assert_eq!(mut_res.entry_path, canon_base.join("hop1_in"));
+    assert_eq!(
+        mut_res.target_path,
+        canonicalize_clean(&base.join("real")).unwrap()
+    );
+
+    // Non-existent path in mutation resolver: inside allowed root -> NotFound, outside -> denied.
+    let in_missing = resolve_allowed_existing_mutation_path_with_roots_for_data_dir(
+        Some(&data_dir),
+        &base.join("does_not_exist.strm").to_string_lossy(),
+        &allowed_roots,
+    )
+    .unwrap_err();
+    assert!(!is_access_denied_error(&in_missing.to_string()));
+
+    let out_missing = resolve_allowed_existing_mutation_path_with_roots_for_data_dir(
+        Some(&data_dir),
+        &outside.join("does_not_exist.strm").to_string_lossy(),
+        &allowed_roots,
+    )
+    .unwrap_err();
+    assert!(is_access_denied_error(&out_missing.to_string()));
+}

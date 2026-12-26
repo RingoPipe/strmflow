@@ -218,3 +218,127 @@ pub(crate) fn write_log_entry_buffered_with_tracker(
         write_line_to_open_log(open, &entry.line, incoming_bytes, tracker);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Clone, Default)]
+    struct CaptureBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CaptureBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureBuf {
+        type Writer = CaptureBuf;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn test_open_daily_log_initializes_existing_file_size_for_immediate_rotation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_dir = tmp.path().join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let active = log_dir.join("strmflow-2026-05-01.log");
+        std::fs::write(&active, "preexisting-content-20\n").unwrap();
+
+        let counter = Arc::new(AtomicU64::new(0));
+        let tracker = DiskLogErrorTracker::new(counter, DISK_LOG_WARN_INTERVAL);
+        let mut state: Option<OpenLogFile> = None;
+
+        // Existing file is 23 bytes; writing 6 more bytes exceeds max_size_bytes=25 and rotates immediately.
+        write_log_entry_buffered_with_tracker(
+            &mut state,
+            &LogWriteEntry {
+                log_dir: log_dir.clone(),
+                date: "2026-05-01".to_string(),
+                line: "fresh".to_string(),
+                max_size_bytes: 25,
+            },
+            &tracker,
+        );
+        flush_and_drop_log_writer(&mut state, &tracker);
+
+        assert_eq!(
+            std::fs::read_to_string(log_dir.join("strmflow-2026-05-01.1.log")).unwrap(),
+            "preexisting-content-20\n"
+        );
+        assert_eq!(std::fs::read_to_string(&active).unwrap(), "fresh\n");
+    }
+
+    #[test]
+    fn test_disk_log_error_tracker_reports_suppressed_count_after_window_resets() {
+        let buf = CaptureBuf::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("warn"))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_writer(buf.clone()),
+            );
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let counter = Arc::new(AtomicU64::new(0));
+        let mut tracker = DiskLogErrorTracker::new(Arc::clone(&counter), Duration::from_secs(60));
+        let err = std::io::Error::other("io failure");
+
+        // First error warns immediately; next two are suppressed within the 60s window.
+        tracker.record_error("write", Path::new("/tmp/a.log"), &err);
+        tracker.record_error("write", Path::new("/tmp/a.log"), &err);
+        tracker.record_error("write", Path::new("/tmp/a.log"), &err);
+        assert_eq!(
+            tracker.suppressed_since_last_warn.load(Ordering::Relaxed),
+            2
+        );
+
+        // Zero the warn interval while keeping last_warn_at = Some(prev) so the
+        // Some(prev) >= warn_interval branch is exercised regardless of host uptime.
+        assert!(tracker.last_warn_at.lock().is_some());
+        tracker.warn_interval = Duration::ZERO;
+        tracker.record_error("flush", Path::new("/tmp/a.log"), &err);
+        assert_eq!(counter.load(Ordering::Relaxed), 4);
+        assert_eq!(
+            tracker.suppressed_since_last_warn.load(Ordering::Relaxed),
+            0
+        );
+
+        let out = String::from_utf8(buf.0.lock().clone()).unwrap();
+        let lines: Vec<serde_json::Value> = out
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["fields"]["suppressed_warnings"].as_u64(), Some(0));
+        assert_eq!(lines[1]["fields"]["suppressed_warnings"].as_u64(), Some(2));
+        assert_eq!(lines[1]["fields"]["write_errors"].as_u64(), Some(4));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_open_daily_log_refuses_symlink_dir_with_trailing_separator() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_dir = tmp.path().join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let link_dir = tmp.path().join("link");
+        symlink(&real_dir, &link_dir).unwrap();
+
+        let trailing = PathBuf::from(format!("{}/", link_dir.display()));
+        let counter = Arc::new(AtomicU64::new(0));
+        let tracker = DiskLogErrorTracker::new(Arc::clone(&counter), DISK_LOG_WARN_INTERVAL);
+        assert!(open_daily_log_file(&trailing, "2026-05-01", &tracker).is_none());
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
+    }
+}
