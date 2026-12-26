@@ -271,3 +271,146 @@ async fn test_metrics_ipv4_mapped_v6_loopback_and_unknown_emby_poster() {
         .unwrap();
     assert_eq!(resp_poster.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn test_updater_rejects_malformed_json_and_invalid_channel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = build_test_api_state(tmp.path(), &test_config());
+    let app = build_router(state.clone());
+
+    for (uri, bad_bodies) in [
+        (
+            "/api/system/update/check",
+            vec!["{not-json", r#"{"channel":123}"#, "null"],
+        ),
+        (
+            "/api/system/update/apply",
+            vec![
+                "{not-json",
+                r#"{"channel":123}"#,
+                r#"{"force_while_busy":"yes"}"#,
+                "null",
+            ],
+        ),
+    ] {
+        for raw_body in bad_bodies {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(raw_body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "uri={uri} body={raw_body}"
+            );
+            let parsed = response_json(resp).await;
+            assert!(parsed["error"].is_string(), "uri={uri} body={raw_body}");
+        }
+    }
+
+    // Invalid channel names are rejected with 400 across status, check, and apply.
+    let bad_status = app
+        .clone()
+        .oneshot(authed_request(
+            "GET",
+            "/api/system/update/status?channel=nightly",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad_status.status(), StatusCode::BAD_REQUEST);
+
+    for uri in ["/api/system/update/check", "/api/system/update/apply"] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(
+                "POST",
+                uri,
+                Some(json!({ "channel": "nightly" })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "uri={uri}");
+    }
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_metrics_whitespace_api_token_fails_closed_and_readyz_reflects_coord_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "   ".into();
+    cfg.server.metrics_enabled = true;
+    cfg.server.metrics_loopback_only = false;
+    cfg.server.metrics_token.clear();
+
+    let (coord_shutdown_tx, coord_shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    state.coord = state.coord.with_shutdown_rx(coord_shutdown_rx);
+    let app = build_router(state.clone());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer    ")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Coordinator-initiated shutdown immediately marks /readyz as 503 draining even if ApiState::shutdown_rx is false.
+    let _ = coord_shutdown_tx.send(true);
+    let ready_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ready_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_json(ready_resp).await["status"], "draining");
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_clear_file_logs_returns_503_when_blocking_fs_semaphore_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = test_config();
+    cfg.logging.log_save_enabled = false;
+    cfg.logging.log_dir = tmp.path().join("logs").to_string_lossy().to_string();
+
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let closed_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+    closed_sem.close();
+    state.blocking_fs_semaphore = closed_sem;
+    let app = build_router(state.clone());
+
+    let resp = app
+        .oneshot(authed_request("POST", "/api/logs/clear-files", None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    state.coord.shutdown_log_writer().await;
+}

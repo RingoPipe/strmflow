@@ -120,7 +120,7 @@ pub(super) async fn get_metrics(
         // require auth.api_token on all interfaces including loopback so local
         // reverse proxies (127.0.0.1/::1) cannot expose /metrics unauthenticated
         // (fails closed if auth.api_token is empty).
-        Some(cfg.auth.api_token.as_str())
+        Some(cfg.auth.api_token.trim())
     } else {
         None
     };

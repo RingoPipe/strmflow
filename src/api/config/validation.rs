@@ -34,11 +34,16 @@ pub(in crate::api) fn validate_sync_task(task: &SyncTask) -> Result<(), String> 
     if task.min_video_size_mb > 1_048_576 {
         return Err("min_video_size_mb 不能超过 1048576".to_string());
     }
+    if task.max_meta_size_mb > 1_048_576 {
+        return Err("max_meta_size_mb 不能超过 1048576".to_string());
+    }
 
     validate_safe_path_no_traversal("strm_output_dir", &task.strm_output_dir, false)?;
     validate_safe_path_no_traversal("local_mount_root", &task.local_mount_root, true)?;
     validate_safe_path_no_traversal("cloud_monitor_path", &task.cloud_monitor_path, true)?;
+    validate_safe_path_no_traversal("strm_strip_prefix", &task.strm_strip_prefix, true)?;
     validate_strm_base_url_optional("cloud_base_url", &task.cloud_base_url)?;
+    validate_strm_base_url_optional("cloud_url_suffix", &task.cloud_url_suffix)?;
 
     for (idx, m) in task.folder_mappings.iter().enumerate() {
         validate_safe_path_no_traversal(

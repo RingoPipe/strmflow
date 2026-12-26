@@ -1,9 +1,38 @@
 use super::super::{bad_request_err, internal_err, ApiResult, ApiState};
 use axum::{
+    body::Bytes,
     extract::{Query, State},
+    http::StatusCode,
     Json,
 };
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
+
+fn parse_optional_update_channel(
+    raw: Option<&str>,
+) -> Result<Option<&str>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(channel) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if channel.eq_ignore_ascii_case("auto")
+        || channel.eq_ignore_ascii_case("stable")
+        || channel.eq_ignore_ascii_case("dev")
+    {
+        Ok(Some(channel))
+    } else {
+        Err(bad_request_err("更新通道无效，仅支持 auto、stable 或 dev"))
+    }
+}
+
+fn parse_optional_json_body<T>(body: Bytes) -> Result<T, (StatusCode, Json<serde_json::Value>)>
+where
+    T: DeserializeOwned + Default,
+{
+    if body.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(&body)
+        .map_err(|err| bad_request_err(format!("请求 JSON 格式无效: {err}")))
+}
 
 #[derive(Deserialize, Default)]
 pub(super) struct UpdateStatusQuery {
@@ -15,12 +44,8 @@ pub(super) async fn get_system_update_status(
     State(st): State<ApiState>,
     Query(q): Query<UpdateStatusQuery>,
 ) -> ApiResult<crate::updater::UpdateStatusSnapshot> {
+    let channel = parse_optional_update_channel(q.channel.as_deref())?;
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let channel = q
-        .channel
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let snap = st.coord.updater.status_snapshot(&cfg, channel).await;
     Ok(Json(snap))
 }
@@ -33,14 +58,11 @@ pub(super) struct UpdateCheckReq {
 
 pub(super) async fn check_system_update(
     State(st): State<ApiState>,
-    body: Option<Json<UpdateCheckReq>>,
+    body: Bytes,
 ) -> ApiResult<crate::updater::UpdateStatusSnapshot> {
+    let req: UpdateCheckReq = parse_optional_json_body(body)?;
+    let channel = parse_optional_update_channel(req.channel.as_deref())?;
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let channel = body
-        .as_ref()
-        .and_then(|b| b.channel.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let snap = st
         .coord
         .updater
@@ -79,15 +101,11 @@ pub(super) struct UpdateApplyReq {
 
 pub(super) async fn apply_system_update(
     State(st): State<ApiState>,
-    body: Option<Json<UpdateApplyReq>>,
+    body: Bytes,
 ) -> ApiResult<crate::updater::UpdateApplyResult> {
-    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let req: UpdateApplyReq = parse_optional_json_body(body)?;
+    let channel = parse_optional_update_channel(req.channel.as_deref())?;
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let channel = req
-        .channel
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let has_active_jobs = st.coord.has_active_work();
     let coord_shutdown = st.coord.clone();
     let res = st

@@ -1,9 +1,8 @@
-use super::super::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
+use super::super::{bad_request_err, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::models::RealtimeLogEvent;
 use axum::{
     extract::State,
-    http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
     Json,
 };
@@ -94,38 +93,15 @@ pub(super) async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serd
 
 pub(super) async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let raw_log_dir = st.coord.logging_config().log_dir;
-    let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
     let coord_bg = st.coord.clone();
-    let validated_dir = match tokio::time::timeout(Duration::from_secs(12), async move {
-        let fs_permit = sem
-            .acquire_owned()
-            .await
-            .map_err(|_| err_resp(StatusCode::SERVICE_UNAVAILABLE, "文件系统并发队列已关闭"))?;
-        match tokio::task::spawn_blocking(move || {
-            let _permit = fs_permit;
-            filemanager::validate_log_dir(&coord_bg, &raw_log_dir)
-        })
-        .await
-        {
-            Ok(Ok(dir)) => Ok(dir),
-            Ok(Err(e)) => Err(fm_err(e)),
-            Err(join_err) => Err(internal_err(anyhow::anyhow!(
-                "日志目录校验任务异常: {}",
-                join_err
-            ))),
-        }
-    })
+    let validated_dir = filemanager::run_blocking_fs(
+        &st.coord,
+        filemanager::BlockingFsTier::Interactive,
+        "校验日志目录",
+        move || filemanager::validate_log_dir(&coord_bg, &raw_log_dir),
+    )
     .await
-    {
-        Ok(Ok(dir)) => dir,
-        Ok(Err(err)) => return Err(err),
-        Err(_) => {
-            return Err(err_resp(
-                StatusCode::BAD_REQUEST,
-                "日志目录校验超时（12s，疑似挂载卡死）",
-            ));
-        }
-    };
+    .map_err(fm_err)?;
     let removed = st.coord.clear_file_logs(validated_dir).await;
     st.coord.emit_log(
         "INFO",
@@ -159,10 +135,13 @@ pub(super) async fn sse_events(
     let stream = BroadcastStream::new(rx).filter_map(move |res| {
         let _guard = &client_guard;
         match res {
-            Ok(ev) => {
-                let data = serde_json::to_string(&ev).unwrap_or_default();
-                Some(Ok(Event::default().data(data)))
-            }
+            Ok(ev) => match serde_json::to_string(&ev) {
+                Ok(data) => Some(Ok(Event::default().data(data))),
+                Err(err) => {
+                    tracing::warn!(error = %err, "Failed to serialize realtime log event for SSE");
+                    None
+                }
+            },
             Err(BroadcastStreamRecvError::Lagged(skipped)) => {
                 crate::metrics::record_sse_dropped_events(skipped);
                 None
