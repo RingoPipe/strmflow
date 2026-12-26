@@ -8,7 +8,14 @@ mod validation;
 #[cfg(test)]
 pub(super) use super::services::config::{merge_preserved_config_secrets, validate_app_config};
 use super::ApiState;
-use axum::{routing::get, Router};
+use axum::{
+    body::Body,
+    http::{header, HeaderValue, Request},
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+    Router,
+};
 
 pub(super) use redaction::{
     redact_account, redact_config, redact_workflow, redact_workflow_node_headers,
@@ -27,11 +34,21 @@ use handlers::put_config;
 #[cfg(test)]
 use redaction::redact_proxy_url;
 
+async fn no_store_cache_control(req: Request<Body>, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    resp.headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert_with(|| HeaderValue::from_static("no-store"));
+    resp
+}
+
 pub(super) fn router() -> Router<ApiState> {
-    Router::new().route(
-        "/config",
-        get(handlers::get_config).put(handlers::put_config_with_query),
-    )
+    Router::new()
+        .route(
+            "/config",
+            get(handlers::get_config).put(handlers::put_config_with_query),
+        )
+        .route_layer(middleware::from_fn(no_store_cache_control))
 }
 
 #[cfg(test)]

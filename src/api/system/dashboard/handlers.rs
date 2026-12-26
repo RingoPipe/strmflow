@@ -39,11 +39,25 @@ pub(in crate::api::system) async fn get_dashboard_media(
     Ok(Json(resp))
 }
 
+const MAX_POSTER_ID_LEN: usize = 128;
+
+fn is_valid_poster_path_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_POSTER_ID_LEN
+        && !raw.chars().any(char::is_control)
+        && !raw.contains('/')
+        && !raw.contains('\\')
+        && !raw.contains("..")
+}
+
 pub(in crate::api::system) async fn proxy_emby_poster(
     State(st): State<ApiState>,
     AxumPath((server_id, item_id)): AxumPath<(String, String)>,
     Query(query): Query<EmbyPosterQuery>,
 ) -> Response {
+    if !is_valid_poster_path_id(&server_id) || !is_valid_poster_path_id(&item_id) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let cfg = match st.coord.db.load_config() {
         Ok(c) => c,
         Err(err) => {

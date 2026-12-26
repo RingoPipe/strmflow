@@ -126,17 +126,21 @@ pub(super) async fn get_metrics(
     };
 
     if let Some(expected_token) = required_token {
-        let provided = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .unwrap_or("");
+        let mut auth_values = headers.get_all(header::AUTHORIZATION).iter();
+        let provided = match (auth_values.next(), auth_values.next()) {
+            (Some(first), None) => first.to_str().ok().and_then(|s| s.strip_prefix("Bearer ")),
+            _ => None,
+        };
         if expected_token.is_empty()
-            || !constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
+            || !provided
+                .is_some_and(|tok| constant_time_eq(tok.as_bytes(), expected_token.as_bytes()))
         {
             return (
                 StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, "Bearer")],
+                [
+                    (header::WWW_AUTHENTICATE, "Bearer"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
                 "Unauthorized",
             )
                 .into_response();
@@ -148,10 +152,13 @@ pub(super) async fn get_metrics(
     let body = st.metrics_handle.render();
     (
         StatusCode::OK,
-        [(
-            header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
-        )],
+        [
+            (
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
         body,
     )
         .into_response()

@@ -109,11 +109,13 @@ pub(in crate::api) fn redact_config(mut cfg: AppConfig) -> AppConfig {
     cfg.moviepilot.api_key.clear();
     cfg.moviepilot.clear_api_key = false;
     cfg.telegram.bot_token.clear();
+    cfg.telegram.api_base_url = redact_proxy_url(&cfg.telegram.api_base_url);
     cfg.telegram.tmdb_api_key.clear();
     cfg.telegram.clear_tmdb_api_key = false;
     cfg.strm_defaults.tmdb_api_key.clear();
     cfg.strm_defaults.clear_tmdb_api_key = false;
     cfg.wechat.appsecret.clear();
+    cfg.wechat.proxy_url = redact_proxy_url(&cfg.wechat.proxy_url);
     cfg.wechat.bot_webhook_key.clear();
     redact_sensitive_headers(&mut cfg.custom_notify.headers);
     for srv in &mut cfg.emby_servers {

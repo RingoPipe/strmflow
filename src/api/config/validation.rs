@@ -3,7 +3,14 @@ use crate::api::services::config::{
 };
 use crate::models::SyncTask;
 
+const MAX_TASK_FOLDER_MAPPINGS: usize = 256;
+
 pub(in crate::api) fn validate_sync_task(task: &SyncTask) -> Result<(), String> {
+    if task.folder_mappings.len() > MAX_TASK_FOLDER_MAPPINGS {
+        return Err(format!(
+            "folder_mappings 数量不能超过 {MAX_TASK_FOLDER_MAPPINGS}"
+        ));
+    }
     if !task.max_delete_ratio.is_finite()
         || task.max_delete_ratio < 0.0
         || task.max_delete_ratio > 1.0

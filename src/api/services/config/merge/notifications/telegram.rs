@@ -1,5 +1,5 @@
 use super::super::merge_field;
-use crate::api::config::telegram_origin_matches;
+use crate::api::config::{merge_preserved_proxy_url, telegram_origin_matches};
 use crate::models::TelegramChannelConfig;
 
 pub(in super::super) fn merge_telegram_diff(
@@ -9,7 +9,6 @@ pub(in super::super) fn merge_telegram_diff(
     raw: &TelegramChannelConfig,
 ) {
     let prev_live_tg_base = live.api_base_url.clone();
-    let tg_base_changed = prep.api_base_url != existing.api_base_url;
     merge_field(&mut live.enabled, prep.enabled, &existing.enabled);
     merge_field(&mut live.chat_id, prep.chat_id, &existing.chat_id);
     merge_field(
@@ -52,9 +51,19 @@ pub(in super::super) fn merge_telegram_diff(
         prep.filter_words,
         &existing.filter_words,
     );
-    if tg_base_changed {
-        live.api_base_url = prep.api_base_url;
-    }
+    let tg_base_changed = if raw.api_base_url.trim().is_empty() {
+        if !existing.api_base_url.trim().is_empty() {
+            live.api_base_url.clear();
+            true
+        } else {
+            false
+        }
+    } else if prep.api_base_url != existing.api_base_url {
+        live.api_base_url = merge_preserved_proxy_url(&raw.api_base_url, &live.api_base_url);
+        true
+    } else {
+        false
+    };
     let tg_origin_changed =
         tg_base_changed && !telegram_origin_matches(&live.api_base_url, &prev_live_tg_base);
     if !raw.bot_token.trim().is_empty()

@@ -39,11 +39,19 @@ pub(super) async fn get_log_level(State(st): State<ApiState>) -> ApiResult<LogLe
     }))
 }
 
+const MAX_LOG_LEVEL_LEN: usize = 256;
+
 pub(super) async fn set_log_level(
     State(st): State<ApiState>,
     Json(req): Json<SetLogLevelReq>,
 ) -> ApiResult<LogLevelResp> {
+    if req.level.chars().any(char::is_control) {
+        return Err(bad_request_err("日志级别参数无效或过长"));
+    }
     let trimmed = req.level.trim().to_string();
+    if trimmed.len() > MAX_LOG_LEVEL_LEN {
+        return Err(bad_request_err("日志级别参数无效或过长"));
+    }
     crate::logging::try_env_filter_from_log_level(&trimmed).map_err(bad_request_err)?;
 
     let level_to_save = trimmed.clone();
