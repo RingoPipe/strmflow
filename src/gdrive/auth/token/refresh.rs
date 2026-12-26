@@ -155,6 +155,8 @@ fn parse_token_response(bytes: &[u8]) -> Result<(String, Duration)> {
     let token = val
         .get("access_token")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("OAuth2 响应缺少 access_token"))?
         .to_string();
     let ttl = token_ttl_from_response(&val);

@@ -20,29 +20,32 @@ impl GdrivePoolClient<'_> {
             let base = cooldown_base_secs.max(5);
             match kind {
                 PoolErrorKind::RateLimited => {
-                    let dur = {
-                        #[cfg(test)]
-                        {
-                            self.inner.test_rate_limit_cooldown().unwrap_or_else(|| {
-                                let shift = st.consecutive_failures.saturating_sub(1).min(2);
-                                let secs = (base * (1u64 << (shift * 2))).min(300);
-                                Duration::from_secs(secs)
-                            })
-                        }
-                        #[cfg(not(test))]
-                        {
-                            let shift = st.consecutive_failures.saturating_sub(1).min(2);
-                            let secs = (base * (1u64 << (shift * 2))).min(300);
-                            Duration::from_secs(secs)
-                        }
+                    let compute_default = || {
+                        let shift = st.consecutive_failures.saturating_sub(1).min(2);
+                        let secs = base.saturating_mul(1u64 << (shift * 2)).min(300);
+                        Duration::from_secs(secs)
                     };
-                    extend_cooldown_until(st, now + dur);
+                    #[cfg(test)]
+                    let dur = self
+                        .inner
+                        .test_rate_limit_cooldown()
+                        .unwrap_or_else(compute_default);
+                    #[cfg(not(test))]
+                    let dur = compute_default();
+                    if let Some(deadline) = now.checked_add(dur) {
+                        extend_cooldown_until(st, deadline);
+                    }
                 }
                 PoolErrorKind::DailyQuota => {
-                    extend_cooldown_until(st, now + Duration::from_secs(3600));
+                    if let Some(deadline) = now.checked_add(Duration::from_secs(3600)) {
+                        extend_cooldown_until(st, deadline);
+                    }
                 }
                 PoolErrorKind::DownloadQuota => {
-                    extend_cooldown_until(st, now + Duration::from_secs(base * 2));
+                    let dur = Duration::from_secs(base.saturating_mul(2));
+                    if let Some(deadline) = now.checked_add(dur) {
+                        extend_cooldown_until(st, deadline);
+                    }
                 }
                 PoolErrorKind::AuthDead => {
                     st.dead_reason = Some(raw_err.chars().take(180).collect());
@@ -50,21 +53,26 @@ impl GdrivePoolClient<'_> {
                 PoolErrorKind::DriveDenied => {
                     if !drive_id.is_empty() {
                         st.read_denied_drives.retain(|_, until| *until > now);
-                        st.read_denied_drives
-                            .insert(drive_id.to_string(), now + denial_ttl);
+                        if let Some(deadline) = now.checked_add(denial_ttl) {
+                            st.read_denied_drives.insert(drive_id.to_string(), deadline);
+                        }
                     }
                 }
                 PoolErrorKind::WriteDenied => {
                     if !drive_id.is_empty() {
                         st.write_denied_drives.retain(|_, until| *until > now);
-                        st.write_denied_drives
-                            .insert(drive_id.to_string(), now + denial_ttl);
+                        if let Some(deadline) = now.checked_add(denial_ttl) {
+                            st.write_denied_drives
+                                .insert(drive_id.to_string(), deadline);
+                        }
                     }
                 }
                 PoolErrorKind::NotFound => {}
                 PoolErrorKind::Transient => {
                     if st.consecutive_failures >= 3 {
-                        extend_cooldown_until(st, now + Duration::from_secs(30));
+                        if let Some(deadline) = now.checked_add(Duration::from_secs(30)) {
+                            extend_cooldown_until(st, deadline);
+                        }
                     }
                 }
                 PoolErrorKind::Fatal => {}

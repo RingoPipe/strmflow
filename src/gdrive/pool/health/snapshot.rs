@@ -16,6 +16,7 @@ impl GdrivePoolClient<'_> {
                 let cooldown_remaining_secs = st
                     .and_then(|s| s.cooldown_until)
                     .and_then(|until| until.checked_duration_since(now))
+                    .filter(|d| !d.is_zero())
                     .map(|d| d.as_secs().max(1))
                     .unwrap_or(0);
                 let dead_reason = st.and_then(|s| s.dead_reason.clone());

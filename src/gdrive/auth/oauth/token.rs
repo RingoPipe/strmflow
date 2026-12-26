@@ -1,4 +1,5 @@
 use crate::gdrive::auth::GdriveAuthClient;
+use crate::gdrive::http::{read_bounded_bytes, BoundedBodyError, MAX_GDRIVE_JSON_RESPONSE_BYTES};
 use crate::models::GoogleAccount;
 use anyhow::{anyhow, bail, Context, Result};
 
@@ -29,7 +30,22 @@ impl GdriveAuthClient<'_> {
             )?;
 
         let status = resp.status();
-        let body = resp.text().await?;
+        let bytes = match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await {
+            Ok(b) => b,
+            Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                bail!(
+                    "OAuth2 令牌响应异常: {}",
+                    BoundedBodyError::format_too_large(max_bytes, actual)
+                );
+            }
+            Err(BoundedBodyError::Transport(e)) => {
+                return Err(anyhow::Error::new(e).context("读取 OAuth2 令牌交换响应失败"));
+            }
+            Err(BoundedBodyError::Aborted(_)) => {
+                bail!("OAuth2 令牌交换已取消");
+            }
+        };
+        let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
             tracing::warn!(
                 status = status.as_u16(),
@@ -53,7 +69,7 @@ impl GdriveAuthClient<'_> {
                 None => bail!("OAuth2 授权码换取令牌失败 (HTTP {})", status.as_u16()),
             }
         }
-        let val: serde_json::Value = serde_json::from_str(&body)?;
+        let val: serde_json::Value = serde_json::from_slice(&bytes)?;
         let access = val
             .get("access_token")
             .and_then(|v| v.as_str())
@@ -62,6 +78,8 @@ impl GdriveAuthClient<'_> {
         let refresh = val
             .get("refresh_token")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| anyhow!("Google 未返回 refresh_token，请在授权页确保同意离线访问权限"))?
             .to_string();
         let granted_scope = val
