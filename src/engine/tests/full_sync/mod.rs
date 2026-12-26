@@ -1,3 +1,4 @@
+mod approval_downstream;
 mod approval_locks;
 mod approval_safety;
 mod approval_validation;

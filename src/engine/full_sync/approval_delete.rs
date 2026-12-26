@@ -1,18 +1,22 @@
 use super::approval_delete_fs::{
-    execute_approval_deletions_blocking, ApprovalDeleteContext, ApprovalDeleteOutcome,
+    build_approval_mapping_roots, execute_approval_deletions_blocking, ApprovalDeleteContext,
+    ApprovalDeleteOutcome,
 };
 use super::approval_snapshot::{
     build_approval_live_snapshot_from_cloud, build_approval_live_snapshot_from_local,
     is_emby_default_root_approval_batch, normalized_strm_root_keys,
     preload_approval_cloud_subtrees, resolve_default_strm_output_roots, ApprovalCloudSubtree,
 };
+use crate::engine::incremental::PendingTaskDownstream;
 use crate::engine::locks::lock_mutex_owned_cancellable;
 use crate::engine::{ActiveJobGuard, SyncCoordinator};
 use crate::job_control::JobControl;
-use crate::models::{AppConfig, PendingApprovalBatch, SyncExecutionStats, SyncTask};
+use crate::models::{
+    AppConfig, DownstreamChangeEvent, PendingApprovalBatch, SyncExecutionStats, SyncTask,
+};
 use crate::strm::parse_ext_set;
 use anyhow::{anyhow, bail, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -172,6 +176,7 @@ async fn run_delete_approval_blocking(
         preloaded_cloud_subtrees,
     } = state;
     let batch_id_owned = batch.id.clone();
+    let mapping_roots = build_approval_mapping_roots(live_task.as_ref());
     let delete_folder_paths = std::mem::take(&mut batch.delete_folder_paths);
     let delete_strm_paths = std::mem::take(&mut batch.delete_strm_paths);
     let delete_meta_paths = std::mem::take(&mut batch.delete_meta_paths);
@@ -212,12 +217,13 @@ async fn run_delete_approval_blocking(
                 true,
                 true,
                 false,
-                false,
+                true,
             ),
         };
         execute_approval_deletions_blocking(ApprovalDeleteContext {
             batch_id: batch_id_owned,
             effective_roots,
+            mapping_roots,
             delete_folder_paths,
             delete_strm_paths,
             delete_meta_paths,
@@ -233,6 +239,72 @@ async fn run_delete_approval_blocking(
     .map_err(|e| anyhow!("审批删除执行任务异常: {}", e))??;
 
     Ok((batch, outcome))
+}
+
+fn build_approval_protected_roots(
+    task: Option<&SyncTask>,
+    effective_roots: &[PathBuf],
+) -> Vec<String> {
+    let mut protected_roots = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_norm = |raw: &str| {
+        let norm = crate::path_utils::norm_slash_path(raw);
+        if !norm.is_empty() && seen.insert(norm.clone()) {
+            protected_roots.push(norm);
+        }
+    };
+    if let Some(task) = task {
+        let base_strm_root = PathBuf::from(&task.strm_output_dir);
+        for mapping in task.effective_mappings() {
+            let m_strm_root =
+                SyncCoordinator::resolve_mapping_strm_root(&base_strm_root, &mapping.strm_sub_dir);
+            push_norm(&m_strm_root.to_string_lossy());
+            push_norm(&mapping.cloud_path);
+        }
+    }
+    for root in effective_roots {
+        push_norm(&root.to_string_lossy());
+    }
+    protected_roots
+}
+
+async fn dispatch_approval_downstream(
+    coord: &SyncCoordinator,
+    batch_id: &str,
+    batch_task_name: &str,
+    task: Option<&SyncTask>,
+    protected_roots: Vec<String>,
+    downstream_events: Vec<DownstreamChangeEvent>,
+    stats: &SyncExecutionStats,
+) {
+    if downstream_events.is_empty() {
+        return;
+    }
+    match coord.db.load_config() {
+        Ok(downstream_cfg) => {
+            let pending = PendingTaskDownstream {
+                cfg: downstream_cfg,
+                task_name: task
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| batch_task_name.to_string()),
+                drive_id: task.map(|t| t.drive_id.clone()).unwrap_or_default(),
+                protected_roots,
+                downstream_events,
+                broadcast_event: "sync_task".into(),
+                broadcast_title: "StrmFlow 挂起删除批次已放行".into(),
+                stats: stats.clone(),
+                extra_broadcasts: Vec::new(),
+            };
+            coord.dispatch_pending_downstream(vec![pending]).await;
+        }
+        Err(e) => {
+            tracing::warn!(
+                batch_id = %batch_id,
+                error = %e,
+                "Failed to load AppConfig for approval downstream dispatch"
+            );
+        }
+    }
 }
 
 pub(super) async fn execute_delete_approval_batch_with_job(
@@ -276,6 +348,9 @@ pub(super) async fn execute_delete_approval_batch_with_job(
     }
     coord.update_job_progress(&job_id, "正在校验最新状态并执行挂起删除...", 0, None);
 
+    let task_for_downstream = verified.live_task.clone();
+    let protected_roots =
+        build_approval_protected_roots(verified.live_task.as_ref(), &verified.effective_roots);
     let (batch, outcome) = run_delete_approval_blocking(verified, job_ctrl.clone()).await?;
     let mut stats = SyncExecutionStats {
         task_id: batch.task_id.clone(),
@@ -287,12 +362,24 @@ pub(super) async fn execute_delete_approval_batch_with_job(
         sample_actions: outcome.sample_actions,
         ..Default::default()
     };
+    let downstream_events = outcome.downstream_events;
 
     // Only remove the pending approval row once all local deletions succeeded so failed
     // deletes never silently drop the approval batch.
     let _ = coord.db.take_pending_approval(batch_id).await?;
     stats.duration_ms = t0.elapsed().as_millis();
     coord.db.append_history(&stats).await?;
+    if !downstream_events.is_empty() {
+        if let Some(ref task) = task_for_downstream {
+            coord
+                .record_downstream_media_activities(
+                    task,
+                    &downstream_events,
+                    stats.meta_deleted_or_gc,
+                )
+                .await;
+        }
+    }
     let outcome_label = if !stats.errors.is_empty() {
         "error"
     } else {
@@ -311,5 +398,18 @@ pub(super) async fn execute_delete_approval_batch_with_job(
             batch.task_name, stats.strm_deleted
         ),
     );
+    // Release `strm_dir_locks` before downstream HTTP dispatch so Emby `time_delay` sleeps
+    // and slow webhooks never block concurrent syncs.
+    drop(_fs_guard);
+    dispatch_approval_downstream(
+        coord,
+        batch_id,
+        &batch.task_name,
+        task_for_downstream.as_ref(),
+        protected_roots,
+        downstream_events,
+        &stats,
+    )
+    .await;
     Ok(stats)
 }
