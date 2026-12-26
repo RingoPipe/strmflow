@@ -11,11 +11,12 @@ use std::time::Duration;
 
 async fn fetch_subject_episodes(
     http: &reqwest::Client,
+    api_base: &str,
     subject_id: i64,
 ) -> Vec<BangumiEpisodeInfo> {
     let eps_url = format!(
         "{}/v0/episodes?subject_id={}&type=0&limit=200",
-        BGM_API_BASE, subject_id
+        api_base, subject_id
     );
     let mut episodes = Vec::new();
     if let Ok(ep_resp) = http
@@ -73,6 +74,17 @@ pub async fn fetch_subject_and_episodes_cached(
     subject_id: i64,
     force_refresh: bool,
 ) -> Result<Option<BangumiSubjectDetail>> {
+    fetch_subject_and_episodes_cached_with_base(db, http, BGM_API_BASE, subject_id, force_refresh)
+        .await
+}
+
+pub(super) async fn fetch_subject_and_episodes_cached_with_base(
+    db: &Database,
+    http: &reqwest::Client,
+    api_base: &str,
+    subject_id: i64,
+    force_refresh: bool,
+) -> Result<Option<BangumiSubjectDetail>> {
     if subject_id <= 0 {
         return Ok(None);
     }
@@ -83,7 +95,7 @@ pub async fn fetch_subject_and_episodes_cached(
         return Ok(Some(cached));
     }
 
-    let subj_url = format!("{}/v0/subjects/{}", BGM_API_BASE, subject_id);
+    let subj_url = format!("{}/v0/subjects/{}", api_base, subject_id);
     let subj_resp = match http
         .get(&subj_url)
         .header("User-Agent", BGM_USER_AGENT)
@@ -104,7 +116,7 @@ pub async fn fetch_subject_and_episodes_cached(
         Err(_) => return Ok(None),
     };
 
-    let episodes = fetch_subject_episodes(http, subject_id).await;
+    let episodes = fetch_subject_episodes(http, api_base, subject_id).await;
 
     let total_episodes = subj
         .get("total_episodes")
