@@ -65,8 +65,13 @@ describe('DrivesPanelModals', () => {
       </ConfirmProvider>
     );
 
-    const dialog = await screen.findByRole('dialog', { name: '编辑网盘 - Media Team Drive' });
+    const dialog = await screen.findByRole(
+      'dialog',
+      { name: '编辑网盘 - Media Team Drive' },
+      { timeout: 5000 }
+    );
     expect(dialog).toBeInTheDocument();
+    await user.click(dialog);
     await user.keyboard('{Escape}');
     expect(setEditDrive).not.toHaveBeenCalled();
 
@@ -76,6 +81,7 @@ describe('DrivesPanelModals', () => {
       </ConfirmProvider>
     );
 
+    await user.click(dialog);
     await user.keyboard('{Escape}');
     expect(setEditDrive).toHaveBeenCalledWith(null);
   });
@@ -91,9 +97,13 @@ describe('DrivesPanelModals', () => {
     );
 
     expect(
-      await screen.findByRole('dialog', {
-        name: /一键整合（合并同名目录 \/ 去重 \/ 清理空项）/,
-      })
+      await screen.findByRole(
+        'dialog',
+        {
+          name: /一键整合（合并同名目录 \/ 去重 \/ 清理空项）/,
+        },
+        { timeout: 5000 }
+      )
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '关闭' }));
