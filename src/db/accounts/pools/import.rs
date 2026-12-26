@@ -7,15 +7,21 @@ use anyhow::Result;
 use chrono::Utc;
 use rusqlite::{params, Transaction, TransactionBehavior};
 
-fn load_existing_accounts(tx: &Transaction<'_>) -> Result<Vec<GoogleAccount>> {
+use std::collections::{HashMap, HashSet};
+
+fn load_existing_service_accounts_by_email(
+    tx: &Transaction<'_>,
+) -> Result<HashMap<String, GoogleAccount>> {
     let mut stmt = tx.prepare("SELECT id, json FROM gd_accounts ORDER BY rowid ASC")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    let mut out = Vec::new();
+    let mut out = HashMap::new();
     for r in rows {
         let (id, raw) = r?;
         if let Some(a) = crate::db::deserialize_json_row::<GoogleAccount>("gd_accounts", &id, &raw)
         {
-            out.push(a);
+            if a.is_service_account() {
+                out.entry(a.email.to_ascii_lowercase()).or_insert(a);
+            }
         }
     }
     Ok(out)
@@ -95,8 +101,9 @@ impl BlockingWriteDb {
         let mut conn = self.lock_writer();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let existing_accounts = load_existing_accounts(&tx)?;
+        let mut existing_accounts = load_existing_service_accounts_by_email(&tx)?;
         let mut added_ids = Vec::with_capacity(items.len());
+        let mut seen_added_ids = HashSet::with_capacity(items.len());
         let mut updated_count = 0usize;
         let mut created_count = 0usize;
 
@@ -104,16 +111,19 @@ impl BlockingWriteDb {
             let mut upsert_stmt =
                 tx.prepare("INSERT OR REPLACE INTO gd_accounts (id, json) VALUES (?1, ?2)")?;
             for item in items {
-                let existing = existing_accounts
-                    .iter()
-                    .find(|a| a.is_service_account() && a.email.eq_ignore_ascii_case(&item.email));
+                let email_key = item.email.to_ascii_lowercase();
+                let existing = existing_accounts.get(&email_key);
+                let existed = existing.is_some();
 
                 let acc = build_service_account(existing, item);
                 let s = serde_json::to_string(&acc)?;
                 upsert_stmt.execute(params![acc.id, s])?;
 
-                added_ids.push(acc.id);
-                if existing.is_some() {
+                if seen_added_ids.insert(acc.id.clone()) {
+                    added_ids.push(acc.id.clone());
+                }
+                existing_accounts.insert(email_key, acc);
+                if existed {
                     updated_count += 1;
                 } else {
                     created_count += 1;

@@ -41,11 +41,9 @@ fn prune_pools_after_account_cleanup_on_tx(
 
     let pool_rows: Vec<(String, String)> = {
         let mut stmt = tx.prepare("SELECT id, json FROM gd_account_pools ORDER BY rowid ASC")?;
-        let collected = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .filter_map(|r| r.ok())
-            .collect();
-        collected
+        let mapped =
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        mapped.collect::<std::result::Result<Vec<_>, _>>()?
     };
 
     let mut pruned = 0usize;

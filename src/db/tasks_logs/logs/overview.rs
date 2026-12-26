@@ -28,10 +28,11 @@ impl BlockingReadDb {
     }
 
     pub fn get_overview_counts(&self) -> Result<OverviewCounts> {
-        let conn = self.read_conn()?;
+        let mut conn = self.read_conn()?;
+        let tx = conn.transaction()?;
         let total_accounts: i64 =
-            conn.query_row("SELECT COUNT(*) FROM gd_accounts", [], |r| r.get(0))?;
-        let (total_drives, total_indexed_nodes, active_watches): (i64, i64, i64) = conn.query_row(
+            tx.query_row("SELECT COUNT(*) FROM gd_accounts", [], |r| r.get(0))?;
+        let (total_drives, total_indexed_nodes, active_watches): (i64, i64, i64) = tx.query_row(
             "SELECT
                 COUNT(*),
                 COALESCE(SUM(total_nodes), 0),
@@ -40,7 +41,7 @@ impl BlockingReadDb {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        let (total_tasks, enabled_tasks): (i64, i64) = conn.query_row(
+        let (total_tasks, enabled_tasks): (i64, i64) = tx.query_row(
             "SELECT
                 COUNT(*),
                 COALESCE(
@@ -58,9 +59,9 @@ impl BlockingReadDb {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let pending_approvals: i64 =
-            conn.query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))?;
+            tx.query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))?;
         let (today_completed_tasks, history_completed_tasks) =
-            match count_completed_runs_on_conn(&conn, Utc::now()) {
+            match count_completed_runs_on_conn(&tx, Utc::now()) {
                 Ok(counts) => counts,
                 Err(err) => {
                     tracing::warn!(
@@ -70,6 +71,7 @@ impl BlockingReadDb {
                     (0, 0)
                 }
             };
+        tx.finish()?;
 
         Ok(OverviewCounts {
             total_accounts: total_accounts.max(0) as usize,

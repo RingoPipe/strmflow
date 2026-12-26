@@ -197,11 +197,9 @@ impl BlockingWriteDb {
         // Remove deleted account from any pool referencing it
         let rows: Vec<(String, String)> = {
             let mut stmt = tx.prepare("SELECT id, json FROM gd_account_pools")?;
-            let collected = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-                .filter_map(|r| r.ok())
-                .collect();
-            collected
+            let mapped =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
         };
         for (pid, raw) in rows {
             if let Some(mut pool) =

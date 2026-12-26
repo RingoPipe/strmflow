@@ -37,11 +37,15 @@ impl BlockingReadDb {
         workflow_id: &str,
         limit: usize,
     ) -> Result<Vec<WorkflowRunRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let conn = self.read_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, json FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+            "SELECT id, json FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![workflow_id, limit as i64], |r| {
+        let rows = stmt.query_map(params![workflow_id, limit_i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
         let mut out = Vec::new();
@@ -57,8 +61,10 @@ impl BlockingReadDb {
     }
 
     pub fn count_recent_failed_workflows(&self, hours: i64) -> Result<usize> {
+        const MAX_LOOKBACK_HOURS: i64 = 24 * 365 * 100;
         let conn = self.read_conn()?;
-        let cutoff = (chrono::Utc::now() - chrono::Duration::hours(hours.max(1))).to_rfc3339();
+        let clamped_hours = hours.clamp(1, MAX_LOOKBACK_HOURS);
+        let cutoff = (chrono::Utc::now() - chrono::Duration::hours(clamped_hours)).to_rfc3339();
         let count: i64 = conn.query_row(
             "SELECT COUNT(*)
              FROM workflow_runs

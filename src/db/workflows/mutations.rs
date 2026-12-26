@@ -36,7 +36,7 @@ impl BlockingWriteDb {
             )?;
             tx.execute(
                 "DELETE FROM workflow_runs WHERE id NOT IN (
-                    SELECT id FROM workflow_runs ORDER BY created_at DESC LIMIT 300
+                    SELECT id FROM workflow_runs ORDER BY created_at DESC, rowid DESC LIMIT 300
                 )",
                 [],
             )?;
@@ -69,7 +69,7 @@ impl BlockingWriteDb {
             if prune_history {
                 tx.execute(
                     "DELETE FROM workflow_runs WHERE id NOT IN (
-                        SELECT id FROM workflow_runs ORDER BY created_at DESC LIMIT 300
+                        SELECT id FROM workflow_runs ORDER BY created_at DESC, rowid DESC LIMIT 300
                     )",
                     [],
                 )?;
@@ -113,7 +113,7 @@ impl BlockingWriteDb {
             )?;
             tx.execute(
                 "DELETE FROM workflow_runs WHERE id NOT IN (
-                    SELECT id FROM workflow_runs ORDER BY created_at DESC LIMIT 300
+                    SELECT id FROM workflow_runs ORDER BY created_at DESC, rowid DESC LIMIT 300
                 )",
                 [],
             )?;

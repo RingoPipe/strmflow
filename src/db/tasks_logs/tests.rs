@@ -1264,3 +1264,157 @@ fn test_pending_approvals_dedupe_merge_cap_take_replace_and_ignored_meta() {
     assert_eq!(t1_ignored.get("k1"), Some(&150));
     assert_eq!(t1_ignored.get("k2"), Some(&200));
 }
+
+#[test]
+fn test_logs_limit_bounds_move_stash_tie_break_and_approval_edge_cases() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("tasks_logs_hardening.db")).unwrap();
+    let bdb = db.blocking();
+
+    // list_history and list_media_activities clamp usize::MAX and short-circuit limit 0.
+    let stats = SyncExecutionStats {
+        task_id: "t-bound".into(),
+        task_name: "BoundTask".into(),
+        ..Default::default()
+    };
+    bdb.append_history(&stats).unwrap();
+    assert!(bdb.list_history(0).unwrap().is_empty());
+    assert_eq!(bdb.list_history(usize::MAX).unwrap().len(), 1);
+
+    let activity = MediaActivityRecord {
+        id: 0,
+        created_at: Utc::now().to_rfc3339(),
+        task_id: "t-bound".into(),
+        task_name: "BoundTask".into(),
+        action: "added".into(),
+        media_title: "Show".into(),
+        episode_label: "S01E01".into(),
+        file_name: "Show.strm".into(),
+        rel_path: "/Show/Show.strm".into(),
+        file_size: 100,
+        meta_gc_count: usize::MAX,
+        poster_url: None,
+        emby_web_url: None,
+        release_summary: None,
+    };
+    bdb.append_media_activities(&[activity]).unwrap();
+    assert!(bdb.list_media_activities(&["added"], 0).unwrap().is_empty());
+    let listed = bdb
+        .list_media_activities(&["added", "added"], usize::MAX)
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].meta_gc_count, i64::MAX as usize);
+
+    let too_many_actions: Vec<String> = (0..505).map(|i| format!("act_{}", i)).collect();
+    let too_many_refs: Vec<&str> = too_many_actions.iter().map(String::as_str).collect();
+    assert!(bdb.list_media_activities(&too_many_refs, 10).is_err());
+
+    // Equal-timestamp move stashes break ties deterministically by rowid.
+    let stash_base = CrossDriveMoveStashRecord {
+        id: "st-a".into(),
+        src_drive_id: "drv-1".into(),
+        src_task_id: "t-1".into(),
+        file_id: "file-tie".into(),
+        is_dir: false,
+        item_name: "video.mkv".into(),
+        src_rel_path: "/video.mkv".into(),
+        src_local_path: "/local/video.mkv".into(),
+        stash_dir_path: "/stash/a".into(),
+        fingerprint_json: "[]".into(),
+        meta_count: usize::MAX,
+        created_at: 1_700_000_000,
+        expires_at: 1_800_000_000,
+        claimed_by_drive_id: String::new(),
+        claimed_at: None,
+    };
+    let stash_second = CrossDriveMoveStashRecord {
+        id: "st-b".into(),
+        stash_dir_path: "/stash/b".into(),
+        ..stash_base.clone()
+    };
+    bdb.insert_cross_drive_move_stash(&stash_base).unwrap();
+    bdb.insert_cross_drive_move_stash(&stash_second).unwrap();
+    let latest = bdb
+        .find_unclaimed_move_stash_by_file_id("file-tie", 1_750_000_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.id, "st-b");
+    assert_eq!(latest.meta_count, i64::MAX as usize);
+
+    // OversizedMeta total_bytes saturates instead of overflowing i64.
+    let huge_meta = PendingApprovalBatch {
+        id: "huge-meta-1".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: "t-huge".into(),
+        task_name: "HugeTask".into(),
+        created_at: Utc::now(),
+        reason: "oversized".into(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![
+            PendingOversizedMetaItem {
+                item_key: "k1".into(),
+                drive_id: "drv-1".into(),
+                file_id: "f1".into(),
+                rel_path: "/a.jpg".into(),
+                full_cloud_path: "/a.jpg".into(),
+                dst_path: "/dst/a.jpg".into(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: i64::MAX,
+                limit_mb: 10,
+            },
+            PendingOversizedMetaItem {
+                item_key: "k2".into(),
+                drive_id: "drv-1".into(),
+                file_id: "f2".into(),
+                rel_path: "/b.jpg".into(),
+                full_cloud_path: "/b.jpg".into(),
+                dst_path: "/dst/b.jpg".into(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: i64::MAX,
+                limit_mb: 10,
+            },
+        ],
+        media_migration_items: Vec::new(),
+    };
+    bdb.save_pending_approval(&huge_meta).unwrap();
+    assert!(bdb.get_pending_approval("huge-meta-1").unwrap().is_some());
+
+    // Emby merge cleans up a primary row whose SQL id differs from its JSON id.
+    let mismatched = PendingApprovalBatch {
+        id: "json-id-1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: "t-mismatch".into(),
+        task_name: "MismatchTask".into(),
+        created_at: Utc::now(),
+        reason: format!("{}单次删除", EMBY_DELETE_APPROVAL_REASON_PREFIX),
+        breaker_meta: None,
+        delete_strm_paths: vec!["/m1.strm".into()],
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
+    };
+    {
+        let conn = bdb.lock_writer();
+        conn.execute(
+            "INSERT INTO pending_approvals (id, json) VALUES (?1, ?2)",
+            params!["legacy-sql-id", serde_json::to_string(&mismatched).unwrap()],
+        )
+        .unwrap();
+    }
+    let incoming = PendingApprovalBatch {
+        id: "incoming-2".into(),
+        delete_strm_paths: vec!["/m2.strm".into()],
+        ..mismatched
+    };
+    let saved_id = bdb.save_or_merge_emby_pending_approval(&incoming).unwrap();
+    assert_eq!(saved_id, "json-id-1");
+    assert!(bdb.get_pending_approval("legacy-sql-id").unwrap().is_none());
+    let merged = bdb.get_pending_approval("json-id-1").unwrap().unwrap();
+    assert_eq!(merged.delete_strm_paths.len(), 2);
+}

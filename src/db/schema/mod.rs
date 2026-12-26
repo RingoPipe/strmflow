@@ -11,3 +11,6 @@ pub(super) use fts5::{
 };
 #[cfg(test)]
 pub(super) use migrations::{SchemaMigration, SCHEMA_VERSION};
+
+#[cfg(test)]
+mod tests;

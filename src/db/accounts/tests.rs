@@ -1,5 +1,5 @@
 use crate::db::test_helpers::*;
-use crate::db::Database;
+use crate::db::{Database, ServiceAccountImportItem};
 use crate::models::*;
 use chrono::Utc;
 use std::collections::HashSet;
@@ -924,4 +924,96 @@ async fn test_accounts_async_api_round_trip() {
 
     db.delete_pool("pool_async").await.unwrap();
     assert!(db.list_pools().await.unwrap().is_empty());
+}
+
+#[test]
+fn test_service_account_import_debug_redacts_private_key() {
+    let item = ServiceAccountImportItem {
+        email: "sa@example.iam.gserviceaccount.com".into(),
+        default_label: "SA".into(),
+        client_id: "cid-1".into(),
+        sa_private_key: "-----BEGIN PRIVATE KEY-----\nSUPER_SECRET_KEY".into(),
+        sa_project_id: "proj-1".into(),
+        sa_token_uri: "https://oauth2.googleapis.com/token".into(),
+        qps_limit: Some(5.0),
+        read_only_lock: false,
+    };
+    let rendered = format!("{:?}", item);
+    assert!(!rendered.contains("SUPER_SECRET_KEY"));
+    assert!(rendered.contains("[REDACTED]"));
+    assert!(rendered.contains("sa@example.iam.gserviceaccount.com"));
+}
+
+#[test]
+fn test_import_service_accounts_deduplicates_batch_emails_and_fails_on_corrupt_pool() {
+    let tmp = TempDir::new().unwrap();
+    let db_handle = Database::open(&tmp.path().join("sa_batch_dedup.db")).unwrap();
+    let db = db_handle.blocking();
+
+    let items = vec![
+        ServiceAccountImportItem {
+            email: "DupSA@example.com".into(),
+            default_label: "First".into(),
+            client_id: "cid-1".into(),
+            sa_private_key: "key-1".into(),
+            sa_project_id: "proj-1".into(),
+            sa_token_uri: "https://oauth2.googleapis.com/token".into(),
+            qps_limit: None,
+            read_only_lock: false,
+        },
+        ServiceAccountImportItem {
+            email: "dupsa@example.com".into(),
+            default_label: "Second".into(),
+            client_id: "cid-2".into(),
+            sa_private_key: "key-2".into(),
+            sa_project_id: "proj-2".into(),
+            sa_token_uri: "https://oauth2.googleapis.com/token".into(),
+            qps_limit: Some(3.0),
+            read_only_lock: true,
+        },
+    ];
+
+    let (created, updated, added_ids, new_pool_id) = db
+        .import_service_accounts_tx(&items, "", "DedupPool")
+        .unwrap();
+    assert_eq!(created, 1);
+    assert_eq!(updated, 1);
+    assert_eq!(added_ids.len(), 1);
+    let pool = db.get_pool(&new_pool_id.unwrap()).unwrap().unwrap();
+    assert_eq!(pool.account_ids, added_ids);
+    let accounts = db.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].sa_private_key, "key-2");
+    assert!(accounts[0].read_only_lock);
+
+    // Corrupted target pool JSON must fail closed and roll back imported accounts.
+    {
+        let conn = db_handle.lock_writer_raw();
+        conn.execute(
+            "INSERT INTO gd_account_pools (id, json) VALUES ('pool_corrupt', '{bad-json')",
+            [],
+        )
+        .unwrap();
+    }
+    let fresh_item = ServiceAccountImportItem {
+        email: "fresh@example.com".into(),
+        default_label: "Fresh".into(),
+        client_id: "cid-3".into(),
+        sa_private_key: "key-3".into(),
+        sa_project_id: "proj-3".into(),
+        sa_token_uri: "https://oauth2.googleapis.com/token".into(),
+        qps_limit: None,
+        read_only_lock: false,
+    };
+    assert!(db
+        .import_service_accounts_tx(&[fresh_item], "pool_corrupt", "")
+        .is_err());
+    assert_eq!(
+        db.list_accounts().unwrap().len(),
+        1,
+        "failed import into corrupt pool must roll back account insert"
+    );
+    assert!(db
+        .cleanup_remove_from_pool_tx("pool_corrupt", &HashSet::new(), true)
+        .is_err());
 }

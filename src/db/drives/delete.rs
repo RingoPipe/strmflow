@@ -28,46 +28,43 @@ fn load_cleared_watch_target(
             },
         )
         .optional()?;
-    Ok(
-        row.and_then(|(account_id, watch_account_id, channel_id, resource_id)| {
-            if channel_id.is_empty() && resource_id.is_empty() {
-                return None;
-            }
-            let effective_account_id = if watch_account_id.trim().is_empty() {
-                account_id
-            } else {
-                watch_account_id
-            };
-            let account = if effective_account_id.trim().is_empty() {
-                None
-            } else {
-                tx.query_row(
-                    "SELECT json FROM gd_accounts WHERE id = ?1",
-                    params![&effective_account_id],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .and_then(|raw| {
-                    crate::db::deserialize_json_row::<GoogleAccount>(
-                        "gd_accounts",
-                        &effective_account_id,
-                        &raw,
-                    )
-                })
-            };
-            Some(ClearedWatchTarget {
-                drive_id: drive_id.to_string(),
-                watch: ClearedWatchChannel {
-                    account_id: effective_account_id,
-                    channel_id,
-                    resource_id,
-                },
-                account,
-            })
-        }),
-    )
+    let Some((account_id, watch_account_id, channel_id, resource_id)) = row else {
+        return Ok(None);
+    };
+    if channel_id.is_empty() && resource_id.is_empty() {
+        return Ok(None);
+    }
+    let effective_account_id = if watch_account_id.trim().is_empty() {
+        account_id
+    } else {
+        watch_account_id
+    };
+    let account = if effective_account_id.trim().is_empty() {
+        None
+    } else {
+        tx.query_row(
+            "SELECT json FROM gd_accounts WHERE id = ?1",
+            params![&effective_account_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|raw| {
+            crate::db::deserialize_json_row::<GoogleAccount>(
+                "gd_accounts",
+                &effective_account_id,
+                &raw,
+            )
+        })
+    };
+    Ok(Some(ClearedWatchTarget {
+        drive_id: drive_id.to_string(),
+        watch: ClearedWatchChannel {
+            account_id: effective_account_id,
+            channel_id,
+            resource_id,
+        },
+        account,
+    }))
 }
 
 impl BlockingWriteDb {

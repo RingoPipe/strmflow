@@ -17,7 +17,7 @@ impl Database {
     ///
     /// Safe to call more than once; returns `true` when all reader connections are closed.
     pub async fn drain_and_close_readers(&self, timeout: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now().checked_add(timeout);
         // Close reader_sem first so queued and future async readers fail immediately
         // without ever entering spawn_blocking.
         self.inner.reader_sem.close();
@@ -29,16 +29,22 @@ impl Database {
             if self.inner.active_async_readers.load(Ordering::SeqCst) == 0 {
                 break true;
             }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                break self.inner.active_async_readers.load(Ordering::SeqCst) == 0;
-            }
-            if tokio::time::timeout(remaining, notified).await.is_err() {
-                break self.inner.active_async_readers.load(Ordering::SeqCst) == 0;
+            if let Some(deadline) = deadline {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    break self.inner.active_async_readers.load(Ordering::SeqCst) == 0;
+                }
+                if tokio::time::timeout(remaining, notified).await.is_err() {
+                    break self.inner.active_async_readers.load(Ordering::SeqCst) == 0;
+                }
+            } else {
+                notified.await;
             }
         };
 
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = deadline
+            .map(|d| d.saturating_duration_since(tokio::time::Instant::now()))
+            .unwrap_or(timeout);
         let inner = Arc::clone(&self.inner);
         let pool_drained =
             tokio::task::spawn_blocking(move || inner.readers.close_and_drain(remaining))

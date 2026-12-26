@@ -417,3 +417,52 @@ async fn test_workflow_async_api_roundtrip() {
     db.delete_workflow("wf-async").await.unwrap();
     assert!(db.get_workflow("wf-async").await.unwrap().is_none());
 }
+
+#[test]
+fn test_workflow_limit_bounds_tie_breaking_hours_clamping_and_mismatched_recovery() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("wf_bounds.db")).unwrap();
+    let bdb = db.blocking();
+
+    bdb.upsert_workflow(&sample_workflow("wf-tie", "Tie WF"))
+        .unwrap();
+    let same_ts = DateTime::parse_from_rfc3339("2026-06-15T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    bdb.append_workflow_run(&sample_run("run-first", "wf-tie", "failed", same_ts))
+        .unwrap();
+    bdb.append_workflow_run(&sample_run("run-second", "wf-tie", "failed", same_ts))
+        .unwrap();
+
+    // Equal timestamps break ties deterministically by rowid DESC, and usize::MAX does not wrap to -1.
+    let runs = bdb.list_workflow_runs("wf-tie", usize::MAX).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].id, "run-second");
+    assert_eq!(runs[1].id, "run-first");
+
+    // Extreme hours value clamps safely without overflowing chrono::Duration.
+    assert!(bdb.count_recent_failed_workflows(i64::MAX).unwrap() <= 2);
+
+    // Recovery updates the row by SQL primary key even if JSON id mismatches.
+    let mut mismatched = sample_run("wrong-json-id", "wf-tie", "running", Utc::now());
+    mismatched.node_runs = vec![sample_node_run("n1", "success")];
+    {
+        let conn = bdb.lock_writer();
+        conn.execute(
+            "INSERT INTO workflow_runs (id, workflow_id, created_at, json) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                "sql-run-id",
+                "wf-tie",
+                Utc::now().to_rfc3339(),
+                serde_json::to_string(&mismatched).unwrap()
+            ],
+        )
+        .unwrap();
+    }
+    let report = bdb.recover_interrupted_workflow_runs().unwrap();
+    assert_eq!(report.interrupted_runs, 1);
+    assert_eq!(report.updated_workflows, 1);
+    let latest = bdb.list_workflow_runs("wf-tie", 1).unwrap();
+    assert_eq!(latest[0].id, "sql-run-id");
+    assert_eq!(latest[0].status, "interrupted");
+}

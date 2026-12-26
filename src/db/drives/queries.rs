@@ -71,7 +71,7 @@ impl BlockingReadDb {
             .fetch_add(1, Ordering::Relaxed);
         let conn = self.read_conn()?;
         let sql = format!(
-            "SELECT {} FROM gd_drives ORDER BY drive_name ASC",
+            "SELECT {} FROM gd_drives ORDER BY drive_name ASC, drive_id ASC",
             DRIVE_SELECT_COLS
         );
         let mut stmt = conn.prepare(&sql)?;
