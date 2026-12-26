@@ -17,6 +17,7 @@ pub const MAX_POSTER_THUMB_WIDTH: u32 = 1200;
 
 const POSTER_THUMB_JPEG_QUALITY: u8 = 88;
 const MAX_POSTER_DECODE_DIM: u32 = 8192;
+const MAX_POSTER_DECODE_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_POSTER_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
 const THUMB_CACHE_MAX_ENTRIES: usize = 512;
 const THUMB_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
@@ -32,38 +33,60 @@ struct CachedPosterThumb {
     last_access: u64,
 }
 
-struct PosterThumbCache {
+pub(super) struct PosterThumbCache {
     entries: HashMap<String, CachedPosterThumb>,
     total_bytes: usize,
     seq: u64,
+    max_entries: usize,
+    max_bytes: usize,
+    max_single_entry_bytes: usize,
 }
 
 impl PosterThumbCache {
     fn new() -> Self {
+        Self::with_limits(
+            THUMB_CACHE_MAX_ENTRIES,
+            THUMB_CACHE_MAX_BYTES,
+            THUMB_CACHE_MAX_SINGLE_ENTRY_BYTES,
+        )
+    }
+
+    pub(super) fn with_limits(
+        max_entries: usize,
+        max_bytes: usize,
+        max_single_entry_bytes: usize,
+    ) -> Self {
         Self {
             entries: HashMap::new(),
             total_bytes: 0,
             seq: 0,
+            max_entries,
+            max_bytes,
+            max_single_entry_bytes,
         }
     }
 
-    fn get(&mut self, key: &str) -> Option<(Vec<u8>, &'static str)> {
+    pub(super) fn get(&mut self, key: &str) -> Option<(Vec<u8>, &'static str)> {
         let entry = self.entries.get_mut(key)?;
         self.seq = self.seq.wrapping_add(1);
         entry.last_access = self.seq;
         Some((entry.bytes.clone(), entry.mime))
     }
 
-    fn insert(&mut self, key: String, bytes: Vec<u8>, mime: &'static str) {
+    pub(super) fn insert_slice(&mut self, key: String, bytes: &[u8], mime: &'static str) {
         let len = bytes.len();
-        if len == 0 || len > THUMB_CACHE_MAX_SINGLE_ENTRY_BYTES {
+        if len == 0
+            || self.max_entries == 0
+            || len > self.max_single_entry_bytes
+            || len > self.max_bytes
+        {
             return;
         }
         if let Some(prev) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(prev.bytes.len());
         }
-        while self.entries.len() >= THUMB_CACHE_MAX_ENTRIES
-            || self.total_bytes.saturating_add(len) > THUMB_CACHE_MAX_BYTES
+        while self.entries.len() >= self.max_entries
+            || self.total_bytes.saturating_add(len) > self.max_bytes
         {
             let Some(oldest_key) = self
                 .entries
@@ -82,11 +105,21 @@ impl PosterThumbCache {
         self.entries.insert(
             key,
             CachedPosterThumb {
-                bytes,
+                bytes: bytes.to_vec(),
                 mime,
                 last_access: self.seq,
             },
         );
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn total_bytes(&self) -> usize {
+        self.total_bytes
     }
 
     #[cfg(test)]
@@ -146,6 +179,23 @@ pub(super) fn clear_poster_thumb_cache() {
     POSTER_THUMB_CACHE.lock().clear();
 }
 
+fn poster_decode_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_POSTER_DECODE_DIM);
+    limits.max_image_height = Some(MAX_POSTER_DECODE_DIM);
+    limits.max_alloc = Some(MAX_POSTER_DECODE_ALLOC);
+    limits
+}
+
+fn dimensions_within_resize_bounds(width: u32, height: u32, target_width: u32) -> bool {
+    width > 0
+        && height > 0
+        && width > target_width
+        && width <= MAX_POSTER_DECODE_DIM
+        && height <= MAX_POSTER_DECODE_DIM
+        && u64::from(width).saturating_mul(u64::from(height)) <= MAX_POSTER_DECODE_PIXELS
+}
+
 /// Downscales `raw` image bytes to `target_width` using CatmullRom anti-aliased resampling.
 /// Returns `None` if the image is already <= `target_width`, exceeds decode safety limits,
 /// or cannot be decoded/encoded (callers gracefully fall back to the original raw bytes).
@@ -157,32 +207,27 @@ pub(super) fn resize_poster_bytes(
         return None;
     }
 
-    // Parse dimensions from header first so small covers skip pixel decoding completely.
-    let header_reader = ImageReader::new(Cursor::new(raw))
+    // Parse dimensions from header first so small or oversized covers skip pixel decoding.
+    let mut header_reader = ImageReader::new(Cursor::new(raw))
         .with_guessed_format()
         .ok()?;
+    let format = header_reader.format()?;
+    header_reader.limits(poster_decode_limits());
     let (src_w, src_h) = header_reader.into_dimensions().ok()?;
-    if src_w == 0
-        || src_h == 0
-        || src_w <= target_width
-        || src_w > MAX_POSTER_DECODE_DIM
-        || src_h > MAX_POSTER_DECODE_DIM
-    {
+    if !dimensions_within_resize_bounds(src_w, src_h, target_width) {
         return None;
     }
 
-    let mut reader = ImageReader::new(Cursor::new(raw))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_POSTER_DECODE_DIM);
-    limits.max_image_height = Some(MAX_POSTER_DECODE_DIM);
-    limits.max_alloc = Some(MAX_POSTER_DECODE_ALLOC);
-    reader.limits(limits);
+    let mut reader = ImageReader::with_format(Cursor::new(raw), format);
+    reader.limits(poster_decode_limits());
 
     let img = reader.decode().ok()?;
-    let target_h = ((u64::from(src_h) * u64::from(target_width) + u64::from(src_w) / 2)
-        / u64::from(src_w))
+    let (dec_w, dec_h) = (img.width(), img.height());
+    if !dimensions_within_resize_bounds(dec_w, dec_h, target_width) {
+        return None;
+    }
+    let target_h = ((u64::from(dec_h) * u64::from(target_width) + u64::from(dec_w) / 2)
+        / u64::from(dec_w))
     .max(1) as u32;
     let resized = img.resize_exact(target_width, target_h, FilterType::CatmullRom);
 
@@ -234,16 +279,16 @@ pub(super) async fn thumbnail_poster_with_cache(
         return hit;
     }
 
-    let raw_for_task = raw.clone();
     let result =
-        tokio::task::spawn_blocking(move || resize_poster_bytes(&raw_for_task, target_width))
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or((raw, mime));
+        tokio::task::spawn_blocking(move || match resize_poster_bytes(&raw, target_width) {
+            Some(resized) => resized,
+            None => (raw, mime),
+        })
+        .await
+        .unwrap_or_else(|_| (Vec::new(), mime));
 
     POSTER_THUMB_CACHE
         .lock()
-        .insert(cache_key, result.0.clone(), result.1);
+        .insert_slice(cache_key, &result.0, result.1);
     result
 }

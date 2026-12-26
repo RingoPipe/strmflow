@@ -100,10 +100,8 @@ pub(super) fn find_local_poster_in_dir(dir: &Path) -> Option<PathBuf> {
         }
     }
 
-    if let Some((rank, _, path)) = &best_direct {
-        if *rank <= 4 {
-            return Some(path.clone());
-        }
+    if best_direct.as_ref().is_some_and(|(rank, _, _)| *rank <= 4) {
+        return best_direct.map(|(_, _, path)| path);
     }
 
     subdirs.sort();
@@ -138,29 +136,34 @@ pub(super) fn find_local_poster_in_dir(dir: &Path) -> Option<PathBuf> {
     best_direct.map(|(_, _, path)| path)
 }
 
-fn collect_task_local_roots(task: &SyncTask) -> Vec<PathBuf> {
+pub(super) fn collect_task_local_roots(task: &SyncTask) -> Vec<PathBuf> {
     let mut roots = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if !roots.iter().any(|existing| existing == &candidate) {
+            roots.push(candidate);
+        }
+    };
     let base = task.strm_output_dir.trim();
     if !base.is_empty() {
-        roots.push(PathBuf::from(base));
+        push_unique(PathBuf::from(base));
     }
     for m in &task.folder_mappings {
         let sub = m.strm_sub_dir.trim();
         if !base.is_empty() {
-            roots.push(SyncCoordinator::resolve_mapping_strm_root(
+            push_unique(SyncCoordinator::resolve_mapping_strm_root(
                 Path::new(base),
                 sub,
             ));
         } else if !sub.is_empty()
             && (Path::new(sub).is_absolute() || crate::path_utils::is_absolute_path_str(sub))
         {
-            roots.push(PathBuf::from(sub));
+            push_unique(PathBuf::from(sub));
         }
     }
     roots
 }
 
-enum LocalPosterRead {
+pub(super) enum LocalPosterRead {
     Ready((Vec<u8>, &'static str)),
     NeedsResize {
         raw: Vec<u8>,
@@ -174,6 +177,7 @@ fn read_poster_at_rel_under_root_for_width(
     rel: &str,
     target_width: Option<u32>,
 ) -> Option<LocalPosterRead> {
+    let target_width = target_width.filter(|&w| w > 0);
     let canon_root = canonicalize_clean(root).ok()?;
     let joined = SyncCoordinator::join_rel(root, rel).ok()?;
     let canon_dir = canonicalize_clean(&joined).ok()?;
@@ -199,7 +203,13 @@ fn read_poster_at_rel_under_root_for_width(
     }
     let file = std::fs::File::open(io_path.as_ref()).ok()?;
     let mut buf = Vec::with_capacity(meta.len() as usize);
-    if file.take(MAX_POSTER_BYTES).read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+    if file
+        .take(MAX_POSTER_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_ok()
+        && !buf.is_empty()
+        && (buf.len() as u64) <= MAX_POSTER_BYTES
+    {
         if let Some(key) = cache_key {
             return Some(LocalPosterRead::NeedsResize {
                 raw: buf,
@@ -212,7 +222,7 @@ fn read_poster_at_rel_under_root_for_width(
     None
 }
 
-fn read_confined_poster_under_roots_for_width(
+pub(super) fn read_confined_poster_under_roots_for_width(
     roots: &[PathBuf],
     rel_path: &str,
     target_width: Option<u32>,
@@ -248,7 +258,7 @@ async fn finalize_remote_poster(
     cover: (Vec<u8>, &'static str),
     target_width: Option<u32>,
 ) -> (Vec<u8>, &'static str) {
-    let Some(tw) = target_width else {
+    let Some(tw) = target_width.filter(|&w| w > 0) else {
         return cover;
     };
     let cache_key = build_remote_thumb_cache_key(&cover.0, tw);
@@ -262,7 +272,7 @@ pub async fn resolve_catalog_poster_bytes(
 ) -> Option<(Vec<u8>, &'static str)> {
     let task_id = lookup.task_id.trim();
     let rel_path = lookup.rel_path.trim();
-    let target_width = lookup.target_width;
+    let target_width = lookup.target_width.filter(|&w| w > 0);
     if !task_id.is_empty() && !rel_path.is_empty() {
         if let Ok(Some(task)) = coord.db.get_task(task_id).await {
             let roots = collect_task_local_roots(&task);

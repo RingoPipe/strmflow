@@ -73,9 +73,7 @@ fn spawn_background_catalog_enrichment(
         }
     }
     tokio::spawn(async move {
-        let _release = TaskEnrichGuard {
-            task_id: task_id.clone(),
-        };
+        let _release = TaskEnrichGuard { task_id };
         let coord_ref = &coord;
         let cfg_ref = &cfg;
         let overrides_ref = &overrides;

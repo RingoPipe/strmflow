@@ -12,11 +12,14 @@ use super::parser::{
     build_version_key, extract_folder_identity, extract_season_from_folder_name,
     parse_movie_version, parse_video_episode_and_version, ParsedEpisodeFile,
 };
-use super::poster::{find_local_poster_in_dir, read_confined_poster_under_roots};
+use super::poster::{
+    collect_task_local_roots, find_local_poster_in_dir, read_confined_poster_under_roots,
+    read_confined_poster_under_roots_for_width, LocalPosterRead,
+};
 use super::poster_thumb::{
-    build_local_thumb_cache_key, clear_poster_thumb_cache, normalize_poster_target_width,
-    resize_poster_bytes, thumbnail_poster_with_cache, DEFAULT_POSTER_THUMB_WIDTH,
-    MAX_POSTER_THUMB_WIDTH, MIN_POSTER_THUMB_WIDTH,
+    build_local_thumb_cache_key, build_remote_thumb_cache_key, clear_poster_thumb_cache,
+    normalize_poster_target_width, resize_poster_bytes, thumbnail_poster_with_cache,
+    PosterThumbCache, DEFAULT_POSTER_THUMB_WIDTH, MAX_POSTER_THUMB_WIDTH, MIN_POSTER_THUMB_WIDTH,
 };
 use super::rules::evaluate_entry_against_rule;
 use super::scanner::{
@@ -2140,8 +2143,12 @@ fn test_poster_target_width_normalization_and_catmull_rom_downscale() {
     assert!(resize_poster_bytes(b"", 400).is_none());
 }
 
+static POSTER_CACHE_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 #[tokio::test]
 async fn test_poster_thumb_cache_hit_and_mtime_key_invalidation() {
+    let _cache_guard = POSTER_CACHE_TEST_LOCK.lock().await;
     clear_poster_thumb_cache();
     let raw = encode_test_rgb_png(1000, 1500, 20);
     let key = "test:poster:cache:400".to_string();
@@ -2176,4 +2183,452 @@ async fn test_poster_thumb_cache_hit_and_mtime_key_invalidation() {
     let meta2 = std::fs::metadata(&poster_file).unwrap();
     let key2 = build_local_thumb_cache_key(&poster_file, &meta2, 400);
     assert_ne!(key1, key2);
+}
+
+fn make_synthetic_png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::with_capacity(17);
+    ihdr.extend_from_slice(b"IHDR");
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    out.extend_from_slice(&13u32.to_be_bytes());
+    out.extend_from_slice(&ihdr);
+    out.extend_from_slice(&crc32fast::hash(&ihdr).to_be_bytes());
+    out
+}
+
+#[test]
+fn test_poster_resize_dos_limits_zero_dimensions_and_corrupt_payloads() {
+    // Zero-dimension headers are rejected before decoding
+    assert!(resize_poster_bytes(&make_synthetic_png_header(0, 0), 400).is_none());
+    assert!(resize_poster_bytes(&make_synthetic_png_header(0, 600), 400).is_none());
+    assert!(resize_poster_bytes(&make_synthetic_png_header(600, 0), 400).is_none());
+
+    // Oversized single dimension (> 8192) and oversized pixel count (> 16M) are rejected at header time
+    assert!(resize_poster_bytes(&make_synthetic_png_header(8193, 200), 400).is_none());
+    assert!(resize_poster_bytes(&make_synthetic_png_header(500, 8193), 400).is_none());
+    assert!(resize_poster_bytes(&make_synthetic_png_header(5000, 5000), 400).is_none());
+
+    // Exact width match and zero target_width skip resizing
+    let exact = encode_test_rgb_png(400, 600, 0);
+    assert!(resize_poster_bytes(&exact, 400).is_none());
+    assert!(resize_poster_bytes(&exact, 0).is_none());
+
+    // Truncated PNG, malformed JPEG header, and unsupported GIF header return None
+    let valid_large = encode_test_rgb_png(800, 1200, 10);
+    assert!(resize_poster_bytes(&valid_large[..40], 400).is_none());
+    assert!(resize_poster_bytes(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x00], 400).is_none());
+    assert!(resize_poster_bytes(b"GIF89a\x20\x03\x20\x03\x80\x00\x00", 400).is_none());
+}
+
+#[test]
+fn test_poster_resize_non_standard_formats_and_extreme_aspect_ratio() {
+    use image::codecs::jpeg::JpegEncoder;
+    use image::codecs::png::PngEncoder;
+    use image::codecs::webp::WebPEncoder;
+    use image::{
+        ExtendedColorType, GrayAlphaImage, GrayImage, ImageBuffer, ImageEncoder, Luma, LumaA, Rgb,
+        RgbImage, Rgba, RgbaImage,
+    };
+
+    // JPEG input downscales to JPEG
+    let rgb = RgbImage::from_pixel(800, 1200, Rgb([120, 160, 200]));
+    let mut jpeg_raw = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg_raw, 85)
+        .write_image(rgb.as_raw(), 800, 1200, ExtendedColorType::Rgb8)
+        .unwrap();
+    let (jpeg_thumb, jpeg_mime) = resize_poster_bytes(&jpeg_raw, 400).expect("jpeg resize");
+    assert_eq!(jpeg_mime, "image/jpeg");
+    let dec = image::load_from_memory(&jpeg_thumb).unwrap();
+    assert_eq!((dec.width(), dec.height()), (400, 600));
+
+    // Opaque WebP downscales to JPEG while RGBA WebP preserves alpha as PNG
+    let mut webp_rgb = Vec::new();
+    WebPEncoder::new_lossless(&mut webp_rgb)
+        .write_image(rgb.as_raw(), 800, 1200, ExtendedColorType::Rgb8)
+        .unwrap();
+    let (webp_thumb, webp_mime) = resize_poster_bytes(&webp_rgb, 400).expect("webp rgb resize");
+    assert_eq!(webp_mime, "image/jpeg");
+    let dec_webp = image::load_from_memory(&webp_thumb).unwrap();
+    assert_eq!((dec_webp.width(), dec_webp.height()), (400, 600));
+
+    let rgba = RgbaImage::from_pixel(800, 1200, Rgba([10, 20, 30, 128]));
+    let mut webp_rgba = Vec::new();
+    WebPEncoder::new_lossless(&mut webp_rgba)
+        .write_image(rgba.as_raw(), 800, 1200, ExtendedColorType::Rgba8)
+        .unwrap();
+    let (webp_a_thumb, webp_a_mime) =
+        resize_poster_bytes(&webp_rgba, 400).expect("webp rgba resize");
+    assert_eq!(webp_a_mime, "image/png");
+    assert!(image::load_from_memory(&webp_a_thumb)
+        .unwrap()
+        .color()
+        .has_alpha());
+
+    // Grayscale Luma8 -> JPEG, Grayscale+Alpha LumaA8 -> PNG, 16-bit Rgb16 -> JPEG
+    let gray = GrayImage::from_pixel(800, 1200, Luma([180]));
+    let mut gray_png = Vec::new();
+    PngEncoder::new(&mut gray_png)
+        .write_image(gray.as_raw(), 800, 1200, ExtendedColorType::L8)
+        .unwrap();
+    let (_, gray_mime) = resize_poster_bytes(&gray_png, 400).expect("luma8 resize");
+    assert_eq!(gray_mime, "image/jpeg");
+
+    let gray_a = GrayAlphaImage::from_pixel(800, 1200, LumaA([180, 96]));
+    let mut gray_a_png = Vec::new();
+    PngEncoder::new(&mut gray_a_png)
+        .write_image(gray_a.as_raw(), 800, 1200, ExtendedColorType::La8)
+        .unwrap();
+    let (gray_a_thumb, gray_a_mime) = resize_poster_bytes(&gray_a_png, 400).expect("lumaA8 resize");
+    assert_eq!(gray_a_mime, "image/png");
+    assert!(image::load_from_memory(&gray_a_thumb)
+        .unwrap()
+        .color()
+        .has_alpha());
+
+    let rgb16: ImageBuffer<Rgb<u16>, Vec<u16>> =
+        ImageBuffer::from_pixel(800, 1200, Rgb([30000, 40000, 50000]));
+    let mut rgb16_png = Vec::new();
+    let rgb16_bytes: Vec<u8> = rgb16
+        .as_raw()
+        .iter()
+        .flat_map(|v| v.to_be_bytes())
+        .collect();
+    PngEncoder::new(&mut rgb16_png)
+        .write_image(&rgb16_bytes, 800, 1200, ExtendedColorType::Rgb16)
+        .unwrap();
+    let (_, rgb16_mime) = resize_poster_bytes(&rgb16_png, 400).expect("rgb16 resize");
+    assert_eq!(rgb16_mime, "image/jpeg");
+
+    // Ultra-wide aspect ratio clamps target height to at least 1px
+    let banner = encode_test_rgb_png(2000, 2, 0);
+    let (banner_thumb, banner_mime) = resize_poster_bytes(&banner, 400).expect("banner resize");
+    assert_eq!(banner_mime, "image/jpeg");
+    let dec_banner = image::load_from_memory(&banner_thumb).unwrap();
+    assert_eq!((dec_banner.width(), dec_banner.height()), (400, 1));
+}
+
+#[test]
+fn test_poster_thumb_cache_eviction_lru_and_capacity_boundaries() {
+    let mut cache = PosterThumbCache::with_limits(3, 100, 60);
+
+    // Empty payloads and payloads exceeding the single-entry limit are ignored
+    cache.insert_slice("empty".into(), b"", "image/jpeg");
+    cache.insert_slice("too-big".into(), &[1u8; 61], "image/jpeg");
+    assert_eq!(cache.len(), 0);
+    assert_eq!(cache.total_bytes(), 0);
+
+    // Zero-capacity caches safely ignore inserts
+    let mut zero_entries = PosterThumbCache::with_limits(0, 100, 60);
+    zero_entries.insert_slice("k".into(), &[1u8; 10], "image/jpeg");
+    assert_eq!(zero_entries.len(), 0);
+    let mut zero_bytes = PosterThumbCache::with_limits(3, 0, 60);
+    zero_bytes.insert_slice("k".into(), &[1u8; 10], "image/jpeg");
+    assert_eq!(zero_bytes.len(), 0);
+
+    // Entry-count eviction removes least recently accessed key after get() refresh
+    cache.insert_slice("k1".into(), &[1u8; 20], "image/jpeg");
+    cache.insert_slice("k2".into(), &[2u8; 20], "image/jpeg");
+    cache.insert_slice("k3".into(), &[3u8; 20], "image/jpeg");
+    assert!(cache.get("k1").is_some());
+    cache.insert_slice("k4".into(), &[4u8; 20], "image/jpeg");
+    assert_eq!(cache.len(), 3);
+    assert_eq!(cache.total_bytes(), 60);
+    assert!(cache.get("k2").is_none());
+    assert!(cache.get("k1").is_some());
+
+    // Byte-budget eviction frees multiple entries until new payload fits
+    cache.insert_slice("k5".into(), &[5u8; 55], "image/png");
+    assert!(cache.total_bytes() <= 100);
+    assert!(cache.get("k5").is_some());
+
+    // Overwriting an existing key updates total_bytes accurately
+    let before_bytes = cache.total_bytes();
+    cache.insert_slice("k5".into(), &[6u8; 15], "image/png");
+    assert_eq!(cache.total_bytes(), before_bytes - 40);
+    assert_eq!(cache.get("k5").unwrap().0, vec![6u8; 15]);
+
+    // Remote cache keys are deterministic and vary by bytes and target_width
+    let rk1 = build_remote_thumb_cache_key(b"payload-a", 400);
+    let rk2 = build_remote_thumb_cache_key(b"payload-a", 400);
+    let rk3 = build_remote_thumb_cache_key(b"payload-a", 600);
+    let rk4 = build_remote_thumb_cache_key(b"payload-b", 400);
+    assert_eq!(rk1, rk2);
+    assert_ne!(rk1, rk3);
+    assert_ne!(rk1, rk4);
+}
+
+#[tokio::test]
+async fn test_poster_thumb_cache_concurrent_access_and_fallback_paths() {
+    let _cache_guard = POSTER_CACHE_TEST_LOCK.lock().await;
+    let shared_raw = encode_test_rgb_png(800, 1200, 20);
+    let shared_key = "test:concurrent:shared:400".to_string();
+
+    let mut handles = Vec::new();
+    for _ in 0..6 {
+        let raw = shared_raw.clone();
+        let key = shared_key.clone();
+        handles.push(tokio::spawn(async move {
+            thumbnail_poster_with_cache(raw, "image/png", key, 400).await
+        }));
+    }
+    for idx in 0..4 {
+        let raw = encode_test_rgb_png(600, 900, 15);
+        let key = format!("test:concurrent:distinct:{idx}:300");
+        handles.push(tokio::spawn(async move {
+            thumbnail_poster_with_cache(raw, "image/png", key, 300).await
+        }));
+    }
+    for idx in 0..2 {
+        let key = format!("test:concurrent:corrupt:{idx}:400");
+        handles.push(tokio::spawn(async move {
+            thumbnail_poster_with_cache(b"not-a-valid-image".to_vec(), "image/webp", key, 400).await
+        }));
+    }
+
+    let results = futures::future::join_all(handles).await;
+    let first_shared = results[0].as_ref().unwrap().clone();
+    assert_eq!(first_shared.1, "image/jpeg");
+    let dec_shared = image::load_from_memory(&first_shared.0).unwrap();
+    assert_eq!((dec_shared.width(), dec_shared.height()), (400, 600));
+    for res in &results[1..6] {
+        let pair = res.as_ref().unwrap();
+        assert_eq!(pair.1, "image/jpeg");
+        assert_eq!(pair.0, first_shared.0);
+    }
+    for res in &results[6..10] {
+        let (bytes, mime) = res.as_ref().unwrap();
+        assert_eq!(*mime, "image/jpeg");
+        let dec = image::load_from_memory(bytes).unwrap();
+        assert_eq!((dec.width(), dec.height()), (300, 450));
+    }
+    for res in &results[10..12] {
+        let (bytes, mime) = res.as_ref().unwrap();
+        assert_eq!(*mime, "image/webp");
+        assert_eq!(bytes, b"not-a-valid-image");
+    }
+}
+
+#[tokio::test]
+async fn test_poster_local_size_limits_root_dedup_width_zero_and_confinement() {
+    let _cache_guard = POSTER_CACHE_TEST_LOCK.lock().await;
+
+    // collect_task_local_roots deduplicates identical roots and supports absolute sub_dir fallback
+    let task_with_dupes = SyncTask {
+        strm_output_dir: "/strm/base".to_string(),
+        folder_mappings: vec![
+            TaskFolderMapping {
+                cloud_path: "/A".to_string(),
+                strm_sub_dir: String::new(),
+                ..Default::default()
+            },
+            TaskFolderMapping {
+                cloud_path: "/B".to_string(),
+                strm_sub_dir: "sub".to_string(),
+                ..Default::default()
+            },
+            TaskFolderMapping {
+                cloud_path: "/C".to_string(),
+                strm_sub_dir: "sub".to_string(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let deduped = collect_task_local_roots(&task_with_dupes);
+    assert_eq!(
+        deduped,
+        vec![PathBuf::from("/strm/base"), PathBuf::from("/strm/base/sub")]
+    );
+
+    let task_abs_mapping = SyncTask {
+        strm_output_dir: String::new(),
+        folder_mappings: vec![
+            TaskFolderMapping {
+                cloud_path: "/A".to_string(),
+                strm_sub_dir: "relative-ignored".to_string(),
+                ..Default::default()
+            },
+            TaskFolderMapping {
+                cloud_path: "/B".to_string(),
+                strm_sub_dir: "/abs/mapping/root".to_string(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        collect_task_local_roots(&task_abs_mapping),
+        vec![PathBuf::from("/abs/mapping/root")]
+    );
+
+    // target_width=Some(0) opts out of resizing and caching; Some(400) transitions NeedsResize -> Ready
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("strm");
+    let show_dir = root.join("ThumbShow");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    let raw_png = encode_test_rgb_png(800, 1200, 15);
+    std::fs::write(show_dir.join("poster.png"), &raw_png).unwrap();
+
+    match read_confined_poster_under_roots_for_width(
+        std::slice::from_ref(&root),
+        "ThumbShow",
+        Some(0),
+    )
+    .expect("width 0 should read raw poster")
+    {
+        LocalPosterRead::Ready((bytes, mime)) => {
+            assert_eq!(bytes, raw_png);
+            assert_eq!(mime, "image/png");
+        }
+        LocalPosterRead::NeedsResize { .. } => panic!("width 0 must not request resize"),
+    }
+
+    let cache_key = match read_confined_poster_under_roots_for_width(
+        std::slice::from_ref(&root),
+        "ThumbShow",
+        Some(400),
+    )
+    .expect("width 400 should read poster")
+    {
+        LocalPosterRead::NeedsResize {
+            raw,
+            mime,
+            cache_key,
+        } => {
+            let (thumb, thumb_mime) =
+                thumbnail_poster_with_cache(raw, mime, cache_key.clone(), 400).await;
+            assert_eq!(thumb_mime, "image/jpeg");
+            assert_eq!(image::load_from_memory(&thumb).unwrap().width(), 400);
+            cache_key
+        }
+        LocalPosterRead::Ready(_) => panic!("cold cache should return NeedsResize"),
+    };
+    assert!(!cache_key.is_empty());
+
+    match read_confined_poster_under_roots_for_width(
+        std::slice::from_ref(&root),
+        "ThumbShow",
+        Some(400),
+    )
+    .expect("warm cache should hit")
+    {
+        LocalPosterRead::Ready((_, mime)) => assert_eq!(mime, "image/jpeg"),
+        LocalPosterRead::NeedsResize { .. } => panic!("warm cache should return Ready"),
+    }
+
+    // Oversized local poster (> 12 MiB) is rejected
+    let huge_dir = root.join("HugeShow");
+    std::fs::create_dir_all(&huge_dir).unwrap();
+    let huge_file = std::fs::File::create(huge_dir.join("poster.jpg")).unwrap();
+    huge_file.set_len(12 * 1024 * 1024 + 1).unwrap();
+    assert!(read_confined_poster_under_roots(std::slice::from_ref(&root), "HugeShow").is_none());
+
+    // Symlink escaping root must be rejected on Unix
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside.jpg");
+        std::fs::write(&outside, b"secret-outside").unwrap();
+        let sym_dir = root.join("SymlinkShow");
+        std::fs::create_dir_all(&sym_dir).unwrap();
+        std::os::unix::fs::symlink(&outside, sym_dir.join("poster.jpg")).unwrap();
+        assert!(read_confined_poster_under_roots(&[root], "SymlinkShow").is_none());
+    }
+}
+
+#[test]
+fn test_openlist_drive_media_catalog_root_resolution_and_subtree_scan() {
+    let mut drive = make_drive("openlist-drv-1", "OpenListMedia");
+    drive.account_id = String::new();
+    drive.is_team_drive = false;
+    drive.provider_type = crate::models::CloudProviderType::OpenList;
+    drive.provider_config_json =
+        r#"{"base_url":"https://alist.example.com","root_path":"/Media"}"#.to_string();
+
+    let tmp = TempDir::new().unwrap();
+    let local_root = tmp.path().join("openlist_strm");
+    std::fs::create_dir_all(local_root.join("OpenListShow (2026)")).unwrap();
+    std::fs::write(
+        local_root.join("OpenListShow (2026)").join("poster.jpg"),
+        b"ol-poster",
+    )
+    .unwrap();
+
+    // Explicit monitor path and fallback drive root both resolve cleanly for OpenList drives
+    let task = SyncTask {
+        id: "t-openlist".to_string(),
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/Media/Anime".to_string(),
+        strm_output_dir: local_root.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let (cloud_root, resolved_local) =
+        resolve_task_root_cloud_and_local(&drive, &task).expect("openlist root");
+    assert_eq!(cloud_root, "/Media/Anime");
+    assert_eq!(resolved_local, local_root);
+
+    let fallback_task = SyncTask {
+        id: "t-openlist-fallback".to_string(),
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: String::new(),
+        strm_output_dir: local_root.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let (fallback_cloud, _) =
+        resolve_task_root_cloud_and_local(&drive, &fallback_task).expect("openlist fallback root");
+    assert_eq!(fallback_cloud, "/OpenListMedia");
+
+    // Subtree grouping and entry building work identically for OpenList virtual node IDs
+    let mut show_node = make_cloud_node(
+        "ol:/Media/Anime/OpenListShow (2026)",
+        "ol:/Media/Anime",
+        "OpenListShow (2026)",
+        true,
+    );
+    show_node.drive_id = drive.drive_id.clone();
+    let mut s1_node = make_cloud_node(
+        "ol:/Media/Anime/OpenListShow (2026)/Season 1",
+        &show_node.id,
+        "Season 1",
+        true,
+    );
+    s1_node.drive_id = drive.drive_id.clone();
+    let mut ep_node = make_cloud_node(
+        "ol:/Media/Anime/OpenListShow (2026)/Season 1/OpenListShow S01E01.mkv",
+        &s1_node.id,
+        "OpenListShow S01E01.mkv",
+        false,
+    );
+    ep_node.drive_id = drive.drive_id.clone();
+
+    let grouped = group_bulk_subtree_into_raw_entries(
+        "ol:/Media/Anime",
+        vec![
+            (show_node, "OpenListShow (2026)".to_string()),
+            (s1_node, "OpenListShow (2026)/Season 1".to_string()),
+            (
+                ep_node,
+                "OpenListShow (2026)/Season 1/OpenListShow S01E01.mkv".to_string(),
+            ),
+        ],
+    );
+    assert_eq!(grouped.len(), 1);
+
+    let ctx = EntryScanContext {
+        task_id: task.id.clone(),
+        drive_id: drive.drive_id.clone(),
+        root_cloud_path: cloud_root,
+        local_strm_root: resolved_local,
+        video_exts: task_video_exts(&task),
+        cfg: AppConfig::default(),
+    };
+    let entry = build_scanned_media_entry(&ctx, grouped.into_iter().next().unwrap())
+        .expect("openlist scanned entry");
+    assert_eq!(entry.drive_id, "openlist-drv-1");
+    assert_eq!(entry.title, "OpenListShow");
+    assert_eq!(entry.year, Some(2026));
+    assert!(entry.has_local_poster);
+    assert!(!entry.is_movie);
+    assert_eq!(entry.total_video_files, 1);
 }
