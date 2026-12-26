@@ -25,7 +25,7 @@ export function TemplateTokenTrack({
   return (
     <div className="flex flex-wrap items-center gap-1.5 min-h-[36px]">
       <span className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted pr-1.5 select-none">
-        <FileCode2 className="h-3.5 w-3.5 text-ink-success" />
+        <FileCode2 className="h-3.5 w-3.5 text-ink-success" aria-hidden="true" />
         文件名
       </span>
 
@@ -67,7 +67,7 @@ export function TemplateTokenTrack({
             aria-label={chipAriaLabel}
             className={`relative group inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all cursor-grab active:cursor-grabbing max-lg:min-h-[44px] max-lg:min-w-[44px] ${
               tok.kind === 'text'
-                ? 'border border-border-default bg-surface-subtle font-mono text-slate-700 dark:text-zinc-300'
+                ? 'border border-border-default bg-surface-subtle font-mono text-ink-secondary'
                 : isOptional
                   ? 'border border-dashed border-border-strong bg-surface-subtle text-ink-secondary'
                   : 'border border-border-strong bg-surface-subtle text-ink-primary'

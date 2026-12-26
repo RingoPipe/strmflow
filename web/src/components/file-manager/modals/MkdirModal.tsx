@@ -59,7 +59,7 @@ export function MkdirModal({
             onClick={(e) => handleSubmit(e)}
             className={btnPrimaryCls}
           >
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
             创建
           </button>
         </>

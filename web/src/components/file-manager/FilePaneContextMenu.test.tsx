@@ -1,5 +1,5 @@
 import { createRef } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -292,7 +292,9 @@ describe('FilePaneContextMenu', () => {
     expect(archiveTrigger).not.toHaveClass('outline-none');
     expect(archiveTrigger).not.toHaveClass('focus:outline-none');
 
-    archiveTrigger.focus();
+    act(() => {
+      archiveTrigger.focus();
+    });
     await user.keyboard('{ArrowRight}');
 
     const firstFormatItem = await screen.findByRole('menuitem', {

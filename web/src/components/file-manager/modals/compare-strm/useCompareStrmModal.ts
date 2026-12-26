@@ -29,6 +29,15 @@ export function useCompareStrmModal({
   const [loading, setLoading] = useState(false);
   const [fixing, setFixing] = useState(false);
   const [tab, setTab] = useState<CompareStrmTab>('missing');
+  const mountedRef = useRef(true);
+  const fixingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const runCompare = useCallback(
     async (e?: React.FormEvent) => {
@@ -50,11 +59,17 @@ export function useCompareStrmModal({
           task_id: taskId,
           local_strm_dir: localDir.trim(),
         });
-        setResult(res);
+        if (mountedRef.current) {
+          setResult(res);
+        }
       } catch (err: unknown) {
-        setSubmitError(getErrorMessage(err, '对照失败'));
+        if (mountedRef.current) {
+          setSubmitError(getErrorMessage(err, '对照失败'));
+        }
       } finally {
-        setLoading(false);
+        if (mountedRef.current) {
+          setLoading(false);
+        }
       }
     },
     [driveId, folderId, localDir, taskId, validate]
@@ -87,7 +102,8 @@ export function useCompareStrmModal({
   };
 
   const handleGenerateMissing = async () => {
-    if (!result || result.missing_local.length === 0) return;
+    if (!result || result.missing_local.length === 0 || fixingRef.current) return;
+    fixingRef.current = true;
     setFixing(true);
     try {
       const res = await fileManagerApi.fmSync({
@@ -100,16 +116,23 @@ export function useCompareStrmModal({
         notify_emby: true,
       });
       notify('success', `已补生成 ${res.succeeded} 个缺失 STRM`);
-      await runCompare();
+      if (mountedRef.current) {
+        await runCompare();
+      }
     } catch (e: unknown) {
-      setSubmitError(getErrorMessage(e, '补生成失败'));
+      if (mountedRef.current) {
+        setSubmitError(getErrorMessage(e, '补生成失败'));
+      }
     } finally {
-      setFixing(false);
+      fixingRef.current = false;
+      if (mountedRef.current) {
+        setFixing(false);
+      }
     }
   };
 
   const handleDeleteOrphans = async () => {
-    if (!result || result.orphan_local.length === 0) return;
+    if (!result || result.orphan_local.length === 0 || fixingRef.current) return;
     if (
       !(await confirmDialog({
         title: '清理孤儿 STRM 文件',
@@ -119,6 +142,8 @@ export function useCompareStrmModal({
     ) {
       return;
     }
+    if (!mountedRef.current || fixingRef.current) return;
+    fixingRef.current = true;
     setFixing(true);
     try {
       const res = await fileManagerApi.fmDelete({
@@ -126,11 +151,18 @@ export function useCompareStrmModal({
         item_ids: result.orphan_local.map((o) => o.local_path),
       });
       notify('success', `已清理 ${res.succeeded} 个孤儿 STRM`);
-      await runCompare();
+      if (mountedRef.current) {
+        await runCompare();
+      }
     } catch (e: unknown) {
-      setSubmitError(getErrorMessage(e, '清理失败'));
+      if (mountedRef.current) {
+        setSubmitError(getErrorMessage(e, '清理失败'));
+      }
     } finally {
-      setFixing(false);
+      fixingRef.current = false;
+      if (mountedRef.current) {
+        setFixing(false);
+      }
     }
   };
 

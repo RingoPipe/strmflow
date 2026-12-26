@@ -12,7 +12,6 @@ import {
   type BatchRenameMode,
   type BatchRenameRuleState,
   type SetBatchRenameRuleField,
-  type SetRuleFieldAction,
 } from './batch-rename/batchRenameState';
 
 export type { BatchRenameMode, BatchRenameRuleState, SetBatchRenameRuleField };
@@ -37,7 +36,7 @@ export function useBatchRename({
     field: K,
     value: BatchRenameRuleState[K]
   ) => {
-    dispatch({ type: 'SET_RULE_FIELD', field, value } as SetRuleFieldAction);
+    dispatch({ type: 'SET_RULE_PATCH', patch: { [field]: value } });
   };
 
   const rule: FmBatchRenameRule = useMemo(
@@ -96,10 +95,8 @@ export function useBatchRename({
         items: rows,
       });
       if (res.failed > 0) {
-        notify(
-          'error',
-          `重命名完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`
-        );
+        const detail = res.errors[0] ? `（${res.errors[0]}）` : '';
+        notify('error', `重命名完成：成功 ${res.succeeded}，失败 ${res.failed}${detail}`);
       } else {
         notify('success', `已批量重命名 ${res.succeeded} 个项目`);
       }

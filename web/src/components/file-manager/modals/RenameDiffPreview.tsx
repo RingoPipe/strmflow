@@ -34,7 +34,7 @@ export function RenameDiffPreview({
         </div>
         <div className="flex items-center gap-3">
           {((rows.length > changedCount && changedCount > 0) || onlyChanged) && (
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-normal text-slate-600 dark:text-zinc-300 cursor-pointer select-none">
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-normal text-ink-secondary cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={onlyChanged}
@@ -122,7 +122,7 @@ export function RenameDiffPreview({
                         r.conflict
                           ? 'text-ink-danger font-semibold'
                           : r.changed
-                            ? 'text-slate-800 dark:text-zinc-100'
+                            ? 'text-ink-primary'
                             : 'text-ink-muted'
                       }`}
                     >

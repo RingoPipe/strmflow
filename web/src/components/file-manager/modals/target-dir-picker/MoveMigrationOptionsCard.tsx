@@ -13,6 +13,14 @@ interface MoveMigrationOptionsCardProps {
   localMedia: FmStorageMedium[];
 }
 
+function isLocalMoveConflictPolicy(value: string): value is LocalMoveConflictPolicy {
+  return value === 'skip_existing' || value === 'keep_newer' || value === 'overwrite';
+}
+
+function isNonTaskStrmMode(value: string): value is NonTaskStrmMode {
+  return value === 'meta_only' || value === 'rewrite_prefix' || value === 'regenerate_by_task';
+}
+
 export function MoveMigrationOptionsCard({ state, localMedia }: MoveMigrationOptionsCardProps) {
   if (!state.eligible) return null;
 
@@ -30,7 +38,9 @@ export function MoveMigrationOptionsCard({ state, localMedia }: MoveMigrationOpt
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2 text-xs font-medium text-ink">
             <span>联动迁移本地元数据与 STRM</span>
-            {inspecting && <Loader2 className="h-3 w-3 animate-spin text-ink-muted" />}
+            {inspecting && (
+              <Loader2 className="h-3 w-3 animate-spin text-ink-muted" aria-hidden="true" />
+            )}
             {inspect && (
               <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[11px] font-normal text-ink-secondary">
                 {inspect.same_drive ? '同盘移动' : '跨盘移动'}
@@ -44,7 +54,7 @@ export function MoveMigrationOptionsCard({ state, localMedia }: MoveMigrationOpt
                   <span className="font-medium text-ink-secondary">
                     {inspect.src_task?.task_name}
                   </span>
-                  <ArrowRight className="h-3 w-3 shrink-0" />
+                  <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span className="font-medium text-ink-secondary">
                     {inspect.dst_task?.task_name}
                   </span>
@@ -78,7 +88,11 @@ export function MoveMigrationOptionsCard({ state, localMedia }: MoveMigrationOpt
               <FieldSelect
                 aria-label="同名元数据冲突策略"
                 value={state.conflictPolicy}
-                onChange={(e) => state.setConflictPolicy(e.target.value as LocalMoveConflictPolicy)}
+                onChange={(e) => {
+                  if (isLocalMoveConflictPolicy(e.target.value)) {
+                    state.setConflictPolicy(e.target.value);
+                  }
+                }}
                 className={`${selectCls} text-xs`}
               >
                 <option value="skip_existing">保留目标已有（跳过）</option>
@@ -93,7 +107,11 @@ export function MoveMigrationOptionsCard({ state, localMedia }: MoveMigrationOpt
                 <FieldSelect
                   aria-label="非任务目录 STRM 处理"
                   value={state.strmMode}
-                  onChange={(e) => state.setStrmMode(e.target.value as NonTaskStrmMode)}
+                  onChange={(e) => {
+                    if (isNonTaskStrmMode(e.target.value)) {
+                      state.setStrmMode(e.target.value);
+                    }
+                  }}
                   className={`${selectCls} text-xs`}
                 >
                   <option value="meta_only">仅搬移本地元数据</option>

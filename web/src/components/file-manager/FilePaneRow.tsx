@@ -9,6 +9,10 @@ import type { FilePaneRowProps } from './row/filePaneRowTypes';
 export type { FilePaneRowHandlers, FilePaneRowViewFlags } from './row/filePaneRowTypes';
 export { FilePaneMobileRow } from './row/FilePaneMobileRow';
 
+function hasShiftKey(event: Event): boolean {
+  return 'shiftKey' in event && Boolean(event.shiftKey);
+}
+
 export const FilePaneRow = memo(function FilePaneRow({
   idx,
   entry,
@@ -107,14 +111,13 @@ export const FilePaneRow = memo(function FilePaneRow({
           onWrapperClick={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           onChange={(e) => {
-            const nativeEv = e.nativeEvent as MouseEvent | KeyboardEvent;
             onRowSelect(
               idx,
               entry,
               {
                 ctrlKey: false,
                 metaKey: false,
-                shiftKey: Boolean('shiftKey' in nativeEv && nativeEv.shiftKey),
+                shiftKey: hasShiftKey(e.nativeEvent),
               },
               true
             );

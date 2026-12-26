@@ -27,9 +27,9 @@ export function PreviewTextEditor({
         >
           <div className="flex items-center gap-2 min-w-0">
             {data.strm_target_exists === true ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
             ) : (
-              <FileCode2 className="h-4 w-4 shrink-0" />
+              <FileCode2 className="h-4 w-4 shrink-0" aria-hidden="true" />
             )}
             <span className="truncate">{data.strm_target_note || 'STRM 媒体索引文件'}</span>
           </div>

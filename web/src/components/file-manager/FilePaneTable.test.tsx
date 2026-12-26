@@ -18,6 +18,7 @@ import type { FmEntry } from '../../types/filemanager';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import { FilePaneTable } from './FilePaneTable';
 import { FilePaneProvider } from './context/FilePaneProvider';
+import { TableMobileHeader } from './table/TableMobileHeader';
 
 function makeController(overrides: Partial<FilePaneController> = {}): FilePaneController {
   const activeMedium = makeMedium();
@@ -1125,5 +1126,67 @@ describe('FilePaneTable virtualization and memoized counts', () => {
     expect(docks).toHaveLength(1);
     expect(docks[0]).toHaveAttribute('aria-label', '左侧已选文件批量操作');
     expect(docks[0]).toHaveTextContent('已选 1 项');
+  });
+
+  it('exposes aria-sort on desktop sortable column headers and aria-pressed on mobile sort controls', () => {
+    const entries = [makeFmEntry({ id: 'f1', name: 'Alpha.mkv' })];
+    const { rerender } = render(
+      <FilePaneProvider
+        ctrl={makeController({
+          displayedEntries: entries,
+          sortKey: 'name',
+          sortAsc: true,
+        })}
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
+    );
+
+    const nameHeader = screen.getByRole('button', { name: '名称' }).closest('th');
+    const sizeHeader = screen.getByRole('button', { name: '大小' }).closest('th');
+    const timeHeader = screen.getByRole('button', { name: '修改时间' }).closest('th');
+    expect(nameHeader).toHaveAttribute('aria-sort', 'ascending');
+    expect(sizeHeader).toHaveAttribute('aria-sort', 'none');
+    expect(timeHeader).toHaveAttribute('aria-sort', 'none');
+
+    rerender(
+      <FilePaneProvider
+        ctrl={makeController({
+          displayedEntries: entries,
+          sortKey: 'size',
+          sortAsc: false,
+        })}
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
+    );
+
+    expect(screen.getByRole('button', { name: '名称' }).closest('th')).toHaveAttribute(
+      'aria-sort',
+      'none'
+    );
+    expect(screen.getByRole('button', { name: '大小' }).closest('th')).toHaveAttribute(
+      'aria-sort',
+      'descending'
+    );
+
+    rerender(
+      <FilePaneProvider
+        ctrl={makeController({
+          displayedEntries: entries,
+          sortKey: 'size',
+          sortAsc: false,
+        })}
+      >
+        <TableMobileHeader />
+      </FilePaneProvider>
+    );
+
+    expect(screen.getByRole('button', { name: '大小' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '名称' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: '修改时间' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
   });
 });

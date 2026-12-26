@@ -20,7 +20,7 @@ export const CONTEXT_MENU_DANGER_ITEM_CLS =
 export const CONTEXT_MENU_SEPARATOR_CLS = 'my-1 border-t border-border-subtle';
 
 export const CONTEXT_MENU_CONTENT_CLS =
-  'z-[90] w-52 rounded-xl border border-border-default surface-elevated shadow-popover py-1.5 text-xs text-ink-primary select-none focus:outline-none data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out';
+  'z-[90] w-52 rounded-xl border border-border-default surface-elevated shadow-popover py-1.5 text-xs text-ink-primary select-none focus-visible:outline-offset-[-2px] data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out';
 
 export const CONTEXT_MENU_SUBCONTENT_CLS =
   'z-[95] w-64 rounded-xl border border-border-subtle surface-elevated shadow-popover py-1.5 text-xs text-ink-primary';
@@ -54,8 +54,8 @@ export function focusFirstEnabledMenuItem(
 }
 
 export function isContextMenuTriggerTarget(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null;
-  return Boolean(element?.closest?.('[data-ctx-menu-trigger="true"]'));
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest('[data-ctx-menu-trigger="true"]'));
 }
 
 export function resolveDownloadTargets(

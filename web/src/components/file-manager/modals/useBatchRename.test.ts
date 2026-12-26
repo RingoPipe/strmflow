@@ -631,4 +631,40 @@ describe('useBatchRename', () => {
     unmount();
     expect(signals[1]?.aborted).toBe(true);
   });
+
+  it('formats partial failure toast without parenthetical details when errors array is empty', async () => {
+    vi.useFakeTimers();
+    const rows = [makePreviewRow({ id: 'f1' })];
+    vi.spyOn(fileManagerApi, 'fmBatchRenamePreview').mockResolvedValue(rows);
+    vi.spyOn(fileManagerApi, 'fmBatchRenameExecute').mockResolvedValueOnce(
+      makeOpResult({ succeeded: 1, failed: 1, errors: [] })
+    );
+
+    const onClose = vi.fn();
+    const onDone = vi.fn();
+    const items = [makeFmEntry({ id: 'f1' })];
+    const { result } = renderHook(() =>
+      useBatchRename({
+        medium: 'local',
+        driveId: '',
+        items,
+        onClose,
+        onDone,
+      })
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+
+    await act(async () => {
+      await result.current.handleExecute();
+    });
+
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '重命名完成：成功 1，失败 1' })
+    );
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

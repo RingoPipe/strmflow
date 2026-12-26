@@ -28,12 +28,17 @@ export function TableMobileHeader() {
           <button
             key={option.key}
             type="button"
+            aria-pressed={sortKey === option.key}
             onClick={() => toggleSort(option.key)}
             className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] px-1.5 rounded hover:text-ink-primary whitespace-nowrap"
           >
             {option.label}
             {sortKey === option.key &&
-              (sortAsc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
+              (sortAsc ? (
+                <ArrowUp className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <ArrowDown className="h-3 w-3" aria-hidden="true" />
+              ))}
           </button>
         ))}
       </div>

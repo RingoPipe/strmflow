@@ -725,4 +725,37 @@ describe('useFilePaneActions', () => {
       expect.objectContaining({ type: 'error', text: '移除接口异常' })
     );
   });
+
+  it('guards handleMkdir, handleSingleRename, and handleDelete when context or input is missing', async () => {
+    const mkdirSpy = vi.spyOn(fileManagerApi, 'fmMkdir');
+    const renameSpy = vi.spyOn(fileManagerApi, 'fmRename');
+    const deleteSpy = vi.spyOn(fileManagerApi, 'fmDelete');
+
+    const missingCtx = setupActions({
+      activeMedium: null,
+      listing: null,
+      renameTarget: null,
+      renameDraft: '   ',
+    });
+
+    await act(async () => {
+      await missingCtx.result.current.handleMkdir(makeFormEvent());
+      await missingCtx.result.current.handleSingleRename(makeFormEvent());
+      await missingCtx.result.current.handleDelete([item1]);
+    });
+
+    expect(mkdirSpy).not.toHaveBeenCalled();
+    expect(renameSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+    missingCtx.unmount();
+
+    const emptyDelete = setupActions({ renameDraft: '   ' });
+    await act(async () => {
+      await emptyDelete.result.current.handleSingleRename(makeFormEvent());
+      await emptyDelete.result.current.handleDelete([]);
+    });
+
+    expect(renameSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
 });

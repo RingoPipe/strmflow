@@ -50,7 +50,7 @@ export function SyncCloudResultPanel({ result }: SyncCloudResultPanelProps) {
             const [line1, line2] = m.split('\n');
             return (
               <div key={`m-${i}`} className="px-3.5 py-1.5 space-y-0.5">
-                <div className="text-slate-700 dark:text-zinc-200 break-all">{line1}</div>
+                <div className="text-ink-secondary break-all">{line1}</div>
                 {line2 && <div className="text-ink-success pl-3 break-all">{line2}</div>}
               </div>
             );

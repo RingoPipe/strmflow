@@ -24,7 +24,7 @@ export function ToolbarActions() {
           }}
           className={`${btnGhostCls} whitespace-nowrap px-2.5`}
         >
-          <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+          <FolderPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           新建文件夹
         </button>
       )}
@@ -36,7 +36,10 @@ export function ToolbarActions() {
             onClick={() => setShowCompareStrm(true)}
             className={`${btnGhostCls} whitespace-nowrap px-2.5`}
           >
-            <GitCompare className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <GitCompare
+              className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+              aria-hidden="true"
+            />
             对照 STRM
           </button>
           <button
@@ -45,7 +48,7 @@ export function ToolbarActions() {
             onClick={() => void handleNotifyRefresh(true, false)}
             className={`${btnGhostCls} whitespace-nowrap px-2.5`}
           >
-            <RefreshCw className="h-3 w-3 shrink-0" />刷 Rclone
+            <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />刷 Rclone
           </button>
         </>
       ) : (
@@ -56,7 +59,10 @@ export function ToolbarActions() {
             onClick={() => setShowLocalOrganize(true)}
             className={`${btnGhostCls} whitespace-nowrap px-2.5`}
           >
-            <Wrench className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <Wrench
+              className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden="true"
+            />
             目录整理
           </button>
           <button
@@ -65,7 +71,7 @@ export function ToolbarActions() {
             onClick={() => void handleNotifyRefresh(false, true)}
             className={`${btnGhostCls} whitespace-nowrap px-2.5`}
           >
-            <RefreshCw className="h-3 w-3 shrink-0" />刷 Emby
+            <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />刷 Emby
           </button>
         </>
       )}

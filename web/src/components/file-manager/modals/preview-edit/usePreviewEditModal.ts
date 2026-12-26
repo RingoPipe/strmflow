@@ -28,8 +28,16 @@ export function usePreviewEditModal({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const mountedRef = useRef(true);
   const [err, setErr] = useState('');
   const [saveErr, setSaveErr] = useState('');
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -83,14 +91,20 @@ export function usePreviewEditModal({
       });
       notify('success', `已保存 ${item.name}`);
       onSaved();
-      onClose();
+      if (mountedRef.current) {
+        onClose();
+      }
     } catch (e: unknown) {
       const msg = getErrorMessage(e, '保存失败');
-      setSaveErr(msg);
+      if (mountedRef.current) {
+        setSaveErr(msg);
+      }
       notify('error', msg);
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 

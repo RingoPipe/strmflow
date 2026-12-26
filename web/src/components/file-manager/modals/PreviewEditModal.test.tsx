@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry } from '../../../test/fixtures';
@@ -429,5 +430,52 @@ describe('PreviewEditModal', () => {
     expect(await screen.findByText('无扩展名二进制')).toBeInTheDocument();
     expect(screen.getByText(/类型：未知/)).toBeInTheDocument();
     expect(screen.getByText(/大小：0 B/)).toBeInTheDocument();
+  });
+
+  it('skips onClose when unmounted during pending save and passes axe-core', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    let resolveSave!: (res: { ok: boolean }) => void;
+
+    vi.spyOn(fileManagerApi, 'fmPreview').mockResolvedValueOnce(makePreviewResp());
+    vi.spyOn(fileManagerApi, 'fmSaveContent').mockImplementationOnce(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    const { unmount } = render(
+      <PreviewEditModal
+        medium="local"
+        driveId=""
+        item={makeFmEntry({
+          id: '/data/strm/movie.nfo',
+          name: 'movie.nfo',
+          path: '/data/strm/movie.nfo',
+          ext: '.nfo',
+        })}
+        readOnly={false}
+        onClose={onClose}
+        onSaved={onSaved}
+      />
+    );
+
+    const textarea = await screen.findByRole('textbox');
+    const results = await axe.run(screen.getByRole('dialog'), {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    await user.type(textarea, ' updated');
+    await user.click(screen.getByRole('button', { name: /保存修改/ }));
+
+    unmount();
+    resolveSave({ ok: true });
+    await Promise.resolve();
+
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

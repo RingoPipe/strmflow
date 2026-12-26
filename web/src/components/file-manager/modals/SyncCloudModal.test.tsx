@@ -212,9 +212,16 @@ describe('SyncCloudModal', () => {
       />
     );
 
-    await user.click(screen.getByRole('button', { name: /高级 STRM 与过滤参数/ }));
+    const toggleBtn = screen.getByRole('button', { name: /高级 STRM 与过滤参数/ });
+    await user.click(toggleBtn);
     expect(screen.getByLabelText('STRM 模式')).toBeInTheDocument();
     expect(screen.getByLabelText('本地与云端冲突策略')).toBeInTheDocument();
+
+    const panelId = toggleBtn.getAttribute('aria-controls');
+    const panelEl = panelId ? document.getElementById(panelId) : null;
+    await waitFor(() => {
+      expect(panelEl?.firstElementChild).toHaveClass('overflow-visible');
+    });
 
     const results = await axe.run(screen.getByRole('dialog'), {
       rules: { 'color-contrast': { enabled: false } },
