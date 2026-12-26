@@ -118,5 +118,76 @@ mod tests {
             lookup_cached_ancestor("missing", "drv1", Some(&root), &dir_info),
             None
         );
+        assert_eq!(
+            lookup_cached_ancestor("drv1", "drv1", None, &dir_info),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_candidate_parent_paths_handles_cache_db_fallback_cross_drive_and_unresolved() {
+        use crate::db::test_helpers::{sample_drive, sample_node};
+        use crate::db::Database;
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("parent_paths.db")).expect("open db");
+        let drv1 = sample_drive("drv1", "DriveOne");
+        let drv2 = sample_drive("drv2", "DriveTwo");
+        db.blocking().upsert_drive(&drv1).expect("upsert drv1");
+        db.blocking().upsert_drive(&drv2).expect("upsert drv2");
+
+        db.blocking()
+            .replace_drive_tree(
+                &drv1,
+                &[
+                    sample_node("d_cached", "drv1", "drv1", "Cached", true),
+                    sample_node("d_db_only", "drv1", "drv1", "DbOnly", true),
+                ],
+            )
+            .expect("replace drv1");
+        db.blocking()
+            .replace_drive_tree(
+                &drv2,
+                &[sample_node("d_other", "drv2", "drv2", "Other", true)],
+            )
+            .expect("replace drv2");
+
+        let conn = db.lock_writer_raw();
+        let root = (String::new(), "DriveOne".to_string());
+        let mut dir_info = HashMap::new();
+        dir_info.insert(
+            "d_cached".to_string(),
+            ("drv1".to_string(), "Cached".to_string()),
+        );
+
+        let mut empty: Vec<CandidateGroup> = Vec::new();
+        resolve_candidate_parent_paths(&conn, "drv1", Some(&root), &dir_info, &mut empty)
+            .expect("empty candidates fast-path");
+
+        let make_group = |parent_id: &str| CandidateGroup {
+            parent_id: parent_id.to_string(),
+            name: "dup.mkv".to_string(),
+            is_dir: false,
+            conflict_kind: "file_identical",
+            prio: 3,
+            count: 2,
+            parent_path: String::new(),
+            members: Vec::new(),
+        };
+
+        let mut candidates = vec![
+            make_group("d_cached"),
+            make_group("d_db_only"),
+            make_group("d_other"),
+            make_group("d_missing"),
+        ];
+        resolve_candidate_parent_paths(&conn, "drv1", Some(&root), &dir_info, &mut candidates)
+            .expect("resolve candidate parent paths");
+
+        assert_eq!(candidates[0].parent_path, "/DriveOne/Cached");
+        assert_eq!(candidates[1].parent_path, "/DriveOne/DbOnly");
+        assert_eq!(candidates[2].parent_path, "/_unresolved/d_other");
+        assert_eq!(candidates[3].parent_path, "/_unresolved/d_missing");
     }
 }

@@ -63,9 +63,7 @@ impl BlockingReadDb {
     }
 }
 
-#[allow(dead_code)]
 impl Database {
-    #[allow(dead_code)]
     pub async fn inspect_duplicate_siblings_summary(
         &self,
         drive_id: &str,
@@ -76,5 +74,80 @@ impl Database {
             db.inspect_duplicate_siblings_summary(&drive_id, account_read_only)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_helpers::{sample_drive, sample_node};
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn inspect_duplicate_siblings_summary_async_handles_empty_and_populated_drives() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("dedupe_mod.db")).expect("open db");
+
+        let empty_summary = db
+            .inspect_duplicate_siblings_summary("missing_drive", true)
+            .await
+            .expect("empty drive summary");
+        assert!(empty_summary.account_read_only);
+        assert_eq!(empty_summary.total_duplicate_groups, 0);
+        assert_eq!(empty_summary.empty_dirs, 0);
+        assert_eq!(empty_summary.standalone_zero_byte_files, 0);
+        assert!(empty_summary.groups.is_empty());
+
+        let drive = sample_drive("drv_async_dup", "AsyncDup");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+
+        let mut zero_file =
+            sample_node("f_zero", "drv_async_dup", "d_root_sub", "empty.mkv", false);
+        zero_file.size = 0;
+
+        let mut dup_a = sample_node("f_dup_a", "drv_async_dup", "d_root_sub", "dup.mkv", false);
+        dup_a.size = 2048;
+        dup_a.md5_checksum = "aaa".to_string();
+        let mut dup_b = sample_node("f_dup_b", "drv_async_dup", "d_root_sub", "dup.mkv", false);
+        dup_b.size = 2048;
+        dup_b.md5_checksum = "aaa".to_string();
+
+        db.blocking()
+            .replace_drive_tree(
+                &drive,
+                &[
+                    sample_node(
+                        "d_root_sub",
+                        "drv_async_dup",
+                        "drv_async_dup",
+                        "Media",
+                        true,
+                    ),
+                    sample_node(
+                        "d_empty",
+                        "drv_async_dup",
+                        "drv_async_dup",
+                        "EmptyDir",
+                        true,
+                    ),
+                    zero_file,
+                    dup_a,
+                    dup_b,
+                ],
+            )
+            .expect("replace drive tree");
+
+        let summary = db
+            .inspect_duplicate_siblings_summary("drv_async_dup", false)
+            .await
+            .expect("populated drive summary");
+        assert!(!summary.account_read_only);
+        assert_eq!(summary.total_duplicate_groups, 1);
+        assert_eq!(summary.duplicate_file_identical_groups, 1);
+        assert_eq!(summary.standalone_zero_byte_files, 1);
+        assert_eq!(summary.empty_dirs, 1);
+        assert_eq!(summary.groups.len(), 1);
+        assert_eq!(summary.groups[0].parent_path, "/AsyncDup/Media");
+        assert_eq!(summary.groups[0].conflict_kind, "file_identical");
     }
 }

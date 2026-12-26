@@ -76,10 +76,13 @@ impl ActiveScanAccumulator {
 
     fn finish(mut self) -> DriveActiveScan {
         if self.has_cur_parent && !self.cur_parent_id.is_empty() {
-            self.direct_child_counts
-                .insert(self.cur_parent_id.clone(), self.cur_parent_child_count);
             if self.cur_parent_has_file {
+                self.direct_child_counts
+                    .insert(self.cur_parent_id.clone(), self.cur_parent_child_count);
                 self.file_bearing_parents.push(self.cur_parent_id);
+            } else {
+                self.direct_child_counts
+                    .insert(self.cur_parent_id, self.cur_parent_child_count);
             }
         }
         DriveActiveScan {
@@ -139,5 +142,41 @@ mod tests {
         assert_eq!(scan.duplicate_ids, vec!["f1", "f2", "f3"]);
         assert!(scan.dir_info.contains_key("dir1"));
         assert!(scan.dir_info.contains_key("d_same_name"));
+    }
+
+    #[test]
+    fn accumulator_handles_empty_root_only_empty_parent_and_dir_only_parents() {
+        let empty = ActiveScanAccumulator::default().finish();
+        assert_eq!(empty.root_node, None);
+        assert!(empty.dir_info.is_empty());
+        assert!(empty.direct_child_counts.is_empty());
+        assert!(empty.file_bearing_parents.is_empty());
+        assert!(empty.duplicate_ids.is_empty());
+
+        let mut root_only = ActiveScanAccumulator::default();
+        root_only.record_row("drv1", "", "Root", true, "drv1");
+        let root_scan = root_only.finish();
+        assert_eq!(
+            root_scan.root_node,
+            Some((String::new(), "Root".to_string()))
+        );
+        assert!(root_scan.dir_info.is_empty());
+        assert!(root_scan.direct_child_counts.is_empty());
+
+        let mut acc = ActiveScanAccumulator::default();
+        // Empty parent_id non-root duplicates must still be captured without inserting "" into child counts.
+        acc.record_row("drv1", "", "orphan.mkv", false, "o1");
+        acc.record_row("drv1", "", "orphan.mkv", false, "o2");
+        // Directory-only parent transitions into a second parent.
+        acc.record_row("drv1", "dir_only_parent", "Season 1", true, "s1a");
+        acc.record_row("drv1", "dir_only_parent", "Season 1", true, "s1b");
+        acc.record_row("drv1", "dir_only_tail", "EmptySub", true, "es1");
+
+        let scan = acc.finish();
+        assert!(!scan.direct_child_counts.contains_key(""));
+        assert_eq!(scan.direct_child_counts.get("dir_only_parent"), Some(&2));
+        assert_eq!(scan.direct_child_counts.get("dir_only_tail"), Some(&1));
+        assert!(scan.file_bearing_parents.is_empty());
+        assert_eq!(scan.duplicate_ids, vec!["o1", "o2", "s1a", "s1b"]);
     }
 }

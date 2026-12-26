@@ -21,7 +21,7 @@ fn run_pragma_wal_checkpoint_truncate(conn: &Connection) -> Result<(i64, i64, i6
     Ok((busy, log_frames, checkpointed_frames))
 }
 
-fn run_cancellable_wal_checkpoint(
+pub(super) fn run_cancellable_wal_checkpoint(
     db: &BlockingWriteDb,
     checkpoint_id: u64,
     busy_budget: Duration,
@@ -76,7 +76,7 @@ fn run_cancellable_wal_checkpoint(
         busy_timed_out.load(Ordering::Acquire),
         cancelled.load(Ordering::Acquire),
     ) {
-        anyhow::bail!("SQLite WAL checkpoint timed out after {:?}", timeout);
+        anyhow::bail!("SQLite WAL checkpoint timed out after {timeout:?}");
     }
     Ok((busy, log_frames, checkpointed_frames))
 }
@@ -89,18 +89,16 @@ impl Database {
     pub async fn checkpoint_wal_with_timeout(&self, timeout: Duration) -> Result<(i64, i64, i64)> {
         let deadline = tokio::time::Instant::now() + timeout;
         let wait_start = Instant::now();
-        let permit = match tokio::time::timeout(
-            timeout,
-            self.inner.writer_sem.clone().acquire_owned(),
-        )
-        .await
-        {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) => anyhow::bail!("SQLite writer semaphore closed"),
-            Err(_) => {
-                anyhow::bail!("SQLite WAL checkpoint timed out after {:?}", timeout);
-            }
-        };
+        let permit =
+            match tokio::time::timeout(timeout, Arc::clone(&self.inner.writer_sem).acquire_owned())
+                .await
+            {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) => anyhow::bail!("SQLite writer semaphore closed"),
+                Err(_) => {
+                    anyhow::bail!("SQLite WAL checkpoint timed out after {timeout:?}");
+                }
+            };
         crate::metrics::record_sqlite_writer_wait(wait_start.elapsed());
         #[cfg(test)]
         self.inner
@@ -111,7 +109,7 @@ impl Database {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             drop(permit);
-            anyhow::bail!("SQLite WAL checkpoint timed out after {:?}", timeout);
+            anyhow::bail!("SQLite WAL checkpoint timed out after {timeout:?}");
         }
 
         let busy_budget = compute_busy_budget(remaining);
@@ -151,8 +149,7 @@ impl Database {
         match tokio::time::timeout(remaining, &mut join_handle).await {
             Ok(join_res) => {
                 cancel_guard.disarm();
-                join_res
-                    .map_err(|e| anyhow::anyhow!("Database blocking write task failed: {}", e))?
+                join_res.map_err(|e| anyhow::anyhow!("Database blocking write task failed: {e}"))?
             }
             Err(_) => {
                 cancel_guard.cancel_now();
@@ -168,7 +165,7 @@ impl Database {
                         WAL_CHECKPOINT_INTERRUPT_GRACE
                     );
                 }
-                anyhow::bail!("SQLite WAL checkpoint timed out after {:?}", timeout)
+                anyhow::bail!("SQLite WAL checkpoint timed out after {timeout:?}")
             }
         }
     }
