@@ -121,6 +121,12 @@ describe('AccountListFilters', () => {
     expect(searchIcon).toHaveAttribute('aria-hidden', 'true');
     await user.click(clearBtn);
     expect(onSearchChange).toHaveBeenLastCalledWith('');
+    expect(document.activeElement).toBe(input);
+
+    // Pressing Escape while focused clears non-empty search text.
+    onSearchChange.mockClear();
+    await user.keyboard('{Escape}');
+    expect(onSearchChange).toHaveBeenCalledWith('');
   });
 
   it('announces debounced filtered account counts and empty state without moving focus', async () => {

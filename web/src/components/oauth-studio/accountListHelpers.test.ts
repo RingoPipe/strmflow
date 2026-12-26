@@ -104,10 +104,14 @@ describe('accountListHelpers', () => {
   });
 
   it('builds compact visible page numbers with ellipsis for large page counts', () => {
+    expect(buildVisiblePageNumbers(0, 1)).toEqual([]);
+    expect(buildVisiblePageNumbers(-3, 1)).toEqual([]);
     expect(buildVisiblePageNumbers(5, 3)).toEqual([1, 2, 3, 4, 5]);
+    expect(buildVisiblePageNumbers(10, 0)).toEqual([1, 2, 'ellipsis', 10]);
     expect(buildVisiblePageNumbers(10, 1)).toEqual([1, 2, 'ellipsis', 10]);
     expect(buildVisiblePageNumbers(10, 5)).toEqual([1, 'ellipsis', 4, 5, 6, 'ellipsis', 10]);
     expect(buildVisiblePageNumbers(10, 10)).toEqual([1, 'ellipsis', 9, 10]);
+    expect(buildVisiblePageNumbers(10, 99)).toEqual([1, 'ellipsis', 9, 10]);
   });
 
   it('indexes account health snapshots and locates personal root drives', () => {

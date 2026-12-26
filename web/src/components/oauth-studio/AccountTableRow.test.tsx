@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeDrive } from '../../test/fixtures';
 import type { AccountHealthSnapshot } from '../../types/accounts';
@@ -189,5 +190,28 @@ describe('AccountTableRow', () => {
 
     await user.click(screen.getByTitle('重置冷却/异常状态'));
     expect(props.onResetHealth).toHaveBeenCalledWith(saAccount);
+  });
+
+  it('enforces accessible touch target sizing on health reset button and passes axe audit', async () => {
+    const saAccount = makeAccount({
+      id: 'sa-a11y',
+      name: 'sa-a11y-01',
+      auth_type: 'service_account',
+      sa_project_id: 'proj-a11y',
+    });
+
+    const { container } = renderRow({
+      account: saAccount,
+      health: makeHealth({ account_id: 'sa-a11y', status: 'cooling', cooldown_remaining_secs: 20 }),
+    });
+
+    const resetBtn = screen.getByRole('button', { name: '重置冷却/异常状态' });
+    expect(resetBtn.className).toContain('min-h-[44px]');
+    expect(resetBtn.className).toContain('min-w-[44px]');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

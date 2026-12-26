@@ -19,15 +19,18 @@ vi.mock('../accounts/modals/EditAccountModal', () => ({
     open,
     account,
     reauthSession,
+    defaultOAuthRedirectUri,
   }: {
     open: boolean;
     account: { id: string; name: string };
     reauthSession: { accountId: string } | null;
+    defaultOAuthRedirectUri?: string;
   }) =>
     open ? (
       <div
         data-testid="mock-edit-modal"
         data-reauth-account={reauthSession ? reauthSession.accountId : 'none'}
+        data-default-redirect-uri={defaultOAuthRedirectUri ?? ''}
       >
         {account.name}
       </div>
@@ -158,5 +161,21 @@ describe('OAuthStudioModals', () => {
     const editModal = await screen.findByTestId('mock-edit-modal');
     expect(editModal).toHaveAttribute('data-reauth-account', 'none');
     expect(screen.queryByTestId('mock-direct-cleanup-modal')).not.toBeInTheDocument();
+  });
+
+  it('sanitizes unsafe config.server.oauth_redirect_uri before passing to EditAccountModal', async () => {
+    const account = makeAccount({ id: 'acc-1', name: '主账号' });
+    const base = makeBaseProps({ editingAccount: account });
+    base.domain.config = makeConfig({
+      server: {
+        ...base.domain.config.server,
+        oauth_redirect_uri: 'javascript:alert(1)',
+      },
+    });
+
+    render(<OAuthStudioModals {...base} />);
+
+    const editModal = await screen.findByTestId('mock-edit-modal');
+    expect(editModal).toHaveAttribute('data-default-redirect-uri', '');
   });
 });

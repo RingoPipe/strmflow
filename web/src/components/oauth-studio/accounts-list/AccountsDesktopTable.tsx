@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { AccountHealthSnapshot } from '../../../types/accounts';
 import type { DriveRecord } from '../../../types/drives';
 import { Checkbox } from '../../ui/FormControls';
@@ -26,6 +27,14 @@ export function AccountsDesktopTable({
   drives,
   actions,
 }: AccountsDesktopTableProps) {
+  const selectedSaIdSet = useMemo(
+    () => new Set(listState.selectedSaIds),
+    [listState.selectedSaIds]
+  );
+  const somePagedSasChecked =
+    listState.somePagedSasChecked ??
+    (!listState.allPagedSasChecked && listState.pagedSaIds.some((id) => selectedSaIdSet.has(id)));
+
   return (
     <ScrollableTable label="已授权账号列表">
       <thead>
@@ -35,7 +44,11 @@ export function AccountsDesktopTable({
             className={`${tableThCls} w-11 lg:w-10 !px-0 lg:!px-2 !py-0 lg:!py-1.5 text-center`}
           >
             <Checkbox
+              ref={(el) => {
+                if (el) el.indeterminate = somePagedSasChecked;
+              }}
               aria-label="全选本页 SA 账号"
+              aria-checked={somePagedSasChecked ? 'mixed' : undefined}
               disabled={listState.pagedSaIds.length === 0}
               checked={listState.allPagedSasChecked}
               title={
@@ -89,7 +102,7 @@ export function AccountsDesktopTable({
                 health={healthMap.get(acc.id)}
                 driveNamesById={driveNamesById}
                 personalDrive={isSa ? undefined : findPersonalDrive(drives, acc.id)}
-                saChecked={isSa && listState.selectedSaIds.includes(acc.id)}
+                saChecked={isSa && selectedSaIdSet.has(acc.id)}
                 isScanning={actions.busyAccountId === acc.id}
                 onToggleSa={listState.toggleSaSelection}
                 onResetHealth={actions.onResetHealth}

@@ -28,7 +28,7 @@ export function AccountListPagination({
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle px-4 py-2.5 text-xs text-ink-muted bg-surface-subtle/35">
-      <div className="tabular-nums">
+      <div className="tabular-nums" aria-live="polite" aria-atomic="true">
         显示第 <b className="font-medium text-ink-primary">{(safePage - 1) * pageSize + 1}</b>–
         <b className="font-medium text-ink-primary">
           {Math.min(safePage * pageSize, filteredCount)}
