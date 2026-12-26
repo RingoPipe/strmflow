@@ -7,7 +7,6 @@ mod pools;
 mod roles;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod tests;
 
 use super::ClearedWatchTarget;

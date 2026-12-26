@@ -747,3 +747,521 @@ fn test_delete_drive_cleans_dependent_tasks_approvals_and_returns_watch_target()
         0
     );
 }
+
+#[test]
+fn test_list_expiring_watch_drives_and_row_deserialization_fallbacks() {
+    let tmp = TempDir::new().unwrap();
+    let db_handle = Database::open(&tmp.path().join("drives_queries_edges.db")).unwrap();
+    let db = db_handle.blocking();
+
+    let mut d_expiring = sample_drive("drv_b", "ExpiringSoon");
+    d_expiring.watch_channel_id = "ch_b".into();
+    d_expiring.watch_expiration = Some(1_000);
+    db.upsert_drive(&d_expiring).unwrap();
+
+    let mut d_boundary = sample_drive("drv_a", "Boundary");
+    d_boundary.watch_channel_id = "ch_a".into();
+    d_boundary.watch_expiration = Some(2_000);
+    db.upsert_drive(&d_boundary).unwrap();
+
+    let mut d_future = sample_drive("drv_c", "Future");
+    d_future.watch_channel_id = "ch_c".into();
+    d_future.watch_expiration = Some(2_001);
+    db.upsert_drive(&d_future).unwrap();
+
+    let mut d_no_channel = sample_drive("drv_d", "NoChannel");
+    d_no_channel.watch_expiration = Some(500);
+    db.upsert_drive(&d_no_channel).unwrap();
+
+    let mut d_null_exp = sample_drive("drv_e", "NullExp");
+    d_null_exp.watch_channel_id = "ch_e".into();
+    d_null_exp.watch_expiration = None;
+    db.upsert_drive(&d_null_exp).unwrap();
+
+    let expiring = db.list_expiring_watch_drives(2_000).unwrap();
+    assert_eq!(
+        expiring,
+        vec![
+            DriveWatchSnapshot {
+                drive_id: "drv_a".into(),
+                drive_name: "Boundary".into(),
+                watch_channel_id: "ch_a".into(),
+                watch_expiration: Some(2_000),
+            },
+            DriveWatchSnapshot {
+                drive_id: "drv_b".into(),
+                drive_name: "ExpiringSoon".into(),
+                watch_channel_id: "ch_b".into(),
+                watch_expiration: Some(1_000),
+            },
+        ]
+    );
+
+    // Corrupt column values in gd_drives normalize safely during row deserialization.
+    {
+        let conn = db_handle.lock_writer_raw();
+        conn.execute(
+            "INSERT INTO gd_drives (
+                drive_id, account_id, drive_name, is_team_drive, start_page_token,
+                watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
+                last_full_sync_at, last_inc_sync_at, remark, pool_id,
+                pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
+                pull_stream_cap, provider_type, provider_config_json
+            ) VALUES (
+                'drv_corrupt', 'acc1', 'CorruptRow', 0, '',
+                '', '', NULL, 0,
+                'bad-full-ts', 'bad-inc-ts', '', '',
+                'weird_mode', -5, 'bad-cal-ts', '',
+                -10, 'unknown_provider', '{}'
+            )",
+            [],
+        )
+        .unwrap();
+    }
+    let loaded = db.get_drive("drv_corrupt").unwrap().unwrap();
+    assert_eq!(loaded.pull_concurrency_mode, "auto");
+    assert_eq!(loaded.pull_concurrency, 0);
+    assert_eq!(loaded.pull_stream_cap, 0);
+    assert_eq!(loaded.pull_calibrated_at, None);
+    assert_eq!(loaded.last_full_sync_at, None);
+    assert_eq!(loaded.last_inc_sync_at, None);
+    assert_eq!(loaded.remark, "");
+    assert_eq!(loaded.pool_id, "");
+    assert_eq!(loaded.watch_account_id, "");
+    assert_eq!(loaded.provider_type, CloudProviderType::GoogleDrive);
+    assert_eq!(loaded.provider_config_json, "{}");
+
+    // Verify drive_record_from_row NULL fallbacks for legacy/unmigrated rows.
+    let null_loaded = db
+        .read_conn()
+        .unwrap()
+        .query_row(
+            "SELECT 'drv_null', 'acc1', 'NullRow', 1, '', '', '', NULL, 0,
+                    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+            [],
+            crate::db::BlockingReadDb::drive_record_from_row,
+        )
+        .unwrap();
+    assert_eq!(null_loaded.pull_concurrency_mode, "auto");
+    assert_eq!(null_loaded.pull_concurrency, 0);
+    assert_eq!(null_loaded.pull_stream_cap, 0);
+    assert_eq!(null_loaded.remark, "");
+    assert_eq!(null_loaded.pool_id, "");
+    assert_eq!(null_loaded.watch_account_id, "");
+    assert_eq!(null_loaded.provider_type, CloudProviderType::GoogleDrive);
+    assert_eq!(null_loaded.provider_config_json, "{}");
+    assert!(null_loaded.is_team_drive);
+}
+
+#[test]
+fn test_drive_calibration_and_settings_concurrency_transitions() {
+    let tmp = TempDir::new().unwrap();
+    let db_handle = Database::open(&tmp.path().join("drive_calibration_settings.db")).unwrap();
+    let db = db_handle.blocking();
+
+    assert!(db
+        .update_drive_settings("drv_missing", &DriveSettingsUpdate::default())
+        .unwrap()
+        .is_none());
+
+    let mut drv = sample_drive("drv_cal", "CalDrive");
+    drv.account_id = "acc_1".into();
+    drv.watch_channel_id = "ch_active".into();
+    drv.watch_resource_id = "res_active".into();
+    drv.watch_expiration = Some(1_900_000_000_000);
+    db.upsert_drive(&drv).unwrap();
+
+    // Unfinalized calibration clamps 0 -> 1 and leaves pull_calibrated_at None.
+    db.save_drive_calibrated_concurrency("drv_cal", 0, false)
+        .unwrap();
+    let after_probe = db.get_drive("drv_cal").unwrap().unwrap();
+    assert_eq!(after_probe.pull_concurrency, 1);
+    assert!(after_probe.pull_calibrated_at.is_none());
+
+    // Finalized calibration stamps pull_calibrated_at.
+    db.save_drive_calibrated_concurrency("drv_cal", 12, true)
+        .unwrap();
+    let after_final = db.get_drive("drv_cal").unwrap().unwrap();
+    assert_eq!(after_final.pull_concurrency, 12);
+    assert!(after_final.pull_calibrated_at.is_some());
+
+    // Setting pull_concurrency = Some(0) in auto mode clears pull_calibrated_at; stream cap clamps to 512.
+    let out_auto_zero = db
+        .update_drive_settings(
+            "drv_cal",
+            &DriveSettingsUpdate {
+                pull_concurrency: Some(0),
+                pull_stream_cap: Some(9999),
+                account_id: Some("   ".into()),
+                drive_name: Some("   ".into()),
+                remark: "  trimmed remark  ".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(out_auto_zero.drive.pull_concurrency_mode, "auto");
+    assert_eq!(out_auto_zero.drive.pull_concurrency, 0);
+    assert!(out_auto_zero.drive.pull_calibrated_at.is_none());
+    assert_eq!(out_auto_zero.drive.pull_stream_cap, 512);
+    assert_eq!(out_auto_zero.drive.account_id, "acc_1");
+    assert_eq!(out_auto_zero.drive.drive_name, "CalDrive");
+    assert_eq!(out_auto_zero.drive.remark, "trimmed remark");
+    assert!(out_auto_zero.cleared_watch.is_none());
+
+    // Switching auto -> manual with current concurrency 0 defaults to 4.
+    let out_manual_default = db
+        .update_drive_settings(
+            "drv_cal",
+            &DriveSettingsUpdate {
+                pull_concurrency_mode: Some(" MANUAL ".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(out_manual_default.drive.pull_concurrency_mode, "manual");
+    assert_eq!(out_manual_default.drive.pull_concurrency, 4);
+
+    // Manual mode clamps 0 -> 1 and blocks save_drive_calibrated_concurrency.
+    let out_manual_clamp = db
+        .update_drive_settings(
+            "drv_cal",
+            &DriveSettingsUpdate {
+                pull_concurrency: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(out_manual_clamp.drive.pull_concurrency, 1);
+
+    db.save_drive_calibrated_concurrency("drv_cal", 24, true)
+        .unwrap();
+    let still_manual = db.get_drive("drv_cal").unwrap().unwrap();
+    assert_eq!(still_manual.pull_concurrency_mode, "manual");
+    assert_eq!(still_manual.pull_concurrency, 1);
+    assert!(still_manual.pull_calibrated_at.is_none());
+
+    // Switching manual -> auto with explicit 0 clears calibration; reset_drive_calibration also resets manual.
+    let out_back_auto = db
+        .update_drive_settings(
+            "drv_cal",
+            &DriveSettingsUpdate {
+                pull_concurrency_mode: Some("manual".into()),
+                pull_concurrency: Some(8),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(out_back_auto.drive.pull_concurrency, 8);
+    db.reset_drive_calibration("drv_cal").unwrap();
+    let after_reset = db.get_drive("drv_cal").unwrap().unwrap();
+    assert_eq!(after_reset.pull_concurrency_mode, "auto");
+    assert_eq!(after_reset.pull_concurrency, 0);
+    assert!(after_reset.pull_calibrated_at.is_none());
+
+    // Changing primary account_id when watch_account_id is empty clears the active watch.
+    let out_watch_clear = db
+        .update_drive_settings(
+            "drv_cal",
+            &DriveSettingsUpdate {
+                account_id: Some("acc_2".into()),
+                provider_type: Some(CloudProviderType::GoogleDrive),
+                provider_config_json: Some("{\"k\":1}".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        out_watch_clear.cleared_watch,
+        Some(ClearedWatchChannel {
+            account_id: "acc_1".into(),
+            channel_id: "ch_active".into(),
+            resource_id: "res_active".into(),
+        })
+    );
+    assert_eq!(out_watch_clear.drive.provider_config_json, "{\"k\":1}");
+
+    // Renaming when root node is missing recreates root node via fallback INSERT.
+    {
+        let conn = db_handle.lock_writer_raw();
+        conn.execute("DELETE FROM gd_nodes WHERE id = 'drv_cal'", [])
+            .unwrap();
+    }
+    db.update_drive_settings(
+        "drv_cal",
+        &DriveSettingsUpdate {
+            drive_name: Some("RecreatedRoot".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let root_name: String = db
+        .read_conn()
+        .unwrap()
+        .query_row("SELECT name FROM gd_nodes WHERE id = 'drv_cal'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(root_name, "RecreatedRoot");
+}
+
+#[test]
+fn test_clear_drive_watch_channel_and_delete_drive_edge_cases() {
+    let tmp = TempDir::new().unwrap();
+    let db_handle = Database::open(&tmp.path().join("watch_clear_delete_edges.db")).unwrap();
+    let db = db_handle.blocking();
+
+    assert!(db
+        .clear_drive_watch_channel("drv_missing")
+        .unwrap()
+        .is_none());
+    assert!(db.delete_drive("drv_missing").unwrap().is_none());
+
+    // Drive without watch returns cleared_watch = None.
+    let drv_plain = sample_drive("drv_plain", "PlainDrive");
+    db.upsert_drive(&drv_plain).unwrap();
+    let plain_outcome = db
+        .clear_drive_watch_channel("drv_plain")
+        .unwrap()
+        .expect("existing drive must return outcome");
+    assert!(plain_outcome.cleared_watch.is_none());
+
+    // Drive with resource-only watch and dedicated watch_account_id clears atomically.
+    let mut drv_res = sample_drive("drv_res", "ResourceOnlyWatch");
+    drv_res.account_id = "acc_primary".into();
+    drv_res.watch_account_id = "acc_dedicated".into();
+    drv_res.watch_resource_id = "res_only".into();
+    drv_res.watch_expiration = Some(1_800_000_000_000);
+    db.upsert_drive(&drv_res).unwrap();
+
+    let cleared = db
+        .clear_drive_watch_channel("drv_res")
+        .unwrap()
+        .expect("drive must exist");
+    assert_eq!(
+        cleared.cleared_watch,
+        Some(ClearedWatchChannel {
+            account_id: "acc_dedicated".into(),
+            channel_id: String::new(),
+            resource_id: "res_only".into(),
+        })
+    );
+    assert!(cleared.drive.watch_resource_id.is_empty());
+    assert_eq!(cleared.drive.watch_expiration, None);
+
+    // Delete drive with missing watch account returns ClearedWatchTarget with account=None and cleans roles/nodes (bulk FTS5 path).
+    let mut drv_bulk = sample_drive("drv_bulk_del", "BulkDelDrive");
+    drv_bulk.account_id = "acc_ghost".into();
+    drv_bulk.watch_channel_id = "ch_ghost".into();
+    db.upsert_drive(&drv_bulk).unwrap();
+    db.upsert_account_drive_role(&AccountDriveRole {
+        account_id: "acc_ghost".into(),
+        drive_id: "drv_bulk_del".into(),
+        role: "viewer".into(),
+        can_read: true,
+        can_upload: false,
+        can_trash_move: false,
+        error: String::new(),
+        checked_at: Utc::now(),
+    })
+    .unwrap();
+
+    let bulk_nodes: Vec<CloudNode> = (0..300)
+        .map(|i| {
+            sample_node(
+                &format!("bd_n{}", i),
+                "drv_bulk_del",
+                "drv_bulk_del",
+                &format!("BulkDeleteTarget_{}.mkv", i),
+                false,
+            )
+        })
+        .collect();
+    db.replace_drive_tree(&drv_bulk, &bulk_nodes).unwrap();
+
+    let drv_keep = sample_drive("drv_keep_fts", "KeepFtsDrive");
+    db.upsert_drive(&drv_keep).unwrap();
+    db.replace_drive_tree(
+        &drv_keep,
+        &[sample_node(
+            "keep_n0",
+            "drv_keep_fts",
+            "drv_keep_fts",
+            "SurvivorVideo.mkv",
+            false,
+        )],
+    )
+    .unwrap();
+
+    let del_target = db
+        .delete_drive("drv_bulk_del")
+        .unwrap()
+        .expect("watch target must be returned");
+    assert_eq!(del_target.watch.account_id, "acc_ghost");
+    assert!(del_target.account.is_none());
+    assert!(db
+        .list_account_drive_roles_for_drive("drv_bulk_del")
+        .unwrap()
+        .is_empty());
+    assert!(db.list_all_drive_nodes("drv_bulk_del").unwrap().is_empty());
+    assert_eq!(
+        db.search_drive_nodes("drv_keep_fts", "SurvivorVideo", "all", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn test_replace_drive_tree_counts_alive_non_root_nodes_and_empty_atomic_import() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("tree_replace.db"))
+        .unwrap()
+        .blocking();
+
+    // Empty batch is a safe no-op.
+    db.import_drive_trees_atomic(&[]).unwrap();
+
+    let mut drv = sample_drive("drv_tree", "TreeDrive");
+    drv.start_page_token = "tok_v2".into();
+    db.upsert_drive(&drv).unwrap();
+
+    let mut trashed_node = sample_node("n_trash", "drv_tree", "drv_tree", "Gone.mkv", false);
+    trashed_node.trashed = true;
+    let nodes = vec![
+        sample_node("n_dir", "drv_tree", "drv_tree", "Movies", true),
+        sample_node("n_alive", "drv_tree", "n_dir", "Alive.mkv", false),
+        trashed_node,
+    ];
+    db.replace_drive_tree(&drv, &nodes).unwrap();
+
+    let loaded = db.get_drive("drv_tree").unwrap().unwrap();
+    assert_eq!(loaded.start_page_token, "tok_v2");
+    assert_eq!(loaded.total_nodes, 2);
+    assert!(loaded.last_full_sync_at.is_some());
+}
+
+#[tokio::test]
+async fn test_drives_async_api_round_trip() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("drives_async.db")).unwrap();
+
+    let drv = sample_drive("drv_async_1", "AsyncDrive");
+    db.upsert_drive(&drv).await.unwrap();
+    assert_eq!(db.list_drives().await.unwrap().len(), 1);
+    assert_eq!(
+        db.get_drive("drv_async_1")
+            .await
+            .unwrap()
+            .unwrap()
+            .drive_name,
+        "AsyncDrive"
+    );
+
+    let meta = db
+        .upsert_drive_metadata(DriveMetadataUpsert {
+            drive_id: "drv_async_1".into(),
+            account_id: "acc_a".into(),
+            watch_account_id: String::new(),
+            pool_id: "pool_1".into(),
+            drive_name: "AsyncDriveRenamed".into(),
+            remark: "async".into(),
+            is_team_drive: true,
+            provider_type: CloudProviderType::GoogleDrive,
+            provider_config_json: "{}".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(meta.drive_name, "AsyncDriveRenamed");
+
+    db.update_drive_watch_channel("drv_async_1", "ch_a", "res_a", Some(1_900_000_000_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.find_drive_by_channel("ch_a")
+            .await
+            .unwrap()
+            .unwrap()
+            .drive_id,
+        "drv_async_1"
+    );
+    assert!(db
+        .compare_and_swap_watch_channel(WatchChannelCas {
+            drive_id: "drv_async_1".into(),
+            expected_channel_id: "ch_a".into(),
+            expected_resource_id: "res_a".into(),
+            expected_watch_account_id: "acc_a".into(),
+            new_channel_id: "ch_b".into(),
+            new_resource_id: "res_b".into(),
+            new_expiration: Some(1_950_000_000_000),
+        })
+        .await
+        .unwrap());
+
+    let cleared = db
+        .clear_drive_watch_channel("drv_async_1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cleared.cleared_watch.unwrap().channel_id, "ch_b");
+
+    db.save_drive_calibrated_concurrency("drv_async_1", 6, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_drive("drv_async_1")
+            .await
+            .unwrap()
+            .unwrap()
+            .pull_concurrency,
+        6
+    );
+    db.reset_drive_calibration("drv_async_1").await.unwrap();
+    assert_eq!(
+        db.get_drive("drv_async_1")
+            .await
+            .unwrap()
+            .unwrap()
+            .pull_concurrency,
+        0
+    );
+
+    db.update_drive_settings(
+        "drv_async_1",
+        DriveSettingsUpdate {
+            remark: "updated".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let current = db.get_drive("drv_async_1").await.unwrap().unwrap();
+    db.replace_drive_tree(
+        &current,
+        &[sample_node(
+            "n_async",
+            "drv_async_1",
+            "drv_async_1",
+            "Async.mkv",
+            false,
+        )],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        db.get_drive("drv_async_1")
+            .await
+            .unwrap()
+            .unwrap()
+            .total_nodes,
+        1
+    );
+
+    db.delete_drive("drv_async_1").await.unwrap();
+    assert!(db.get_drive("drv_async_1").await.unwrap().is_none());
+}
