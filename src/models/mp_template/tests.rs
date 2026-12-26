@@ -921,3 +921,53 @@ fn test_build_activity_release_summary_rel_path_fallback_and_bit_depth() {
         Some("2160p · WEB-DL · HEVC · HDR10 · WiKi")
     );
 }
+
+#[test]
+fn test_mp_template_jinja_comments_filtered_file_ext_and_tag_boundaries() {
+    // Slashes inside Jinja2 comments do not split the filename segment, and filtered fileExt is stripped.
+    assert_eq!(
+        extract_filename_template(
+            "Movies/{{title}} ({# year/comment #}{{year}}) {{videoFormat}}{{fileExt | lower}}"
+        ),
+        "{{title}} ({# year/comment #}{{year}}) {{videoFormat}}"
+    );
+    assert_eq!(
+        extract_filename_template("Movies/{{title}} ({{year}}){{ file_ext.strip }}"),
+        "{{title}} ({{year}})"
+    );
+
+    // Jinja2 comments are ignored during AST parsing and template matching.
+    let comment_tpl =
+        "{{title}} {# ignore / slash #}({{year}}) {{videoFormat}}{# trailing #}{{fileExt | lower}}";
+    let parsed =
+        parse_media_specs_with_templates("Interstellar (2014) 2160p.mkv", "movie", comment_tpl, "");
+    assert_eq!(parsed.matched_by, "movie_template");
+    assert_eq!(parsed.title, "Interstellar");
+    assert_eq!(parsed.year, "2014");
+    assert_eq!(parsed.specs.resolution, "2160p");
+
+    // Unclosed Jinja2 comment preserves trailing text as a Literal node.
+    let unclosed_comment = parse_template_nodes("{{title}} {# unclosed");
+    assert_eq!(unclosed_comment.len(), 3);
+    assert!(matches!(&unclosed_comment[2], TemplateNode::Literal(s) if s == "{# unclosed"));
+
+    // Tab-separated if/elif keywords work and non-exact endif_* tags do not close conditionals.
+    let tab_nodes = parse_template_nodes(
+        "{{title}}{% if\tresourceType %}.{{resourceType}}{% endif_fake %}{% elif\tvideoCodec %}-{{videoCodec}}{% endif %}",
+    );
+    assert_eq!(tab_nodes.len(), 2);
+    assert!(matches!(
+        &tab_nodes[1],
+        TemplateNode::Conditional {
+            branches,
+            has_else: false
+        } if branches.len() == 2
+    ));
+
+    // Variable names exceeding the 32-byte normalization buffer cleanly return None.
+    assert_eq!(
+        canonical_var_key("very_long_unknown_template_variable_name_over_32_chars"),
+        None
+    );
+    assert_eq!(canonical_var_key("标题_title_中文"), Some("title"));
+}

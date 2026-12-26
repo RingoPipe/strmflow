@@ -1,4 +1,4 @@
-use super::super::ast::template_mentions_var;
+use super::super::ast::{extract_filename_template, nodes_mention_var, parse_template_nodes};
 use crate::models::media::{parse_specs_from_text, ParsedMediaSpecs};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -14,8 +14,14 @@ pub(in super::super) fn try_anchor_guided_template(
     static RE_SE: OnceLock<Regex> = OnceLock::new();
     static RE_YEAR_PAREN: OnceLock<Regex> = OnceLock::new();
 
-    if template_mentions_var(template, "season_episode")
-        || (template_mentions_var(template, "season") && template_mentions_var(template, "episode"))
+    let filename_tpl = extract_filename_template(template);
+    if filename_tpl.is_empty() {
+        return None;
+    }
+    let nodes = parse_template_nodes(&filename_tpl);
+
+    if nodes_mention_var(&nodes, "season_episode")
+        || (nodes_mention_var(&nodes, "season") && nodes_mention_var(&nodes, "episode"))
     {
         let re_se = RE_SE.get_or_init(|| {
             Regex::new(r"(?i)(?:^|[^a-z0-9])(s\d{1,2}e\d{1,4}(?:[-~]e?\d{1,4})?)(?:[^a-z0-9]|$)")
@@ -38,7 +44,7 @@ pub(in super::super) fn try_anchor_guided_template(
         }
     }
 
-    if template_mentions_var(template, "year") {
+    if nodes_mention_var(&nodes, "year") {
         let re_yr = RE_YEAR_PAREN.get_or_init(|| Regex::new(r"\(((?:19|20)\d{2})\)").unwrap());
         if let Some(caps) = re_yr.captures(stem) {
             if let (Some(full), Some(yr)) = (caps.get(0), caps.get(1)) {

@@ -7,6 +7,7 @@ enum Token {
     Ident(String),
     ColonColon,
     Hash,
+    Bang,
     LBracket,
     RBracket,
     LBrace,
@@ -59,10 +60,10 @@ fn tokenize_rust_without_comments_or_strings(src: &str) -> Vec<Token> {
             continue;
         }
 
-        // Skip raw string literals: r"...", r#"..."#, br"...", br#"..."#
+        // Skip raw string literals: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#
         let raw_start = if b == b'r' {
             Some(i + 1)
-        } else if b == b'b' && i + 1 < len && bytes[i + 1] == b'r' {
+        } else if (b == b'b' || b == b'c') && i + 1 < len && bytes[i + 1] == b'r' {
             Some(i + 2)
         } else {
             None
@@ -113,7 +114,7 @@ fn tokenize_rust_without_comments_or_strings(src: &str) -> Vec<Token> {
             continue;
         }
 
-        // Skip char literals while leaving lifetimes untouched
+        // Skip char literals (including multi-byte UTF-8) while leaving lifetimes untouched
         if b == b'\'' {
             if i + 2 < len && bytes[i + 1] == b'\\' {
                 i += 2;
@@ -125,15 +126,18 @@ fn tokenize_rust_without_comments_or_strings(src: &str) -> Vec<Token> {
                 }
                 tokens.push(Token::Other);
                 continue;
-            } else if i + 2 < len && bytes[i + 2] == b'\'' {
-                i += 3;
-                tokens.push(Token::Other);
-                continue;
-            } else {
-                i += 1;
-                tokens.push(Token::Other);
-                continue;
             }
+            if let Some(ch) = src[i + 1..].chars().next() {
+                let close_idx = i + 1 + ch.len_utf8();
+                if close_idx < len && bytes[close_idx] == b'\'' {
+                    i = close_idx + 1;
+                    tokens.push(Token::Other);
+                    continue;
+                }
+            }
+            i += 1;
+            tokens.push(Token::Other);
+            continue;
         }
 
         // Identifiers
@@ -155,6 +159,7 @@ fn tokenize_rust_without_comments_or_strings(src: &str) -> Vec<Token> {
 
         let tok = match b {
             b'#' => Token::Hash,
+            b'!' => Token::Bang,
             b'[' => Token::LBracket,
             b']' => Token::RBracket,
             b'{' => Token::LBrace,
@@ -270,14 +275,21 @@ fn eval_cfg_without_test(tokens: &[Token]) -> CfgVal {
     }
 }
 
-fn is_cfg_test_attribute(tokens: &[Token], hash_idx: usize) -> Option<usize> {
-    if tokens.get(hash_idx) != Some(&Token::Hash)
-        || tokens.get(hash_idx + 1) != Some(&Token::LBracket)
-    {
+fn is_cfg_test_attribute_inner(tokens: &[Token], hash_idx: usize) -> Option<(usize, bool)> {
+    if tokens.get(hash_idx) != Some(&Token::Hash) {
         return None;
     }
+    let (is_inner, open_bracket) = if tokens.get(hash_idx + 1) == Some(&Token::LBracket) {
+        (false, hash_idx + 1)
+    } else if tokens.get(hash_idx + 1) == Some(&Token::Bang)
+        && tokens.get(hash_idx + 2) == Some(&Token::LBracket)
+    {
+        (true, hash_idx + 2)
+    } else {
+        return None;
+    };
     let mut depth = 1usize;
-    let mut j = hash_idx + 2;
+    let mut j = open_bracket + 1;
     while j < tokens.len() && depth > 0 {
         match tokens[j] {
             Token::LBracket => depth += 1,
@@ -289,16 +301,17 @@ fn is_cfg_test_attribute(tokens: &[Token], hash_idx: usize) -> Option<usize> {
     if depth != 0 {
         return None;
     }
-    let attr_slice = &tokens[hash_idx + 2..j - 1];
-    // Match `#[cfg(test)]` and composite test-only predicates such as `#[cfg(all(test, unix))]`,
-    // while keeping `#[cfg(not(test))]` and `#[cfg(any(test, unix))]` treated as production.
+    let attr_slice = &tokens[open_bracket + 1..j - 1];
+    // Match `#[cfg(test)]` / `#![cfg(test)]` and composite test-only predicates such as
+    // `#[cfg(all(test, unix))]`, while keeping `#[cfg(not(test))]` and `#[cfg(any(test, unix))]`
+    // treated as production.
     let is_cfg_test = attr_slice.len() >= 4
         && matches!(attr_slice.first(), Some(Token::Ident(name)) if name == "cfg")
         && attr_slice.get(1) == Some(&Token::LParen)
         && attr_slice.last() == Some(&Token::RParen)
         && eval_cfg_without_test(&attr_slice[2..attr_slice.len() - 1]) == CfgVal::False;
     if is_cfg_test {
-        Some(j)
+        Some((j, is_inner))
     } else {
         None
     }
@@ -346,11 +359,38 @@ fn extract_crate_deps_from_source(src: &str, known_modules: &BTreeSet<String>) -
     let tokens = tokenize_rust_without_comments_or_strings(src);
     let mut deps = BTreeSet::new();
     let mut i = 0;
+    let mut brace_depth = 0usize;
 
     while i < tokens.len() {
-        if let Some(after_attr) = is_cfg_test_attribute(&tokens, i) {
+        if let Some((after_attr, is_inner)) = is_cfg_test_attribute_inner(&tokens, i) {
+            if is_inner {
+                if brace_depth == 0 {
+                    // File-level `#![cfg(test)]` excludes the entire file from production builds.
+                    return deps;
+                }
+                // Module/block-level `#![cfg(test)]` excludes the remainder of the current block.
+                let mut depth = 1usize;
+                let mut j = after_attr;
+                while j < tokens.len() && depth > 0 {
+                    match tokens[j] {
+                        Token::LBrace => depth += 1,
+                        Token::RBrace => depth -= 1,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                brace_depth = brace_depth.saturating_sub(1);
+                i = j;
+                continue;
+            }
             i = skip_annotated_item(&tokens, after_attr);
             continue;
+        }
+
+        match tokens[i] {
+            Token::LBrace => brace_depth += 1,
+            Token::RBrace => brace_depth = brace_depth.saturating_sub(1),
+            _ => {}
         }
 
         if matches!(&tokens[i], Token::Ident(name) if name == "crate")
@@ -696,6 +736,27 @@ fn test_no_top_level_module_cycles() {
             );
         }
     }
+
+    // Verify logging and updater stay decoupled from server/engine/storage/workflow layers.
+    for layer in ["logging", "updater"] {
+        for forbidden in [
+            "api",
+            "db",
+            "engine",
+            "filemanager",
+            "gdrive",
+            "integrations",
+            "workflow",
+        ] {
+            assert!(
+                !graph[layer].contains(forbidden),
+                "module '{}' must not depend on '{}' (deps: {:?})",
+                layer,
+                forbidden,
+                graph[layer]
+            );
+        }
+    }
 }
 
 #[test]
@@ -942,4 +1003,50 @@ fn test_cycle_detector_catches_self_loop_and_accepts_dag() {
     );
     dag.insert("leaf".to_string(), BTreeSet::new());
     assert!(find_dependency_cycles(&dag).is_empty());
+
+    // Multiple disjoint cycles are both reported in deterministic sorted order.
+    let mut multi = BTreeMap::new();
+    multi.insert("a".to_string(), ["b".to_string()].into_iter().collect());
+    multi.insert("b".to_string(), ["a".to_string()].into_iter().collect());
+    multi.insert("c".to_string(), ["d".to_string()].into_iter().collect());
+    multi.insert("d".to_string(), ["c".to_string()].into_iter().collect());
+    assert_eq!(
+        find_dependency_cycles(&multi),
+        vec![
+            vec!["a".to_string(), "b".to_string()],
+            vec!["c".to_string(), "d".to_string()],
+        ]
+    );
+}
+
+#[test]
+fn test_tokenizer_handles_utf8_char_literals_raw_c_strings_and_inner_cfg_test() {
+    let known: BTreeSet<String> = ["alpha", "beta", "gamma"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+    let src = r####"
+        const CJK_CHAR: char = '中';
+        const RAW_CSTR: &std::ffi::CStr = cr#"crate::alpha::ignored_in_raw_cstr()"#;
+
+        mod inline_test_mod {
+            #![cfg(test)]
+            use crate::alpha::ignored_inside_inner_cfg_test;
+        }
+
+        pub fn prod() {
+            let _ = crate::beta::kept();
+        }
+    "####;
+    let deps = extract_crate_deps_from_source(src, &known);
+    let expected: BTreeSet<String> = ["beta".to_string()].into_iter().collect();
+    assert_eq!(deps, expected);
+
+    // File-level `#![cfg(test)]` excludes all subsequent crate references.
+    let file_level_test = r#"
+        #![cfg(all(test, unix))]
+        use crate::gamma::ignored_whole_file;
+    "#;
+    assert!(extract_crate_deps_from_source(file_level_test, &known).is_empty());
 }
