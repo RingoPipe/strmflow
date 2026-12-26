@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { expect, test } from './fixtures';
+import { expect, navigateDesktopModule, test } from './fixtures';
 
 test.describe('Full-stack multi-path Emby force refresh', () => {
   test('registers Emby server against stub and rewrites cloud URL, local mount, and mapped STRM paths', async ({
@@ -51,9 +51,7 @@ test.describe('Full-stack multi-path Emby force refresh', () => {
     expect(taskResp.status()).toBe(200);
 
     await page.reload();
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await expect(sidebar).toBeVisible({ timeout: 15_000 });
-    await sidebar.locator('button', { hasText: '媒体服务器' }).first().click();
+    await navigateDesktopModule(page, '媒体服务器');
     await expect(page.getByRole('heading', { level: 1, name: '媒体服务器' })).toBeVisible();
 
     // Register an Emby server pointing to the local Emby stub via UI.

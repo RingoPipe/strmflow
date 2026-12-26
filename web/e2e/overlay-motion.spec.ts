@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test';
-import { buildMockFmEntry, fulfillJson, installMockApi } from './fixtures';
+import { buildMockFmEntry, fulfillJson, installMockApi, navigateDesktopModule } from './fixtures';
 
 async function waitForElementAnimations(locator: Locator): Promise<void> {
   await locator.evaluate(async (el) => {
@@ -18,8 +18,7 @@ test.describe('Overlay centering and motion normalization', () => {
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.locator('button', { hasText: '同步任务' }).first().click();
+    await navigateDesktopModule(page, '同步任务');
     await expect(page.getByRole('heading', { level: 1, name: '同步任务' })).toBeVisible();
 
     await expect(page.locator('#main-content .animate-view-enter')).toHaveCount(1);
@@ -85,10 +84,7 @@ test.describe('Overlay centering and motion normalization', () => {
     });
 
     await page.goto('/');
-    await page
-      .locator('aside nav[aria-label="主导航"] button', { hasText: '文件管理' })
-      .first()
-      .click();
+    await navigateDesktopModule(page, '文件管理');
     await expect(page.getByRole('heading', { level: 1, name: '文件管理' })).toBeVisible();
 
     const firstRow = page.locator('tbody tr[data-index="0"]');

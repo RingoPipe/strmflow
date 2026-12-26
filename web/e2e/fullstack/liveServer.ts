@@ -1,11 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import net, { type AddressInfo } from 'node:net';
+import net, { type AddressInfo, type Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startUpstreamStubServer, type UpstreamStubServer } from './stubServer';
+
+const MAX_LOG_BUFFER_CHARS = 65_536;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -80,24 +82,43 @@ async function waitForReady(
   getLogs: () => string,
   timeoutMs = 20_000
 ): Promise<void> {
+  const state: { spawnError: Error | null } = { spawnError: null };
+  const onError = (err: Error) => {
+    state.spawnError = err;
+  };
+  child.once('error', onError);
+
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(
-        `strmflow exited prematurely with code ${child.exitCode}.\nLogs:\n${getLogs()}`
-      );
-    }
-    try {
-      const resp = await fetch(`${backendUrl}/readyz`);
-      if (resp.ok) {
-        return;
+  try {
+    while (Date.now() < deadline) {
+      if (state.spawnError) {
+        throw new Error(
+          `Failed to spawn strmflow: ${state.spawnError.message}.\nLogs:\n${getLogs()}`
+        );
       }
-    } catch {
-      // Backend is still starting up.
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(
+          `strmflow exited prematurely (code=${child.exitCode}, signal=${child.signalCode}).\nLogs:\n${getLogs()}`
+        );
+      }
+      try {
+        const resp = await fetch(`${backendUrl}/readyz`, {
+          signal: AbortSignal.timeout(2_000),
+        });
+        if (resp.ok) {
+          return;
+        }
+      } catch {
+        // Backend is still starting up.
+      }
+      await new Promise((r) => setTimeout(r, 100));
     }
-    await new Promise((r) => setTimeout(r, 100));
+    throw new Error(
+      `Timed out waiting for strmflow /readyz at ${backendUrl}.\nLogs:\n${getLogs()}`
+    );
+  } finally {
+    child.off('error', onError);
   }
-  throw new Error(`Timed out waiting for strmflow /readyz at ${backendUrl}.\nLogs:\n${getLogs()}`);
 }
 
 function shouldProxyPath(pathname: string): boolean {
@@ -120,6 +141,7 @@ async function startStaticProxyServer(backendPort: number): Promise<{
     throw new Error(`Built frontend not found at ${indexHtmlPath}. Run "pnpm run build" in web/.`);
   }
 
+  const activeSockets = new Set<Socket>();
   const server = http.createServer((req, res) => {
     const reqUrl = req.url || '/';
     const parsed = new URL(reqUrl, 'http://127.0.0.1');
@@ -142,46 +164,104 @@ async function startStaticProxyServer(backendPort: number): Promise<{
         if (!res.headersSent) {
           res.writeHead(502, { 'content-type': 'application/json' });
         }
-        res.end(JSON.stringify({ error: `Proxy error: ${err.message}` }));
+        if (!res.writableEnded) {
+          res.end(JSON.stringify({ error: `Proxy error: ${err.message}` }));
+        }
+      });
+      req.once('aborted', () => proxyReq.destroy());
+      res.once('close', () => {
+        if (!res.writableEnded) {
+          proxyReq.destroy();
+        }
       });
       req.pipe(proxyReq);
       return;
     }
 
-    const decodedPath = decodeURIComponent(parsed.pathname);
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+
     const normalizedRel = path.normalize(decodedPath).replace(/^(\.\.(\/|\\|$))+/, '');
-    let candidate = path.join(DIST_DIR, normalizedRel);
-    if (
-      !candidate.startsWith(DIST_DIR) ||
-      !fs.existsSync(candidate) ||
-      fs.statSync(candidate).isDirectory()
-    ) {
+    let candidate = path.resolve(DIST_DIR, normalizedRel.replace(/^[/\\]+/, ''));
+    const insideDist = candidate === DIST_DIR || candidate.startsWith(`${DIST_DIR}${path.sep}`);
+    if (!insideDist || !fs.existsSync(candidate) || fs.statSync(candidate).isDirectory()) {
       candidate = indexHtmlPath;
     }
     const ext = path.extname(candidate).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
     res.writeHead(200, { 'content-type': contentType });
-    fs.createReadStream(candidate).pipe(res);
+    const readStream = fs.createReadStream(candidate);
+    readStream.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+      }
+      if (!res.writableEnded) {
+        res.end('Internal Server Error');
+      }
+    });
+    readStream.pipe(res);
+  });
+
+  server.on('connection', (socket: Socket) => {
+    activeSockets.add(socket);
+    socket.once('close', () => {
+      activeSockets.delete(socket);
+    });
   });
 
   await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
+    const onError = (err: Error) => {
+      reject(err);
+    };
+    server.once('error', onError);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', onError);
+      resolve();
+    });
   });
 
   const addr = server.address() as AddressInfo;
+  let closePromise: Promise<void> | null = null;
   return {
     baseUrl: `http://127.0.0.1:${addr.port}`,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: () => {
+      if (closePromise) {
+        return closePromise;
+      }
+      closePromise = new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(fallbackTimer);
+            resolve();
+          }
+        };
+        const fallbackTimer = setTimeout(finish, 3_000);
+        fallbackTimer.unref?.();
+
+        server.close(() => finish());
         server.closeAllConnections?.();
-        server.close(() => resolve());
-      }),
+        for (const socket of activeSockets) {
+          socket.destroy();
+        }
+        activeSockets.clear();
+      });
+      return closePromise;
+    },
   };
 }
 
 async function stopChildProcess(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.killed) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
     return;
   }
   await new Promise<void>((resolve) => {
@@ -190,10 +270,15 @@ async function stopChildProcess(child: ChildProcess): Promise<void> {
       if (!settled) {
         settled = true;
         clearTimeout(killTimer);
+        child.off('exit', finish);
+        child.off('error', finish);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         resolve();
       }
     };
     child.once('exit', finish);
+    child.once('error', finish);
     const killTimer = setTimeout(() => {
       try {
         child.kill('SIGKILL');
@@ -202,6 +287,7 @@ async function stopChildProcess(child: ChildProcess): Promise<void> {
       }
       finish();
     }, 5_000);
+    killTimer.unref?.();
     try {
       child.kill('SIGTERM');
     } catch {
@@ -212,78 +298,108 @@ async function stopChildProcess(child: ChildProcess): Promise<void> {
 
 export async function startLiveFullstackEnv(): Promise<LiveFullstackEnv> {
   const binaryPath = resolveStrmflowBinary();
-  const stub = await startUpstreamStubServer();
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'strmflow-e2e-'));
-  const dataDir = path.join(tempRoot, 'data');
-  const strmDir = path.join(tempRoot, 'strm');
-  const mountDir = path.join(tempRoot, 'mount');
-  fs.mkdirSync(dataDir, { recursive: true });
-  fs.mkdirSync(strmDir, { recursive: true });
-  fs.mkdirSync(mountDir, { recursive: true });
 
-  const adminPassword = 'e2e-admin-password-2026';
-  const backendPort = await allocateFreePort();
-  const backendUrl = `http://127.0.0.1:${backendPort}`;
-
-  const logChunks: string[] = [];
-  const child = spawn(
-    binaryPath,
-    [
-      '--listen',
-      `127.0.0.1:${backendPort}`,
-      '--data-dir',
-      dataDir,
-      '--allowed-local-roots',
-      `${strmDir},${mountDir}`,
-      '--test-gdrive-api-base',
-      stub.baseUrl,
-      '--test-gdrive-oauth-base',
-      stub.baseUrl,
-      '--test-github-api-base',
-      stub.baseUrl,
-    ],
-    {
-      cwd: tempRoot,
-      env: {
-        ...process.env,
-        STRMFLOW_DATA_DIR: dataDir,
-        STRMFLOW_ADMIN_PASSWORD: adminPassword,
-        STRMFLOW_LOG_LEVEL: 'info',
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }
-  );
-
-  child.stdout?.on('data', (chunk: Buffer) => logChunks.push(chunk.toString('utf8')));
-  child.stderr?.on('data', (chunk: Buffer) => logChunks.push(chunk.toString('utf8')));
-
+  let stub: UpstreamStubServer | null = null;
+  let tempRoot: string | null = null;
+  let child: ChildProcess | null = null;
   let proxyServer: { baseUrl: string; close(): Promise<void> } | null = null;
-  try {
-    await waitForReady(backendUrl, child, () => logChunks.join(''));
-    proxyServer = await startStaticProxyServer(backendPort);
-  } catch (err) {
-    await stopChildProcess(child);
-    if (proxyServer) {
-      await proxyServer.close();
+  let cleanupPromise: Promise<void> | null = null;
+
+  const cleanup = () => {
+    if (cleanupPromise) {
+      return cleanupPromise;
     }
-    await stub.close();
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    cleanupPromise = (async () => {
+      const steps: Array<Promise<unknown>> = [];
+      if (proxyServer) {
+        steps.push(proxyServer.close());
+      }
+      if (child) {
+        steps.push(stopChildProcess(child));
+      }
+      if (stub) {
+        steps.push(stub.close());
+      }
+      await Promise.allSettled(steps);
+      if (tempRoot) {
+        try {
+          fs.rmSync(tempRoot, { recursive: true, force: true });
+        } catch {
+          // Best-effort temp directory cleanup.
+        }
+      }
+    })();
+    return cleanupPromise;
+  };
+
+  try {
+    stub = await startUpstreamStubServer();
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'strmflow-e2e-'));
+    const dataDir = path.join(tempRoot, 'data');
+    const strmDir = path.join(tempRoot, 'strm');
+    const mountDir = path.join(tempRoot, 'mount');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(strmDir, { recursive: true });
+    fs.mkdirSync(mountDir, { recursive: true });
+
+    const adminPassword = 'e2e-admin-password-2026';
+    const backendPort = await allocateFreePort();
+    const backendUrl = `http://127.0.0.1:${backendPort}`;
+
+    let logBuffer = '';
+    const appendLogs = (chunk: Buffer) => {
+      logBuffer += chunk.toString('utf8');
+      if (logBuffer.length > MAX_LOG_BUFFER_CHARS) {
+        logBuffer = logBuffer.slice(-MAX_LOG_BUFFER_CHARS);
+      }
+    };
+
+    child = spawn(
+      binaryPath,
+      [
+        '--listen',
+        `127.0.0.1:${backendPort}`,
+        '--data-dir',
+        dataDir,
+        '--allowed-local-roots',
+        `${strmDir},${mountDir}`,
+        '--test-gdrive-api-base',
+        stub.baseUrl,
+        '--test-gdrive-oauth-base',
+        stub.baseUrl,
+        '--test-github-api-base',
+        stub.baseUrl,
+      ],
+      {
+        cwd: tempRoot,
+        env: {
+          ...process.env,
+          STRMFLOW_DATA_DIR: dataDir,
+          STRMFLOW_ADMIN_PASSWORD: adminPassword,
+          STRMFLOW_LOG_LEVEL: 'info',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+
+    child.stdout?.on('data', appendLogs);
+    child.stderr?.on('data', appendLogs);
+
+    await waitForReady(backendUrl, child, () => logBuffer);
+    proxyServer = await startStaticProxyServer(backendPort);
+
+    return {
+      baseUrl: proxyServer.baseUrl,
+      backendUrl,
+      adminPassword,
+      dataDir,
+      strmDir,
+      mountDir,
+      stub,
+      close: cleanup,
+    };
+  } catch (err) {
+    await cleanup();
     throw err;
   }
-
-  return {
-    baseUrl: proxyServer.baseUrl,
-    backendUrl,
-    adminPassword,
-    dataDir,
-    strmDir,
-    mountDir,
-    stub,
-    async close() {
-      await proxyServer.close();
-      await stopChildProcess(child);
-      await stub.close();
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    },
-  };
 }

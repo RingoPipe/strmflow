@@ -13,18 +13,26 @@ export interface FullstackFixtures {
   api: FullstackApiClient;
 }
 
+export function getDesktopNav(page: Page) {
+  return page.getByRole('complementary').getByRole('navigation', { name: '主导航' });
+}
+
+export async function navigateDesktopModule(page: Page, label: string | RegExp): Promise<void> {
+  const nav = getDesktopNav(page);
+  await expect(nav).toBeVisible({ timeout: 15_000 });
+  await nav.getByRole('button', { name: label }).first().click();
+}
+
 export async function loginViaUi(page: Page, baseUrl: string, password: string): Promise<void> {
   await page.goto(baseUrl);
-  const passwordInput = page.locator('input[type="password"]');
+  const passwordInput = page.getByLabel('密码');
   await expect(passwordInput).toBeVisible({ timeout: 15_000 });
-  const usernameInput = page
-    .locator('input[autocomplete="username"], input[name="username"]')
-    .first();
+  const usernameInput = page.getByLabel('用户名');
   if (await usernameInput.isVisible()) {
     await usernameInput.fill('admin');
   }
   await passwordInput.fill(password);
-  await page.locator('button[type="submit"]').click();
+  await page.getByRole('button', { name: '登录' }).click();
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 15_000 });
 }
 

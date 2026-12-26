@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { expect, navigateDesktopModule, test } from './fixtures';
 
 test.describe('Full-stack OAuth authorization and read_only_lock enforcement', () => {
   test('persists read_only_lock from OAuth exchange and enforces HTTP 403 on write actions', async ({
@@ -21,13 +21,15 @@ test.describe('Full-stack OAuth authorization and read_only_lock enforcement', (
       displayName: 'ReadWrite User',
     });
 
-    // Prevent opening an external Google tab when clicking the authorize button.
+    // Prevent opening an external Google tab when clicking the authorize button (survives reloads).
+    await page.addInitScript(() => {
+      window.open = () => null;
+    });
     await page.evaluate(() => {
       window.open = () => null;
     });
 
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.locator('button', { hasText: '账号授权' }).first().click();
+    await navigateDesktopModule(page, '账号授权');
     await expect(page.getByRole('heading', { level: 1, name: '账号授权' })).toBeVisible();
 
     // Authorize a read-only OAuth account through the UI.
@@ -71,8 +73,7 @@ test.describe('Full-stack OAuth authorization and read_only_lock enforcement', (
 
     // Reload to verify SQLite persistence of read_only_lock.
     await page.reload();
-    await expect(sidebar).toBeVisible({ timeout: 15_000 });
-    await sidebar.locator('button', { hasText: '账号授权' }).first().click();
+    await navigateDesktopModule(page, '账号授权');
     await expect(page.getByText('RO E2E Account', { exact: true })).toBeVisible();
 
     const accountsAfterReload = await api.get('/api/accounts');
@@ -101,9 +102,6 @@ test.describe('Full-stack OAuth authorization and read_only_lock enforcement', (
     expect(blockedWriteResp.status()).toBe(403);
 
     // Authorize a second read-write OAuth account through the UI and verify writes succeed.
-    await page.evaluate(() => {
-      window.open = () => null;
-    });
     await page.getByRole('button', { name: '添加 OAuth 账号' }).click();
     const rwDialog = page.getByRole('dialog');
     await expect(rwDialog).toBeVisible();

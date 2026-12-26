@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { installMockApi } from './fixtures';
+import { getDesktopNav, installMockApi, navigateDesktopModule } from './fixtures';
 
 test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
   test('navigates across lazy tabs, isolates chunk load failure inside main, and recovers on tab switch', async ({
@@ -13,14 +13,18 @@ test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
+    const sidebar = getDesktopNav(page);
 
-    // Navigate to a healthy lazy tab first
-    await sidebar.locator('button', { hasText: '同步任务' }).first().click();
+    // Navigate to a healthy lazy tab via keyboard Enter and verify aria-current updates.
+    const tasksNavBtn = sidebar.getByRole('button', { name: '同步任务' });
+    await tasksNavBtn.focus();
+    await expect(tasksNavBtn).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(page.getByRole('heading', { level: 1, name: '同步任务' })).toBeVisible();
+    await expect(tasksNavBtn).toHaveAttribute('aria-current', 'page');
 
     // Navigate to StoragePanel whose chunk request aborts -> caught by PanelErrorBoundary
-    await sidebar.locator('button', { hasText: '挂载与缓存' }).first().click();
+    await navigateDesktopModule(page, '挂载与缓存');
     await expect(
       page.getByRole('heading', { level: 2, name: '挂载与缓存 加载失败' })
     ).toBeVisible();
@@ -30,7 +34,7 @@ test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
     await expect(page.locator('header [aria-current="page"]')).toHaveText('挂载与缓存');
 
     // Switching to another tab clears the panel error boundary automatically
-    await sidebar.locator('button', { hasText: '仪表盘' }).first().click();
+    await navigateDesktopModule(page, '仪表盘');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: '挂载与缓存 加载失败' })).toHaveCount(
       0
@@ -54,8 +58,7 @@ test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.locator('button', { hasText: '挂载与缓存' }).first().click();
+    await navigateDesktopModule(page, '挂载与缓存');
 
     const errorAlert = page.getByRole('alert', { name: '挂载与缓存 加载失败' });
     await expect(errorAlert).toBeVisible();

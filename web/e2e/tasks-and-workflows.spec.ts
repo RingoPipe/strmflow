@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { fulfillJson, installMockApi } from './fixtures';
+import { fulfillJson, installMockApi, navigateDesktopModule } from './fixtures';
 
 function buildMockDrives() {
   return [
@@ -217,6 +217,7 @@ test.describe('Tasks panel E2E flows', () => {
       }),
     ];
 
+    let failTaskUpdate = false;
     await installMockApi(page, {
       customHandler: async (route, method, pathname) => {
         if (pathname === '/api/drives' && method === 'GET') {
@@ -228,6 +229,10 @@ test.describe('Tasks panel E2E flows', () => {
           return true;
         }
         if (pathname.startsWith('/api/tasks/') && method === 'PUT') {
+          if (failTaskUpdate) {
+            await fulfillJson(route, { error: '保存任务状态失败：配置锁冲突' }, 500);
+            return true;
+          }
           const id = pathname.slice('/api/tasks/'.length);
           const payload = route.request().postDataJSON() as Record<string, unknown>;
           tasks = tasks.map((t) => (t.id === id ? { ...t, ...payload } : t));
@@ -313,8 +318,7 @@ test.describe('Tasks panel E2E flows', () => {
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.getByRole('button', { name: /同步任务/ }).click();
+    await navigateDesktopModule(page, /同步任务/);
     await expect(page.getByRole('heading', { level: 1, name: '同步任务' })).toBeVisible();
 
     // All mocked tasks render in the table
@@ -350,7 +354,7 @@ test.describe('Tasks panel E2E flows', () => {
     await searchInput.fill('');
     await expect(tableBody.locator('tr')).toHaveCount(3);
 
-    // Inspect task details via configurator modal and tabs
+    // Inspect task details via configurator modal and tabs, closing cleanly with Escape
     const moviesRow = tableBody.locator('tr', { hasText: 'Movies 4K Sync' });
     await moviesRow.getByRole('button', { name: '更多任务操作：Movies 4K Sync' }).click();
     await page.getByRole('menuitem', { name: '编辑任务配置' }).click();
@@ -358,12 +362,20 @@ test.describe('Tasks panel E2E flows', () => {
     await expect(editDialog.getByText('编辑任务 - Movies 4K Sync')).toBeVisible();
     await editDialog.getByRole('tab', { name: 'STRM 规则' }).click();
     await editDialog.getByRole('tab', { name: '清理与保护' }).click();
-    await editDialog.getByRole('button', { name: '取消' }).click();
+    await page.keyboard.press('Escape');
     await expect(editDialog).toHaveCount(0);
 
-    // Toggle task enabled switch
+    // Toggle task enabled switch: failed API request preserves switch state and surfaces toast alert
     const archiveSwitch = page.getByRole('switch', { name: '启用任务 Archive Cold Storage' });
     await expect(archiveSwitch).toHaveAttribute('aria-checked', 'false');
+    failTaskUpdate = true;
+    await archiveSwitch.click();
+    await expect(page.getByTestId('toast-alert-region')).toContainText(
+      '保存任务状态失败：配置锁冲突'
+    );
+    await expect(archiveSwitch).toHaveAttribute('aria-checked', 'false');
+    failTaskUpdate = false;
+
     await archiveSwitch.click();
     await expect(archiveSwitch).toHaveAttribute('aria-checked', 'true');
 
@@ -409,8 +421,7 @@ test.describe('Tasks panel E2E flows', () => {
     });
 
     await page.goto('/');
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.getByRole('button', { name: /同步任务/ }).click();
+    await navigateDesktopModule(page, /同步任务/);
     await expect(page.getByRole('heading', { level: 1, name: '同步任务' })).toBeVisible();
 
     const tableBody = page.locator('tbody');
@@ -419,7 +430,7 @@ test.describe('Tasks panel E2E flows', () => {
     // Seed one task, reload app, then verify unmatched search shows empty state.
     tasks = [buildMockTask()];
     await page.reload();
-    await sidebar.getByRole('button', { name: /同步任务/ }).click();
+    await navigateDesktopModule(page, /同步任务/);
     await expect(tableBody.getByText('Movies 4K Sync')).toBeVisible();
 
     const searchInput = page.getByLabel('搜索任务名或输出路径');
@@ -553,8 +564,7 @@ test.describe('Workflows panel E2E flows', () => {
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.getByRole('button', { name: '工作流编排' }).click();
+    await navigateDesktopModule(page, '工作流编排');
     await expect(page.getByRole('heading', { level: 1, name: '工作流编排' })).toBeVisible();
 
     // Verify workflow list and initial active workflow + canvas nodes
@@ -583,7 +593,13 @@ test.describe('Workflows panel E2E flows', () => {
     await cronNode.click();
     await expect(cronNode).toHaveAttribute('aria-pressed', 'true');
 
-    // Add a node via toolbar popover, test undo/redo, then save
+    // Open add-node menu and verify Escape dismisses it cleanly before adding a node
+    await page.getByRole('button', { name: '添加节点' }).click();
+    await expect(page.getByRole('menuitem', { name: 'Emby 强制刷新' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menuitem', { name: 'Emby 强制刷新' })).toHaveCount(0);
+
+    // Add a node via toolbar popover, test undo/redo, verify save error preserves dirty state, then save
     await page.getByRole('button', { name: '添加节点' }).click();
     await page.getByRole('menuitem', { name: 'Emby 强制刷新' }).click();
     await expect(page.getByText('未保存', { exact: true })).toBeVisible();
@@ -613,5 +629,53 @@ test.describe('Workflows panel E2E flows', () => {
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
+  });
+
+  test('preserves unsaved dirty state and displays alert toast when workflow save fails', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const workflows = buildMockWorkflows();
+    await installMockApi(page, {
+      customHandler: async (route, method, pathname) => {
+        if (pathname === '/api/drives' && method === 'GET') {
+          await fulfillJson(route, buildMockDrives());
+          return true;
+        }
+        if (pathname === '/api/tasks' && method === 'GET') {
+          await fulfillJson(route, [buildMockTask()]);
+          return true;
+        }
+        if (pathname === '/api/workflows' && method === 'GET') {
+          await fulfillJson(route, workflows);
+          return true;
+        }
+        if (/^\/api\/workflows\/[^/]+\/runs$/.test(pathname) && method === 'GET') {
+          await fulfillJson(route, []);
+          return true;
+        }
+        if (/^\/api\/workflows\/[^/]+$/.test(pathname) && method === 'PUT') {
+          await fulfillJson(route, { error: '工作流保存失败：磁盘只读' }, 500);
+          return true;
+        }
+        return false;
+      },
+    });
+
+    await page.goto('/');
+    await navigateDesktopModule(page, '工作流编排');
+    await expect(page.getByRole('heading', { level: 1, name: '工作流编排' })).toBeVisible();
+
+    await page.getByRole('button', { name: '添加节点' }).click();
+    await page.getByRole('menuitem', { name: 'Emby 强制刷新' }).click();
+    await expect(page.getByText('未保存', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(page.getByTestId('toast-alert-region')).toContainText('工作流保存失败：磁盘只读');
+    await expect(page.getByText('未保存', { exact: true })).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
   });
 });

@@ -2,8 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import { fulfillJson, installMockApi } from './fixtures';
 
 async function navigateMobileModule(page: Page, label: string): Promise<void> {
-  await page.getByRole('button', { name: '打开导航菜单' }).click();
-  const drawer = page.locator('#mobile-nav-drawer');
+  const menuBtn = page.getByRole('button', { name: '打开导航菜单' });
+  await menuBtn.click();
+  const drawer = page.getByRole('dialog');
   await expect(drawer).toBeVisible();
   await drawer
     .getByRole('button', {
@@ -11,6 +12,9 @@ async function navigateMobileModule(page: Page, label: string): Promise<void> {
     })
     .first()
     .click();
+  await expect(drawer).toHaveCount(0);
+  await expect(page.locator('header [aria-current="page"]')).toHaveText(label);
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 }
 
 const MOBILE_VIEWPORTS = [
@@ -38,6 +42,9 @@ const CORE_MODULES = [
 
 for (const vp of MOBILE_VIEWPORTS) {
   test(`mobile layout integrity on ${vp.name}`, async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await page.addInitScript((theme) => {
       localStorage.setItem('strmflow_theme', theme);
@@ -123,6 +130,8 @@ for (const vp of MOBILE_VIEWPORTS) {
       expect(metrics.headerTitleOverlapsBtn, `${vp.name} ${label} header overlap`).toBe(false);
       expect(metrics.tinyInputs, `${vp.name} ${label} iOS zoom inputs`).toEqual([]);
     }
+
+    expect(pageErrors).toEqual([]);
   });
 }
 
@@ -595,20 +604,39 @@ test('mobile MetricStrip columns={3} dividers, card metadata parity, active-job 
   expect(dividersAt320[1].beforeContent).toBe('none');
 
   await page.setViewportSize({ width: 640, height: 740 });
-  const dividersAt640 = await strip3.evaluate((el) =>
-    Array.from(el.children).map((child) => ({
-      borderTop: parseFloat(getComputedStyle(child).borderTopWidth || '0'),
-      beforeContent: getComputedStyle(child, '::before').content,
-    }))
-  );
-  expect(dividersAt640[0].borderTop).toBe(0);
-  expect(dividersAt640[1].borderTop).toBe(0);
-  expect(dividersAt640[2].borderTop).toBe(0);
-  expect(dividersAt640[0].beforeContent).toBe('none');
-  expect(dividersAt640[1].beforeContent).not.toBe('none');
-  expect(dividersAt640[2].beforeContent).not.toBe('none');
+  await expect
+    .poll(async () => {
+      const styles = await strip3.evaluate((el) =>
+        Array.from(el.children).map((child) => ({
+          borderTop: parseFloat(getComputedStyle(child).borderTopWidth || '0'),
+          beforeContent: getComputedStyle(child, '::before').content,
+        }))
+      );
+      return (
+        styles[0].borderTop === 0 &&
+        styles[1].borderTop === 0 &&
+        styles[2].borderTop === 0 &&
+        styles[0].beforeContent === 'none' &&
+        styles[1].beforeContent !== 'none' &&
+        styles[2].beforeContent !== 'none'
+      );
+    })
+    .toBe(true);
 
   await page.setViewportSize({ width: 320, height: 568 });
+
+  // Verify mobile drawer closes on Escape and restores keyboard focus to menu trigger.
+  const menuToggle = page.getByRole('button', { name: '打开导航菜单' });
+  await menuToggle.focus();
+  await expect(menuToggle).toBeFocused();
+  await page.keyboard.press('Enter');
+  const navDrawer = page.getByRole('dialog');
+  await expect(navDrawer).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(navDrawer).toHaveCount(0);
+  await expect(menuToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(menuToggle).toBeFocused();
+
   await navigateMobileModule(page, '同步任务');
   const taskCard = page.getByTestId('task-mobile-card-task-1');
   await expect(taskCard.getByText('SA Fleet (2)')).toBeVisible();

@@ -1,5 +1,5 @@
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 
 export interface StubOAuthCodeConfig {
   accessToken: string;
@@ -128,7 +128,9 @@ export async function startUpstreamStubServer(): Promise<UpstreamStubServer> {
 
   const requests: RecordedRequest[] = [];
   const embyUpdates: RecordedEmbyUpdate[] = [];
+  const activeSockets = new Set<Socket>();
   let baseUrl = '';
+  let closePromise: Promise<void> | null = null;
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -475,9 +477,22 @@ export async function startUpstreamStubServer(): Promise<UpstreamStubServer> {
     }
   });
 
+  server.on('connection', (socket: Socket) => {
+    activeSockets.add(socket);
+    socket.once('close', () => {
+      activeSockets.delete(socket);
+    });
+  });
+
   await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
+    const onError = (err: Error) => {
+      reject(err);
+    };
+    server.once('error', onError);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', onError);
+      resolve();
+    });
   });
 
   const addr = server.address() as AddressInfo;
@@ -519,10 +534,30 @@ export async function startUpstreamStubServer(): Promise<UpstreamStubServer> {
     setEmbyVirtualFolders(locations) {
       embyLocations = locations;
     },
-    async close() {
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
+    close() {
+      if (closePromise) {
+        return closePromise;
+      }
+      closePromise = new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(fallbackTimer);
+            resolve();
+          }
+        };
+        const fallbackTimer = setTimeout(finish, 3_000);
+        fallbackTimer.unref?.();
+
+        server.close(() => finish());
+        server.closeAllConnections?.();
+        for (const socket of activeSockets) {
+          socket.destroy();
+        }
+        activeSockets.clear();
       });
+      return closePromise;
     },
   };
 }

@@ -5,6 +5,7 @@ import {
   buildMockPool,
   fulfillJson,
   installMockApi,
+  navigateDesktopModule,
 } from './fixtures';
 
 test.describe('Accounts panel E2E flows', () => {
@@ -102,8 +103,7 @@ test.describe('Accounts panel E2E flows', () => {
     });
 
     await page.goto('/');
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.getByRole('button', { name: /账号授权/ }).click();
+    await navigateDesktopModule(page, /账号授权/);
     await expect(page.getByRole('heading', { level: 1, name: '账号授权' })).toBeVisible();
 
     const tbody = page.locator('tbody');
@@ -325,8 +325,7 @@ test.describe('Drives panel E2E flows', () => {
     });
 
     await page.goto('/');
-    const sidebar = page.locator('aside nav[aria-label="主导航"]');
-    await sidebar.getByRole('button', { name: /网盘与目录树/ }).click();
+    await navigateDesktopModule(page, /网盘与目录树/);
     await expect(page.getByRole('heading', { level: 1, name: '网盘与目录树' })).toBeVisible();
 
     const tbody = page.locator('tbody');
