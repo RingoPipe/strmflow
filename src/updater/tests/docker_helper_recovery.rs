@@ -1042,3 +1042,109 @@ async fn test_helper_failed_rollback_retries_and_reconciles_on_reentry() {
     assert_eq!(state_b.lock().unwrap().name, "/strmflow");
     assert!(state_b.lock().unwrap().running);
 }
+
+#[tokio::test]
+async fn test_helper_reentry_reconcile_error_modes_and_same_id_recovery() {
+    let rb_name = "/strmflow-rollback-0123456789abcdef0123456789abcdef";
+
+    // Inspecting the original container name returns 500 -> must fail.
+    let server_500 = MockDockerServer::start(Arc::new(move |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/containers/oldcid123456/json") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "Id": "oldcid1234567890",
+                    "Name": rb_name,
+                    "State": { "Running": false }
+                }))
+                .unwrap(),
+            ),
+            ("GET", "/containers/strmflow/json") => (500, b"daemon error".to_vec()),
+            other => panic!("unexpected request in 500 reconcile case: {:?}", other),
+        }
+    }))
+    .await;
+
+    let err = docker::run_docker_self_update_helper_with_timings(
+        &server_500.socket_str(),
+        "oldcid123456",
+        "ghcr.io/ringopipe/strmflow:latest",
+        fast_timings(),
+    )
+    .await
+    .expect_err("500 while inspecting original container name on re-entry must fail");
+    assert!(err.to_string().contains("HTTP 500"));
+
+    // Inspecting the original container name returns 200 without Id -> must fail.
+    let server_no_id = MockDockerServer::start(Arc::new(move |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/containers/oldcid123456/json") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "Id": "oldcid1234567890",
+                    "Name": rb_name,
+                    "State": { "Running": false }
+                }))
+                .unwrap(),
+            ),
+            ("GET", "/containers/strmflow/json") => (
+                200,
+                serde_json::to_vec(&json!({ "Name": "/strmflow" })).unwrap(),
+            ),
+            other => panic!(
+                "unexpected request in missing-Id reconcile case: {:?}",
+                other
+            ),
+        }
+    }))
+    .await;
+
+    let err = docker::run_docker_self_update_helper_with_timings(
+        &server_no_id.socket_str(),
+        "oldcid123456",
+        "ghcr.io/ringopipe/strmflow:latest",
+        fast_timings(),
+    )
+    .await
+    .expect_err("missing Id in original container inspect JSON must fail");
+    assert!(err.to_string().contains("缺少 Id"));
+
+    // Original container already holds the original name -> restart and return RecoveredRollback.
+    let server_same_id = MockDockerServer::start(Arc::new(move |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/containers/oldcid123456/json") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "Id": "oldcid1234567890",
+                    "Name": rb_name,
+                    "State": { "Running": false }
+                }))
+                .unwrap(),
+            ),
+            ("GET", "/containers/strmflow/json") => (
+                200,
+                serde_json::to_vec(&json!({
+                    "Id": "oldcid1234567890",
+                    "Name": "/strmflow"
+                }))
+                .unwrap(),
+            ),
+            ("POST", "/containers/oldcid123456/start") => (304, Vec::new()),
+            other => panic!("unexpected request in same-id reconcile case: {:?}", other),
+        }
+    }))
+    .await;
+
+    let outcome = docker::run_docker_self_update_helper_with_timings(
+        &server_same_id.socket_str(),
+        "oldcid123456",
+        "ghcr.io/ringopipe/strmflow:latest",
+        fast_timings(),
+    )
+    .await
+    .expect("same-id reconcile should restart original container and succeed");
+    assert!(matches!(
+        outcome,
+        docker::HelperOutcome::RecoveredRollback(_)
+    ));
+}

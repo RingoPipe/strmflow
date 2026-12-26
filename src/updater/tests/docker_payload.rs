@@ -48,7 +48,7 @@ fn test_build_recreate_container_payload_preserves_static_ip_and_host_mode() {
         payload
             .pointer("/NetworkingConfig/EndpointsConfig/service_net/Aliases")
             .and_then(Value::as_array)
-            .map(|a| a.len()),
+            .map(Vec::len),
         Some(1)
     );
 
@@ -410,5 +410,132 @@ fn test_derive_original_name_from_rollback() {
             "strmflow-rollback-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
         ),
         None
+    );
+}
+
+#[test]
+fn test_build_recreate_container_plan_errors_fallback_and_links() {
+    let missing_name = json!({ "Config": { "Image": "ghcr.io/ringopipe/strmflow:latest" } });
+    assert!(
+        docker::build_recreate_container_plan(&missing_name, "ghcr.io/ringopipe/strmflow:dev")
+            .unwrap_err()
+            .to_string()
+            .contains("缺少 Name 字段")
+    );
+
+    let blank_name = json!({ "Name": "  / ", "Config": {} });
+    assert!(
+        docker::build_recreate_container_plan(&blank_name, "ghcr.io/ringopipe/strmflow:dev")
+            .is_err()
+    );
+
+    let missing_config = json!({ "Name": "/strmflow" });
+    assert!(docker::build_recreate_container_plan(
+        &missing_config,
+        "ghcr.io/ringopipe/strmflow:dev"
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("缺少 Config 字段"));
+
+    // When NetworkMode is not listed in NetworkSettings.Networks, the first network becomes primary
+    // and endpoint Links are preserved while the previous short container ID alias is filtered out.
+    let fallback_net = json!({
+        "Id": "abcdef1234567890",
+        "Name": "/strmflow",
+        "Config": { "Image": "ghcr.io/ringopipe/strmflow:latest" },
+        "HostConfig": { "NetworkMode": "default" },
+        "NetworkSettings": {
+            "Networks": {
+                "custom_a": {
+                    "Aliases": ["strmflow", "abcdef123456"],
+                    "Links": ["db:db"]
+                },
+                "custom_b": {
+                    "Links": ["cache:cache"]
+                }
+            }
+        }
+    });
+    let plan =
+        docker::build_recreate_container_plan(&fallback_net, "ghcr.io/ringopipe/strmflow:dev")
+            .expect("fallback primary network plan");
+    assert_eq!(plan.secondary_networks.len(), 1);
+    assert!(plan
+        .create_payload
+        .pointer("/NetworkingConfig/EndpointsConfig/custom_a/Links")
+        .is_some());
+    assert_eq!(
+        plan.create_payload
+            .pointer("/NetworkingConfig/EndpointsConfig/custom_a/Aliases")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn test_build_helper_container_payload_fallbacks_and_socket_normalization() {
+    let mut rt = docker::DockerRuntimeInfo {
+        container_id: "cid999".to_string(),
+        container_name: "strmflow".to_string(),
+        current_image: "ghcr.io/ringopipe/strmflow:stable".to_string(),
+        current_image_id: "   ".to_string(),
+        host_socket_path: "  ".to_string(),
+        compose_project: None,
+    };
+    let payload_from_current = docker::build_helper_container_payload_with_env(
+        &rt,
+        "ghcr.io/ringopipe/strmflow:dev",
+        Some("  "),
+        Some(""),
+    );
+    assert_eq!(
+        payload_from_current.get("Image").and_then(Value::as_str),
+        Some("ghcr.io/ringopipe/strmflow:stable")
+    );
+    assert_eq!(
+        payload_from_current
+            .pointer("/HostConfig/Binds/0")
+            .and_then(Value::as_str),
+        Some("/var/run/docker.sock:/var/run/docker.sock")
+    );
+    assert_eq!(
+        payload_from_current.get("Env"),
+        Some(&json!([
+            "STRMFLOW_LOG_FORMAT=text",
+            "STRMFLOW_LOG_LEVEL=info"
+        ]))
+    );
+
+    rt.current_image = " ".to_string();
+    let payload_from_target = docker::build_helper_container_payload_with_env(
+        &rt,
+        "ghcr.io/ringopipe/strmflow:dev",
+        None,
+        None,
+    );
+    assert_eq!(
+        payload_from_target.get("Image").and_then(Value::as_str),
+        Some("ghcr.io/ringopipe/strmflow:dev")
+    );
+
+    let inspect_mounts = json!({
+        "Mounts": [
+            { "Destination": "/var/./run//docker.sock/", "Source": "  /host/run/docker.sock  " },
+            { "Destination": "/empty-source.sock", "Source": "   " }
+        ]
+    });
+    assert_eq!(
+        docker::resolve_host_socket_path(&inspect_mounts, "/var/tmp/../run/docker.sock"),
+        "/host/run/docker.sock"
+    );
+    assert_eq!(
+        docker::resolve_host_socket_path(&inspect_mounts, "/empty-source.sock"),
+        "/empty-source.sock"
+    );
+    assert_eq!(
+        docker::resolve_host_socket_path(&json!({}), "  /custom/docker.sock  "),
+        "/custom/docker.sock"
     );
 }

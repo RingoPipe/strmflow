@@ -5,9 +5,7 @@ use serde_json::json;
 
 #[test]
 fn test_build_github_client_enforces_proxy_outbound_policy() {
-    let base_cfg = AppConfig::default();
-
-    let mut strict_cfg = base_cfg.clone();
+    let mut strict_cfg = AppConfig::default();
     strict_cfg.server.block_private_outbound = true;
 
     let blocked_proxies = [

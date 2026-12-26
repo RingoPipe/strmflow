@@ -39,7 +39,7 @@ pub(crate) async fn trigger_docker_socket_self_update_tracked_with_cancel(
     let started = std::time::Instant::now();
     let pulled_image_id = tokio::select! {
         biased;
-        _ = wait_shutdown_signal(&mut shutdown_rx) => {
+        () = wait_shutdown_signal(&mut shutdown_rx) => {
             bail!("服务正在关闭，已取消 Docker 自更新");
         }
         res = pull_image(socket_path, target_image) => res?,
@@ -60,7 +60,7 @@ pub(crate) async fn trigger_docker_socket_self_update_tracked_with_cancel(
 
     tokio::select! {
         biased;
-        _ = wait_shutdown_signal(&mut shutdown_rx) => {
+        () = wait_shutdown_signal(&mut shutdown_rx) => {
             bail!("服务正在关闭，已取消 Docker 自更新");
         }
         res = guard_and_prune_helper_containers(socket_path) => res?,

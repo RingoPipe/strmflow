@@ -111,9 +111,7 @@ pub fn replace_executable_atomically(target_exe: &Path, new_binary: &Path) -> Re
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(target_exe)
-            .map(|m| m.permissions().mode())
-            .unwrap_or(0o755);
+        let mode = std::fs::metadata(target_exe).map_or(0o755, |m| m.permissions().mode());
         if let Err(err) =
             std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(mode | 0o111))
         {

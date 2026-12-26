@@ -146,3 +146,68 @@ async fn probe_docker_runtime_logs_warning_when_ping_returns_non_200() {
         logs
     );
 }
+
+#[test]
+fn extract_container_id_from_text_handles_all_markers_and_rejects_short_ids() {
+    use super::container_id::extract_container_id_from_text;
+
+    let mountinfo = "123 45 0:1 /docker/containers/0123456789abcdef0123456789abcdef/resolv.conf /etc/resolv.conf rw";
+    assert_eq!(
+        extract_container_id_from_text(mountinfo).as_deref(),
+        Some("0123456789abcdef0123456789abcdef")
+    );
+
+    let systemd_cgroup = "0::/system.slice/docker-deadbeef1234567890abcdef.scope\n";
+    assert_eq!(
+        extract_container_id_from_text(systemd_cgroup).as_deref(),
+        Some("deadbeef1234567890abcdef")
+    );
+
+    let legacy_cgroup = "12:memory:/docker/abcdef123456\n";
+    assert_eq!(
+        extract_container_id_from_text(legacy_cgroup).as_deref(),
+        Some("abcdef123456")
+    );
+
+    let too_short = "12:memory:/docker/abcdef12345\n";
+    assert_eq!(extract_container_id_from_text(too_short), None);
+    assert_eq!(
+        extract_container_id_from_text("0::/user.slice/session-1.scope"),
+        None
+    );
+}
+
+#[test]
+fn parse_runtime_info_validates_id_and_extracts_fields() {
+    use super::runtime::parse_runtime_info;
+    use serde_json::json;
+
+    assert!(parse_runtime_info(&json!({}), "/var/run/docker.sock").is_none());
+    assert!(parse_runtime_info(&json!({ "Id": "" }), "/var/run/docker.sock").is_none());
+
+    let inspect = json!({
+        "Id": "cid1234567890abcdef",
+        "Name": "/strmflow-app",
+        "Image": "sha256:imgdigest123",
+        "Config": {
+            "Image": "ghcr.io/ringopipe/strmflow:latest",
+            "Labels": {
+                "com.docker.compose.project": "my-stack"
+            }
+        },
+        "Mounts": [
+            {
+                "Source": "/run/user/1000/docker.sock",
+                "Destination": "/var/run/docker.sock"
+            }
+        ]
+    });
+    let info = parse_runtime_info(&inspect, "/var/run/docker.sock")
+        .expect("valid inspect payload must produce DockerRuntimeInfo");
+    assert_eq!(info.container_id, "cid1234567890abcdef");
+    assert_eq!(info.container_name, "strmflow-app");
+    assert_eq!(info.current_image, "ghcr.io/ringopipe/strmflow:latest");
+    assert_eq!(info.current_image_id, "sha256:imgdigest123");
+    assert_eq!(info.compose_project.as_deref(), Some("my-stack"));
+    assert_eq!(info.host_socket_path, "/run/user/1000/docker.sock");
+}

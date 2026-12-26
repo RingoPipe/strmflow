@@ -31,10 +31,10 @@ pub(crate) fn build_helper_container_payload_with_env(
     } else {
         target_image
     };
-    let host_sock = if !runtime.host_socket_path.trim().is_empty() {
-        runtime.host_socket_path.trim()
-    } else {
+    let host_sock = if runtime.host_socket_path.trim().is_empty() {
         DEFAULT_DOCKER_SOCKET_PATH
+    } else {
+        runtime.host_socket_path.trim()
     };
     let effective_log_format = log_format
         .map(str::trim)

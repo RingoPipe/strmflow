@@ -127,7 +127,7 @@ fn extract_zip_safely(archive_path: &Path, extract_dir: &Path, max_total_bytes: 
             .into_owned();
         let is_unix_symlink = entry
             .unix_mode()
-            .is_some_and(|mode| (mode & 0o170000) == 0o120000);
+            .is_some_and(|mode| (mode & 0o170_000) == 0o120_000);
         if entry.is_symlink() || is_unix_symlink {
             bail!("更新包包含禁止的符号链接条目: {}", entry_name);
         }
