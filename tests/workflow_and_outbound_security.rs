@@ -501,9 +501,9 @@ async fn test_outbound_redirect_policy_blocks_ssrf_hops_and_enforces_max_hops() 
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
+    let server = common::AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
-    });
+    }));
     let base = format!("http://{}", addr);
 
     let policy = Arc::new(RwLock::new(OutboundPolicy::default()));
@@ -1124,9 +1124,9 @@ async fn test_workflow_template_variable_interpolation_and_edge_cases() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
+    let server = common::AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
-    });
+    }));
     let capture_url = format!("http://{}/capture", addr);
 
     // 1. Full template placeholders with non-empty upstream summaries + JSON payload + unknown token
@@ -1523,4 +1523,94 @@ fn test_workflow_dag_additional_boundary_cases() {
         ],
     );
     assert!(validate_workflow_dag(&disconnected).is_ok());
+}
+
+#[tokio::test]
+async fn test_concurrent_workflow_executions_and_ipv6_mapped_strict_blocks() {
+    // Strict outbound policy must reject IPv4-mapped IPv6 loopback/private/CGNAT addresses
+    // as well as native IPv6 loopback and ULA ranges.
+    let strict = OutboundPolicy::from_options(true, &[]);
+    for blocked in [
+        "http://[::ffff:127.0.0.1]:8080/",
+        "http://[::ffff:10.0.0.1]/",
+        "http://[::ffff:192.168.1.10]:8096/",
+        "http://[::ffff:172.16.0.5]/",
+        "http://[::ffff:100.64.0.1]:8080/",
+        "http://[::1]:8080/",
+        "http://[fc00::1]:8080/",
+        "http://[fd12:3456::1]:8080/",
+    ] {
+        assert!(
+            strict.validate_url(blocked).is_err(),
+            "strict policy must block {}",
+            blocked
+        );
+    }
+
+    // Concurrent executions of distinct workflow definitions must complete with isolated runs.
+    let h = TestHarness::new().await;
+    let mut workflows = Vec::new();
+    for idx in 0..4usize {
+        let wf = make_workflow(
+            &format!("wf_concurrent_runs_{}", idx),
+            &format!("ConcurrentRuns_{}", idx),
+            vec![
+                make_node(
+                    "trig",
+                    "trigger_manual",
+                    json!({}),
+                    WorkflowErrorPolicy::Stop,
+                ),
+                make_node(
+                    "d1",
+                    "delay",
+                    json!({ "seconds": 0 }),
+                    WorkflowErrorPolicy::Stop,
+                ),
+            ],
+            vec![make_edge("e1", "trig", "out", "d1")],
+        );
+        h.db.upsert_workflow(&wf).await.unwrap();
+        workflows.push(wf);
+    }
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(4));
+    let mut handles = Vec::new();
+    for (idx, wf_c) in workflows.into_iter().enumerate() {
+        let coord = h.coord.clone();
+        let bar = barrier.clone();
+        handles.push(tokio::spawn(async move {
+            bar.wait().await;
+            execute_workflow(
+                &coord,
+                &wf_c,
+                &format!("Concurrent#{}", idx),
+                Vec::new(),
+                json!({ "seq": idx }),
+            )
+            .await
+        }));
+    }
+
+    let mut run_ids = std::collections::HashSet::new();
+    for handle in handles {
+        let run = handle
+            .await
+            .expect("workflow task should not panic")
+            .expect("concurrent workflow run should succeed");
+        assert_eq!(run.status, "success");
+        assert!(
+            run_ids.insert(run.id.clone()),
+            "each concurrent execution must have a unique run id"
+        );
+    }
+    assert_eq!(run_ids.len(), 4);
+
+    for idx in 0..4usize {
+        let persisted =
+            h.db.list_workflow_runs(&format!("wf_concurrent_runs_{}", idx), 10)
+                .await
+                .unwrap();
+        assert_eq!(persisted.len(), 1);
+    }
 }

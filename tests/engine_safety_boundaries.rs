@@ -1348,3 +1348,93 @@ async fn test_watch_channel_renewal_db_failure_stops_new_channel_and_preserves_o
     assert_ne!(after_ok.watch_channel_id, "ch_old_persist");
     assert_eq!(after_ok.watch_resource_id, "res_new_ok");
 }
+
+#[tokio::test]
+async fn test_missing_resource_errors_and_circuit_breaker_below_threshold_boundary() {
+    let h = TestHarness::new().await;
+
+    // Missing drive and missing task IDs must return explicit errors without side effects.
+    let missing_inc = h
+        .coord
+        .run_drive_incremental_sync("drv_does_not_exist", "Manual", false)
+        .await;
+    assert!(
+        missing_inc.is_err(),
+        "incremental sync for nonexistent drive must fail"
+    );
+
+    let missing_full = h
+        .coord
+        .run_task_full_sync(
+            "task_does_not_exist",
+            SyncTriggerMode::FullTree,
+            false,
+            false,
+        )
+        .await;
+    assert!(
+        missing_full.is_err(),
+        "full sync for nonexistent task must fail"
+    );
+
+    // When deletions stay strictly below both max_delete_count and max_delete_ratio,
+    // full sync must proceed without tripping the circuit breaker.
+    h.seed_account("acc_ok").await;
+    let drv = h.seed_drive("drv_cb_ok", "acc_ok", "tok_ok0").await;
+    let mut task = h
+        .seed_task("task_cb_ok", "drv_cb_ok", "/MediaDrive/Movies")
+        .await;
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 3;
+    task.max_delete_ratio = 0.50;
+    h.db.upsert_task(&task).await.unwrap();
+
+    h.db.replace_drive_tree(
+        &drv,
+        &[
+            make_folder_node("fld_m", "drv_cb_ok", "drv_cb_ok", "Movies"),
+            make_video_node("v1", "drv_cb_ok", "fld_m", "Keep1.mkv", 1024, "m1"),
+            make_video_node("v2", "drv_cb_ok", "fld_m", "Keep2.mkv", 1024, "m2"),
+            make_video_node("v3", "drv_cb_ok", "fld_m", "Keep3.mkv", 1024, "m3"),
+        ],
+    )
+    .await
+    .unwrap();
+    h.db.refresh_drive_stats_and_token("drv_cb_ok", "tok_ok0")
+        .await
+        .unwrap();
+
+    for keep in ["Keep1", "Keep2", "Keep3"] {
+        std::fs::write(
+            h.strm_dir.join(format!("{}.strm", keep)),
+            format!("http://127.0.0.1:5244/d/MediaDrive/Movies/{}.mkv", keep),
+        )
+        .unwrap();
+    }
+    let stale = h.strm_dir.join("SingleStale.strm");
+    std::fs::write(
+        &stale,
+        "http://127.0.0.1:5244/d/MediaDrive/Movies/SingleStale.mkv",
+    )
+    .unwrap();
+
+    let stats = h
+        .coord
+        .run_task_full_sync("task_cb_ok", SyncTriggerMode::FullTree, false, false)
+        .await
+        .expect("below-threshold full sync should succeed");
+    assert!(!stats.circuit_breaker_triggered);
+    assert_eq!(stats.strm_deleted, 1);
+    assert!(
+        !stale.exists(),
+        "below-threshold stale STRM must be deleted directly"
+    );
+    assert!(
+        h.strm_dir.join("Keep1.strm").exists(),
+        "live STRM must remain intact"
+    );
+    assert!(
+        h.db.list_pending_approvals().await.unwrap().is_empty(),
+        "no circuit breaker approval batch should be created below threshold"
+    );
+}

@@ -1,3 +1,5 @@
+mod common;
+
 use axum::{
     body::Bytes,
     extract::{Path as AxumPath, Query, State},
@@ -56,14 +58,14 @@ impl CapturedRequest {
     }
 }
 
-async fn spawn_axum_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_axum_server(app: Router) -> (String, common::AbortOnDrop) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind local mock listener");
     let addr = listener.local_addr().expect("mock listener local_addr");
-    let handle = tokio::spawn(async move {
+    let handle = common::AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
-    });
+    }));
     (format!("http://{}", addr), handle)
 }
 
