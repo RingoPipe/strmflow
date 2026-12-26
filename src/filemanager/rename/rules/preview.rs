@@ -45,12 +45,10 @@ fn mark_rename_conflicts(
         }
         let exists_on_parent = existing_sibling_names
             .get(parent_id)
-            .map(|set| set.contains(&row.new_name))
-            .unwrap_or(false);
+            .is_some_and(|set| set.contains(&row.new_name));
         let is_part_of_batch = batch_old_names_by_parent
             .get(parent_id)
-            .map(|set| set.contains(&row.new_name))
-            .unwrap_or(false);
+            .is_some_and(|set| set.contains(&row.new_name));
         if exists_on_parent && !is_part_of_batch {
             row.conflict = Some("同目录已存在同名文件".into());
         }

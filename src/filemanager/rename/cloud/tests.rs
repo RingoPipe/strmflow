@@ -943,3 +943,29 @@ async fn test_batch_cloud_rename_drop_during_reconcile_still_reconciles_in_backg
     srv.abort();
     coord.shutdown_log_writer().await;
 }
+
+#[test]
+fn test_push_rename_hints_emits_deleted_and_created_entries_for_present_paths() {
+    use super::reconcile::push_rename_hints;
+
+    let mut hints = Vec::new();
+    push_rename_hints(
+        &mut hints,
+        Some("/Drive/OldDir".into()),
+        Some("/Drive/NewDir".into()),
+        true,
+    );
+    push_rename_hints(&mut hints, Some("/Drive/OnlyOld.mkv".into()), None, false);
+    push_rename_hints(&mut hints, None, Some("/Drive/OnlyNew.mkv".into()), false);
+    push_rename_hints(&mut hints, None, None, false);
+
+    assert_eq!(hints.len(), 4);
+    assert_eq!(hints[0].path, "/Drive/OldDir");
+    assert!(hints[0].is_dir && hints[0].is_deleted);
+    assert_eq!(hints[1].path, "/Drive/NewDir");
+    assert!(hints[1].is_dir && !hints[1].is_deleted);
+    assert_eq!(hints[2].path, "/Drive/OnlyOld.mkv");
+    assert!(!hints[2].is_dir && hints[2].is_deleted);
+    assert_eq!(hints[3].path, "/Drive/OnlyNew.mkv");
+    assert!(!hints[3].is_dir && !hints[3].is_deleted);
+}

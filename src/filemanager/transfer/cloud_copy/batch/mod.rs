@@ -196,7 +196,7 @@ async fn run_cross_drive_local_migration(
     let moved_items: Vec<CloudMovedItem> = trashed_items
         .iter()
         .filter_map(|(node, old_p)| {
-            let src_cloud = old_p.as_ref()?.clone();
+            let src_cloud = old_p.clone()?;
             let dst_cloud = format!("{}/{}", dst_dir_path.trim_end_matches('/'), node.name);
             Some(CloudMovedItem {
                 file_id: node.id.clone(),

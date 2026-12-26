@@ -191,6 +191,7 @@ mod tests {
         let jobs = vec![
             (sample_file("f1", "drv-a", "ok.mp4"), Some("/ok.mp4".into())),
             (sample_file("f2", "drv-b", "denied.mp4"), None),
+            (sample_file("f3", "drv-missing", "missing_key.mp4"), None),
         ];
         let mut out = empty_op_result();
         let (runnable, max_pool_len) = build_runnable_file_jobs(jobs, &accts_by_src, &mut out);
@@ -198,8 +199,10 @@ mod tests {
         assert_eq!(runnable.len(), 1);
         assert_eq!(runnable[0].0.id, "f1");
         assert_eq!(max_pool_len, 2);
-        assert_eq!(out.failed, 1);
+        assert_eq!(out.failed, 2);
         assert!(out.errors[0].contains("denied.mp4"));
         assert!(out.errors[0].contains("drv-b"));
+        assert!(out.errors[1].contains("missing_key.mp4"));
+        assert!(out.errors[1].contains("drv-missing"));
     }
 }

@@ -216,3 +216,106 @@ fn test_template_mode_edge_cases_empty_tokens_overrides_sanitization_and_clampin
         "Movie.mkv"
     );
 }
+
+#[test]
+fn test_template_normalizers_cover_resolution_codecs_sources_and_subtitle_tags() {
+    let rule = base_template_rule(vec![
+        tok_field("title", "", "", false),
+        tok_field("resolution", ".", "", true),
+        tok_field("source", ".", "", true),
+        tok_field("video_codec", ".", "", true),
+        tok_field("audio_codec", ".", "", true),
+        tok_field("subtitle_tag", ".", "", true),
+        tok_field("release_group", "-", "", true),
+        tok_field("ext", "", "", false),
+    ]);
+
+    assert_eq!(
+        apply_template_tokens_rule(
+            "[Fansub] Dune 2021 4K Blu-Ray H.265 TrueHD.Atmos 简繁日内封-CHD",
+            ".mkv",
+            0,
+            &rule,
+        ),
+        "Dune.2160p.BluRay.HEVC.TrueHD.简繁日内封-CHD.mkv"
+    );
+    assert_eq!(
+        apply_template_tokens_rule(
+            "Clip.UHD.REMUX.AV1.DTS-HD.MA.CHS&CHT-FRDS",
+            ".mkv",
+            0,
+            &rule,
+        ),
+        "Clip.2160p.REMUX.AV1.DTS-HD.CHS&CHT-FRDS.mkv"
+    );
+    assert_eq!(
+        apply_template_tokens_rule("Show.720p.WEB-DL.x264.DDP5.1.JPSC-GroupA", ".mkv", 0, &rule,),
+        "Show.720p.WEB-DL.H.264.EAC3.JPSC-GroupA.mkv"
+    );
+    assert_eq!(
+        apply_template_tokens_rule("Clip.1080i.WEBRip.VP9.DD5.1.BIG5", ".mkv", 0, &rule,),
+        "Clip.1080i.WEBRip.VP9.AC3.BIG5.mkv"
+    );
+    assert_eq!(
+        apply_template_tokens_rule("Clip.480p.DVDRip.MPEG2.Opus.GB", ".mkv", 0, &rule,),
+        "Clip.480p.DVDRip.MPEG2.Opus.GB.mkv"
+    );
+    assert_eq!(
+        apply_template_tokens_rule("[SubGrp] Film.BDR.AVC.Atmos.1080p-DL", ".mkv", 0, &rule,),
+        "Film.1080p.BDRip.H.264.Atmos-SubGrp.mkv"
+    );
+    assert_eq!(
+        apply_template_tokens_rule("[SubGrp] Film.HDTV.AAC.720p-x264", ".mkv", 0, &rule,),
+        "Film.720p.HDTV.H.264.AAC-SubGrp.mkv"
+    );
+    assert_eq!(
+        apply_template_tokens_rule("Film.BDRip.DTS", ".mkv", 0, &rule),
+        "Film.BDRip.DTS.mkv"
+    );
+    assert_eq!(
+        apply_template_tokens_rule("Film.BDRip.E-AC-3", ".mkv", 0, &rule),
+        "Film.BDRip.EAC3.mkv"
+    );
+}
+
+#[test]
+fn test_template_season_override_variants_ext_dot_handling_and_title_fallback() {
+    let mut rule = base_template_rule(vec![
+        tok_field("title", "", "", false),
+        tok_field("season_episode", " ", "", true),
+        tok_field("ext", "", "", false),
+    ]);
+
+    rule.field_overrides.insert("season".into(), " s4 ".into());
+    rule.field_overrides.insert("ext".into(), ".ass".into());
+    assert_eq!(
+        apply_template_tokens_rule("Show S01E02", ".mkv", 0, &rule),
+        "Show S04E02.ass"
+    );
+
+    // Invalid season override falls back to detected season from filename.
+    rule.field_overrides
+        .insert("season".into(), "invalid".into());
+    rule.field_overrides.insert("ext".into(), "   ".into());
+    assert_eq!(
+        apply_template_tokens_rule("Show S07E09", ".mkv", 0, &rule),
+        "Show S07E09.mkv"
+    );
+
+    // Plain numeric season override is accepted.
+    rule.field_overrides.insert("season".into(), "12".into());
+    assert_eq!(
+        apply_template_tokens_rule("Show S07E09", ".mkv", 0, &rule),
+        "Show S12E09.mkv"
+    );
+
+    // Stem consisting only of tags falls back to raw trimmed stem instead of empty title.
+    let title_only = base_template_rule(vec![
+        tok_field("title", "", "", false),
+        tok_field("ext", "", "", false),
+    ]);
+    assert_eq!(
+        apply_template_tokens_rule("[Group]", ".mkv", 0, &title_only),
+        "[Group].mkv"
+    );
+}

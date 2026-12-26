@@ -2,7 +2,8 @@
 use super::batch::stage_local_temp_renames;
 use super::batch::{commit_staged_local_renames, has_remaining_staged_tmp_entries};
 use super::journal::{
-    compact_local_rename_tmp_name, write_local_rename_journal, LocalRenameJournal,
+    compact_local_rename_tmp_name, remove_local_rename_journal,
+    validate_journal_entry_for_recovery, write_local_rename_journal, LocalRenameJournal,
     LocalRenameJournalEntry, LOCAL_RENAME_TMP_PREFIX, RENAME_JOURNAL_DIR_NAME,
 };
 use super::*;
@@ -251,4 +252,142 @@ fn test_windows_long_path_staged_local_rename_roundtrip() {
         std::fs::read(to_windows_io_path(&final_dst)).unwrap(),
         b"EPISODE"
     );
+}
+
+#[test]
+fn test_validate_journal_entry_for_recovery_covers_all_rejection_branches() {
+    let dir = PathBuf::from("/media/shows");
+    let valid_entry = LocalRenameJournalEntry {
+        src: dir.join("ep01.mkv"),
+        tmp: dir.join(".__sf_tmp_0123456789ab"),
+        final_dst: dir.join("S01E01.mkv"),
+    };
+    assert!(validate_journal_entry_for_recovery(&valid_entry).is_ok());
+
+    // Relative dot and parent traversal components are rejected.
+    let dot_tmp = LocalRenameJournalEntry {
+        tmp: PathBuf::from("./.__sf_tmp_0123456789ab"),
+        ..valid_entry.clone()
+    };
+    assert!(validate_journal_entry_for_recovery(&dot_tmp)
+        .unwrap_err()
+        .contains("dot or parent"));
+
+    let parent_src = LocalRenameJournalEntry {
+        src: PathBuf::from("/media/shows/../ep01.mkv"),
+        ..valid_entry.clone()
+    };
+    assert!(validate_journal_entry_for_recovery(&parent_src)
+        .unwrap_err()
+        .contains("dot or parent"));
+
+    // Missing tmp or src filename is rejected.
+    let no_tmp_name = LocalRenameJournalEntry {
+        tmp: PathBuf::from("/"),
+        ..valid_entry.clone()
+    };
+    assert_eq!(
+        validate_journal_entry_for_recovery(&no_tmp_name).unwrap_err(),
+        "missing tmp filename"
+    );
+
+    let no_src_name = LocalRenameJournalEntry {
+        src: PathBuf::from("/"),
+        ..valid_entry.clone()
+    };
+    assert_eq!(
+        validate_journal_entry_for_recovery(&no_src_name).unwrap_err(),
+        "missing src filename"
+    );
+
+    // Non-tmp prefix is rejected.
+    let wrong_prefix = LocalRenameJournalEntry {
+        tmp: dir.join("ordinary.mkv"),
+        ..valid_entry.clone()
+    };
+    assert_eq!(
+        validate_journal_entry_for_recovery(&wrong_prefix).unwrap_err(),
+        "tmp filename does not start with .__sf_tmp_"
+    );
+
+    // Missing parent directory (bare filename) is rejected.
+    let bare_tmp = LocalRenameJournalEntry {
+        tmp: PathBuf::from(".__sf_tmp_0123456789ab"),
+        src: PathBuf::from("ep01.mkv"),
+        final_dst: PathBuf::from("S01E01.mkv"),
+    };
+    assert_eq!(
+        validate_journal_entry_for_recovery(&bare_tmp).unwrap_err(),
+        "missing tmp parent directory"
+    );
+
+    // Mismatched parents are rejected.
+    let diff_parent = LocalRenameJournalEntry {
+        src: PathBuf::from("/media/other/ep01.mkv"),
+        ..valid_entry.clone()
+    };
+    assert!(validate_journal_entry_for_recovery(&diff_parent)
+        .unwrap_err()
+        .contains("exact same parent"));
+
+    // Protected system paths are rejected.
+    let protected = LocalRenameJournalEntry {
+        src: PathBuf::from("/etc/passwd"),
+        tmp: PathBuf::from("/etc/.__sf_tmp_0123456789ab"),
+        final_dst: PathBuf::from("/etc/passwd.bak"),
+    };
+    assert!(validate_journal_entry_for_recovery(&protected)
+        .unwrap_err()
+        .contains("protected system path"));
+}
+
+#[test]
+fn test_recover_local_batch_rename_journals_edge_cases_and_cleanup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let media_dir = tmp.path().join("media");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&media_dir).unwrap();
+
+    // Missing rename_journals directory returns a zero report.
+    assert_eq!(
+        recover_local_batch_rename_journals(&data_dir),
+        RenameJournalRecoveryReport::default()
+    );
+
+    let journal_dir = data_dir.join(RENAME_JOURNAL_DIR_NAME);
+    std::fs::create_dir_all(&journal_dir).unwrap();
+
+    // Unrelated files and subdirectories inside rename_journals are ignored.
+    std::fs::create_dir_all(journal_dir.join("batch_ignored.json")).unwrap();
+    std::fs::write(journal_dir.join("notes.txt"), b"ignore").unwrap();
+    std::fs::write(journal_dir.join("other_123.json"), b"{}").unwrap();
+
+    // Malformed JSON journal increments errors and stays on disk.
+    let bad_journal = journal_dir.join("batch_corrupt.json");
+    std::fs::write(&bad_journal, b"{not valid json").unwrap();
+
+    // Valid journal whose tmp file is already NotFound (committed prior to crash) is cleaned up.
+    let already_done = write_local_rename_journal(
+        &data_dir,
+        &[StagedLocalRename {
+            src: media_dir.join("ep01.mkv"),
+            tmp: media_dir.join(".__sf_tmp_0123456789ab"),
+            final_dst: media_dir.join("S01E01.mkv"),
+            old_name: "ep01.mkv".into(),
+            new_name: "S01E01.mkv".into(),
+        }],
+    )
+    .unwrap();
+
+    let report = recover_local_batch_rename_journals(&data_dir);
+    assert_eq!(report.rolled_back, 0);
+    assert_eq!(report.collisions, 0);
+    assert_eq!(report.errors, 1);
+    assert_eq!(report.journals_cleaned, 1);
+    assert!(bad_journal.exists());
+    assert!(!already_done.exists());
+
+    // Removing a non-existent journal path is a silent no-op.
+    remove_local_rename_journal(&already_done);
 }

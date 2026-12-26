@@ -11,3 +11,5 @@ pub use types::RenameJournalRecoveryReport;
 pub(super) use types::{
     LocalRenameJournal, LocalRenameJournalEntry, LOCAL_RENAME_TMP_PREFIX, RENAME_JOURNAL_DIR_NAME,
 };
+#[cfg(test)]
+pub(super) use validation::validate_journal_entry_for_recovery;

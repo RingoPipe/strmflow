@@ -423,3 +423,37 @@ async fn test_rollback_reports_sqlite_failure_and_emits_rclone_hints_when_unroll
     srv.abort();
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_rollback_partial_folder_copy_returns_false_for_missing_or_readonly_drive() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("copy_rollback_edge.db")).unwrap();
+    let mut ro_acc = test_account("acc_ro");
+    ro_acc.read_only_lock = true;
+    let drive = test_drive("drv_ro", &ro_acc.id);
+    db.upsert_account(&ro_acc).await.unwrap();
+    db.upsert_drive(&drive).await.unwrap();
+
+    let gdrive = GoogleDriveHub::new("", 1000.0).unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, IntegrationDispatcher::new().unwrap());
+
+    assert!(
+        !rollback_partial_folder_copy(&coord, "drv_missing", "root_1", false).await,
+        "missing drive must return false without panicking"
+    );
+
+    assert!(
+        !rollback_partial_folder_copy(&coord, "drv_ro", "root_2", false).await,
+        "read-only drive with no trashable accounts must skip rollback and return false"
+    );
+    assert!(
+        coord
+            .log_ring
+            .lock()
+            .iter()
+            .any(|e| e.level == "WARN" && e.message.contains("无可回收权限账号")),
+        "expected WARN log when skipping rollback on read-only drive"
+    );
+
+    coord.shutdown_log_writer().await;
+}

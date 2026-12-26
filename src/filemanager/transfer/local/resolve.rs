@@ -141,3 +141,51 @@ pub(super) fn plan_local_transfers(
     }
     Ok(plan)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_check_local_transfer_conflict_same_path_exists_and_ready() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src.mkv");
+        let existing_dst = tmp.path().join("existing.mkv");
+        let fresh_dst = tmp.path().join("fresh.mkv");
+        std::fs::write(&src, b"a").unwrap();
+        std::fs::write(&existing_dst, b"b").unwrap();
+
+        let same = LocalTransferItem {
+            raw: "src.mkv".into(),
+            src: src.clone(),
+            dst: src.clone(),
+            fname: OsString::from("src.mkv"),
+        };
+        assert!(matches!(
+            check_local_transfer_conflict(&same),
+            LocalTargetConflict::SamePath
+        ));
+
+        let exists = LocalTransferItem {
+            raw: "src.mkv".into(),
+            src: src.clone(),
+            dst: existing_dst,
+            fname: OsString::from("existing.mkv"),
+        };
+        assert!(matches!(
+            check_local_transfer_conflict(&exists),
+            LocalTargetConflict::AlreadyExists
+        ));
+
+        let ready = LocalTransferItem {
+            raw: "src.mkv".into(),
+            src,
+            dst: fresh_dst,
+            fname: OsString::from("fresh.mkv"),
+        };
+        assert!(matches!(
+            check_local_transfer_conflict(&ready),
+            LocalTargetConflict::Ready
+        ));
+    }
+}
